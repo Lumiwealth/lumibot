@@ -689,6 +689,7 @@ def test_daily_crypto_bars_never_include_the_unfinished_utc_day(monkeypatch, rou
     assert 2050.32 not in set(df["low"]), df
     expected_close = 2200 + (pd.Timestamp(last_finished_open) - pd.Timestamp("2026-11-01")).days + 1
     assert float(df["close"].iloc[-1]) == expected_close, df
+    assert len(df) == 3, ("COUNT", len(df), df)
 
 
 def _daily_perp_archive_with_history(symbol="ETHUSDT"):
@@ -751,3 +752,56 @@ def test_daily_strategy_backtest_never_sees_the_unfinished_utc_day(monkeypatch, 
         last_finished = (now_utc.normalize() - pd.Timedelta(days=1))
         newest_close = float(df["close"].iloc[-1])
         assert newest_close <= last_finished.dayofyear, (str(now), newest_close, df.tail(3))
+        # A request for 21 daily bars returns 21 finished bars, not 20 (the forming day is
+        # dropped, so the slice must reach one row further back).
+        assert len(df) == 21, ("COUNT", str(now), len(df))
+        assert newest_close == last_finished.dayofyear, ("NEWEST", str(now), newest_close)
+
+
+@pytest.mark.parametrize("route", ["binance", "public"])
+def test_daily_market_order_fills_at_the_open_of_the_current_utc_day(monkeypatch, tmp_path, route):
+    """A market order in a daily 24/7 backtest executes on the UTC day that is open at the
+    strategy's clock and fills at that day's open, which is already known. Never the next
+    day's open (look-ahead) and never yesterday's open (a price a day old)."""
+    from lumibot.strategies import Strategy
+    import lumibot.tools.thetadata_helper as thetadata_helper
+
+    monkeypatch.setenv("LUMIBOT_SHARED_BARS", "false")
+    monkeypatch.setattr(ThetaDataBacktestingPandas, "kill_processes_by_name", lambda *_a, **_k: None)
+    monkeypatch.setattr(thetadata_helper, "reset_theta_terminal_tracking", lambda *_a, **_k: None)
+    archive = _daily_perp_archive_with_history()
+    fills = []
+    eth = Asset("ETHUSDT", asset_type="crypto_future")
+
+    class RecordedArchiveRouter(RoutedBacktestingPandas):
+        def __init__(self, *args, **kwargs):
+            kwargs["config"] = {"backtesting_data_routing": {"crypto_future": route, "default": "ibkr"}}
+            super().__init__(*args, **kwargs)
+            self._registry._adapters["binance"]._client = BinanceBulkData(
+                session=archive, workers=4, now=pd.Timestamp("2026-11-10 06:00", tz="UTC"))
+
+    class BuyOnce(Strategy):
+        def initialize(self):
+            self.set_market("24/7")
+            self.sleeptime = "1D"
+
+        def on_trading_iteration(self):
+            if self.first_iteration:
+                self.get_historical_prices(eth, 5, "day", quote=USDT)
+                self.submit_order(self.create_order(eth, 1, "buy", quote=USDT))
+
+        def on_filled_order(self, position, order, price, quantity, multiplier):
+            fills.append((pd.Timestamp(self.get_datetime()), float(price)))
+
+    BuyOnce.backtest(
+        RecordedArchiveRouter, datetime(2026, 11, 1), datetime(2026, 11, 4, 23, 59),
+        quote_asset=USDT, budget=100000, benchmark_asset=None, risk_free_rate=0,
+        analyze_backtest=False, show_plot=False, show_tearsheet=False,
+        save_tearsheet=False, show_indicators=False, save_logfile=False,
+        save_stats_file=False, logdir=str(tmp_path),
+    )
+    assert fills, "the order never filled"
+    when, price = fills[0]
+    open_day = when.tz_convert("UTC").normalize()  # the UTC day open at the fill clock
+    # Each archive row's open is its day-of-year minus 1.
+    assert price == float(open_day.dayofyear - 1), (str(when), price)

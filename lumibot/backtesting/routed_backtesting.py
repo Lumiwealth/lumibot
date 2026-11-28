@@ -2093,6 +2093,15 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             return self._finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift)
         return super()._finalize_day_frame(pandas_df, current_dt, requested_length, timeshift, asset=asset)
 
+    def _day_bars_are_open_labeled(self, asset) -> bool:
+        # 24/7 daily rows from the routed crypto sources are labeled at their UTC open, so the
+        # newest row at or before now is the day still forming; _finalize_day_frame drops it
+        # via _finished_open_labeled_day_bars. IBKR rows are close-stamped and kept as is.
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if base is None or _normalize_asset_type(getattr(base, "asset_type", "")) not in {"crypto", "crypto_future"}:
+            return False
+        return self._provider_spec_for_asset(base).provider != "ibkr"
+
     @staticmethod
     def _finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift):
         """Daily bars of a 24/7 market, keyed by the time each day opened (00:00 UTC for the
@@ -2118,7 +2127,15 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         now = now.tz_localize("UTC") if now.tzinfo is None else now
         if timeshift and not isinstance(timeshift, int):
             now = now - pd.Timedelta(timeshift)
-        frame = frame.loc[index + pd.Timedelta(days=1) <= now].sort_index()
+        if isinstance(timeshift, int) and not isinstance(timeshift, bool) and timeshift < 0:
+            # The backtesting broker asks with a negative row shift for the bar an order
+            # executes on (see BacktestingBroker: "include the current session's bar"). For a
+            # 24/7 day that is the UTC day open at this clock: its open is already known, so a
+            # market order fills there. Never a day that has not opened yet (look-ahead), and
+            # never yesterday's open (a day-old price).
+            frame = frame.loc[index <= now].sort_index()
+        else:
+            frame = frame.loc[index + pd.Timedelta(days=1) <= now].sort_index()
         if timeshift and isinstance(timeshift, int) and timeshift > 0:
             frame = frame.iloc[:-timeshift] if len(frame) > timeshift else frame.iloc[0:0]
         if "missing" in frame.columns:

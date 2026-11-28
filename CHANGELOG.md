@@ -10,10 +10,13 @@
   unfinished-day cut, and the cut itself used the New York calendar, which kept the still-forming
   UTC day from New York midnight until that evening and labeled each bar one day early. Daily
   bars of 24/7 assets are now returned only once their UTC day has ended, labeled at the time the
-  day opened; the cached read applies the same cut as the first read for every daily request.
-  Existing results change toward accuracy: a strategy no longer sees the day's close in advance,
-  so daily-bar signals fire on the last finished day. Found when a perpetual short was sized from
-  a close 5% below the price at that minute and refused for margin.
+  day opened; the cached read applies the same cut as the first read for those daily bars.
+  A request for N daily bars returns N finished bars (it returned N - 1). A market order in a
+  daily 24/7 backtest fills at the open of the UTC day open at the order's time; it used the next
+  day's open. Existing crypto results change toward accuracy: a strategy no longer sees the day's
+  close or the next day's open in advance, so daily-bar signals and fills land one day later than
+  before. Stock, index, futures and option daily bars are unchanged. Found when a perpetual short
+  was sized from a close 5% below the price at that minute and refused for margin.
 
 ## 4.6.106 - 2026-11-28
 

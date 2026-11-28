@@ -8,6 +8,41 @@ A backtest only knows each bar's open, high, low and close. It does not know the
 order in which prices traded inside the bar. These are the rules LumiBot uses so
 results are not better than live trading would have been.
 
+How backtest orders fill: always the next price after the order
+---------------------------------------------------------------
+
+An order fills at the next available price **after** the order time. Never at a price from
+before the order. This is how a real broker works: you cannot buy at a price that already
+went by.
+
+* A market order fills at the open of the first bar that opens at or after the order time.
+* An order placed while the market is closed fills at the next session's open.
+* The data your strategy reads follows the same clock: a bar is readable only after it has
+  ended, so its high, low and close are never seen early.
+
+Stock on daily bars. A daily bar has only the day's open (09:30) and close (16:00). An order
+placed before the open fills at that day's open. An order placed on a Saturday fills at
+Monday's open. By the contract, an order placed at noon should fill at the close (the next
+price after noon), not at the open, which was two and a half hours earlier.
+
+24/7 market (crypto, perpetuals) on daily bars. A daily bar covers one UTC day and starts at
+00:00 UTC (19:00 or 20:00 the evening before in New York). A strategy that wakes at 00:00 New
+York time on November 1 is four hours into the November 1 UTC day. Its market order fills at
+the open of the November 2 UTC day, the next bar after the order. The newest bar it can read
+is October 31, the last UTC day that has ended.
+
+Known gaps (found November 28, 2026, not yet changed). In these cases a backtest still fills
+at a price from before the order:
+
+* Daily stock bars, order placed during the session (for example at noon): it fills at that
+  day's open instead of its close.
+* Minute bars, order placed after the last bar of the session (for example at 17:00 on stock
+  or futures data with a gap): it fills at once at the open of the last bar before the order
+  instead of the next session's open.
+
+``tests/test_backtest_fill_timing_invariants.py`` checks this contract for every offline data
+source, asset class and bar size, and lists these gaps so a fix shows up there.
+
 Market orders
 -------------
 

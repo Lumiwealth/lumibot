@@ -459,17 +459,34 @@ class ThetaDataBacktestingPandas(PandasData):
                     continue
         return False
 
-    def _day_bars_are_open_labeled(self, asset) -> bool:
-        """True when this source's daily rows for ``asset`` are labeled at the time the day
-        opened, so the newest row at or before now is the day still forming.
+    def _day_bars_are_open_labeled(self, asset, timeshift=None) -> bool:
+        """True when a daily read of ``asset`` must drop the day still forming (its rows are
+        labeled at the time the day opened).
 
         Default False: daily reads keep their existing behavior. A subclass returns True only
         for sources whose finalize step drops that forming row (24/7 crypto in the routed
-        source). For those, a daily read slices one extra row (so a request for N bars still
-        returns N finished bars) and the cached fast path applies the same finalize cut as the
-        first read (no look-ahead, RULE #1).
+        source), and only for strategy research reads. For those, a daily read slices one extra
+        row (so a request for N bars still returns N finished bars) and the cached fast path
+        applies the same finalize cut as the first read (no look-ahead, RULE #1). Order fill
+        reads never change here: see ``_is_order_execution_read``.
         """
         return False
+
+    @staticmethod
+    def _is_order_execution_read(timeshift) -> bool:
+        """The backtesting broker prices fills with an explicit zero or negative ``timeshift``
+        (the bar an order executes on, which is the next bar after the order). Strategy
+        research reads pass ``None`` or a positive shift. Fill reads keep the exact pre-4.6.107
+        behavior: an order fills at the next available price after the order time.
+        """
+        if timeshift is None or isinstance(timeshift, bool):
+            return False
+        try:
+            if isinstance(timeshift, (int, float)):
+                return timeshift <= 0
+            return pd.Timedelta(timeshift) <= pd.Timedelta(0)
+        except Exception:
+            return False
 
     def _finalize_day_frame(
         self,
@@ -2638,7 +2655,7 @@ class ThetaDataBacktestingPandas(PandasData):
             dt,
         )
         self._update_pandas_data(asset, quote, requested_length, timestep, dt)
-        pull_length = length + 1 if (timestep or "minute") == "day" and self._day_bars_are_open_labeled(asset) else length
+        pull_length = length + 1 if (timestep or "minute") == "day" and self._day_bars_are_open_labeled(asset, timeshift) else length
         response = super()._pull_source_symbol_bars(
             asset, pull_length, timestep, timeshift, quote, exchange, include_after_hours
         )
@@ -3346,14 +3363,14 @@ class ThetaDataBacktestingPandas(PandasData):
                         response = PandasData._pull_source_symbol_bars(
                             self,
                             asset_obj,
-                            length + 1 if ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj) else length,
+                            length + 1 if ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj, timeshift) else length,
                             timestep=timestep,
                             timeshift=timeshift,
                             quote=quote,
                             exchange=exchange,
                             include_after_hours=include_after_hours,
                         )
-                        if isinstance(response, pd.DataFrame) and ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj):
+                        if isinstance(response, pd.DataFrame) and ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj, timeshift):
                             # The cached slice keeps every row whose label is <= now. A daily row
                             # labeled at its open (24/7 crypto: 00:00 UTC) is the day still forming,
                             # with its full-day high, low and close. The refresh path drops unfinished

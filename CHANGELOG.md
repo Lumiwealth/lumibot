@@ -1,5 +1,31 @@
 # Changelog
 
+## 4.6.108 - 2026-11-28
+
+### Fixed
+
+- Reverted: 4.6.107's change to crypto and perpetual daily market-order fills was wrong. 4.6.107
+  filled a daily 24/7 market order at the open of the UTC day already open at the order time, a
+  price from before the order (for an order at 00:00 New York, four hours earlier). LumiBot's
+  fill contract is that an order fills at the next available price after the order time, so the
+  order fills at the next bar's open again, exactly as in 4.6.106. Do not use 4.6.107.
+- Kept from 4.6.107: a strategy never reads an unfinished UTC day's high, low or close on crypto
+  and perpetual daily bars, a request for N daily bars returns N finished bars, and stock, index,
+  futures and option daily reads are unchanged. Order fill reads (the broker's own reads) are now
+  kept apart from strategy reads, so fills are identical to 4.6.106 for every asset class.
+
+### Added
+
+- `tests/test_backtest_fill_timing_invariants.py`: for every offline data source (PandasData,
+  ThetaData pandas, routed non-IBKR, routed public crypto), stocks and crypto, minute, hour and day
+  bars: an order never fills before its time and a market order fills at the open of the first bar
+  opening at or after the order; a strategy never reads a bar that has not ended. Pre-existing gaps
+  are listed as strict expected failures: daily stock orders placed during the session fill at that
+  day's open, and minute orders placed after the last bar of a session fill at that bar's open.
+- Docs: "How backtest orders fill: always the next price after the order" in
+  docsrc/backtesting.how_orders_fill.rst.
+
+
 ## 4.6.107 - 2026-11-28
 
 ### Fixed
@@ -13,9 +39,8 @@
   day opened; the cached read applies the same cut as the first read for those daily bars.
   A request for N daily bars returns N finished bars (it returned N - 1). A market order in a
   daily 24/7 backtest fills at the open of the UTC day open at the order's time; it used the next
-  day's open. Existing crypto results change toward accuracy: a strategy no longer sees the day's
-  close or the next day's open in advance, so daily-bar signals and fills land one day later than
-  before. Stock, index, futures and option daily bars are unchanged. Found when a perpetual short
+  day's open. (This fill change was wrong and is reverted in 4.6.108.) Existing crypto results
+  change: a strategy no longer sees the day's close in advance. Stock, index, futures and option daily bars are unchanged. Found when a perpetual short
   was sized from a close 5% below the price at that minute and refused for margin.
 
 ## 4.6.106 - 2026-11-28

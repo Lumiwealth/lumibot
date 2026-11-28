@@ -759,10 +759,12 @@ def test_daily_strategy_backtest_never_sees_the_unfinished_utc_day(monkeypatch, 
 
 
 @pytest.mark.parametrize("route", ["binance", "public"])
-def test_daily_market_order_fills_at_the_open_of_the_current_utc_day(monkeypatch, tmp_path, route):
-    """A market order in a daily 24/7 backtest executes on the UTC day that is open at the
-    strategy's clock and fills at that day's open, which is already known. Never the next
-    day's open (look-ahead) and never yesterday's open (a price a day old)."""
+def test_daily_market_order_fills_at_the_next_bar_open_after_the_order(monkeypatch, tmp_path, route):
+    """LumiBot fill contract: an order fills at the next available price AFTER the order time,
+    never at a price from before it. On 24/7 daily bars an order placed at 00:00 New York
+    (04:00 UTC, four hours into the Nov 1 UTC day) fills at the open of the next bar, the
+    Nov 2 UTC day. The open of the Nov 1 UTC day is a price from before the order (4.6.107
+    regression), and Oct 31's open is older still."""
     from lumibot.strategies import Strategy
     import lumibot.tools.thetadata_helper as thetadata_helper
 
@@ -771,6 +773,7 @@ def test_daily_market_order_fills_at_the_open_of_the_current_utc_day(monkeypatch
     monkeypatch.setattr(thetadata_helper, "reset_theta_terminal_tracking", lambda *_a, **_k: None)
     archive = _daily_perp_archive_with_history()
     fills = []
+    submitted = []
     eth = Asset("ETHUSDT", asset_type="crypto_future")
 
     class RecordedArchiveRouter(RoutedBacktestingPandas):
@@ -788,6 +791,7 @@ def test_daily_market_order_fills_at_the_open_of_the_current_utc_day(monkeypatch
         def on_trading_iteration(self):
             if self.first_iteration:
                 self.get_historical_prices(eth, 5, "day", quote=USDT)
+                submitted.append(pd.Timestamp(self.get_datetime()))
                 self.submit_order(self.create_order(eth, 1, "buy", quote=USDT))
 
         def on_filled_order(self, position, order, price, quantity, multiplier):
@@ -802,6 +806,8 @@ def test_daily_market_order_fills_at_the_open_of_the_current_utc_day(monkeypatch
     )
     assert fills, "the order never filled"
     when, price = fills[0]
-    open_day = when.tz_convert("UTC").normalize()  # the UTC day open at the fill clock
-    # Each archive row's open is its day-of-year minus 1.
-    assert price == float(open_day.dayofyear - 1), (str(when), price)
+    order_time = submitted[0].tz_convert("UTC")
+    next_bar_open_time = order_time.normalize() + pd.Timedelta(days=1)  # first bar opening after the order
+    assert next_bar_open_time > order_time
+    # Each archive row's open is its day-of-year minus 1: Nov 2 opens at 305.
+    assert price == float(next_bar_open_time.dayofyear - 1), (str(order_time), str(when), price)

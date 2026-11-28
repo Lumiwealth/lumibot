@@ -160,7 +160,8 @@ against its published SHA-256 checksum before it is used.
   New York time (04:00 UTC) gets yesterday's UTC day as its newest bar, never the day
   that opened four hours ago. Asking for ``n`` bars returns ``n`` finished days. Use the
   current price (``get_last_price``) for the price right now. A market order in a daily
-  backtest fills at the open of the UTC day that is open at the order's time.
+  backtest fills at the open of the next UTC day after the order time, never at a price
+  from before the order.
 - **Newly published files are retried.** The shared cache covers only the candles
   Binance actually returned. If a daily file was missing on an earlier run, a later
   run requests that missing tail again, including a partial final UTC day. Existing

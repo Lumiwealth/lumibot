@@ -459,6 +459,18 @@ class ThetaDataBacktestingPandas(PandasData):
                     continue
         return False
 
+    def _day_bars_are_open_labeled(self, asset) -> bool:
+        """True when this source's daily rows for ``asset`` are labeled at the time the day
+        opened, so the newest row at or before now is the day still forming.
+
+        Default False: daily reads keep their existing behavior. A subclass returns True only
+        for sources whose finalize step drops that forming row (24/7 crypto in the routed
+        source). For those, a daily read slices one extra row (so a request for N bars still
+        returns N finished bars) and the cached fast path applies the same finalize cut as the
+        first read (no look-ahead, RULE #1).
+        """
+        return False
+
     def _finalize_day_frame(
         self,
         pandas_df: Optional[pd.DataFrame],
@@ -2626,8 +2638,9 @@ class ThetaDataBacktestingPandas(PandasData):
             dt,
         )
         self._update_pandas_data(asset, quote, requested_length, timestep, dt)
+        pull_length = length + 1 if (timestep or "minute") == "day" and self._day_bars_are_open_labeled(asset) else length
         response = super()._pull_source_symbol_bars(
-            asset, length, timestep, timeshift, quote, exchange, include_after_hours
+            asset, pull_length, timestep, timeshift, quote, exchange, include_after_hours
         )
         if response is None:
             return None
@@ -3333,13 +3346,25 @@ class ThetaDataBacktestingPandas(PandasData):
                         response = PandasData._pull_source_symbol_bars(
                             self,
                             asset_obj,
-                            length,
+                            length + 1 if ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj) else length,
                             timestep=timestep,
                             timeshift=timeshift,
                             quote=quote,
                             exchange=exchange,
                             include_after_hours=include_after_hours,
                         )
+                        if isinstance(response, pd.DataFrame) and ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj):
+                            # The cached slice keeps every row whose label is <= now. A daily row
+                            # labeled at its open (24/7 crypto: 00:00 UTC) is the day still forming,
+                            # with its full-day high, low and close. The refresh path drops unfinished
+                            # days in _finalize_day_frame; the cached path must apply the same rule or
+                            # every read after the first sees the future (no look-ahead, RULE #1).
+                            response = self._finalize_day_frame(
+                                response, current_dt, self.estimate_requested_length(length, timestep=timestep),
+                                timeshift, asset=asset_obj,
+                            )
+                            if response is None or response.empty:
+                                response = None
                         if response is not None:
                             bars = self._parse_source_symbol_bars(response, asset_obj, quote=quote, length=length, return_polars=False)
         except Exception:

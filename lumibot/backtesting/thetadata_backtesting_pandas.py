@@ -3340,6 +3340,18 @@ class ThetaDataBacktestingPandas(PandasData):
                             exchange=exchange,
                             include_after_hours=include_after_hours,
                         )
+                        if isinstance(response, pd.DataFrame) and ts_unit == "day":
+                            # The cached slice keeps every row whose label is <= now. A daily row
+                            # labeled at its open (24/7 crypto: 00:00 UTC) is the day still forming,
+                            # with its full-day high, low and close. The refresh path drops unfinished
+                            # days in _finalize_day_frame; the cached path must apply the same rule or
+                            # every read after the first sees the future (no look-ahead, RULE #1).
+                            response = self._finalize_day_frame(
+                                response, current_dt, self.estimate_requested_length(length, timestep=timestep),
+                                timeshift, asset=asset_obj,
+                            )
+                            if response is None or response.empty:
+                                response = None
                         if response is not None:
                             bars = self._parse_source_symbol_bars(response, asset_obj, quote=quote, length=length, return_polars=False)
         except Exception:

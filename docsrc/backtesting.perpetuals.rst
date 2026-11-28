@@ -153,6 +153,13 @@ against its published SHA-256 checksum before it is used.
   the last returned candle; nothing is filled in.
   Compare exact timestamps, rather than assuming yesterday in your local timezone
   is fully published. A local calendar day can extend into the next UTC day.
+- **Daily bars are UTC days, shown only once finished.** A crypto or perpetual daily
+  bar covers one UTC day and is labeled with the time that day opened (00:00 UTC,
+  which is 19:00 or 20:00 the evening before in New York). ``get_historical_prices(asset,
+  n, "day")`` returns a day only after it has ended, so a strategy that wakes at 23:00
+  New York time (04:00 UTC) gets yesterday's UTC day as its newest bar, never the day
+  that opened four hours ago. Use the current price (``get_last_price``) for the price
+  right now.
 - **Newly published files are retried.** The shared cache covers only the candles
   Binance actually returned. If a daily file was missing on an earlier run, a later
   run requests that missing tail again, including a partial final UTC day. Existing

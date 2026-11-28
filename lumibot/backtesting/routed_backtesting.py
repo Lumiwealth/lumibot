@@ -2089,7 +2089,50 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             # drops a completed futures row at 18:00 and can substitute yesterday's
             # equity open during the broker's current-session fill lookup.
             return pandas_df
+        if base is not None and _normalize_asset_type(getattr(base, "asset_type", "")) in {"crypto", "crypto_future"}:
+            return self._finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift)
         return super()._finalize_day_frame(pandas_df, current_dt, requested_length, timeshift, asset=asset)
+
+    @staticmethod
+    def _finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift):
+        """Daily bars of a 24/7 market, keyed by the time each day opened (00:00 UTC for the
+        public crypto files), returned only once that day has ended.
+
+        Theta's calendar reshape keeps every row whose New York date is before today. A UTC
+        day opens at 19:00 or 20:00 New York time the evening before, so that rule handed the
+        strategy the still-forming UTC day, with its full-day high, low and close, from
+        midnight to the evening of every New York day (look-ahead), and labeled each bar one
+        day early. Here a bar is visible from its open plus one day, never before. Labels are
+        left as the open time the source published; nothing is filled in (RULE #1).
+        """
+        if pandas_df is None or pandas_df.empty:
+            return pandas_df
+        frame = pandas_df.copy()
+        if "datetime" in frame.columns:
+            frame = frame.set_index("datetime")
+        index = pd.DatetimeIndex(pd.to_datetime(frame.index))
+        if index.tz is None:
+            index = index.tz_localize("UTC")
+        frame.index = index
+        now = pd.Timestamp(current_dt)
+        now = now.tz_localize("UTC") if now.tzinfo is None else now
+        if timeshift and not isinstance(timeshift, int):
+            now = now - pd.Timedelta(timeshift)
+        frame = frame.loc[index + pd.Timedelta(days=1) <= now].sort_index()
+        if timeshift and isinstance(timeshift, int) and timeshift > 0:
+            frame = frame.iloc[:-timeshift] if len(frame) > timeshift else frame.iloc[0:0]
+        if "missing" in frame.columns:
+            frame = frame.loc[~frame["missing"].fillna(False).astype(bool)]
+        else:
+            frame["missing"] = False
+        try:
+            length = int(requested_length)
+        except (TypeError, ValueError):
+            length = 0
+        if length > 0:
+            frame = frame.tail(length)
+        frame.index.name = "datetime"
+        return frame
 
     def get_data_provenance(self) -> Dict[str, Any]:
         observed = getattr(self, "_observed_data_routes", {})

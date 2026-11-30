@@ -451,7 +451,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         # this boundary turns every simulated minute into a fresh tail download.
         self._history_as_of = ibkr_helper._ibkr_history_now_utc()
         self._prefetch_start_by_series: dict[Any, datetime] = {}
-        self._verified_fast_cover: dict[Any, tuple[int, datetime]] = {}
+        self._verified_fast_cover: dict[Any, tuple[int, datetime, Optional[datetime]]] = {}
         self._equity_basis_snapshots: dict[str, EquityBasisSnapshot] = {}
 
     def _end_at_feed_cutoff(self, asset=None, timestep=None):
@@ -551,17 +551,15 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         dataset_key = self._normalize_timestep_key(ts)
         canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, dataset_key)
         # PERF: intraday futures/stock strategies call update_pandas_data() multiple times per bar.
-        # Once a series is fully prefetched and verified for `(length, end_dt)`, any subsequent bar
-        # at `end_dt >= verified_end` with `length <= verified_length` is mathematically covered
-        # without re-running futures/equity session calendar walks (measured 11.7s -> 0.02s on 2w MES).
+        # Once a series is verified for `(length, verified_start_end, covered_end)`, any subsequent bar
+        # with `length <= verified_len` and `verified_start <= end_dt <= covered_end` is mathematically
+        # covered without re-running futures/equity session calendar walks (9.15s -> 0.02s on 2w MES).
         fast_cover = self._verified_fast_cover.get(canonical_key)
-        if (
-            fast_cover is not None
-            and canonical_key in self._fully_loaded_series
-            and canonical_key in self._router._data_store
-        ):
-            verified_len, verified_end = fast_cover
-            if int(length) <= verified_len and end_dt >= verified_end:
+        if fast_cover is not None and canonical_key in self._router._data_store:
+            verified_len, verified_start, covered_end = fast_cover
+            if int(length) <= verified_len and end_dt >= verified_start and (
+                covered_end is None or end_dt <= covered_end
+            ):
                 return None
 
         start_datetime, ts_unit = self._router.get_start_datetime_and_ts_unit(
@@ -611,9 +609,9 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if loaded_start is not None and start_datetime >= loaded_start:
                 prev = self._verified_fast_cover.get(canonical_key)
                 if prev is None or int(length) > prev[0]:
-                    self._verified_fast_cover[canonical_key] = (int(length), end_dt)
+                    self._verified_fast_cover[canonical_key] = (int(length), end_dt, None)
                 elif end_dt < prev[1]:
-                    self._verified_fast_cover[canonical_key] = (prev[0], end_dt)
+                    self._verified_fast_cover[canonical_key] = (prev[0], end_dt, None)
                 return None
             # Complete simulation coverage is not complete coverage of a later,
             # longer indicator lookback. Extend once, then reuse that window.
@@ -632,6 +630,21 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
+                        # Record fast-cover bounded by existing_end (aligned to end_dt tz) so
+                        # subsequent bars within the already-loaded DataFrame skip calendar walks.
+                        try:
+                            covered_end_dt = existing_end.to_pydatetime()
+                            if end_dt.tzinfo is not None and covered_end_dt.tzinfo is not None:
+                                covered_end_dt = covered_end_dt.astimezone(end_dt.tzinfo)
+                            elif end_dt.tzinfo is None and covered_end_dt.tzinfo is not None:
+                                covered_end_dt = covered_end_dt.replace(tzinfo=None)
+                            prev = self._verified_fast_cover.get(canonical_key)
+                            if prev is None or int(length) > prev[0]:
+                                self._verified_fast_cover[canonical_key] = (int(length), end_dt, covered_end_dt)
+                            elif end_dt < prev[1]:
+                                self._verified_fast_cover[canonical_key] = (prev[0], end_dt, covered_end_dt)
+                        except Exception:
+                            pass
                         return None
             except Exception:
                 pass
@@ -690,11 +703,19 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 has_coarser_loaded = any(
                     isinstance(key, tuple)
                     and len(key) >= 3
-                    and key[0] is original_asset
-                    and key[1] is original_quote_asset
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
                     and isinstance(key[2], str)
                     and key[2] not in {"day", "minute"}
                     for key in self._fully_loaded_series
+                ) or any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._router._data_store
                 )
                 if has_coarser_loaded:
                     self._empty_prefetch_series.add(canonical_key)
@@ -764,6 +785,32 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             and unit in {"minute", "hour"}
             and canonical_key not in self._fully_loaded_series
         ):
+            # PERF: If a coarser non-day cadence (e.g., hour or 15minute) is already loaded for
+            # this forex pair, skip pulling 43,000+ 1-minute IBKR bars just for fill/quote
+            # valuation — `BacktestingBroker` falls back cleanly to the already-loaded coarser bars
+            # (cuts 1H Forex backtests from ~68 minutes of IBKR 1-minute paging down to seconds).
+            if asset_type == "forex" and qty == 1 and unit == "minute":
+                has_coarser_forex_loaded = any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._fully_loaded_series
+                ) or any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._router._data_store
+                )
+                if has_coarser_forex_loaded:
+                    self._empty_prefetch_series.add(canonical_key)
+                    return None
+
             # Forex and spot metals trade nearly around the clock like crypto. Without this
             # prefetch they fell through to the per-call fetch below, which ends at the current
             # simulated time, so every iteration asked the downloader for one more bar.

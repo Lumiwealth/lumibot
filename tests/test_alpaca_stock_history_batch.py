@@ -108,11 +108,12 @@ def test_grouped_history_batches_stock_symbols_and_matches_one_by_one(monkeypatc
         other = next((tmp_path / "b").rglob(path.name))
         assert path.read_bytes() == other.read_bytes()
 
-    # The next day's scan downloads nothing for symbols that have bars.
+    # The next day's scan downloads nothing: symbols with bars are cached and known-empty
+    # symbols are negative-cached for the remainder of the backtest window.
     batched._datetime = clock + timedelta(days=1)
     before = len(requests)
     batched.get_bars(assets, 5, timestep="day")
-    assert requests[before:] == [[NO_BARS]]
+    assert requests[before:] == []
 
 
 def test_grouped_history_before_the_window_is_batched_too(monkeypatch, tmp_path):

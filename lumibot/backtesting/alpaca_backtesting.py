@@ -65,6 +65,10 @@ class AlpacaOptionHistoryUnavailable(RuntimeError):
     """Alpaca answered an option bars request successfully but returned no bars."""
 
 
+class AlpacaSymbolHistoryUnavailable(RuntimeError):
+    """Alpaca answered a stock/crypto bars request successfully but returned no bars for the window."""
+
+
 class AlpacaOptionsDataPlanError(RuntimeError):
     """Alpaca refused option bars with HTTP 403: the account's data plan has no options history.
 
@@ -479,10 +483,12 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     data_datetime_end=self._data_datetime_end,
                     auto_adjust=self._auto_adjust,
                 )
+            except AlpacaSymbolHistoryUnavailable:
+                return None
             except Exception as e:
                 raise RuntimeError(f"Unable to fetch historical prices during backtest: {e}")
-            if len(df) < 1:
-                raise ValueError("Not enough historical data. Requested 1 bars but only 0 available.")
+            if df is None or len(df) < 1:
+                return None
             position = self._newest_bar_position(df.index, self._datetime, timestep, False)
             if position < 0:
                 raise ValueError(f"Datetime {self._datetime} not found in the dataset.")
@@ -744,6 +750,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 data_datetime_end=self._data_datetime_end,
                 auto_adjust=self._auto_adjust
             )
+        except AlpacaSymbolHistoryUnavailable:
+            return None
         except Exception as e:
             # Handle errors if fetching data fails
             raise RuntimeError(f"Unable to fetch historical prices during backtest: {e}")
@@ -2531,6 +2539,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
             auto_adjust=auto_adjust,
         )
 
+        empty_keys = self.__dict__.get("_empty_symbol_keys")
+        if empty_keys and key in empty_keys:
+            raise AlpacaSymbolHistoryUnavailable(f"No data fetched for {key}.")
+
         # Directory to save cached data.
         cache_dir = os.path.join(LUMIBOT_CACHE_FOLDER, self.CACHE_SUBFOLDER)
         os.makedirs(cache_dir, exist_ok=True)
@@ -2585,7 +2597,17 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     f"{self.OPTION_HISTORY_START_HINT}, and a contract that never traded in the window "
                     "has no bars. Its price is None for this backtest."
                 )
-            raise RuntimeError(f"No data fetched for {key}.")
+            empty_keys = self.__dict__.setdefault("_empty_symbol_keys", set())
+            if key not in empty_keys:
+                empty_keys.add(key)
+                logger.warning(
+                    "Alpaca returned no historical bars for %s between %s and %s (symbol may be pre-IPO, "
+                    "delisted, or inactive in this window); returning None instead of aborting backtest.",
+                    getattr(base_asset, "symbol", key),
+                    data_datetime_start.date(),
+                    data_datetime_end.date(),
+                )
+            raise AlpacaSymbolHistoryUnavailable(f"No data fetched for {key}.")
 
         if is_option:
             # Ensure 'timestamp' is a pandas timestamp object

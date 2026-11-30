@@ -217,8 +217,9 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
 
         # Opportunistically pack expired multi-contract option batches into one bundled Parquet
         # per (root, YYYY-MM, timestep) so repeat backtests and later strike probes hit 1 S3 GET
-        # instead of hundreds of per-contract Parquet files.
-        if asset_class == "option" and not refresh and len(remaining_symbols) >= 8:
+        # instead of hundreds of per-contract Parquet files. Threshold of 2 captures vertical
+        # spreads and 4-leg Iron Condors while avoiding single-contract churn.
+        if asset_class == "option" and not refresh and len(remaining_symbols) >= 2:
             try:
                 today = pd.Timestamp(now).date() if now is not None else datetime.now(timezone.utc).date()
                 by_group: dict[tuple[str, str], tuple[dict[str, pd.DataFrame], list[str]]] = {}
@@ -239,7 +240,7 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
                         and str(getattr(getattr(remote, "mode", None), "value", getattr(remote, "mode", ""))).endswith("readwrite")
                     )
                     for (root, expiry_month), (grp_frames, grp_empty) in by_group.items():
-                        if len(grp_frames) + len(grp_empty) >= 8:
+                        if len(grp_frames) + len(grp_empty) >= 2:
                             option_bar_bundle.write_bundle(
                                 root=root,
                                 expiry_month=expiry_month,

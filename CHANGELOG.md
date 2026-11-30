@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.6.112 - 2026-11-30
+
+### Backtesting Speed & Reliability (Futures, Forex, Multi-Symbol Alpaca, & Options)
+- **Continuous Futures & Futures Calendar Fast-Cover (`ibkr_helper.py`, `routed_backtesting.py`):** Added CME/US futures weekend (`Friday 17:00 ET` to `Sunday 18:00 ET`) and daily maintenance break (`17:00` to `18:00 ET`) session-edge handling to `frame_covers_requested_window()`, fixed `has_coarser_loaded` 1-minute skip to use value equality (`==`) and inspect `_data_store` (eliminating multi-minute `1-minute` IBKR downloads during `5-minute` continuous futures backtests), and cached `existing_df`-bounded `_verified_fast_cover` so intraday futures loops skip repeated calendar walks (`9.15 s -> ~0.02 s`).
+- **Forex & Spot Metals Speed & Break Accuracy (`ibkr_helper.py`, `routed_backtesting.py`):** Added `has_coarser_loaded` 1-minute skip for `forex` when a coarser intraday series (`hour`, `15minute`) is already loaded (cutting `1H` Forex backtests from `~1 hour` of 1-minute paging down to seconds) and gave spot metals (`XAU`, `XAG`, `XPT`, `XPD`) their accurate `60-minute` daily maintenance break (`17:00` to `18:00 ET`).
+- **Multi-Symbol Alpaca Pre-IPO / Empty-Symbol Resilience (`alpaca_backtesting.py`):** Added `AlpacaSymbolHistoryUnavailable` with per-run negative caching so querying a pre-IPO, delisted, or inactive stock/crypto ticker returns `None` cleanly (logged once) instead of crashing the entire multi-symbol backtest with `RuntimeError: Unable to fetch historical prices during backtest: No data fetched for ...`.
+- **Multi-Leg Option Bundle Packing (`alpaca_history.py`):** Lowered opportunistic expired `option_bar_bundle` packing threshold from `8` to `2` contracts so vertical spreads and 4-leg Iron Condors pack and reuse monthly S3 bundles.
+
 ## 4.6.111 - 2026-11-30
 
 ### Performance & Reliability

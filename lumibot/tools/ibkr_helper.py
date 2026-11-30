@@ -3174,20 +3174,38 @@ def frame_covers_requested_window(
         except Exception:
             pass
 
+    if asset_type in {"future", "cont_future"} and not normalized_bar.endswith("d") and (not start_covered or not end_covered):
+        # US futures close Friday 17:00 ET -> Sunday 18:00 ET, daily 17:00 -> 18:00 ET, and on
+        # exchange holidays (e.g., Labor Day early close 13:00 ET). A requested edge inside a
+        # closed period has no bars to return; judge coverage at the nearest session edge so
+        # complete prefetched futures series enter `_fully_loaded_series` and avoid per-bar walks.
+        try:
+            def _fut_utc(ts):
+                return ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
+
+            if not start_covered:
+                session_start = _futures_next_open(_fut_utc(start_local))
+                start_covered = _fut_utc(coverage_start) <= (session_start + tolerance)
+            if not end_covered:
+                session_end = _futures_previous_close(_fut_utc(end_local))
+                end_covered = _fut_utc(coverage_end) >= (session_end - tolerance)
+        except Exception:
+            pass
+
     if asset_type == "forex" and not normalized_bar.endswith("d") and (not start_covered or not end_covered):
         # Forex closes from Friday 17:00 ET to Sunday 17:00 ET and briefly each weekday at
-        # 17:00 ET. A window edge inside a closed period has no bars to return, so judge
-        # coverage at the nearest session edge instead. Without this a window ending on a
-        # Saturday was never covered and the routed prefetch re-fetched it on every step.
+        # 17:00 ET (60 min for spot metals XAU/XAG, 15 min for FX pairs). A window edge inside a
+        # closed period has no bars to return, so judge coverage at the nearest session edge.
         try:
             def _utc(ts):
                 return ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
 
+            sym_upper = str(getattr(asset, "symbol", "") or "").upper()
             if not start_covered:
-                session_start = _forex_next_open(_utc(start_local))
+                session_start = _forex_next_open(_utc(start_local), symbol=sym_upper)
                 start_covered = _utc(coverage_start) <= (session_start + tolerance)
             if not end_covered:
-                session_end = _forex_previous_close(_utc(end_local))
+                session_end = _forex_previous_close(_utc(end_local), symbol=sym_upper)
                 end_covered = _utc(coverage_end) >= (session_end - tolerance)
         except Exception:
             pass
@@ -3195,44 +3213,84 @@ def frame_covers_requested_window(
     return bool(start_covered and end_covered)
 
 
-# Forex daily maintenance break length at 17:00 ET (weekdays).
+# Forex daily maintenance break length at 17:00 ET (weekdays). Spot metals (XAU/XAG) break 60m.
 _FOREX_DAILY_BREAK = timedelta(minutes=15)
+_SPOT_METAL_SYMBOLS = frozenset({"XAU", "XAG", "XPT", "XPD"})
+_SPOT_METAL_DAILY_BREAK = timedelta(minutes=60)
+_FUTURES_DAILY_BREAK = timedelta(minutes=60)
 
 
-def _forex_closed_period(ts_utc: pd.Timestamp) -> Optional[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Return (close, reopen) in UTC if forex is closed at ``ts_utc``, else None."""
+def _futures_closed_period(ts_utc: pd.Timestamp) -> Optional[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Return (close, reopen) in UTC if CME/US futures are in weekend or daily maintenance break."""
     et = ts_utc.tz_convert(LUMIBOT_DEFAULT_PYTZ)
-    day_five_pm = LUMIBOT_DEFAULT_PYTZ.localize(datetime(et.year, et.month, et.day, 17, 0))
-    day_five_pm = pd.Timestamp(day_five_pm)
+    day_five_pm = pd.Timestamp(LUMIBOT_DEFAULT_PYTZ.localize(datetime(et.year, et.month, et.day, 17, 0)))
     weekday = et.weekday()  # Mon=0 .. Sun=6
-    # Weekend: Friday 17:00 ET to Sunday 17:00 ET.
+    # Weekend: Friday 17:00 ET to Sunday 18:00 ET.
     if weekday == 4 and et >= day_five_pm:
         close = day_five_pm
     elif weekday == 5:
         close = day_five_pm - timedelta(days=1)
-    elif weekday == 6 and et < day_five_pm:
+    elif weekday == 6 and et < day_five_pm + _FUTURES_DAILY_BREAK:
         close = day_five_pm - timedelta(days=2)
     else:
         close = None
     if close is not None:
         friday = close.tz_convert(LUMIBOT_DEFAULT_PYTZ)
-        sunday = LUMIBOT_DEFAULT_PYTZ.localize(datetime(friday.year, friday.month, friday.day, 17, 0) + timedelta(days=2))
+        sunday = LUMIBOT_DEFAULT_PYTZ.localize(datetime(friday.year, friday.month, friday.day, 18, 0) + timedelta(days=2))
         return close.tz_convert("UTC"), pd.Timestamp(sunday).tz_convert("UTC")
-    # Weekday daily break (Monday to Thursday).
-    if weekday <= 3 and day_five_pm <= et < day_five_pm + _FOREX_DAILY_BREAK:
-        return day_five_pm.tz_convert("UTC"), (day_five_pm + _FOREX_DAILY_BREAK).tz_convert("UTC")
+    # Weekday daily maintenance break: Monday-Thursday 17:00-18:00 ET.
+    if weekday <= 3 and day_five_pm <= et < day_five_pm + _FUTURES_DAILY_BREAK:
+        return day_five_pm.tz_convert("UTC"), (day_five_pm + _FUTURES_DAILY_BREAK).tz_convert("UTC")
     return None
 
 
-def _forex_next_open(ts_utc: pd.Timestamp) -> pd.Timestamp:
-    """First moment at or after ``ts_utc`` when forex trades."""
-    period = _forex_closed_period(ts_utc)
+def _futures_next_open(ts_utc: pd.Timestamp) -> pd.Timestamp:
+    period = _futures_closed_period(ts_utc)
     return period[1] if period is not None else ts_utc
 
 
-def _forex_previous_close(ts_utc: pd.Timestamp) -> pd.Timestamp:
+def _futures_previous_close(ts_utc: pd.Timestamp) -> pd.Timestamp:
+    period = _futures_closed_period(ts_utc)
+    return period[0] if period is not None else ts_utc
+
+
+def _forex_closed_period(ts_utc: pd.Timestamp, *, symbol: str = "") -> Optional[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Return (close, reopen) in UTC if forex/spot-metal is closed at ``ts_utc``, else None."""
+    et = ts_utc.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+    day_five_pm = LUMIBOT_DEFAULT_PYTZ.localize(datetime(et.year, et.month, et.day, 17, 0))
+    day_five_pm = pd.Timestamp(day_five_pm)
+    weekday = et.weekday()  # Mon=0 .. Sun=6
+    is_metal = str(symbol or "").upper() in _SPOT_METAL_SYMBOLS
+    daily_break = _SPOT_METAL_DAILY_BREAK if is_metal else _FOREX_DAILY_BREAK
+    reopen_hour = 18 if is_metal else 17
+    # Weekend: Friday 17:00 ET to Sunday 17:00 ET (18:00 ET for spot metals).
+    if weekday == 4 and et >= day_five_pm:
+        close = day_five_pm
+    elif weekday == 5:
+        close = day_five_pm - timedelta(days=1)
+    elif weekday == 6 and et < pd.Timestamp(LUMIBOT_DEFAULT_PYTZ.localize(datetime(et.year, et.month, et.day, reopen_hour, 0))):
+        close = day_five_pm - timedelta(days=2)
+    else:
+        close = None
+    if close is not None:
+        friday = close.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+        sunday = LUMIBOT_DEFAULT_PYTZ.localize(datetime(friday.year, friday.month, friday.day, reopen_hour, 0) + timedelta(days=2))
+        return close.tz_convert("UTC"), pd.Timestamp(sunday).tz_convert("UTC")
+    # Weekday daily break (Monday to Thursday).
+    if weekday <= 3 and day_five_pm <= et < day_five_pm + daily_break:
+        return day_five_pm.tz_convert("UTC"), (day_five_pm + daily_break).tz_convert("UTC")
+    return None
+
+
+def _forex_next_open(ts_utc: pd.Timestamp, *, symbol: str = "") -> pd.Timestamp:
+    """First moment at or after ``ts_utc`` when forex trades."""
+    period = _forex_closed_period(ts_utc, symbol=symbol)
+    return period[1] if period is not None else ts_utc
+
+
+def _forex_previous_close(ts_utc: pd.Timestamp, *, symbol: str = "") -> pd.Timestamp:
     """Last moment at or before ``ts_utc`` when forex traded."""
-    period = _forex_closed_period(ts_utc)
+    period = _forex_closed_period(ts_utc, symbol=symbol)
     return period[0] if period is not None else ts_utc
 
 

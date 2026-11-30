@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.111",
+  "package_version": "4.6.112",
   "cases": [],
-  "no_cases_reason": "Author review for 4.6.111 (release captain Antigravity, Nov 30 2026): live-profiled Options, Futures, AI-committee, and cache speedups plus Strategy.get_quote(option), estimated_smart_limit provenance labeling, non-intrusive past-bar fallback counter, orphan _agent_runtime_state scheduled-state pruning, OCO option-close deduplication, and cls/opg docs. No prompt, skill, tool schema, model wrapper, or retained fixture behavior changed; zero new model runs. Merged origin/version/4.6.111 (lumibot/brokers/ccxt.py Phemex scoped order reads and stale code 10500 tolerance; CCXT live broker only, unused by BacktestingBroker Pandas fixtures)."
+  "no_cases_reason": "Author review for 4.6.112 (release captain Antigravity, Nov 30 2026): CME/US futures weekend and daily-break coverage in ibkr_helper.frame_covers_requested_window, spot-metal (XAU/XAG) 60m break accuracy, routed_backtesting value-equality has_coarser_loaded 1-minute skip for futures and forex plus existing_df fast-cover, AlpacaSymbolHistoryUnavailable negative-cached graceful None for pre-IPO/empty multi-symbol tickers, and lowered opportunistic expired option_bar_bundle packing threshold (>=2 contracts for spreads/iron condors). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained Pandas fixtures; zero new model runs."
 }

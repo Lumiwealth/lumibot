@@ -4,7 +4,7 @@ Weekly Investor Views AI Trading Bot (vidIQ MCP)
 .. meta::
    :description: Python AI trading bot that connects to the vidIQ YouTube MCP server weekly to track top investor interviews and mirror 4 to 8 diversified stocks or ETFs.
 
-.. image:: ../docs/assets/ai-trading/ai-trading-hero.png
+.. image:: ../docs/assets/ai-agent-workflows/weekly-investor-views-vidiq-bot.png
    :alt: Research agent queries vidIQ YouTube MCP for recent top investor interviews and hands ideas to the trading agent
    :width: 100%
 

@@ -4,7 +4,7 @@ AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)
 .. meta::
    :description: Compare GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 head-to-head with one identical open-ended Python trading prompt across stocks, options, and crypto.
 
-.. image:: ../docs/assets/ai-trading/ai-strategies.png
+.. image:: ../docs/assets/ai-agent-workflows/ai-model-arena-bot.png
    :alt: Identical open-ended prompt pitting GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 head-to-head across asset classes
    :width: 100%
 

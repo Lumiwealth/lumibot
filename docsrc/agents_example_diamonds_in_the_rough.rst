@@ -4,7 +4,7 @@ Diamonds in the Rough AI Turnaround Bot
 .. meta::
    :description: Open-ended Python AI stock turnaround bot that scans the entire US market with zero hardcoded tickers and builds a 5 to 10 stock portfolio capped at 20% each.
 
-.. image:: ../docs/assets/ai-trading/inspect-decisions.png
+.. image:: ../docs/assets/ai-agent-workflows/diamonds-in-the-rough-ai-turnaround-bot.png
    :alt: Research agent scans the US stock market for turnaround catalysts and hands approved picks to the trading agent
    :width: 100%
 

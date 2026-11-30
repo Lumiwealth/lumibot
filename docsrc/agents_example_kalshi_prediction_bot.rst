@@ -4,7 +4,7 @@ Kalshi AI Prediction Market Trading Bot
 .. meta::
    :description: Build a 24/7 Kalshi AI prediction market trading bot in Python with LumiBot built-in prediction tools to find mispriced YES/NO event contracts and cap risk.
 
-.. image:: ../docs/assets/ai-trading/build-your-way.png
+.. image:: ../docs/assets/ai-agent-workflows/kalshi-prediction-market-bot.png
    :alt: Research agent discovers liquid Kalshi event contracts and hands mispriced edges to the trading agent for risk-capped orders
    :width: 100%
 

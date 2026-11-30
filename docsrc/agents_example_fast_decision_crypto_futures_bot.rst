@@ -4,7 +4,7 @@ Fast Decision-Model 24/7 Crypto and Futures Bot
 .. meta::
    :description: Sub-second Python AI trading bot using LumiBot self.agents.decide() with OpenAI gpt-6-luna or Google gemini-decision-1 for 24/7 Alpaca crypto and TopstepX MNQ futures.
 
-.. image:: ../docs/assets/ai-trading/broker-connections.png
+.. image:: ../docs/assets/ai-agent-workflows/fast-decision-crypto-futures-bot.png
    :alt: Low-latency decision model classifies live 5-minute crypto or futures momentum into BUY, HOLD, or EXIT in milliseconds
    :width: 100%
 

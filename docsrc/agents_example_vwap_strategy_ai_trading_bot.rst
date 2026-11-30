@@ -10,6 +10,17 @@ VWAP Strategy AI Trading Bot
 
 This day trading bot uses VWAP, the volume-weighted average price. Big funds grade their own trades against VWAP, so it is a price level the whole market watches (`Berkowitz, Logue and Noser, 1988 <https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-6261.1988.tb02591.x>`__). When SPY dips below VWAP and then climbs back above it, the bot buys the bounce with a tight stop and is out by the close.
 
+.. admonition:: View or Run on BotSpot Marketplace
+   :class: tip
+
+   Explore live AI trading bots, cloud backtests, and one-click broker connections on BotSpot Marketplace without local setup.
+
+   .. raw:: html
+
+      <div class="course-cta-row">
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_vwap_strategy_ai_trading_bot_top">View / Run on BotSpot Marketplace</a>
+      </div>
+
 How it works
 ------------
 
@@ -21,6 +32,8 @@ Run it on BotSpot
 -----------------
 
 Run this bot on `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_vwap_strategy_ai_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
+
+Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_vwap_strategy_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_vwap_strategy_ai_trading_bot_challenge>`_.
 
 Backtest tear sheet
 -------------------

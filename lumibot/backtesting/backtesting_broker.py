@@ -3618,27 +3618,30 @@ class BacktestingBroker(Broker):
                         # across 2022-2024 because that row was the penultimate bar in
                         # `df_original` and the forward filter caught it.
                         #
-                        # Correct semantics for a daily-cadence market fill:
-                        # 1) Prefer a bar within a narrow future window (same session or
-                        #    the next session) so we still price forward when the current
-                        #    bar is available.
-                        # 2) Otherwise fall back to the most recent bar AT OR BEFORE
-                        #    `self.datetime` — never to an arbitrary future bar.
-                        # 3) If nothing is within a reasonable window of `self.datetime`,
-                        #    refuse to fill (skip the order) rather than inventing a price.
+                        # Correct semantics for next-price fills (no past-bar fallback):
+                        # 1) Prefer the earliest bar at or after `self.datetime` within a
+                        #    bounded future window (5 days for daily bars to bridge holiday
+                        #    weekends; 2 hours for hourly; 5 minutes for intraday).
+                        # 2) Never fall back to a past bar (`<= self.datetime`) that the
+                        #    strategy already observed — keep the order working until a real
+                        #    future session bar arrives.
                         sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone so comparisons are consistent with the frame index.
+                        # Normalize timezone safely across DST fall-back transitions.
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
                                 if sim_ts.tz is None:
-                                    sim_ts = sim_ts.tz_localize(df_original.index.tz)
+                                    sim_ts = sim_ts.tz_localize(
+                                        df_original.index.tz,
+                                        ambiguous=True,
+                                        nonexistent="shift_forward",
+                                    )
                                 else:
                                     sim_ts = sim_ts.tz_convert(df_original.index.tz)
                         except Exception:
                             pass
 
                         if str(timestep) == "day":
-                            future_window = timedelta(days=2)
+                            future_window = timedelta(days=5)
                         elif str(timestep) == "hour":
                             future_window = timedelta(hours=2)
                         else:
@@ -3651,23 +3654,19 @@ class BacktestingBroker(Broker):
                         if len(future_bars) > 0:
                             df = future_bars.iloc[:1]
                         else:
-                            past_bars = df_original[df_original.index <= sim_ts]
-                            if len(past_bars) == 0:
-                                # No bar at or before sim time AND no bar in the future
-                                # window. Refuse to fabricate a fill. Skip this order this
-                                # iteration; it will retry next bar.
-                                if strategy is not None:
-                                    display_symbol = getattr(order.asset, "symbol", order.asset)
-                                    order_identifier = getattr(order, "identifier", None)
-                                    if order_identifier is None:
-                                        order_identifier = getattr(order, "id", "<unknown>")
-                                    strategy.log_message(
-                                        f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
-                                        f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
-                                        color="yellow",
-                                    )
-                                continue
-                            df = past_bars.iloc[-1:]
+                            # No future bar within the window (e.g. closed session / end of data).
+                            # Never fill from a past bar; leave the order working for the next bar.
+                            if strategy is not None and self.is_market_open():
+                                display_symbol = getattr(order.asset, "symbol", order.asset)
+                                order_identifier = getattr(order, "identifier", None)
+                                if order_identifier is None:
+                                    order_identifier = getattr(order, "id", "<unknown>")
+                                strategy.log_message(
+                                    f"[DIAG] No future bar near {self.datetime} for {display_symbol}; "
+                                    f"leaving {order.order_type} id={order_identifier} working for next bar",
+                                    color="yellow",
+                                )
+                            continue
 
                     if len(df) == 0:
                         self._handle_unavailable_execution_data(

@@ -451,7 +451,10 @@ class Bars:
         try:
             current_tz = target_df.index.tz
             if current_tz is None:
-                target_df.index = target_df.index.tz_localize(tz)
+                try:
+                    target_df.index = target_df.index.tz_localize(tz, ambiguous="infer", nonexistent="shift_forward")
+                except Exception:
+                    target_df.index = target_df.index.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
             else:
                 # PERF: avoid `tz_convert()` when the tz already matches. Prefer cheap attribute checks
                 # over string conversions (this method is called in tight backtest loops).

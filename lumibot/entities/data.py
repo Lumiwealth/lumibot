@@ -341,7 +341,10 @@ class Data:
                     break
 
         if timezone is not None:
-            self.df.index = self.df.index.tz_localize(timezone)
+            try:
+                self.df.index = self.df.index.tz_localize(timezone, ambiguous="infer", nonexistent="shift_forward")
+            except Exception:
+                self.df.index = self.df.index.tz_localize(timezone, ambiguous=True, nonexistent="shift_forward")
 
         # Midnight daily indices are source-calendar labels, not intraday
         # instants. Retain that calendar for date-range comparisons without
@@ -467,7 +470,14 @@ class Data:
         df.index.name = "datetime"
         df.index = pd.to_datetime(df.index)
         if not df.index.tzinfo:
-            df.index = pd.to_datetime(df.index).tz_localize(DEFAULT_PYTZ)
+            try:
+                df.index = pd.to_datetime(df.index).tz_localize(
+                    DEFAULT_PYTZ, ambiguous="infer", nonexistent="shift_forward"
+                )
+            except Exception:
+                df.index = pd.to_datetime(df.index).tz_localize(
+                    DEFAULT_PYTZ, ambiguous=True, nonexistent="shift_forward"
+                )
         elif df.index.tzinfo != DEFAULT_PYTZ:
             df.index = df.index.tz_convert(DEFAULT_PYTZ)
         return df

@@ -2,6 +2,10 @@
 
 ## 4.6.111 - Unreleased
 
+### Fixed
+
+- Phemex scoped open-order reads and stale catalog tolerance (`lumibot/brokers/ccxt.py`): honor `set_order_read_markets(...)` even when a live stream is attached so single-order cancel/modify operations query only the named market instead of scanning all ~700 Phemex markets via `_bootstrap_phemex_orders()`, and skip delisted/stale catalog symbols returning Phemex code `10500` (`Failed to find symbol`) during multi-market scans so one stale market never aborts account order sync.
+
 ## 4.6.110 - 2026-11-30
 
 ### Fixed

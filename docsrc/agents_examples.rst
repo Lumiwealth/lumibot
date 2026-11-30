@@ -25,8 +25,8 @@ Copy famous investors and insiders
 ----------------------------------
 
 * :doc:`agents_example_nancy_pelosi_trading_bot`: owns the same stocks as Nancy Pelosi, rebuilt from her reports on the House website.
-* :doc:`agents_example_nancy_pelosi_copy_trading_bot`: copies her whole portfolio, call options included, sized to your account.
-* :doc:`agents_example_weekly_investor_views_vidiq`: connects to the vidIQ YouTube MCP server weekly to track top investor interviews and hold 4 to 8 diversified stocks or ETFs.
+* :doc:`agents_example_nancy_pelosi_copy_trading_bot`: copies her full Stocks & Options portfolio, sized to your account.
+* :doc:`agents_example_weekly_investor_views_vidiq`: scans weekly investor sentiment across web, financial news, and YouTube/social trends (with optional vidIQ MCP plug-in) to hold 4 to 8 diversified stocks or ETFs.
 * :doc:`agents_example_insider_trading_bot`: buys more of the stocks that CEOs and directors are buying with their own money.
 * :doc:`agents_example_warren_buffett_ai_stock_picker`: owns great companies at fair prices, the way Warren Buffett describes it.
 * :doc:`agents_example_bill_ackman_portfolio_ai_trading_bot`: holds a few high-conviction stocks, the way Bill Ackman invests.
@@ -42,6 +42,7 @@ Open-ended discovery and model benchmarks
 
 * :doc:`agents_example_kalshi_prediction_bot`: compares live news against Kalshi implied YES/NO probabilities around the clock and places risk-capped orders on mispriced event contracts.
 * :doc:`agents_example_fast_decision_crypto_futures_bot`: uses sub-second ``self.agents.decide()`` with OpenAI ``gpt-6-luna`` or Google ``gemini-decision-1`` to trade 24/7 Alpaca crypto (BTC/USD) or TopstepX MNQ futures.
+* :doc:`agents_example_fast_decision_topstepx_futures_bot`: uses sub-second ``self.agents.decide()`` (`choice`, `predicate`, and `score`) with strict single-contract caps to trade regular CME E-mini ``ES`` or ``NQ`` futures on TopstepX.
 
 Read the web with a real browser
 --------------------------------
@@ -90,6 +91,7 @@ not affiliated with or endorsed by the people or firms they are named after.
    agents_example_model_arena
    agents_example_kalshi_prediction_bot
    agents_example_fast_decision_crypto_futures_bot
+   agents_example_fast_decision_topstepx_futures_bot
    agents_example_fear_and_greed_index_trading_bot
    agents_example_bull_vs_bear_ai_stock_trading_bot
    agents_example_tqqq_strategy_ai_trading_bot

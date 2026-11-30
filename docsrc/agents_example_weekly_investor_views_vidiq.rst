@@ -1,22 +1,33 @@
-Weekly Investor Views AI Trading Bot (vidIQ MCP)
-================================================
+Weekly Investor Sentiment AI Trading Bot
+========================================
 
 .. meta::
-   :description: Python AI trading bot that connects to the vidIQ YouTube MCP server weekly to track top investor interviews and mirror 4 to 8 diversified stocks or ETFs.
+   :description: Python AI trading bot that tracks weekly investor sentiment across web, financial news, and YouTube/social trends (with optional vidIQ MCP plug-in) to hold 4 to 8 diversified stocks or ETFs.
 
 .. image:: ../docs/assets/ai-agent-workflows/weekly-investor-views-vidiq-bot.png
-   :alt: Research agent queries vidIQ YouTube MCP for recent top investor interviews and hands ideas to the trading agent
+   :alt: Research agent scans weekly investor sentiment across web, news, and YouTube/social trends and hands ideas to the trading agent
    :width: 100%
 
-Every week, prominent fund managers and macro investors discuss their highest-conviction ideas in long-form YouTube interviews. This bot connects a LumiBot research agent to the external vidIQ MCP server to search recent interviews, read transcripts, extract concrete investable themes, and hand four to eight diversified stock or ETF picks to a trading agent.
+Every week, prominent fund managers, macro strategists, and market commentators share their highest-conviction ideas across financial news, public letters, podcasts, and YouTube/social channels. This bot runs a weekly LumiBot research agent over open web, news, and social/YouTube sources out of the box, with an optional vidIQ MCP plug-in for deeper YouTube transcript analysis, and hands four to eight diversified stock or ETF picks to a trading agent.
+
+.. admonition:: View or Run on BotSpot Marketplace
+   :class: tip
+
+   Explore live AI trading bots, cloud backtests, and one-click broker connections on BotSpot Marketplace without local setup.
+
+   .. raw:: html
+
+      <div class="course-cta-row">
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_weekly_investor_views_vidiq_top">View / Run on BotSpot Marketplace</a>
+      </div>
 
 How it works
 ------------
 
 This strategy runs on a weekly cadence (Mondays, or immediately on first launch) using two specialized agents:
 
-1. **Research agent** connects to the remote vidIQ MCP server via LumiBot's built-in ``MCPServer`` client, runs focused YouTube searches covering investors such as Ray Dalio, Bill Ackman, Stan Druckenmiller, Chris Camillo, Peter Thiel, Paul Tudor Jones, David Einhorn, Howard Marks, Warren Buffett, and David Tepper, and reads transcripts from recent interviews published before today to verify four to eight concrete stock or ETF ideas.
-2. **Trading agent** builds a diversified portfolio of four to eight holdings mirroring those verified ideas, investing roughly 95% of available equity with at most 25% in any single ticker. When weekly investor views shift, it sells outdated holdings first, never shorts, and never exceeds available cash.
+1. **Research agent** scans weekly investor sentiment across financial news, web articles, letters, podcasts, and YouTube or social trends covering investors such as Ray Dalio, Bill Ackman, Stan Druckenmiller, Chris Camillo, Peter Thiel, Paul Tudor Jones, David Einhorn, Howard Marks, Warren Buffett, and David Tepper. Set ``use_vidiq_mcp=True`` to optionally plug in the remote vidIQ MCP server via LumiBot's built-in ``MCPServer`` client for extra YouTube search and transcript coverage. It returns four to eight concrete stock or ETF ideas with dates and theses.
+2. **Trading agent** builds a diversified portfolio of four to eight holdings mirroring those verified ideas, investing roughly 95% of available equity with at most 25% in any single ticker. When weekly investor sentiment shifts, it sells outdated holdings first, never shorts, and never exceeds available cash.
 
 Want to follow a different list of investors, industry podcasts, or sector experts? Edit the names directly in the researcher's prompt.
 
@@ -30,7 +41,7 @@ Using Claude, ChatGPT, Codex, or Cursor to customize this bot? Connect the free 
 The code
 --------
 
-The full strategy fits in under 90 lines of Python and shows how cleanly any remote MCP server plugs into a LumiBot agent using ``MCPServer``.
+The full strategy fits in under 100 lines of Python, runs out of the box with built-in web and news research, and shows how cleanly an optional remote MCP server (such as vidIQ) plugs in via ``MCPServer``.
 
 .. literalinclude:: ../lumibot/example_strategies/ai_weekly_investor_views_vidiq.py
    :language: python
@@ -43,16 +54,16 @@ Run it yourself
    pip install lumibot
    python -m lumibot.example_strategies.ai_weekly_investor_views_vidiq
 
-Set ``OPENAI_API_KEY``, ``VIDIQ_API_KEY``, and your broker credentials (for example ``ALPACA_API_KEY``, ``ALPACA_API_SECRET``, and ``ALPACA_IS_PAPER=true``) in your ``.env`` file. To run locally with a ChatGPT subscription instead of an OpenAI API key, follow :doc:`agents_chatgpt` and change ``model`` to ``chatgpt/gpt-6-luna``.
+Set ``OPENAI_API_KEY`` and your broker credentials (for example ``ALPACA_API_KEY``, ``ALPACA_API_SECRET``, and ``ALPACA_IS_PAPER=true``) in your ``.env`` file. To enable the optional vidIQ YouTube MCP plug-in, also set ``VIDIQ_API_KEY`` and pass ``parameters={"use_vidiq_mcp": True}``. To run locally with a ChatGPT subscription instead of an OpenAI API key, follow :doc:`agents_chatgpt` and change ``model`` to ``chatgpt/gpt-6-luna``.
 
 With ``IS_BACKTESTING=true``, the script runs a historical backtest on Yahoo Finance daily data over ``BACKTESTING_START`` and ``BACKTESTING_END``. With ``IS_BACKTESTING=false``, the same strategy runs live with your configured broker.
 
 Good to know
 ------------
 
-* The research agent caps searches and transcript reads per weekly cycle so vidIQ MCP credit usage stays predictable.
-* Weekly gating via ``self.vars`` ensures the agents run once per ISO week rather than re-querying YouTube every single trading day.
-* In historical backtests, the research agent filters strictly to videos published before the simulated date, but YouTube search availability for older videos depends on what the remote MCP server returns.
-* This example is inspired by public interviews and is not affiliated with or endorsed by any named investor or vidIQ. Backtest results do not guarantee future performance.
+* No third-party MCP key is required by default; built-in web and news research works immediately, and vidIQ MCP is an opt-in plug-in for deeper YouTube transcript analysis.
+* Weekly gating via ``self.vars`` ensures the agents run once per ISO week rather than re-querying web and social sources every single trading day.
+* In historical backtests, the research agent filters strictly to sources published before the simulated date, and web/MCP search availability for older material depends on what each source returns.
+* This example is inspired by public commentary and is not affiliated with or endorsed by any named investor or vidIQ. Backtest results do not guarantee future performance.
 
 See :doc:`agents_examples` for more AI trading bots and :doc:`strategy_run_modes` for backtest and live runners.

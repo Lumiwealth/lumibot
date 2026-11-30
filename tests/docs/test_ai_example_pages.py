@@ -57,7 +57,7 @@ PAGES = {
         "Diamonds in the Rough AI Turnaround Bot", "ai_diamonds_in_the_rough.py"
     ),
     "agents_example_weekly_investor_views_vidiq": (
-        "Weekly Investor Views AI Trading Bot (vidIQ MCP)", "ai_weekly_investor_views_vidiq.py"
+        "Weekly Investor Sentiment AI Trading Bot", "ai_weekly_investor_views_vidiq.py"
     ),
     "agents_example_model_arena": (
         "AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)", "ai_model_arena.py"
@@ -67,6 +67,9 @@ PAGES = {
     ),
     "agents_example_fast_decision_crypto_futures_bot": (
         "Fast Decision-Model 24/7 Crypto and Futures Bot", "ai_fast_decision_crypto_futures_bot.py"
+    ),
+    "agents_example_fast_decision_topstepx_futures_bot": (
+        "Fast Decision-Model TopstepX Futures Bot (ES / NQ)", "ai_fast_decision_topstepx_futures_bot.py"
     ),
 }
 OLD_SLUGS = {
@@ -94,6 +97,7 @@ TEAR_SHEET_PENDING = {
     "agents_example_model_arena",
     "agents_example_kalshi_prediction_bot",
     "agents_example_fast_decision_crypto_futures_bot",
+    "agents_example_fast_decision_topstepx_futures_bot",
 }
 JARGON = ("form 4", "disclosure agent", "congressional disclosure", "experiment", "two-agent", "showcase",
           "authenticated", "interpreter", "agent_cycle", "run_cycle")

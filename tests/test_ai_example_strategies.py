@@ -448,6 +448,68 @@ def test_fast_decision_crypto_futures_bot_uses_decide_and_supports_crypto_and_fu
         assert orders[0][2] == "buy"
 
 
+def test_fast_decision_topstepx_futures_bot_uses_decide_for_es_and_nq():
+    import pandas as pd
+    from lumibot.entities import Asset
+    from lumibot.example_strategies.ai_fast_decision_topstepx_futures_bot import FastDecisionTopstepXFuturesBot
+
+    closes = [6000.0 + i * 1.25 for i in range(30)]
+    fake_bars = SimpleNamespace(
+        df=pd.DataFrame(
+            {
+                "close": closes,
+                "high": [c + 1.0 for c in closes],
+                "low": [c - 1.0 for c in closes],
+            }
+        )
+    )
+
+    for symbol, chosen_action, expected_side in (("ES", "BUY", "buy"), ("NQ", "SHORT", "sell")):
+        strategy = object.__new__(FastDecisionTopstepXFuturesBot)
+        strategy.__dict__["parameters"] = {
+            **FastDecisionTopstepXFuturesBot.parameters,
+            "symbol": symbol,
+        }
+        decide_calls = []
+        orders = []
+
+        class _DecisionResult:
+            def choice(self, name):
+                return chosen_action if name == "action" else None
+
+            def probability(self, name):
+                return 0.84 if name == "high_conviction" else 0.0
+
+            def score(self, name):
+                return 0.85 if name == "trend_strength" else 0.0
+
+        class _FastAgents:
+            def decide(self, **kwargs):
+                decide_calls.append(kwargs)
+                return _DecisionResult()
+
+        strategy._agents_for_test = _FastAgents()
+        strategy.get_historical_prices = lambda asset, length, timestep: fake_bars
+        strategy.get_position = lambda asset: None
+        strategy.log_message = lambda *args, **kwargs: None
+        strategy.create_order = lambda asset, qty, side, **kwargs: (asset, qty, side, kwargs)
+        strategy.submit_order = lambda order: orders.append(order)
+        type(strategy).agents = property(lambda self: self._agents_for_test)
+        try:
+            strategy.on_trading_iteration()
+        finally:
+            del type(strategy).agents
+
+        assert len(decide_calls) == 1
+        assert decide_calls[0]["model"] == "openai/gpt-6-luna"
+        assert {q["type"] for q in decide_calls[0]["questions"]} == {"choice", "predicate", "score"}
+        assert len(orders) == 1
+        assert orders[0][0].symbol == symbol
+        assert orders[0][0].asset_type == Asset.AssetType.CONT_FUTURE
+        assert orders[0][1] == 1
+        assert orders[0][2] == expected_side
+
+
 def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_ctas():
     docs = Path(__file__).resolve().parents[1] / "docsrc"
     slugs = (
@@ -456,6 +518,7 @@ def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_cta
         "agents_example_model_arena",
         "agents_example_kalshi_prediction_bot",
         "agents_example_fast_decision_crypto_futures_bot",
+        "agents_example_fast_decision_topstepx_futures_bot",
         "agents_example_nancy_pelosi_copy_trading_bot",
         "agents_example_nancy_pelosi_trading_bot",
     )

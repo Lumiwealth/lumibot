@@ -3243,14 +3243,71 @@ class Broker(ABC):
 
     # =========Orders and assets functions=================
 
+    def _lookup_order_in_bucket(self, bucket, key: str):
+        """O(1) order lookup by stringified identifier across SafeOrderDict and SafeList buckets.
+
+        SafeOrderDict already maintains an identifier-keyed dict. For SafeList buckets (such as
+        `_filled_orders`, which can accumulate 16,000+ orders in intraday backtests), maintain
+        an incremental dict index that indexes only newly appended tail elements when no removal
+        occurred, falling back to a full rebuild on remove/trim.
+        """
+        fast_get = getattr(bucket, "get_by_identifier", None)
+        if fast_get is not None:
+            return fast_get(key)
+
+        caches = getattr(self, "_order_bucket_id_indexes", None)
+        if caches is None:
+            caches = {}
+            self._order_bucket_id_indexes = caches
+
+        bucket_id = id(bucket)
+        items = bucket.get_list()
+        rev = getattr(bucket, "revision", None)
+        n = len(items)
+        entry = caches.get(bucket_id)
+        if entry is not None:
+            idx_map, prev_rev, prev_len = entry
+            if prev_rev == rev and prev_len == n:
+                return idx_map.get(key)
+            # Append-only growth: revision increased by exactly the number of appended items
+            if rev is not None and prev_rev is not None and n > prev_len and (rev - prev_rev) == (n - prev_len):
+                for order in items[prev_len:]:
+                    oid = getattr(order, "identifier", None)
+                    if oid is not None:
+                        s = oid if isinstance(oid, str) else str(oid)
+                        if s not in idx_map:
+                            idx_map[s] = order
+                caches[bucket_id] = (idx_map, rev, n)
+                return idx_map.get(key)
+
+        idx_map = {}
+        for order in items:
+            oid = getattr(order, "identifier", None)
+            if oid is not None:
+                s = oid if isinstance(oid, str) else str(oid)
+                if s not in idx_map:
+                    idx_map[s] = order
+        caches[bucket_id] = (idx_map, rev, n)
+        return idx_map.get(key)
+
     def get_tracked_order(self, identifier, use_placeholders=False):
         """get a tracked order given an identifier"""
-        tracked_orders = list(self._tracked_orders)
-        if use_placeholders:
-            tracked_orders.extend(self._placeholder_orders.get_list())
-        for order in tracked_orders:
-            if self.identifiers_equal(order.identifier, identifier):
-                return order
+        if identifier is None:
+            return None
+        key = identifier if isinstance(identifier, str) else str(identifier)
+        with self._lock:
+            for bucket in (
+                self._unprocessed_orders,
+                self._new_orders,
+                self._partially_filled_orders,
+                self._filled_orders,
+                self._error_orders,
+                self._canceled_orders,
+                self._placeholder_orders,
+            ):
+                found = self._lookup_order_in_bucket(bucket, key)
+                if found is not None:
+                    return found
         return None
 
     def get_tracked_orders(self, strategy=None, asset=None) -> list[Order]:

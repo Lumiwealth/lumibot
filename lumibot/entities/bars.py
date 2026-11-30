@@ -1,14 +1,14 @@
 from datetime import datetime, timedelta
 import re
+import sys
 import weakref
 from decimal import Decimal
-from typing import Union, Set
+from typing import Any, Union, Set
 import warnings
 import atexit
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytz
 
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
@@ -17,6 +17,21 @@ from lumibot.tools.lumibot_logger import get_logger
 from .bar import Bar
 
 logger = get_logger(__name__)
+
+
+def _get_polars():
+    """Lazily import polars so pandas-only backtests pay zero polars import time."""
+    import polars as pl
+
+    return pl
+
+
+def _is_polars_df(obj: Any) -> bool:
+    """True when *obj* is a ``polars.DataFrame`` without eagerly importing polars."""
+    pl_mod = sys.modules.get("polars")
+    if pl_mod is None:
+        return False
+    return isinstance(obj, pl_mod.DataFrame)
 
 # PERF: `Bars.__init__` is a hot path in minute-level backtests. Most calls receive slices that
 # share the same `df.columns` object; cache column presence flags to avoid repeated
@@ -187,11 +202,13 @@ class Bars:
         self._tzinfo = self._normalize_tzinfo(tzinfo)
         
         # Check if empty
-        if (isinstance(df, pl.DataFrame) and df.shape[0] == 0) or \
+        is_pl_df = _is_polars_df(df)
+        if (is_pl_df and df.shape[0] == 0) or \
            (isinstance(df, pd.DataFrame) and df.shape[0] == 0):
             logger.warning(f"Unable to get bar data for {asset} {source}")
         
-        if isinstance(df, pl.DataFrame):
+        if is_pl_df:
+            pl = _get_polars()
             # Already polars, process it
             columns = df.columns
             
@@ -347,7 +364,7 @@ class Bars:
             if self._return_polars:
                 self._pandas_cache = value
                 self._df = self._convert_pandas_to_polars(value)
-        elif isinstance(value, pl.DataFrame) and not self._return_polars:
+        elif _is_polars_df(value) and not self._return_polars:
             tracker = PolarsConversionTracker()
             tracker.track_conversion(self.asset.symbol if hasattr(self.asset, 'symbol') else str(self.asset))
             pandas_df = value.to_pandas()
@@ -361,7 +378,7 @@ class Bars:
     @property
     def polars_df(self):
         """Return as Polars DataFrame if needed"""
-        if isinstance(self._df, pl.DataFrame):
+        if _is_polars_df(self._df):
             return self._df
         else:
             # Convert pandas to polars once and cache
@@ -398,17 +415,17 @@ class Bars:
 
     def __len__(self):
         """Return the number of bars (rows) in the DataFrame"""
-        if isinstance(self._df, pl.DataFrame):
+        if _is_polars_df(self._df):
             return self._df.height
         if isinstance(self._df, pd.DataFrame):
             return len(self._df)
         df = self.df
-        return df.height if isinstance(df, pl.DataFrame) else len(df)
+        return df.height if _is_polars_df(df) else len(df)
 
     @property
     def empty(self):
         """Check if the DataFrame is empty (compatible with both pandas and polars)"""
-        if isinstance(self._df, pl.DataFrame):
+        if _is_polars_df(self._df):
             return self._df.is_empty()
         else:
             return self._df.empty
@@ -434,7 +451,10 @@ class Bars:
         try:
             current_tz = target_df.index.tz
             if current_tz is None:
-                target_df.index = target_df.index.tz_localize(tz)
+                try:
+                    target_df.index = target_df.index.tz_localize(tz, ambiguous="infer", nonexistent="shift_forward")
+                except Exception:
+                    target_df.index = target_df.index.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
             else:
                 # PERF: avoid `tz_convert()` when the tz already matches. Prefer cheap attribute checks
                 # over string conversions (this method is called in tight backtest loops).
@@ -456,8 +476,9 @@ class Bars:
             self._df = target_df
         return target_df
 
-    def _convert_pandas_to_polars(self, pandas_df: pd.DataFrame) -> pl.DataFrame:
+    def _convert_pandas_to_polars(self, pandas_df: pd.DataFrame):
         """Convert a pandas DataFrame (possibly with datetime index) to Polars."""
+        pl = _get_polars()
         df_to_convert = pandas_df.copy()
         if isinstance(df_to_convert.index, pd.DatetimeIndex):
             df_to_convert = df_to_convert.reset_index()
@@ -468,6 +489,7 @@ class Bars:
 
     @classmethod
     def parse_bar_list(cls, bar_list, source, asset):
+        pl = _get_polars()
         raw = []
         for bar in bar_list:
             raw.append(bar)
@@ -500,9 +522,10 @@ class Bars:
         -------
         list of Bars objects
         """
+        pl = _get_polars()
         result = []
         # Use appropriate DataFrame for iteration
-        if isinstance(self._df, pl.DataFrame):
+        if _is_polars_df(self._df):
             underlying_df = self._df
         else:
             underlying_df = pl.from_pandas(self._df.reset_index() if hasattr(self._df, 'index') else self._df)
@@ -599,6 +622,7 @@ class Bars:
         Bars object
         """
         # Get polars DataFrame for operations
+        pl = _get_polars()
         df_copy = self.polars_df
         # Find datetime column
         dt_col = None
@@ -672,6 +696,7 @@ class Bars:
         Ensures the datetime column is a proper polars Datetime, coercing from integer epoch seconds
         (or milliseconds) and common string formats.
         """
+        pl = _get_polars()
         underlying_df = self.polars_df
 
         # Identify datetime column

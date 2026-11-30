@@ -940,6 +940,14 @@ class InteractiveBrokersREST(Broker):
                 return None
 
             orderType = ORDERTYPE_MAPPING[order.order_type]
+            tif_lower = str(order.time_in_force or "day").strip().lower()
+            ibkr_tif = tif_lower.upper()
+            if tif_lower == "cls":
+                if order.order_type == Order.OrderType.MARKET:
+                    orderType = "MOC"
+                elif order.order_type == Order.OrderType.LIMIT:
+                    orderType = "LOC"
+                ibkr_tif = "DAY"
 
             conid = self.data_source.get_conid_from_asset(order.asset, exchange=order.exchange)
 
@@ -968,7 +976,7 @@ class InteractiveBrokersREST(Broker):
                 "quantity": round(order.quantity, 2),
                 "orderType": orderType,
                 "side": side,
-                "tif": order.time_in_force.upper(),
+                "tif": ibkr_tif,
                 "price": price,
                 "auxPrice": aux_price,
                 "listingExchange": order.exchange,

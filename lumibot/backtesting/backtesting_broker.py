@@ -13,7 +13,6 @@ from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytz
 
 from lumibot.brokers import Broker
@@ -748,6 +747,14 @@ class BacktestingBroker(Broker):
         # Only advance time if there is positive time remaining.
         if time_to_close > 0:
             self._advance_checking_resting_orders(time_to_close, strategy)
+        # Execute any pending Market-On-Close (tif="cls") orders at the closing auction bar.
+        if timedelta == 0 and strategy is not None:
+            strategy_name = getattr(strategy, "_name", strategy)
+            if any(
+                self._normalize_time_in_force(o) == "cls"
+                for o in self._between_run_pending_orders(strategy_name)
+            ):
+                self.process_pending_orders(strategy=strategy)
         # If the calculated time is non-positive (e.g., exactly `minutes_before_closing` before
         # the close), do nothing. Nudging by 1 second can shift the simulated timestamp off
         # bar boundaries (e.g., 17:59:01), which breaks parity and can cause subtle lookups.
@@ -3359,6 +3366,8 @@ class BacktestingBroker(Broker):
                             if df_check is not None and hasattr(df_check, "index"):
                                 last_dt = df_check.index.max()
                             elif df_check is not None and hasattr(df_check, "columns"):
+                                import polars as pl
+
                                 dt_col = None
                                 for col in df_check.columns:
                                     try:
@@ -3539,6 +3548,8 @@ class BacktestingBroker(Broker):
 
                 # Handle both pandas and polars DataFrames
                 if hasattr(df_original, 'select'):  # Polars DataFrame
+                    import polars as pl
+
                     # Find datetime column
                     dt_col = None
                     for col in df_original.columns:
@@ -3616,11 +3627,15 @@ class BacktestingBroker(Broker):
                         # 3) If nothing is within a reasonable window of `self.datetime`,
                         #    refuse to fill (skip the order) rather than inventing a price.
                         sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone so comparisons are consistent with the frame index.
+                        # Normalize timezone safely across DST fall-back transitions.
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
                                 if sim_ts.tz is None:
-                                    sim_ts = sim_ts.tz_localize(df_original.index.tz)
+                                    sim_ts = sim_ts.tz_localize(
+                                        df_original.index.tz,
+                                        ambiguous=True,
+                                        nonexistent="shift_forward",
+                                    )
                                 else:
                                     sim_ts = sim_ts.tz_convert(df_original.index.tz)
                         except Exception:
@@ -3716,7 +3731,8 @@ class BacktestingBroker(Broker):
                                 strategy=strategy,
                             ):
                                 continue
-                            logger.error(
+                            log_fn = logger.error if self.is_market_open() else logger.debug
+                            log_fn(
                                 "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
                                 "refusing to fabricate fill (order=%s).",
                                 selected_ts,
@@ -3739,7 +3755,15 @@ class BacktestingBroker(Broker):
             #############################
             simple_side = "buy" if order.is_buy_order() else "sell"
             if order.order_type == Order.OrderType.MARKET:
-                price = open
+                price, defer_auction = self._resolve_market_order_auction_fill(
+                    order,
+                    open_price=open,
+                    close_price=close,
+                    bar_dt=dt,
+                    fill_timestep=str(order_fill_timestep),
+                )
+                if defer_auction:
+                    continue
 
             elif order.order_type == Order.OrderType.LIMIT:
                 if str(order_fill_timestep) == "day" and self._normalize_asset_type(
@@ -3992,14 +4016,21 @@ class BacktestingBroker(Broker):
         return any(self._is_invalid_price(val) for val in values)
 
     def _coerce_timestamps_for_execution_check(self, bar_dt, sim_dt) -> tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-        try:
-            bar_ts = pd.Timestamp(bar_dt)
-            sim_ts = pd.Timestamp(sim_dt)
-        except Exception:
-            return None, None
+        if type(bar_dt) is pd.Timestamp and type(sim_dt) is pd.Timestamp:
+            if bar_dt is pd.NaT or sim_dt is pd.NaT:
+                return None, None
+            if bar_dt.tzinfo == sim_dt.tzinfo:
+                return bar_dt, sim_dt
+            bar_ts, sim_ts = bar_dt, sim_dt
+        else:
+            try:
+                bar_ts = bar_dt if type(bar_dt) is pd.Timestamp else pd.Timestamp(bar_dt)
+                sim_ts = sim_dt if type(sim_dt) is pd.Timestamp else pd.Timestamp(sim_dt)
+            except Exception:
+                return None, None
 
-        if pd.isna(bar_ts) or pd.isna(sim_ts):
-            return None, None
+            if bar_ts is pd.NaT or sim_ts is pd.NaT or pd.isna(bar_ts) or pd.isna(sim_ts):
+                return None, None
 
         try:
             if bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:
@@ -4111,6 +4142,112 @@ class BacktestingBroker(Broker):
             return False
         return self._handle_unavailable_execution_data(order, reason, strategy=strategy)
 
+    def _resolve_market_order_auction_fill(
+        self,
+        order: Order,
+        *,
+        open_price: Any,
+        close_price: Any,
+        bar_dt: Any,
+        fill_timestep: str,
+    ) -> tuple[Any, bool]:
+        """Resolve fill price for market orders, honoring live-parity ``cls`` (MOC) and ``opg`` (MOO).
+
+        Returns ``(fill_price, should_defer)``. Standard TIFs (``day``, ``gtc``, ``ioc``, ``fok``)
+        preserve the default ``open_price`` fill immediately.
+        """
+        tif = self._normalize_time_in_force(order)
+        if tif not in {"cls", "opg"}:
+            return open_price, False
+
+        now = self._coerce_order_datetime(getattr(self, "datetime", None))
+        bar_ts = self._coerce_order_datetime(bar_dt)
+        created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+
+        def _session_bounds_for_date(target_date):
+            try:
+                if not self._sessions_built:
+                    self._build_daily_sessions()
+                sessions = [s for s in self._daily_sessions.get(target_date, []) if s[1].date() == target_date]
+                if sessions:
+                    return min(s[0] for s in sessions), max(s[1] for s in sessions)
+            except Exception:
+                pass
+            return None, None
+
+        def _to_same_tz(ts, ref):
+            if ts is None or ref is None:
+                return ts
+            try:
+                if ref.tzinfo is not None and ts.tzinfo is None:
+                    return ts.tz_localize(ref.tzinfo)
+                if ref.tzinfo is not None and ts.tzinfo is not None:
+                    return ts.tz_convert(ref.tzinfo)
+                if ref.tzinfo is None and ts.tzinfo is not None:
+                    return ts.tz_localize(None)
+            except Exception:
+                pass
+            return ts
+
+        if tif == "cls":
+            # Market-On-Close: fill at session close, never at an already-closed past bar.
+            if now is not None and bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+            if fill_timestep == "day":
+                return close_price, False
+            bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+            try:
+                time_to_close = self.get_time_to_close()
+            except Exception:
+                time_to_close = None
+            if isinstance(time_to_close, (int, float)) and time_to_close > bar_seconds:
+                return None, True
+            return close_price, False
+
+        # tif == "opg" (Market-On-Open): fill at the next session opening auction, never retroactively.
+        if now is None:
+            return open_price, False
+
+        session_open, _ = _session_bounds_for_date(now.date())
+        if created_at is not None:
+            created_cmp = _to_same_tz(created_at, now)
+        else:
+            created_cmp = now
+
+        if fill_timestep == "day":
+            if bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+                if (
+                    bar_cmp is not None
+                    and created_cmp is not None
+                    and bar_cmp.date() == created_cmp.date()
+                    and session_open is not None
+                ):
+                    open_cmp = _to_same_tz(session_open, created_cmp)
+                    if open_cmp is not None and created_cmp > open_cmp:
+                        return None, True
+            return open_price, False
+
+        bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+        if session_open is not None:
+            open_cmp = _to_same_tz(session_open, now)
+            if open_cmp is not None:
+                # If submitted strictly after today's open, wait until a later trading session's open.
+                if (
+                    created_cmp is not None
+                    and created_cmp.date() == now.date()
+                    and created_cmp > open_cmp
+                ):
+                    return None, True
+                seconds_from_open = (now - open_cmp).total_seconds()
+                if seconds_from_open < 0 or seconds_from_open >= bar_seconds:
+                    return None, True
+        return open_price, False
+
     def _normalize_time_in_force(self, order: Optional[Order]) -> str:
         value = getattr(order, "time_in_force", None) if order is not None else None
         return str(value or "day").strip().lower().replace("-", "_")
@@ -4200,6 +4337,10 @@ class BacktestingBroker(Broker):
             except Exception:
                 time_to_close = None
             return bool(time_to_close == 0 or (isinstance(time_to_close, (int, float)) and time_to_close <= 0))
+
+        if tif == "cls":
+            created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+            return not self._timestamps_same_order_date(created_at, now, order)
 
         return False
 
@@ -5779,11 +5920,18 @@ class BacktestingBroker(Broker):
         return float(price)
 
     def _quote_price_now(self, order) -> Optional[float]:
+        prev_suppress = getattr(self, "_suppress_synthetic_option_quote", False)
+        self._suppress_synthetic_option_quote = True
         try:
             quote = self.get_quote(order.asset, quote=order.quote)
         except Exception:
             return None
+        finally:
+            self._suppress_synthetic_option_quote = prev_suppress
         if quote is None or not self._quote_matches_current_execution_bar(quote, order):
+            return None
+        raw_meta = getattr(quote, "raw_data", None)
+        if isinstance(raw_meta, dict) and raw_meta.get("synthetic_quote"):
             return None
         price = self._coerce_price(getattr(quote, "ask" if order.is_buy_order() else "bid", None))
         if price is None or self._is_invalid_price(price):
@@ -6127,6 +6275,77 @@ class BacktestingBroker(Broker):
         except Exception:
             return None
         return estimate if math.isfinite(estimate) and estimate >= 0 else None
+
+    def get_quote(self, asset: Asset, quote: Asset = None, exchange: str = None):
+        """Return the latest quote, synthesizing calibrated bid/ask for trade-only option feeds.
+
+        When the underlying data source already supplies real bid and ask quotes, return them
+        untouched. On trade-only option feeds (e.g. Alpaca option history where ``bid`` and
+        ``ask`` are ``None`` and ``last_price`` can be hours stale), mark the option at the
+        current simulated bar using the broker's unpenalized trade/smile estimator and wrap it
+        in a calibrated synthetic bid/ask spread so both ``get_quote()`` callers and
+        ``SMART_LIMIT`` orders operate accurately without downgrading to market.
+        """
+        from lumibot.entities import Quote
+
+        raw_quote = self.data_source.get_quote(asset, quote, exchange)
+        if getattr(self, "_suppress_synthetic_option_quote", False):
+            return raw_quote
+        asset_type = self._normalize_asset_type(getattr(asset, "asset_type", ""))
+        if asset_type != "option":
+            return raw_quote
+
+        existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
+        existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
+        if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
+            return raw_quote
+
+        probe = self._MarkProbe(asset, quote)
+        mid = None
+        price_source = None
+        try:
+            bar_open = self._leg_bar_open_now(probe)
+            if bar_open is not None:
+                mid, price_source = bar_open, "trade"
+            else:
+                est = self._estimate_option_price_now(probe)
+                if est is not None:
+                    mid, price_source = est, "estimated"
+        except Exception:
+            mid, price_source = None, None
+        mid_val = self._coerce_price(mid)
+        if mid_val is None or mid_val <= 0:
+            return raw_quote
+
+        from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+
+        dte_days = 0.0
+        now_dt = None
+        try:
+            now_dt = self.datetime
+            years = self._option_years_to_expiry(asset, now_dt)
+            if years is not None and math.isfinite(years) and years > 0:
+                dte_days = float(years) * 365.0
+        except Exception:
+            dte_days = 0.0
+
+        bid, ask = synthetic_option_bid_ask(mid_val, dte_days=dte_days, symbol=getattr(asset, "symbol", None))
+        existing_raw = getattr(raw_quote, "raw_data", None)
+        merged_raw = dict(existing_raw) if isinstance(existing_raw, dict) else {}
+        merged_raw.update(
+            {
+                "synthetic_quote": True,
+                "price_source": price_source or "estimated",
+            }
+        )
+        return Quote(
+            asset=asset,
+            price=float(mid_val),
+            bid=bid,
+            ask=ask,
+            timestamp=now_dt or getattr(raw_quote, "timestamp", None),
+            raw_data=merged_raw,
+        )
 
     def _option_fill_price_at_bar(self, order) -> tuple:
         """(price, source) for an option order at the current bar; (None, None) if no price.

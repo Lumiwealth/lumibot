@@ -2631,11 +2631,14 @@ class StrategyExecutor(Thread):
         self._after_market_closes()
 
     def get_next_ap_scheduler_run_time(self):
-        # Check if scheduler object exists.
+        # Fast-path before importing apscheduler: backtests never create a scheduler, and
+        # importing apscheduler eagerly scans all importlib.metadata entry_points (~1-3s).
+        scheduler = self.scheduler
+        if scheduler is None:
+            return None
         from apscheduler.schedulers.background import BackgroundScheduler
 
-        scheduler = self.scheduler
-        if scheduler is None or not isinstance(scheduler, BackgroundScheduler):
+        if not isinstance(scheduler, BackgroundScheduler):
             return None
 
         # Get the current jobs from the scheduler.
@@ -2872,40 +2875,54 @@ class StrategyExecutor(Thread):
             market_name = getattr(self.broker, "market", None)
             is_continuous_market = market_name and self._is_continuous_market(market_name)
 
-            while self.broker.should_continue() and self.should_continue:
-                try:
-                    self._run_trading_session()
+            from contextlib import ExitStack
+            from lumibot.backtesting.market_input_evidence import market_input_deferred_commits
 
-                except Exception as e:
-                    # The bot crashed so log the error, call the on_bot_crash method, and continue
-                    self.strategy.logger.error(e)
-                    self.strategy.logger.error(_format_exc())
+            with ExitStack() as _evidence_stack:
+                if self.strategy.is_backtesting:
+                    _seen_sources = set()
+                    for _src in (
+                        getattr(self.broker, "data_source", None),
+                        getattr(self.broker, "option_source", None),
+                    ):
+                        if _src is not None and id(_src) not in _seen_sources:
+                            _seen_sources.add(id(_src))
+                            _evidence_stack.enter_context(market_input_deferred_commits(_src))
+
+                while self.broker.should_continue() and self.should_continue:
                     try:
-                        self._on_bot_crash(e)
-                    except Exception as e1:
-                        self.strategy.logger.error(e1)
+                        self._run_trading_session()
+
+                    except Exception as e:
+                        # The bot crashed so log the error, call the on_bot_crash method, and continue
+                        self.strategy.logger.error(e)
                         self.strategy.logger.error(_format_exc())
+                        try:
+                            self._on_bot_crash(e)
+                        except Exception as e1:
+                            self.strategy.logger.error(e1)
+                            self.strategy.logger.error(_format_exc())
 
-                    # In BackTesting, we want to stop the bot if it crashes so there isn't an infinite loop
-                    if self.strategy.is_backtesting:
-                        raise e  # Re-raise original exception to preserve error message for tests
+                        # In BackTesting, we want to stop the bot if it crashes so there isn't an infinite loop
+                        if self.strategy.is_backtesting:
+                            raise e  # Re-raise original exception to preserve error message for tests
 
-                # Different logic for continuous vs non-continuous markets
-                if self._is_pandas_daily_data_source():
-                    # Pandas daily backtests advance via ``_process_pandas_daily_data`` (date-index driven),
-                    # so we must NOT also advance via the exchange trading calendar.
-                    if hasattr(self, "stop_event") and self.stop_event.is_set():
+                    # Different logic for continuous vs non-continuous markets
+                    if self._is_pandas_daily_data_source():
+                        # Pandas daily backtests advance via ``_process_pandas_daily_data`` (date-index driven),
+                        # so we must NOT also advance via the exchange trading calendar.
+                        if hasattr(self, "stop_event") and self.stop_event.is_set():
+                            break
+                        continue
+                    if is_continuous_market:
+                        # For continuous markets (24/7, futures), _run_trading_session handles the entire backtest
+                        # No need to call _strategy_sleep or continue the loop - we're done
                         break
-                    continue
-                if is_continuous_market:
-                    # For continuous markets (24/7, futures), _run_trading_session handles the entire backtest
-                    # No need to call _strategy_sleep or continue the loop - we're done
-                    break
-                else:
-                    # For non-continuous markets (stocks), advance to next trading day
-                    if not self._advance_to_next_trading_day():
-                        # Can't advance to next day (end of backtest period)
-                        break
+                    else:
+                        # For non-continuous markets (stocks), advance to next trading day
+                        if not self._advance_to_next_trading_day():
+                            # Can't advance to next day (end of backtest period)
+                            break
             try:
                 # In backtesting we sometimes use ``stop_event`` as an internal sentinel to end the
                 # simulation loop (e.g., the pure Pandas daily fast-path sets it when the data index

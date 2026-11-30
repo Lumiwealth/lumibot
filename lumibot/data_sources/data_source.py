@@ -833,6 +833,8 @@ class DataSource(ABC):
 
     @staticmethod
     def _frame_prices_are_split_adjusted(frame):
+        if frame is None:
+            return False
         facts = _split_frame_facts(frame)
         if facts is not None:
             return facts[0]

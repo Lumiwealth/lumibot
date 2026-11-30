@@ -6319,7 +6319,12 @@ class BacktestingBroker(Broker):
             mid, price_source = None, None
         mid_val = self._coerce_price(mid)
         if mid_val is None or mid_val <= 0:
-            return raw_quote
+            raw_price = self._coerce_price(getattr(raw_quote, "price", None)) if raw_quote is not None else None
+            if raw_price is not None and raw_price > 0:
+                mid_val = raw_price
+                price_source = price_source or "trade_bar"
+            else:
+                return raw_quote
 
         from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
 

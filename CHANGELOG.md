@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.6.111 - 2026-11-30
+
+### Fixed
+
+- Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (and fall back to `raw_quote.price` when trade-only option feeds like Alpaca supply a bar trade price without bid/ask), so strategies calling `self.get_quote(option)` receive calibrated synthetic `{bid, ask}` spreads and submit `SMART_LIMIT` orders cleanly instead of seeing `bid=None, ask=None`.
+
 ## 4.6.110 - 2026-11-30
 
 ### Fixed

@@ -1,6 +1,16 @@
 # Changelog
 
-## 4.6.109 - Unreleased
+## 4.6.110 - 2026-11-30
+
+### Fixed
+
+- IBKR advancing-tail empty-response exponential backoff (`lumibot/tools/ibkr_helper.py`): prevents rolling-window backtests (such as hourly XAU/USD runs) from polling the downloader thousands of times over 4+ hours when IBKR repeatedly returns empty history payloads; resets automatically when real bars resume.
+- Live broker tracked-order index resilience (`lumibot/brokers/broker.py`): handles in-place `order.identifier` mutations (such as Alpaca `_modify_order`) without losing order lookup while keeping `O(1)` lookup on backtesting brokers.
+- Evict stale `_last_frame_obs` references whenever `MarketInputEvidence._prefix_states` evicts a stream.
+- Treat missing per-symbol coverage bounds in `option_bar_bundle` as a cache miss on bounded start/end queries so partial bundles fall back cleanly to the provider.
+- Prevent `cls`/`opg` auction market orders from being bypassed by mid-session bid/ask quote-fill shortcuts.
+
+## 4.6.109 - 2026-11-30
 
 ## 4.6.108 - 2026-11-28
 

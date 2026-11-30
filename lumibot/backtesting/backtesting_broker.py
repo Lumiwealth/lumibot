@@ -2955,9 +2955,11 @@ class BacktestingBroker(Broker):
             # PERF: MARKET orders dominate many warm-cache backtests (minute strategies, speed-burner).
             # When bid/ask are already present in the cached Data series, we can fill immediately
             # without constructing a `Quote` object or running the full quote normalization stack.
+            order_tif = self._normalize_time_in_force(order)
             if (
                 not audit_enabled
                 and order.order_type == Order.OrderType.MARKET
+                and order_tif not in {"cls", "opg"}
                 and (order.is_buy_order() or order.is_sell_order())
                 and not self._is_option_asset(getattr(order, "asset", None))
             ):
@@ -3010,7 +3012,8 @@ class BacktestingBroker(Broker):
             # fetching trade-only OHLC bars (which can be sparse/missing, especially for
             # options). When bid/ask are unavailable we fall back to the OHLC-based model.
             should_try_quote_first = not (
-                uses_native_day_fill_timestep and order.order_type == Order.OrderType.MARKET
+                (uses_native_day_fill_timestep and order.order_type == Order.OrderType.MARKET)
+                or order_tif in {"cls", "opg"}
             )
             if (
                 should_try_quote_first
@@ -3234,6 +3237,7 @@ class BacktestingBroker(Broker):
                 # expensive OHLC downloads and reflect real-world execution more closely.
                 if (
                     order.order_type == Order.OrderType.MARKET
+                    and order_tif not in {"cls", "opg"}
                     and not skip_quote_fills
                     and not uses_native_day_fill_timestep
                 ):
@@ -3526,7 +3530,7 @@ class BacktestingBroker(Broker):
                     # OHLC can be sparse/empty even when quotes exist. Attempt a quote-based fill
                     # before canceling so orders can still execute when bid/ask is actionable.
                     quote_fill_price = None
-                    if not uses_native_day_fill_timestep:
+                    if not uses_native_day_fill_timestep and order_tif not in {"cls", "opg"}:
                         quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
                     if quote_fill_price is not None:
                         self._execute_filled_order(

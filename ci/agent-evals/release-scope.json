@@ -1,6 +1,14 @@
 {
   "version": 1,
-  "package_version": "4.6.111",
-  "cases": [],
-  "no_cases_reason": "Author review for 4.6.111 (release captain Antigravity, Nov 30 2026): live-profiled Options, Futures, AI-committee, and cache speedups plus Strategy.get_quote(option), estimated_smart_limit provenance labeling, non-intrusive past-bar fallback counter, orphan _agent_runtime_state scheduled-state pruning, OCO option-close deduplication, and cls/opg docs. No prompt, skill, tool schema, model wrapper, or retained fixture behavior changed; zero new model runs. Merged origin/version/4.6.111 (lumibot/brokers/ccxt.py Phemex scoped order reads and stale code 10500 tolerance; CCXT live broker only, unused by BacktestingBroker Pandas fixtures)."
+  "package_version": "4.6.112",
+  "cases": [
+    {
+      "id": "attention_overnight_management_preserves_entry_opportunity",
+      "reason": "v4.6.112 upgrades google-adk to 2.15.1, compresses built-in agent skills by 66%, enables parallel read-only tools, and updates runtime/builtins; freshly qualified 5/5 on this exact runtime fingerprint."
+    },
+    {
+      "id": "options_unequal_call_ratio_atomic_open",
+      "reason": "v4.6.112 compresses options-trading/SKILL.md and clarifies short-leg assignment risk; freshly qualified 5/5 on this exact runtime fingerprint."
+    }
+  ]
 }

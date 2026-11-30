@@ -748,6 +748,14 @@ class BacktestingBroker(Broker):
         # Only advance time if there is positive time remaining.
         if time_to_close > 0:
             self._advance_checking_resting_orders(time_to_close, strategy)
+        # Execute any pending Market-On-Close (tif="cls") orders at the closing auction bar.
+        if timedelta == 0 and strategy is not None:
+            strategy_name = getattr(strategy, "_name", strategy)
+            if any(
+                self._normalize_time_in_force(o) == "cls"
+                for o in self._between_run_pending_orders(strategy_name)
+            ):
+                self.process_pending_orders(strategy=strategy)
         # If the calculated time is non-positive (e.g., exactly `minutes_before_closing` before
         # the close), do nothing. Nudging by 1 second can shift the simulated timestamp off
         # bar boundaries (e.g., 17:59:01), which breaks parity and can cause subtle lookups.
@@ -3739,7 +3747,15 @@ class BacktestingBroker(Broker):
             #############################
             simple_side = "buy" if order.is_buy_order() else "sell"
             if order.order_type == Order.OrderType.MARKET:
-                price = open
+                price, defer_auction = self._resolve_market_order_auction_fill(
+                    order,
+                    open_price=open,
+                    close_price=close,
+                    bar_dt=dt,
+                    fill_timestep=str(order_fill_timestep),
+                )
+                if defer_auction:
+                    continue
 
             elif order.order_type == Order.OrderType.LIMIT:
                 if str(order_fill_timestep) == "day" and self._normalize_asset_type(
@@ -4111,6 +4127,112 @@ class BacktestingBroker(Broker):
             return False
         return self._handle_unavailable_execution_data(order, reason, strategy=strategy)
 
+    def _resolve_market_order_auction_fill(
+        self,
+        order: Order,
+        *,
+        open_price: Any,
+        close_price: Any,
+        bar_dt: Any,
+        fill_timestep: str,
+    ) -> tuple[Any, bool]:
+        """Resolve fill price for market orders, honoring live-parity ``cls`` (MOC) and ``opg`` (MOO).
+
+        Returns ``(fill_price, should_defer)``. Standard TIFs (``day``, ``gtc``, ``ioc``, ``fok``)
+        preserve the default ``open_price`` fill immediately.
+        """
+        tif = self._normalize_time_in_force(order)
+        if tif not in {"cls", "opg"}:
+            return open_price, False
+
+        now = self._coerce_order_datetime(getattr(self, "datetime", None))
+        bar_ts = self._coerce_order_datetime(bar_dt)
+        created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+
+        def _session_bounds_for_date(target_date):
+            try:
+                if not self._sessions_built:
+                    self._build_daily_sessions()
+                sessions = [s for s in self._daily_sessions.get(target_date, []) if s[1].date() == target_date]
+                if sessions:
+                    return min(s[0] for s in sessions), max(s[1] for s in sessions)
+            except Exception:
+                pass
+            return None, None
+
+        def _to_same_tz(ts, ref):
+            if ts is None or ref is None:
+                return ts
+            try:
+                if ref.tzinfo is not None and ts.tzinfo is None:
+                    return ts.tz_localize(ref.tzinfo)
+                if ref.tzinfo is not None and ts.tzinfo is not None:
+                    return ts.tz_convert(ref.tzinfo)
+                if ref.tzinfo is None and ts.tzinfo is not None:
+                    return ts.tz_localize(None)
+            except Exception:
+                pass
+            return ts
+
+        if tif == "cls":
+            # Market-On-Close: fill at session close, never at an already-closed past bar.
+            if now is not None and bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+            if fill_timestep == "day":
+                return close_price, False
+            bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+            try:
+                time_to_close = self.get_time_to_close()
+            except Exception:
+                time_to_close = None
+            if isinstance(time_to_close, (int, float)) and time_to_close > bar_seconds:
+                return None, True
+            return close_price, False
+
+        # tif == "opg" (Market-On-Open): fill at the next session opening auction, never retroactively.
+        if now is None:
+            return open_price, False
+
+        session_open, _ = _session_bounds_for_date(now.date())
+        if created_at is not None:
+            created_cmp = _to_same_tz(created_at, now)
+        else:
+            created_cmp = now
+
+        if fill_timestep == "day":
+            if bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+                if (
+                    bar_cmp is not None
+                    and created_cmp is not None
+                    and bar_cmp.date() == created_cmp.date()
+                    and session_open is not None
+                ):
+                    open_cmp = _to_same_tz(session_open, created_cmp)
+                    if open_cmp is not None and created_cmp > open_cmp:
+                        return None, True
+            return open_price, False
+
+        bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+        if session_open is not None:
+            open_cmp = _to_same_tz(session_open, now)
+            if open_cmp is not None:
+                # If submitted strictly after today's open, wait until a later trading session's open.
+                if (
+                    created_cmp is not None
+                    and created_cmp.date() == now.date()
+                    and created_cmp > open_cmp
+                ):
+                    return None, True
+                seconds_from_open = (now - open_cmp).total_seconds()
+                if seconds_from_open < 0 or seconds_from_open >= bar_seconds:
+                    return None, True
+        return open_price, False
+
     def _normalize_time_in_force(self, order: Optional[Order]) -> str:
         value = getattr(order, "time_in_force", None) if order is not None else None
         return str(value or "day").strip().lower().replace("-", "_")
@@ -4200,6 +4322,10 @@ class BacktestingBroker(Broker):
             except Exception:
                 time_to_close = None
             return bool(time_to_close == 0 or (isinstance(time_to_close, (int, float)) and time_to_close <= 0))
+
+        if tif == "cls":
+            created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+            return not self._timestamps_same_order_date(created_at, now, order)
 
         return False
 

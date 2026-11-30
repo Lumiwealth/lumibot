@@ -52,6 +52,19 @@ def asset_identity(asset, quote=None):
     return result
 
 
+def _column_raw_values(frame, columns):
+    """Fetch underlying 1D column arrays without constructing intermediate pandas Series."""
+    mgr = getattr(frame, "_mgr", None)
+    iget_values = getattr(mgr, "iget_values", None)
+    if callable(iget_values):
+        col_index = frame.columns
+        if col_index.is_unique:
+            positions = col_index.get_indexer(columns)
+            if (positions >= 0).all():
+                return [iget_values(int(pos)) for pos in positions]
+    return [frame[column]._values for column in columns]
+
+
 def _frame_rows(frame, columns):
     """``frame[columns].itertuples(name=None)`` without building a Series per column.
 
@@ -63,12 +76,22 @@ def _frame_rows(frame, columns):
     if not columns or not frame.columns.is_unique:
         return frame[columns].itertuples(name=None)
     values = []
-    for column in columns:
-        array = frame[column]._values
+    for array in _column_raw_values(frame, columns):
         if not isinstance(array, np.ndarray) or array.dtype.kind not in "biufcO":
             return frame[columns].itertuples(name=None)
         values.append(array.tolist())
     return zip(frame.index, *values)
+
+
+_DEFAULT_FRAME_ROWS = _frame_rows
+
+
+def _iter_plain_rows(frame, arrays, start):
+    """Iterate unread plain numpy rows without slicing the DataFrame or constructing Series."""
+    if start >= len(frame):
+        return ()
+    idx = frame.index[start:] if start else frame.index
+    return zip(idx, *(array[start:].tolist() if start else array.tolist() for array in arrays))
 
 
 def _plain_arrays(frame, columns):
@@ -80,8 +103,7 @@ def _plain_arrays(frame, columns):
     if not columns or not frame.columns.is_unique:
         return None
     arrays = []
-    for column in columns:
-        array = frame[column]._values
+    for array in _column_raw_values(frame, columns):
         if not isinstance(array, np.ndarray) or array.dtype.kind not in "biuf":
             return None
         arrays.append(array)
@@ -325,6 +347,40 @@ class MarketInputEvidence:
             finally:
                 cursor.close()
 
+    def _encoded_identity(self, asset, quote=None):
+        raw_asset, raw_quote = asset if isinstance(asset, tuple) else (asset, quote)
+        key = (
+            getattr(raw_asset, "symbol", raw_asset),
+            getattr(raw_asset, "asset_type", None),
+            getattr(raw_asset, "expiration", None),
+            getattr(raw_asset, "strike", None),
+            getattr(raw_asset, "right", None),
+            getattr(raw_asset, "multiplier", None),
+            None if raw_quote is None else (
+                getattr(raw_quote, "symbol", raw_quote),
+                getattr(raw_quote, "asset_type", None),
+            ),
+        )
+        try:
+            cached = self._identity_cache.get(key)
+        except TypeError:
+            return _encoded(asset_identity(asset, quote))
+        if cached is None:
+            cached = _encoded(asset_identity(asset, quote))
+            if len(self._identity_cache) >= 4096:
+                self._identity_cache.clear()
+            self._identity_cache[key] = cached
+        return cached
+
+    def _encoded_columns(self, columns_tuple):
+        cached = self._columns_cache.get(columns_tuple)
+        if cached is None:
+            cached = _encoded(list(columns_tuple))
+            if len(self._columns_cache) >= 1024:
+                self._columns_cache.clear()
+            self._columns_cache[columns_tuple] = cached
+        return cached
+
     def record(self, *, asset, timestep, when, frame, purpose, quote=None):
         with self.lock:
             if self.max_observations is not None and self._observation_count >= self.max_observations:
@@ -340,11 +396,14 @@ class MarketInputEvidence:
             if frame is not None and not frame.empty and not columns:
                 self.incomplete.add("no_market_columns")
                 return
-            identity = _encoded(asset_identity(asset, quote))
+            identity = self._encoded_identity(asset, quote)
             observed = when.isoformat()
-            context = {"asset": identity, "timestep": str(timestep), "columns": _encoded(columns)}
+            columns_tuple = tuple(columns)
+            columns_encoded = self._encoded_columns(columns_tuple)
+            timestep_str = str(timestep)
+            context = {"asset": identity, "timestep": timestep_str, "columns": columns_encoded}
             timezone_name = str(frame.index.tz) if frame is not None else ""
-            digest = hashlib.sha256(('{"columns":' + context["columns"] + ',"rows":[').encode())
+            digest = hashlib.sha256(('{"columns":' + columns_encoded + ',"rows":[').encode())
             count, first, last, added_rows = 0, None, None, 0
             sequence = self._observation_count
             stream = arrays = reused = open_digest = None
@@ -352,7 +411,7 @@ class MarketInputEvidence:
             if frame is not None and not frame.empty and self.incremental and self.max_rows is None:
                 arrays = _plain_arrays(frame, columns)
                 if arrays is not None:
-                    stream = (identity, str(timestep), tuple(columns), timezone_name)
+                    stream = (identity, timestep_str, columns_tuple, timezone_name)
                     for state in self._prefix_states.get(stream, ()):
                         span = state.overlap(frame, arrays)
                         if span is not None:
@@ -368,9 +427,13 @@ class MarketInputEvidence:
             try:
                 with self._transaction():
                     if frame is not None:
-                        unread = frame.iloc[count:] if count else frame
-                        for index, *row in _frame_rows(unread, columns):
-                            signature = (identity, str(timestep), tuple(columns), timezone_name, index.value,
+                        if arrays is not None and _frame_rows is _DEFAULT_FRAME_ROWS:
+                            row_iter = _iter_plain_rows(frame, arrays, count)
+                        else:
+                            unread = frame.iloc[count:] if count else frame
+                            row_iter = _frame_rows(unread, columns)
+                        for index, *row in row_iter:
+                            signature = (identity, timestep_str, columns_tuple, timezone_name, index.value,
                                          tuple((type(v), v.hex() if isinstance(v, float) else v) for v in row))
                             try:
                                 cached = self._serialized_rows.get(signature)

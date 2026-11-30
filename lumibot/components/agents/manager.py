@@ -1168,11 +1168,15 @@ class AgentHandle:
         reasoning_effort: str | None = None,
         max_output_tokens: int | None = None,
         output_schema: Any | None = None,
+        replay_scope: str = "full",
     ) -> None:
         self.manager = manager
         self.name = name
         self.system_prompt = system_prompt
         self.default_model = default_model
+        if replay_scope not in {"full", "research"}:
+            raise ValueError("replay_scope must be 'full' or 'research'.")
+        self.replay_scope = replay_scope
         self.allow_trading = bool(allow_trading)
         self.allow_communication_reads = bool(allow_communication_reads)
         self.allow_communication_writes = bool(allow_communication_writes)
@@ -1975,6 +1979,42 @@ class AgentHandle:
         from .replay_cache import runtime_capability_fingerprint
 
         bound_tools = self._ensure_bound_tools()
+        tool_surface = [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "source": tool.source,
+                "metadata": _stable_tool_metadata_for_cache(tool),
+            }
+            for tool in bound_tools
+        ]
+        if self.replay_scope == "research":
+            # Research-scope cache key: decouple market research memos from portfolio sizing,
+            # risk parameters, memory notes, and strategy-file edits so iterating on risk rules
+            # reuses cached LLM research for the same simulated clock, prompt, and context.
+            clock_context = {
+                k: runtime_context.get(k)
+                for k in ("mode", "current_datetime", "strategy_timezone", "market", "quote_asset")
+                if k in runtime_context
+            }
+            payload = {
+                "replay_scope": "research",
+                "user_system_prompt": self.system_prompt,
+                "base_system_prompt": base_system_prompt,
+                "effective_system_prompt": effective_system_prompt,
+                "builtin_skill_fingerprint": builtin_skill_fingerprint,
+                "task_prompt": task_prompt,
+                "context": context or {},
+                "runtime_context": clock_context,
+                "model": model,
+                "reasoning_effort": reasoning_effort,
+                "tool_surface": tool_surface,
+            }
+            contract = getattr(self._runtime, "agent_tool_contract", None)
+            if contract is not None:
+                payload["agent_tool_contract"] = contract
+            return payload
+
         payload = {
             "user_system_prompt": self.system_prompt,
             "base_system_prompt": base_system_prompt,
@@ -1987,15 +2027,7 @@ class AgentHandle:
             "model": model,
             "reasoning_effort": reasoning_effort,
             "runtime_capabilities": runtime_capability_fingerprint(bound_tools, self._runtime),
-            "tool_surface": [
-                {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "source": tool.source,
-                    "metadata": _stable_tool_metadata_for_cache(tool),
-                }
-                for tool in bound_tools
-            ],
+            "tool_surface": tool_surface,
             "memory_notes": self._memory_prompt_notes(),
         }
         contract = getattr(self._runtime, "agent_tool_contract", None)
@@ -2358,6 +2390,36 @@ class AgentHandle:
             first_dt = _parse_datetime_like(result.first_event_at)
             if started_dt is not None and first_dt is not None:
                 result.first_event_latency_ms = max(int((first_dt - started_dt).total_seconds() * 1000), 0)
+
+    def run_if_triggered(
+        self,
+        condition: Any,
+        *,
+        task_prompt: str | None = None,
+        context: dict[str, Any] | None = None,
+        skip_reason: str = "gate_not_triggered",
+        **kwargs: Any,
+    ) -> AgentRunResult:
+        """Hybrid Python-gate + AI helper: invoke the LLM only when ``condition`` is truthy.
+
+        Accepts a bool (or truthy value) or a zero-argument callable. When false, returns
+        immediately with zero model/tool calls and ``result.payload["gate_triggered"] == False``.
+        """
+        triggered = bool(condition()) if callable(condition) else bool(condition)
+        if not triggered:
+            return AgentRunResult(
+                summary="",
+                model=kwargs.get("model") or self.default_model,
+                events=[],
+                cache_hit=False,
+                warnings=[{"kind": "gate_skipped", "message": skip_reason}],
+                payload={"gate_triggered": False, "skip_reason": skip_reason},
+            )
+        result = self.run(task_prompt=task_prompt, context=context, **kwargs)
+        if not isinstance(result.payload, dict):
+            result.payload = {}
+        result.payload["gate_triggered"] = True
+        return result
 
     def run(
         self,
@@ -2913,6 +2975,36 @@ class AgentManager:
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             return dict(pool.map(_one, jobs))
 
+    def run_batch(
+        self,
+        agent_name: str,
+        items: list[tuple[str | None, dict[str, Any] | None] | dict[str, Any]],
+        *,
+        max_concurrency: int = 5,
+    ) -> list[AgentRunResult]:
+        """Run one agent across a batch of prompts/contexts with bounded parallelism.
+
+        Preserves exact input order. Only model calls overlap; tool calls and shared state
+        bookkeeping remain serialized by ``_shared_state_lock``.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        if not items:
+            return []
+        handle = self._agents[agent_name]
+        workers = max(1, min(int(max_concurrency or 1), len(items)))
+
+        def _invoke(item: tuple[str | None, dict[str, Any] | None] | dict[str, Any]) -> AgentRunResult:
+            if isinstance(item, dict):
+                return handle.run(**item)
+            task_prompt, context = item
+            return handle.run(task_prompt=task_prompt, context=context)
+
+        if workers <= 1 or len(items) == 1:
+            return [_invoke(item) for item in items]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(_invoke, items))
+
     def _with_shared_state_lock(self, tool: BoundTool) -> BoundTool:
         lock = self._shared_state_lock
 
@@ -3372,6 +3464,7 @@ class AgentManager:
         reasoning_effort: str | None = None,
         max_output_tokens: int | None = None,
         output_schema: Any | None = None,
+        replay_scope: str = "full",
     ) -> AgentHandle:
         """Create a named agent.
 
@@ -3411,6 +3504,7 @@ class AgentManager:
             reasoning_effort=reasoning_effort,
             max_output_tokens=max_output_tokens,
             output_schema=output_schema,
+            replay_scope=replay_scope,
         )
         if cadence is not None:
             self.strategy.log_message(

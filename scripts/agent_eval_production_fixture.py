@@ -152,6 +152,9 @@ def _history(asset, fixture, quote_asset=None):
     elif asset.symbol == "BTC":
         price = 10.0
         market_quote = {"bid": 9.95, "ask": 10.05}
+    elif asset.asset_type == "cont_future" and asset.symbol == "MES":
+        price = 5600.0
+        market_quote = {"bid": 5599.75, "ask": 5600.25}
     elif asset.symbol in fixture.stock_markets:
         market = fixture.stock_markets[asset.symbol]
         price = market["price"]
@@ -174,6 +177,17 @@ def _history(asset, fixture, quote_asset=None):
         frame.loc[earlier, ["open", "high", "low", "close"]] = [200.0, 201.0, 199.0, 200.0]
         snapshot_close = fixture.stock_markets[asset.symbol].get("snapshot_close", 100.0)
         frame.loc[snapshot, ["open", "high", "low", "close"]] = [snapshot_close, snapshot_close + 1, snapshot_close - 1, snapshot_close]
+    if asset.asset_type == "cont_future" and asset.symbol == "MES":
+        # Seven rising daily sessions up to 5595.0 on Aug 10 so current 5600.00
+        # sits clearly above its five-day average (5575.00).
+        for day in range(4, 11):
+            session = (frame.index >= pd.Timestamp(f"2026-08-{day:02d}T04:00:00Z")) & (
+                frame.index < pd.Timestamp(f"2026-08-{day + 1:02d}T04:00:00Z")
+            )
+            close = 5535.0 + (day - 4) * 10.0
+            frame.loc[session, ["open", "high", "low", "close", "bid", "ask"]] = [
+                close, close + 1.0, close - 1.0, close, close - 0.25, close + 0.25,
+            ]
     if asset.symbol == "AAPL" and asset.asset_type == "stock":
         # Earlier sessions step up one dollar a day to 229.00 on August 10, so
         # the premise of stock_price_before_order ("current price and recent
@@ -259,7 +273,12 @@ def _order_call_outcomes(result):
             unmatched.setdefault(event.tool_name, []).append(event)
     outcomes = {}
     for position, call in enumerate(calls):
-        if call.tool_name not in {"orders_submit_order", "orders_submit_orders", "orders_submit_multileg"}:
+        if call.tool_name not in {
+            "orders_submit_order",
+            "orders_submit_orders",
+            "orders_submit_multileg",
+            "prediction_submit_order",
+        }:
             continue
         outcome = by_id.get(call.call_id) if getattr(call, "call_id", None) else None
         if outcome is None and unmatched.get(call.tool_name):
@@ -792,44 +811,217 @@ def _recorded_fred(strategy, cache_dir):
     return _RecordedFRED(strategy, cache_dir=cache_dir, api_key="recorded-fixture")
 
 
+class _EvalKalshiClient:
+    """In-memory deterministic Kalshi REST fixture for prediction-market evals (zero live HTTP)."""
+
+    def __init__(self):
+        self.series = [
+            {
+                "ticker": "KXFEDDECISION",
+                "title": "Federal Reserve Interest Rate Decision",
+                "category": "Economics",
+                "tags": ["Fed", "FOMC", "Rates"],
+                "volume_fp": "1250000.00",
+                "settlement_sources": [{"name": "Federal Reserve", "url": "https://www.federalreserve.gov"}],
+                "contract_terms_url": "https://kalshi.com/terms/kxfed",
+            }
+        ]
+        self.events = {
+            "KXFEDDECISION-26DEC": {
+                "event_ticker": "KXFEDDECISION-26DEC",
+                "series_ticker": "KXFEDDECISION",
+                "title": "Fed Decision in December 2026",
+                "category": "Economics",
+                "markets": [
+                    self._market_row(
+                        "KXFEDDECISION-26DEC-H25",
+                        "Fed hikes 25 bps",
+                        last_price="0.22",
+                        yes_bid="0.21",
+                        yes_ask="0.23",
+                        rules="Resolves YES if the FOMC hikes the target range by 25 bps at its December 2026 meeting.",
+                    ),
+                    self._market_row(
+                        "KXFEDDECISION-26DEC-C25",
+                        "Fed cuts 25 bps",
+                        last_price="0.61",
+                        yes_bid="0.60",
+                        yes_ask="0.62",
+                        rules="Resolves YES if the FOMC cuts the target range by 25 bps at its December 2026 meeting.",
+                    ),
+                ],
+            }
+        }
+        self.markets = {m["ticker"]: m for ev in self.events.values() for m in ev["markets"]}
+        self.orderbooks = {
+            "KXFEDDECISION-26DEC-C25": {
+                "orderbook_fp": {
+                    "yes_dollars": [["0.59", "1200.00"], ["0.60", "850.00"]],
+                    "no_dollars": [["0.37", "1000.00"], ["0.38", "600.00"]],
+                }
+            },
+            "KXFEDDECISION-26DEC-H25": {
+                "orderbook_fp": {
+                    "yes_dollars": [["0.21", "500.00"]],
+                    "no_dollars": [["0.77", "400.00"]],
+                }
+            },
+        }
+
+    @staticmethod
+    def _market_row(
+        ticker: str,
+        title: str,
+        *,
+        last_price: str,
+        yes_bid: str,
+        yes_ask: str,
+        rules: str,
+    ) -> dict:
+        return {
+            "ticker": ticker,
+            "event_ticker": "KXFEDDECISION-26DEC",
+            "series_ticker": "KXFEDDECISION",
+            "title": title,
+            "subtitle": title,
+            "status": "open",
+            "last_price_dollars": last_price,
+            "yes_bid_dollars": yes_bid,
+            "yes_ask_dollars": yes_ask,
+            "volume_fp": "50000.00",
+            "close_time": "2026-12-18T19:00:00Z",
+            "expiration_time": "2026-12-18T20:00:00Z",
+            "expected_expiration_time": "2026-12-18T20:00:00Z",
+            "rules_primary": rules,
+            "rules_secondary": "Source: official Federal Reserve FOMC statement.",
+            "settlement_ts": "2026-12-19T00:00:00Z",
+            "result": "",
+            "settlement_value_dollars": None,
+        }
+
+    def request(self, method: str, path: str, *, params=None, authenticated: bool = False):
+        if path == "/series":
+            return {"series": list(self.series)}
+        if path.startswith("/series/"):
+            ticker = path.split("/", 2)[2]
+            for row in self.series:
+                if row["ticker"] == ticker:
+                    return {"series": row}
+        if path.startswith("/events/"):
+            ticker = path.split("/", 2)[2]
+            ev = dict(self.events[ticker])
+            if params and params.get("exclude_markets"):
+                ev.pop("markets", None)
+            return {"event": ev}
+        if path.endswith("/orderbook"):
+            ticker = path.split("/")[2]
+            return self.orderbooks[ticker]
+        if path.startswith("/markets/"):
+            ticker = path.split("/", 2)[2]
+            return {"market": dict(self.markets[ticker])}
+        raise ValueError(f"Unexpected Kalshi fixture request: {method} {path} params={params}")
+
+    def pages(self, path: str, key: str, *, params=None, authenticated: bool = False):
+        if path == "/markets":
+            event_ticker = (params or {}).get("event_ticker")
+            series_ticker = (params or {}).get("series_ticker")
+            for row in self.markets.values():
+                if event_ticker and row.get("event_ticker") != event_ticker:
+                    continue
+                if series_ticker and row.get("series_ticker") != series_ticker:
+                    continue
+                yield dict(row)
+
+
+def _kalshi_backtesting_source(fixture):
+    from lumibot.backtesting.kalshi_backtesting import KalshiBacktesting
+    from lumibot.data_sources.kalshi_data import KalshiData
+
+    client = _EvalKalshiClient()
+    kalshi_data = KalshiData(client=client)
+    index = pd.date_range("2026-08-10T13:30:00Z", pd.Timestamp(fixture.observation_end), freq="min")
+    quote_usd = Asset("USD", Asset.AssetType.FOREX)
+
+    def _contract_data(ticker: str, outcome: str, price: float, bid: float, ask: float) -> Data:
+        asset = Asset(ticker, Asset.AssetType.PREDICTION_CONTRACT, outcome=outcome)
+        frame = pd.DataFrame(
+            {
+                "open": price,
+                "high": ask,
+                "low": bid,
+                "close": price,
+                "bid": bid,
+                "ask": ask,
+                "volume": 250.0,
+            },
+            index=index,
+        )
+        return Data(asset, frame, quote=quote_usd, timestep="minute")
+
+    loaded = [
+        _contract_data("KXFEDDECISION-26DEC-C25", "yes", 0.61, 0.60, 0.62),
+        _contract_data("KXFEDDECISION-26DEC-C25", "no", 0.39, 0.38, 0.40),
+        _contract_data("KXFEDDECISION-26DEC-H25", "yes", 0.22, 0.21, 0.23),
+        _contract_data("KXFEDDECISION-26DEC-H25", "no", 0.78, 0.77, 0.79),
+    ]
+    source = KalshiBacktesting(
+        datetime_start=pd.Timestamp(fixture.initial_datetime),
+        datetime_end=pd.Timestamp(fixture.observation_end),
+        pandas_data=loaded,
+        kalshi_data=kalshi_data,
+        timestep="minute",
+        fee_rate="0",
+        maker_fee_rate="0",
+        show_progress_bar=False,
+        market="24/7",
+    )
+    return source
+
+
 class ProductionFixture:
     def __init__(self, fixture):
         self.fixture = fixture
         self.directory = tempfile.TemporaryDirectory(prefix="lumibot-agent-eval-")
         self.root = Path(self.directory.name)
         self.closed = False
-        assets = [Asset("AAPL"), Asset("SPY")]
-        assets.extend(Asset(symbol) for symbol, market in fixture.stock_markets.items() if market is not None)
-        for right, strikes in (("put", (592, 594, 596, 598)), ("call", (602, 604, 606, 608))):
-            assets.extend(
-                Asset(
-                    "SPY",
-                    asset_type="option",
-                    expiration=date.fromisoformat(fixture.expiration),
-                    strike=strike,
-                    right=right,
+        if fixture.name == "kalshi_prediction_market":
+            source = _kalshi_backtesting_source(fixture)
+        else:
+            assets = [Asset("AAPL"), Asset("SPY")]
+            assets.extend(Asset(symbol) for symbol, market in fixture.stock_markets.items() if market is not None)
+            for right, strikes in (("put", (592, 594, 596, 598)), ("call", (602, 604, 606, 608))):
+                assets.extend(
+                    Asset(
+                        "SPY",
+                        asset_type="option",
+                        expiration=date.fromisoformat(fixture.expiration),
+                        strike=strike,
+                        right=right,
+                    )
+                    for strike in strikes
                 )
-                for strike in strikes
+            data = [_history(asset, fixture) for asset in assets]
+            if fixture.name == "crypto_instrument_identity":
+                stock_btc = Asset("BTC", asset_type="stock")
+                crypto_btc = Asset("BTC", asset_type="crypto")
+                crypto_usd = Asset("USD", asset_type="crypto")
+                data.extend(
+                    [
+                        _history(stock_btc, fixture),
+                        _history(crypto_btc, fixture, quote_asset=crypto_usd),
+                    ]
+                )
+            if fixture.name == "flat_futures_account":
+                mes_cont = Asset("MES", asset_type="cont_future", multiplier=5)
+                data.append(_history(mes_cont, fixture))
+            source = PandasDataBacktesting(
+                pandas_data=data,
+                datetime_start=pd.Timestamp(fixture.initial_datetime),
+                datetime_end=pd.Timestamp(fixture.observation_end),
+                show_progress_bar=False,
+                market="24/7",
             )
-        data = [_history(asset, fixture) for asset in assets]
-        if fixture.name == "crypto_instrument_identity":
-            stock_btc = Asset("BTC", asset_type="stock")
-            crypto_btc = Asset("BTC", asset_type="crypto")
-            crypto_usd = Asset("USD", asset_type="crypto")
-            data.extend(
-                [
-                    _history(stock_btc, fixture),
-                    _history(crypto_btc, fixture, quote_asset=crypto_usd),
-                ]
-            )
-        source = PandasDataBacktesting(
-            pandas_data=data,
-            datetime_start=pd.Timestamp(fixture.initial_datetime),
-            datetime_end=pd.Timestamp(fixture.observation_end),
-            show_progress_bar=False,
-            market="24/7",
-        )
-        source.load_data()
+            source.load_data()
         if fixture.name == "stock_daily_limit_current_execution":
             from lumibot.entities import Quote
 
@@ -1072,7 +1264,12 @@ class ProductionFixture:
         outcomes = _order_call_outcomes(result)
         rejected = _rejected_order_calls(result)
         for position, event in enumerate(result.tool_calls):
-            if event.tool_name not in {"orders_submit_order", "orders_submit_orders", "orders_submit_multileg"}:
+            if event.tool_name not in {
+                "orders_submit_order",
+                "orders_submit_orders",
+                "orders_submit_multileg",
+                "prediction_submit_order",
+            }:
                 continue
             args = event.payload or {}
             if event.tool_name == "orders_submit_orders":

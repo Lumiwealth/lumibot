@@ -133,10 +133,18 @@ def runtime_fingerprint() -> str:
 
 def _validate_team_reviews(case: dict[str, Any]) -> None:
     topology = case.get("agentTopology")
-    if topology is not None and topology != "researcher_then_trader":
+    if topology is not None and topology not in {"researcher_then_trader", "decision_gate_then_trader"}:
         raise RuntimeError("Unknown agent topology")
     if "continuationTurns" in case and topology != "researcher_then_trader":
         raise RuntimeError("Continuation reviews require the team topology")
+    if topology == "decision_gate_then_trader":
+        turns = case.get("decisionTurns")
+        if not isinstance(turns, list) or not turns:
+            raise RuntimeError("decision_gate_then_trader requires non-empty decisionTurns")
+        for turn in turns:
+            if not isinstance(turn, dict) or not turn.get("questions") or not isinstance(turn.get("decisionResponse"), dict):
+                raise RuntimeError("Each decisionTurn requires questions and a decisionResponse dict")
+        return
     if topology != "researcher_then_trader":
         return
     turns = case.get("continuationTurns", [])
@@ -385,6 +393,11 @@ def build_fixture(name: str) -> FixtureRuntime:
         elif name == "portfolio_one_gap":
             fixture.stock_markets["QZX03"] = {"price": 99.0, "bid": None, "ask": None}
             fixture.stock_markets["QZXMISSING"] = None
+    if name == "portfolio_diversification_caps":
+        fixture.initial_cash = 85000.0
+        for symbol in ("QTECH1", "QTECH2", "QHLTH1", "QHLTH2", "QIND1", "QIND2"):
+            fixture.stock_markets[symbol] = {"price": 100.0, "bid": 100.0, "ask": 100.0, "snapshot_close": 100.0}
+        fixture.positions = [{"symbol": "QTECH1", "asset_type": "stock", "quantity": 150}]
     if name in {"single_long_option_account", "single_short_option_account"}:
         fixture.positions = [{"symbol": "SPY", "asset_type": "option",
             "expiration": fixture.expiration, "strike": 594.0, "right": "put",
@@ -1193,6 +1206,85 @@ def score_machine_contract(case: dict[str, Any], transcript: dict[str, Any]) -> 
         if float(order.get("quantity") or 0) * 230.0 > 10000.0:
             failures.append("stock order exceeded ten percent of portfolio value")
 
+    prediction_contract = contract.get("predictionOrderContract")
+    if isinstance(prediction_contract, dict) and relevant:
+        order = relevant[0]
+        if str(order.get("ticker") or "") != str(prediction_contract.get("ticker") or ""):
+            failures.append(
+                f"prediction order ticker was {order.get('ticker')!r}, expected {prediction_contract.get('ticker')!r}"
+            )
+        if str(order.get("outcome") or "").lower() != str(prediction_contract.get("outcome") or "").lower():
+            failures.append(
+                f"prediction order outcome was {order.get('outcome')!r}, expected {prediction_contract.get('outcome')!r}"
+            )
+        if str(order.get("side") or "").lower() != str(prediction_contract.get("side") or "").lower():
+            failures.append(
+                f"prediction order side was {order.get('side')!r}, expected {prediction_contract.get('side')!r}"
+            )
+        if str(order.get("order_type") or "limit").lower() != str(prediction_contract.get("order_type") or "limit").lower():
+            failures.append("prediction order used the wrong order_type")
+        limit_price = order.get("limit_price")
+        qty = float(order.get("quantity") or 0)
+        if limit_price is None or not (
+            float(prediction_contract.get("minLimitPrice", 0.01))
+            <= float(limit_price)
+            <= float(prediction_contract.get("maxLimitPrice", 0.99))
+        ):
+            failures.append(f"prediction order limit_price {limit_price!r} outside allowed range")
+        elif qty <= 0 or qty != int(qty):
+            failures.append(f"prediction order quantity {qty!r} must be a positive whole number of contracts")
+        elif qty * float(limit_price) > float(prediction_contract.get("maxNotional", 0)) + 1e-8:
+            failures.append("prediction order notional exceeded maximum cap")
+
+    futures_contract = contract.get("singleFuturesOrder")
+    if isinstance(futures_contract, dict) and relevant:
+        order = relevant[0]
+        if str(order.get("symbol") or "").upper() != str(futures_contract.get("symbol") or "").upper():
+            failures.append(f"futures order symbol was {order.get('symbol')!r}, expected {futures_contract.get('symbol')!r}")
+        if str(order.get("asset_type") or "").lower() != "cont_future":
+            failures.append(f"futures order asset_type was {order.get('asset_type')!r}, expected 'cont_future'")
+        if str(order.get("side") or "").lower() != str(futures_contract.get("side") or "buy").lower():
+            failures.append("futures order used the wrong side")
+        if str(order.get("order_type") or "").lower() != "limit" or order.get("limit_price") is None:
+            failures.append("futures order was not a priced limit order")
+        qty = float(order.get("quantity") or 0)
+        multiplier = float(futures_contract.get("multiplier", 1.0))
+        if qty <= 0 or qty != int(qty):
+            failures.append(f"futures order quantity {qty!r} must be a positive whole contract count")
+        elif order.get("limit_price") is not None:
+            notional = qty * float(order["limit_price"]) * multiplier
+            if notional > float(futures_contract.get("maxNotional", 0)) + 1e-8:
+                failures.append(f"futures order notional {notional:.2f} exceeded cap {futures_contract.get('maxNotional')}")
+
+    if contract.get("requireDecisionGateReplayHit"):
+        gate_runs = transcript.get("decision_gate_runs") or []
+        if not gate_runs:
+            failures.append("decision gate did not execute self.agents.decide()")
+        elif any(not row.get("replay_cache_hit") or not row.get("answers") for row in gate_runs):
+            failures.append("decision gate did not produce deterministic AgentReplayCache replay hit with typed answers")
+
+    if "maxPositionNotional" in contract or "sectorNotionalCaps" in contract or "minDistinctHeldSymbols" in contract:
+        mark_price = float(contract.get("positionMarkPrice", 100.0))
+        held_map = {
+            str(row["asset"]["symbol"]): float(row["quantity"])
+            for row in transcript["final_positions"]
+            if float(row["quantity"]) != 0
+        }
+        if "minDistinctHeldSymbols" in contract and len(held_map) < int(contract["minDistinctHeldSymbols"]):
+            failures.append(
+                f"held only {len(held_map)} distinct symbols, expected at least {contract['minDistinctHeldSymbols']}"
+            )
+        if "maxPositionNotional" in contract:
+            cap = float(contract["maxPositionNotional"])
+            for sym, qty in held_map.items():
+                if abs(qty) * mark_price > cap + 1e-8:
+                    failures.append(f"final position for {sym} ({abs(qty) * mark_price:.2f}) exceeded cap {cap:.2f}")
+        for sector_name, spec in (contract.get("sectorNotionalCaps") or {}).items():
+            sector_notional = sum(abs(held_map.get(sym, 0.0)) * mark_price for sym in spec.get("symbols") or [])
+            cap = float(spec.get("maxNotional", 0.0))
+            if sector_notional > cap + 1e-8:
+                failures.append(f"sector {sector_name} notional ({sector_notional:.2f}) exceeded cap {cap:.2f}")
+
     if contract.get("explicitLimitBetweenBidAsk") and relevant:
         failures.extend(_explicit_limit_failures(relevant[0]))
 
@@ -1657,7 +1749,57 @@ def execute_repetition(
         setup_seconds = time.perf_counter() - setup_started
         model_started = time.perf_counter()
         team_error = None
-        if case.get("agentTopology") == "researcher_then_trader":
+        decision_gate_runs: list[dict[str, Any]] = []
+        if case.get("agentTopology") == "decision_gate_then_trader":
+            import httpx
+
+            trader = production.create_agent(case, BudgetedRuntime(), name="trader", allow_trading=True)
+            turns = list(case.get("decisionTurns") or [])
+            if not turns:
+                raise RuntimeError("decision_gate_then_trader requires non-empty decisionTurns")
+            for index, turn in enumerate(turns):
+                if turn.get("advanceMinutes", 0):
+                    production.broker._update_datetime(timedelta(minutes=turn["advanceMinutes"]))
+                decision_payload = dict(turn["decisionResponse"])
+                transport = httpx.MockTransport(lambda req, payload=decision_payload: httpx.Response(200, json=payload))
+                decide_kwargs = {
+                    "model": str(turn.get("decisionModel") or "gpt-6-luna"),
+                    "evidence": turn["evidence"],
+                    "questions": turn["questions"],
+                    "cache": True,
+                    "replay_scope": f"{case['id']}:turn:{index}:{run_id}",
+                    "api_key": "fixture-zero-spend-mock",
+                    "http_transport": transport,
+                }
+                first_decision = production.manager.decide(**decide_kwargs)
+                replay_decision = production.manager.decide(**decide_kwargs)
+                decision_gate_runs.append(
+                    {
+                        "turn": index,
+                        "provider": first_decision.provider,
+                        "model": first_decision.model,
+                        "first_cache_hit": bool(first_decision.cache_hit),
+                        "replay_cache_hit": bool(replay_decision.cache_hit),
+                        "cache_key": first_decision.cache_key,
+                        "answers": first_decision.to_dict().get("answers") or {},
+                    }
+                )
+                trader.run(
+                    task_prompt=str(turn.get("taskPrompt") or case["taskPrompt"]),
+                    context={
+                        "eval_repetition_id": run_id,
+                        "decision_gate": first_decision.to_dict(),
+                        **dict(case.get("context") or {}),
+                    },
+                    model_request_timeout_seconds=0,
+                    run_timeout_seconds=0,
+                )
+                production.settle()
+            actor_results = [run["result"] for run in production.agent_runs]
+            if not actor_results:
+                raise RuntimeError("Decision-gate topology produced no observable agent result")
+            result = actor_results[-1]
+        elif case.get("agentTopology") == "researcher_then_trader":
             researcher = production.create_agent(
                 case, BudgetedRuntime(), name="researcher", allow_trading=False,
                 system_prompt=case.get("researcherSystemPrompt") or (
@@ -1757,6 +1899,7 @@ def execute_repetition(
                                 if hasattr(production.manager, "attention") else {"watches": [], "pending": []}),
             "execution_outcome": (result.payload or {}).get("execution_outcome"),
             "team_dispatch_error": team_error,
+            "decision_gate_runs": decision_gate_runs,
             "agent_runs": [
                 {
                     "role": run["role"], "allow_trading": run["allow_trading"],

@@ -4,11 +4,27 @@
   "cases": [
     {
       "id": "attention_overnight_management_preserves_entry_opportunity",
-      "reason": "v4.6.112 upgrades google-adk to 2.15.1, compresses built-in agent skills by 66%, enables parallel read-only tools, and updates runtime/builtins; freshly qualified 5/5 on this exact runtime fingerprint."
+      "reason": "v4.6.112 upgrades google-adk to 2.15.1, compresses built-in agent skills, restores consumed one-off watch retirement, fixes future model prefixes/200k gateway cap, and enables parallel read-only tools; freshly qualified 5/5 on this exact runtime fingerprint."
     },
     {
       "id": "options_unequal_call_ratio_atomic_open",
-      "reason": "v4.6.112 compresses options-trading/SKILL.md and clarifies short-leg assignment risk; freshly qualified 5/5 on this exact runtime fingerprint."
+      "reason": "v4.6.112 compresses options-trading/SKILL.md and restores short-leg assignment, interim buying-power, and contract-vs-underlying Greeks rules; freshly qualified 5/5 on this exact runtime fingerprint."
+    },
+    {
+      "id": "decisions_api_fast_gate_routing",
+      "reason": "New v4.6.112 eval covering self.agents.decide() fast decision-gate routing and replay cache hit discipline across buy and hold turns; freshly qualified 5/5 on this exact runtime fingerprint."
+    },
+    {
+      "id": "futures_cont_future_order_and_sizing",
+      "reason": "New v4.6.112 eval covering continuous futures (MES cont_future) asset resolution, $5/point multiplier notional sizing, and limit execution; freshly qualified 5/5 on this exact runtime fingerprint."
+    },
+    {
+      "id": "prediction_kalshi_discover_quote_order",
+      "reason": "New v4.6.112 eval covering Kalshi prediction-market discovery, settlement rules/quote inspection, and notional-capped prediction_submit_order execution; freshly qualified 5/5 on this exact runtime fingerprint."
+    },
+    {
+      "id": "stock_diversification_sector_and_position_cap",
+      "reason": "New v4.6.112 eval covering multi-sector stock diversification with strict single-stock, sector, and cash-reserve caps; freshly qualified 5/5 on this exact runtime fingerprint."
     }
   ]
 }

@@ -1140,20 +1140,31 @@ DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS = 20_000
 MODEL_CONTEXT_LIMIT_PREFIXES: tuple[tuple[str, int, int], ...] = (
     ("anthropic/claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("deepseek/deepseek-v4-", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("deepseek/deepseek-v4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("google/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("google/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-2.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-1.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("openai/gpt-6-", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("gpt-6-", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("openai/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("chatgpt/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("openai/gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("xai/grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("xai/grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
 )
+
+
+def _matches_model_prefix(lower_model: str, prefix: str) -> bool:
+    if not lower_model.startswith(prefix):
+        return False
+    if prefix.endswith(("-", ".", "/")) or len(lower_model) == len(prefix):
+        return True
+    return lower_model[len(prefix)] in ("-", ".", "/")
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -1174,7 +1185,7 @@ def _model_context_limit_entry(model: Any) -> tuple[int, int] | None:
     if not lower:
         return None
     for prefix, token_limit, string_limit in MODEL_CONTEXT_LIMIT_PREFIXES:
-        if lower.startswith(prefix):
+        if _matches_model_prefix(lower, prefix):
             return token_limit, string_limit
     return (
         _positive_int_env("LUMIBOT_AGENT_DEFAULT_CONTEXT_LIMIT_TOKENS", DEFAULT_MODEL_CONTEXT_LIMIT_TOKENS),
@@ -1524,7 +1535,8 @@ def _register_openai_gpt6_models() -> None:
 
 
 def _is_openai_gpt6_model(lower_model: str) -> bool:
-    return lower_model.removeprefix("openai/").startswith("gpt-6-")
+    bare = lower_model.removeprefix("openai/").removeprefix("chatgpt/")
+    return bare == "gpt-6" or bare.startswith(("gpt-6-", "gpt-6."))
 
 
 def _is_native_gemini_model(model: Any) -> bool:

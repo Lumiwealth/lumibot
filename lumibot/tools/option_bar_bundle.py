@@ -295,7 +295,7 @@ def _symbol_window_covered(
         return True
     bounds = coverage.get(sym)
     if bounds is None:
-        return True
+        return False
     cov_start, cov_end = bounds
     if cov_start > req_start:
         return False

@@ -3264,13 +3264,22 @@ class Broker(ABC):
         items = bucket.get_list()
         rev = getattr(bucket, "revision", None)
         n = len(items)
+        is_backtesting = bool(getattr(self, "IS_BACKTESTING_BROKER", False))
         entry = caches.get(bucket_id)
         if entry is not None:
             idx_map, prev_rev, prev_len = entry
             if prev_rev == rev and prev_len == n:
-                return idx_map.get(key)
+                found = idx_map.get(key)
+                if found is not None:
+                    oid = getattr(found, "identifier", None)
+                    if is_backtesting or (oid is not None and (oid if isinstance(oid, str) else str(oid)) == key):
+                        return found
+                elif is_backtesting:
+                    return None
+                # Live broker miss or in-place identifier mutation (e.g. Alpaca _modify_order):
+                # rebuild the small live bucket index before concluding the order is absent.
             # Append-only growth: revision increased by exactly the number of appended items
-            if rev is not None and prev_rev is not None and n > prev_len and (rev - prev_rev) == (n - prev_len):
+            elif rev is not None and prev_rev is not None and n > prev_len and (rev - prev_rev) == (n - prev_len):
                 for order in items[prev_len:]:
                     oid = getattr(order, "identifier", None)
                     if oid is not None:
@@ -3278,7 +3287,13 @@ class Broker(ABC):
                         if s not in idx_map:
                             idx_map[s] = order
                 caches[bucket_id] = (idx_map, rev, n)
-                return idx_map.get(key)
+                found = idx_map.get(key)
+                if found is not None:
+                    oid = getattr(found, "identifier", None)
+                    if is_backtesting or (oid is not None and (oid if isinstance(oid, str) else str(oid)) == key):
+                        return found
+                elif is_backtesting:
+                    return None
 
         idx_map = {}
         for order in items:

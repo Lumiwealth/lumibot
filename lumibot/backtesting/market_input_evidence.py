@@ -694,8 +694,10 @@ class MarketInputEvidence:
         states[stream] = candidates[: self.max_prefix_states_per_stream]
         total = sum(state.rows for entries in states.values() for state in entries)
         while len(states) > self.max_prefix_states or total > self.max_prefix_rows:
-            _, dropped = states.popitem(last=False)
+            dropped_stream, dropped = states.popitem(last=False)
             total -= sum(state.rows for state in dropped)
+            for obs_key in [k for k in self._last_frame_obs if k[0] == dropped_stream]:
+                self._last_frame_obs.pop(obs_key, None)
 
 
 @contextmanager

@@ -180,6 +180,11 @@ _RUNTIME_HISTORY_NO_DATA_WINDOWS: Dict[str, Tuple[datetime, datetime]] = {}
 # in one run this way. This is in-process state only: it is never written to the cache,
 # so a later process still retries (see the history integrity contract).
 _RUNTIME_ATTEMPTED_HISTORY_SEGMENTS: Dict[str, list[Tuple[datetime, datetime]]] = {}
+# Consecutive empty-payload tail-fetch tracker per runtime key: (streak, last_empty_end_utc).
+# Prevents rolling-window backtests (e.g. XAU/USD hourly) from polling the downloader on every
+# advancing bar when a provider repeatedly returns empty history payloads. Automatically resets
+# on any non-empty fetch or when _RUNTIME_HISTORY_NO_DATA_WINDOWS is cleared.
+_RUNTIME_EMPTY_TAIL_STREAK: Dict[str, Tuple[int, datetime]] = {}
 _RUNTIME_DAILY_GAP_CHECKED_WINDOWS: set[tuple[str, str, str]] = set()
 _RUNTIME_DAILY_GAP_REPAIR_PAUSED_UNTIL: float = 0.0
 _RUNTIME_HOURLY_GAP_CHECKED_SERIES: Dict[
@@ -1092,6 +1097,26 @@ def _previous_equity_session_close_before(
         return None
 
 
+def _empty_tail_backoff_skips(
+    runtime_key: str,
+    seg_start: datetime,
+    seg_end: datetime,
+    bar_step: timedelta,
+) -> bool:
+    if runtime_key not in _RUNTIME_HISTORY_NO_DATA_WINDOWS:
+        _RUNTIME_EMPTY_TAIL_STREAK.pop(runtime_key, None)
+        return False
+    entry = _RUNTIME_EMPTY_TAIL_STREAK.get(runtime_key)
+    if entry is None:
+        return False
+    streak, last_end = entry
+    if streak < 2 or seg_end <= last_end:
+        return False
+    step = bar_step if (bar_step and bar_step > timedelta(0)) else timedelta(hours=1)
+    min_advance = min(step * (2 ** min(streak - 1, 10)), timedelta(days=7))
+    return (seg_end - last_end) < min_advance
+
+
 def _history_segment_already_attempted(runtime_key: str, seg_start: datetime, seg_end: datetime) -> bool:
     for attempted_start, attempted_end in _RUNTIME_ATTEMPTED_HISTORY_SEGMENTS.get(runtime_key, ()):
         if attempted_start <= seg_start and seg_end <= attempted_end:
@@ -1685,6 +1710,15 @@ def get_price_data(
                     seg_end,
                 )
                 continue
+            if _empty_tail_backoff_skips(runtime_no_data_key, seg_start, seg_end, bar_step):
+                logger.debug(
+                    "IBKR empty-tail backoff active for %s timestep=%s: %s -> %s",
+                    getattr(asset, "symbol", None),
+                    timestep,
+                    seg_start,
+                    seg_end,
+                )
+                continue
             _remember_attempted_history_segment(runtime_no_data_key, seg_start, seg_end)
             checkpoint_state = {"frame": df_cache}
 
@@ -1825,6 +1859,11 @@ def get_price_data(
                         min(existing_block[0], start_utc),
                         max(existing_block[1], end_utc),
                     )
+                prev_streak, prev_empty_end = _RUNTIME_EMPTY_TAIL_STREAK.get(runtime_no_data_key, (0, seg_end))
+                _RUNTIME_EMPTY_TAIL_STREAK[runtime_no_data_key] = (
+                    prev_streak + 1,
+                    max(prev_empty_end, seg_end),
+                )
                 record_history_health(
                     series_id=_history_health_series_id(asset=asset, quote=quote, timestep=timestep,
                         exchange=effective_exchange, source=history_source, include_after_hours=include_after_hours),
@@ -1839,6 +1878,7 @@ def get_price_data(
                 )
                 continue
             if fetched is not None and not fetched.empty:
+                _RUNTIME_EMPTY_TAIL_STREAK.pop(runtime_no_data_key, None)
                 merged = _merge_frames(df_cache, fetched)
                 published = _write_cache_frame(cache_file, merged)
                 if published is not None:

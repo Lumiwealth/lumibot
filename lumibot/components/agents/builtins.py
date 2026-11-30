@@ -254,6 +254,7 @@ _ACCOUNT_MUTATING_ORDER_TOOLS = {
     "orders_submit_multileg",
     "orders_cancel_order",
     "orders_modify_order",
+    "prediction_submit_order",
 }
 
 
@@ -5785,6 +5786,559 @@ def _bind_attention_remove(strategy: Any, manager: Any) -> BoundTool:
                     "A submitted exit is not confirmed closure. Check positions and exact pending orders first.")
 
 
+def _prediction_market_data_source(strategy: Any) -> Any | None:
+    """Return the active prediction-market data source (e.g. KalshiData, KalshiBacktesting) if supported."""
+    broker = getattr(strategy, "broker", None)
+    candidates = [
+        getattr(strategy, "data_source", None),
+        getattr(strategy, "_data_source", None),
+        getattr(broker, "data_source", None) if broker is not None else None,
+        broker,
+    ]
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        source_name = str(getattr(candidate, "SOURCE", "") or "").strip().upper()
+        broker_name = str(getattr(candidate, "name", "") or "").strip().lower()
+        has_discovery = callable(getattr(candidate, "search_markets", None)) and callable(
+            getattr(candidate, "get_market_metadata", None)
+        )
+        if has_discovery or source_name.startswith(("KALSHI", "POLYMARKET")) or broker_name in {
+            "kalshi",
+            "kalshi_backtesting",
+            "polymarket",
+        }:
+            return candidate
+    return None
+
+
+def _disabled_prediction_tool_if_needed(
+    strategy: Any,
+    tool_name: str,
+    *,
+    mutates_trading: bool = False,
+) -> BoundTool | None:
+    if _prediction_market_data_source(strategy) is not None:
+        return None
+
+    def unavailable_prediction_tool(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "tool_error": True,
+            "tool_name": tool_name,
+            "error": {
+                "type": "UnsupportedBroker",
+                "message": "Prediction-market tools require a prediction-market broker or data source (such as Kalshi).",
+            },
+        }
+
+    meta: dict[str, Any] = {
+        "kind": "prediction",
+        "disabled": True,
+        "disabled_reason": "active broker/data source does not support prediction markets",
+    }
+    if mutates_trading:
+        meta["mutates_trading"] = True
+    return BoundTool(
+        name=tool_name,
+        description="Prediction-market tool unavailable on the active broker/data source.",
+        function=unavailable_prediction_tool,
+        source="builtin",
+        metadata=meta,
+    )
+
+
+def _prediction_sanitize_row(data_source: Any, row: dict[str, Any]) -> dict[str, Any]:
+    visible_fn = getattr(data_source, "_visible_market_row", None)
+    if callable(visible_fn):
+        return dict(visible_fn(row))
+    return dict(row)
+
+
+def _prediction_get_rules(data_source: Any, ticker: str) -> dict[str, Any] | None:
+    rules_fn = getattr(data_source, "get_market_rules", None)
+    if not callable(rules_fn):
+        backing = getattr(data_source, "kalshi_data", None)
+        rules_fn = getattr(backing, "get_market_rules", None) if backing is not None else None
+    if not callable(rules_fn):
+        return None
+    rules = rules_fn(ticker)
+    if not isinstance(rules, dict):
+        return None
+    sanitized = dict(rules)
+    if isinstance(sanitized.get("raw"), dict):
+        sanitized["raw"] = _prediction_sanitize_row(data_source, sanitized["raw"])
+    return sanitized
+
+
+def _prediction_quote_for_outcome(strategy: Any, data_source: Any, ticker: str, outcome: str) -> dict[str, Any]:
+    from lumibot.entities import Asset
+
+    normalized_outcome = str(outcome or "").strip().lower()
+    asset = Asset(ticker, Asset.AssetType.PREDICTION_CONTRACT, outcome=normalized_outcome)
+    quote_usd = Asset("USD", Asset.AssetType.FOREX)
+    quote_obj = None
+    get_quote_fn = getattr(strategy, "get_quote", None)
+    if callable(get_quote_fn):
+        try:
+            quote_obj = get_quote_fn(asset, quote=quote_usd)
+        except TypeError:
+            quote_obj = get_quote_fn(asset)
+    elif callable(getattr(data_source, "get_quote", None)):
+        quote_obj = data_source.get_quote(asset, quote=quote_usd)
+
+    bid = getattr(quote_obj, "bid", None) if quote_obj is not None else None
+    ask = getattr(quote_obj, "ask", None) if quote_obj is not None else None
+    price = getattr(quote_obj, "price", None) if quote_obj is not None else None
+    bid_size = getattr(quote_obj, "bid_size", None) if quote_obj is not None else None
+    ask_size = getattr(quote_obj, "ask_size", None) if quote_obj is not None else None
+    volume = getattr(quote_obj, "volume", None) if quote_obj is not None else None
+    timestamp = getattr(quote_obj, "timestamp", None) if quote_obj is not None else None
+    raw_data = getattr(quote_obj, "raw_data", None) if quote_obj is not None else None
+
+    mid = None
+    spread = None
+    if bid is not None and ask is not None:
+        mid = round((float(bid) + float(ask)) / 2.0, 6)
+        spread = round(float(ask) - float(bid), 6)
+
+    row: dict[str, Any] = {
+        "ticker": ticker,
+        "outcome": normalized_outcome,
+        "asset": asset.to_dict(),
+        "bid": float(bid) if bid is not None else None,
+        "ask": float(ask) if ask is not None else None,
+        "mid": mid,
+        "spread": spread,
+        "price": float(price) if price is not None else None,
+        "bid_size": float(bid_size) if bid_size is not None else None,
+        "ask_size": float(ask_size) if ask_size is not None else None,
+        "volume": float(volume) if volume is not None else None,
+        "timestamp": timestamp.isoformat() if hasattr(timestamp, "isoformat") else timestamp,
+    }
+    if isinstance(raw_data, dict):
+        if "liquidity_model" in raw_data:
+            row["liquidity_model"] = raw_data["liquidity_model"]
+        if isinstance(raw_data.get("orderbook_fp"), dict):
+            row["_orderbook_fp"] = raw_data["orderbook_fp"]
+    return row
+
+
+def _bind_prediction_discover_markets(strategy: Any, manager: Any) -> BoundTool:
+    disabled = _disabled_prediction_tool_if_needed(strategy, "prediction_discover_markets")
+    if disabled is not None:
+        return disabled
+
+    def prediction_discover_markets(
+        query: str | None = None,
+        limit: int = 20,
+        status: str = "open",
+        category: str | None = None,
+        series_ticker: str | None = None,
+        event_ticker: str | None = None,
+        include_rules: bool = False,
+    ) -> dict[str, Any]:
+        data_source = _prediction_market_data_source(strategy)
+        if data_source is None:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_discover_markets",
+                "error": {"type": "UnsupportedBroker", "message": "No prediction-market data source is configured."},
+            }
+        try:
+            event_payload = None
+            markets: list[dict[str, Any]] = []
+            if event_ticker:
+                get_event_fn = getattr(data_source, "get_event", None)
+                if not callable(get_event_fn):
+                    backing = getattr(data_source, "kalshi_data", None)
+                    get_event_fn = getattr(backing, "get_event", None) if backing is not None else None
+                if callable(get_event_fn):
+                    ev = get_event_fn(event_ticker)
+                    event_payload = {
+                        k: v for k, v in (ev or {}).items() if k != "markets"
+                    }
+                    raw_markets = list((ev or {}).get("markets") or [])
+                    markets = [_prediction_sanitize_row(data_source, m) for m in raw_markets[: int(limit)]]
+                else:
+                    markets = list(
+                        data_source.search_markets(
+                            query=query,
+                            limit=int(limit),
+                            status=status,
+                            event_ticker=event_ticker,
+                        )
+                        or []
+                    )
+            else:
+                search_kwargs: dict[str, Any] = {"limit": int(limit)}
+                if status:
+                    search_kwargs["status"] = status
+                if category:
+                    search_kwargs["category"] = category
+                if series_ticker:
+                    search_kwargs["series_ticker"] = series_ticker
+                markets = list(data_source.search_markets(query=query, **search_kwargs) or [])
+
+            if include_rules:
+                enriched: list[dict[str, Any]] = []
+                for market in markets:
+                    item = dict(market)
+                    ticker = item.get("ticker")
+                    if isinstance(ticker, str) and ticker:
+                        try:
+                            rules = _prediction_get_rules(data_source, ticker)
+                            if rules is not None:
+                                item["rules"] = {k: v for k, v in rules.items() if k != "raw"}
+                        except Exception:
+                            pass
+                    enriched.append(item)
+                markets = enriched
+
+            return {
+                "ok": True,
+                "count": len(markets),
+                "event": event_payload,
+                "markets": markets,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_discover_markets",
+                "error": {"type": exc.__class__.__name__, "message": str(exc)},
+            }
+
+    return BoundTool(
+        name="prediction_discover_markets",
+        description=(
+            "Search or list open prediction-market events and child contracts with settlement rules "
+            "(for example on Kalshi). Pass query, series_ticker, category, or event_ticker."
+        ),
+        function=prediction_discover_markets,
+        source="builtin",
+        metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True, "cache_scope": "backtest_bar"},
+    )
+
+
+def _bind_prediction_get_market(strategy: Any, manager: Any) -> BoundTool:
+    disabled = _disabled_prediction_tool_if_needed(strategy, "prediction_get_market")
+    if disabled is not None:
+        return disabled
+
+    def prediction_get_market(
+        ticker: str,
+        include_rules: bool = True,
+        include_orderbook: bool = True,
+    ) -> dict[str, Any]:
+        data_source = _prediction_market_data_source(strategy)
+        if data_source is None:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_get_market",
+                "error": {"type": "UnsupportedBroker", "message": "No prediction-market data source is configured."},
+            }
+        cleaned_ticker = str(ticker or "").strip()
+        if not cleaned_ticker:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_get_market",
+                "error": {"type": "ValueError", "message": "ticker must be a non-empty prediction market ticker."},
+            }
+        try:
+            market = data_source.get_market_metadata(cleaned_ticker)
+            if not market and hasattr(data_source, "kalshi_data"):
+                raw_meta = data_source.kalshi_data.get_market_metadata(cleaned_ticker)
+                market = _prediction_sanitize_row(data_source, raw_meta)
+            rules = None
+            if include_rules:
+                rules = _prediction_get_rules(data_source, cleaned_ticker)
+                if isinstance(rules, dict):
+                    rules = {k: v for k, v in rules.items() if k != "raw"}
+            yes_quote = _prediction_quote_for_outcome(strategy, data_source, cleaned_ticker, "yes")
+            no_quote = _prediction_quote_for_outcome(strategy, data_source, cleaned_ticker, "no")
+            orderbook = yes_quote.pop("_orderbook_fp", None) or no_quote.pop("_orderbook_fp", None)
+            no_quote.pop("_orderbook_fp", None)
+            result: dict[str, Any] = {
+                "ok": True,
+                "ticker": cleaned_ticker,
+                "market": market,
+                "rules": rules,
+                "quotes": {"yes": yes_quote, "no": no_quote},
+            }
+            if include_orderbook:
+                result["orderbook"] = orderbook
+            return result
+        except Exception as exc:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_get_market",
+                "error": {"type": exc.__class__.__name__, "message": str(exc)},
+            }
+
+    return BoundTool(
+        name="prediction_get_market",
+        description=(
+            "Inspect one prediction-market contract by ticker: returns market metadata, settlement rules, "
+            "YES/NO bid/ask quotes, and orderbook liquidity when available."
+        ),
+        function=prediction_get_market,
+        source="builtin",
+        metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True, "cache_scope": "backtest_bar"},
+    )
+
+
+def _bind_prediction_quote(strategy: Any, manager: Any) -> BoundTool:
+    disabled = _disabled_prediction_tool_if_needed(strategy, "prediction_quote")
+    if disabled is not None:
+        return disabled
+
+    def prediction_quote(
+        ticker: str,
+        outcome: Literal["yes", "no", "both"] = "both",
+    ) -> dict[str, Any]:
+        data_source = _prediction_market_data_source(strategy)
+        if data_source is None:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_quote",
+                "error": {"type": "UnsupportedBroker", "message": "No prediction-market data source is configured."},
+            }
+        cleaned_ticker = str(ticker or "").strip()
+        normalized_outcome = str(outcome or "both").strip().lower()
+        if not cleaned_ticker:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_quote",
+                "error": {"type": "ValueError", "message": "ticker must be a non-empty prediction market ticker."},
+            }
+        if normalized_outcome not in {"yes", "no", "both"}:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_quote",
+                "error": {"type": "ValueError", "message": "outcome must be 'yes', 'no', or 'both'."},
+            }
+        try:
+            if normalized_outcome == "both":
+                yes_q = _prediction_quote_for_outcome(strategy, data_source, cleaned_ticker, "yes")
+                no_q = _prediction_quote_for_outcome(strategy, data_source, cleaned_ticker, "no")
+                yes_q.pop("_orderbook_fp", None)
+                no_q.pop("_orderbook_fp", None)
+                return {
+                    "ok": True,
+                    "ticker": cleaned_ticker,
+                    "yes": yes_q,
+                    "no": no_q,
+                }
+            single = _prediction_quote_for_outcome(strategy, data_source, cleaned_ticker, normalized_outcome)
+            single.pop("_orderbook_fp", None)
+            return {"ok": True, **single}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_quote",
+                "error": {"type": exc.__class__.__name__, "message": str(exc)},
+            }
+
+    return BoundTool(
+        name="prediction_quote",
+        description=(
+            "Get current YES and/or NO bid, ask, mid, spread, last price, and book sizes for a prediction-market contract."
+        ),
+        function=prediction_quote,
+        source="builtin",
+        metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True, "cache_scope": "backtest_bar"},
+    )
+
+
+def _bind_prediction_submit_order(strategy: Any, manager: Any) -> BoundTool:
+    disabled = _disabled_prediction_tool_if_needed(strategy, "prediction_submit_order", mutates_trading=True)
+    if disabled is not None:
+        return disabled
+
+    def prediction_submit_order(
+        *,
+        ticker: str,
+        outcome: Literal["yes", "no"],
+        side: Literal["buy", "sell"],
+        quantity: float,
+        reason: str,
+        order_type: Literal["limit", "market"] = "limit",
+        limit_price: float | None = None,
+        time_in_force: str = "gtc",
+        public_reason: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned_ticker = str(ticker or "").strip()
+        normalized_outcome = str(outcome or "").strip().lower()
+        normalized_side = str(side or "").strip().lower()
+        normalized_order_type = str(order_type or "limit").strip().lower()
+        if not cleaned_ticker:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": "ValueError", "message": "ticker must be a non-empty prediction market ticker."},
+            }
+        if normalized_outcome not in {"yes", "no"}:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": "ValueError", "message": "outcome must be 'yes' or 'no'."},
+            }
+        if normalized_side not in {"buy", "sell"}:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": "ValueError", "message": "side must be 'buy' or 'sell'."},
+            }
+        if normalized_order_type not in {"limit", "market"}:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": "ValueError", "message": "order_type must be 'limit' or 'market'."},
+            }
+        try:
+            qty = float(quantity)
+        except (TypeError, ValueError):
+            qty = -1.0
+        if qty <= 0:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": "ValueError", "message": "quantity must be a positive number of contracts."},
+            }
+        if normalized_order_type == "limit":
+            if limit_price is None:
+                return {
+                    "ok": False,
+                    "tool_error": True,
+                    "tool_name": "prediction_submit_order",
+                    "error": {"type": "ValueError", "message": "limit_price is required for limit orders."},
+                }
+            price_val = float(limit_price)
+            if not (0.0 < price_val < 1.0):
+                return {
+                    "ok": False,
+                    "tool_error": True,
+                    "tool_name": "prediction_submit_order",
+                    "error": {
+                        "type": "ValueError",
+                        "message": "Prediction-contract limit_price must be strictly between 0.00 and 1.00 USD.",
+                    },
+                }
+        else:
+            price_val = None
+
+        from lumibot.entities import Asset, Order
+
+        asset = Asset(cleaned_ticker, Asset.AssetType.PREDICTION_CONTRACT, outcome=normalized_outcome)
+        quote_usd = Asset("USD", Asset.AssetType.FOREX)
+        enum_order_type = Order.OrderType.LIMIT if normalized_order_type == "limit" else Order.OrderType.MARKET
+        try:
+            created = strategy.create_order(
+                asset,
+                qty,
+                normalized_side,
+                order_type=enum_order_type,
+                limit_price=price_val,
+                time_in_force=time_in_force,
+                quote=quote_usd,
+            )
+            public_evidence = {"evidence": {"public_reason": public_reason}} if public_reason is not None else {}
+            submitted = strategy.submit_order(created, reason=reason, **public_evidence)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "prediction_submit_order",
+                "error": {"type": exc.__class__.__name__, "message": str(exc)},
+                "execution_outcome": _returned_submission_outcome("unknown"),
+            }
+
+        order_payload = _order_to_dict(submitted)
+        memory = getattr(strategy, "memory", None)
+        if memory is not None and hasattr(memory, "record_order_submitted"):
+            try:
+                memory.record_order_submitted(
+                    order=submitted,
+                    symbol=cleaned_ticker,
+                    side=normalized_side,
+                    quantity=qty,
+                    order_type=normalized_order_type,
+                    asset_type="prediction_contract",
+                    limit_price=price_val,
+                    quote_symbol="USD",
+                    time_in_force=time_in_force,
+                    order_payload=order_payload,
+                    metadata={"outcome": normalized_outcome},
+                    **_agent_memory_context_kwargs(),
+                )
+            except Exception:
+                pass
+        return {
+            "ok": _submission_certainty(submitted) == "confirmed_submitted",
+            "order": order_payload,
+            "execution_outcome": _returned_submission_outcome(_submission_certainty(submitted)),
+        }
+
+    return BoundTool(
+        name="prediction_submit_order",
+        description=(
+            "Submit a limit or market YES/NO order for a prediction-market contract (prices in USD from 0.01 to 0.99)."
+            + _PUBLIC_ORDER_REASON_DESCRIPTION
+        ),
+        function=prediction_submit_order,
+        source="builtin",
+        metadata={"kind": "prediction", "mutates_trading": True},
+    )
+
+
+class _PredictionTools:
+    def discover_markets(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="prediction_discover_markets",
+            description="Search or list open prediction-market events and contracts with settlement rules.",
+            binder=_bind_prediction_discover_markets,
+            metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True},
+        )
+
+    def get_market(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="prediction_get_market",
+            description="Inspect a prediction-market contract's metadata, settlement rules, YES/NO quotes, and orderbook.",
+            binder=_bind_prediction_get_market,
+            metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True},
+        )
+
+    def quote(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="prediction_quote",
+            description="Get current YES and/or NO bid/ask quotes for a prediction-market contract.",
+            binder=_bind_prediction_quote,
+            metadata={"kind": "prediction", "read_only": True, "concurrent_safe": True},
+        )
+
+    def submit_order(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="prediction_submit_order",
+            description="Submit a limit or market YES/NO order for a prediction-market contract.",
+            binder=_bind_prediction_submit_order,
+            metadata={"kind": "prediction", "mutates_trading": True},
+        )
+
+
 class _AttentionTools:
     def watch(self) -> ToolDefinition:
         return ToolDefinition(name="attention_watch", description="Save a persistent read-only attention condition.", binder=_bind_attention_watch)
@@ -5812,6 +6366,7 @@ class _BuiltinTools:
     notifications = _NotificationTools()
     memory = _MemoryTools()
     orders = _OrderTools()
+    prediction = _PredictionTools()
     attention = _AttentionTools()
 
     def all(self) -> list[ToolDefinition]:
@@ -5902,6 +6457,10 @@ class _BuiltinTools:
             self.orders.get_status(),
             self.orders.wait_for_terminal(),
             self.orders.modify(),
+            self.prediction.discover_markets(),
+            self.prediction.get_market(),
+            self.prediction.quote(),
+            self.prediction.submit_order(),
         ]
 
 

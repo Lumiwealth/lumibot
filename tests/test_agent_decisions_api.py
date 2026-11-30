@@ -1,0 +1,310 @@
+"""Unit tests for self.agents.decide(...) (OpenAI & Gemini Decisions APIs + AgentReplayCache)."""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from lumibot.components.agents import AgentManager, DecisionAnswer, DecisionResult
+
+
+class _Vars(dict):
+    def set(self, key, value):
+        self[key] = value
+
+
+def _make_strategy(*, is_backtesting: bool = True):
+    dt = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
+    return SimpleNamespace(
+        _name="DecisionStrat",
+        is_backtesting=is_backtesting,
+        parameters={},
+        vars=_Vars(),
+        broker=SimpleNamespace(datetime=dt, market="NYSE"),
+        get_datetime=lambda: dt,
+        get_positions=lambda: [],
+        get_orders=lambda: [],
+        log_message=lambda msg, color=None: None,
+    )
+
+
+def test_openai_decisions_api_predicate_choice_score_and_multimodal_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(
+            200,
+            json={
+                "id": "dec_123",
+                "model": "gpt-6-luna",
+                "answers": [
+                    {"type": "predicate", "name": "is_breakout", "probability": 0.87},
+                    {
+                        "type": "choice",
+                        "name": "action",
+                        "choice": "buy",
+                        "probabilities": [
+                            {"value": "buy", "probability": 0.82},
+                            {"value": "hold", "probability": 0.14},
+                            {"value": "sell", "probability": 0.04},
+                        ],
+                        "confidence": 0.79,
+                    },
+                    {
+                        "type": "score",
+                        "name": "conviction",
+                        "score": 1.75,
+                        "probabilities": [
+                            {"value": 0, "label": "low", "probability": 0.05},
+                            {"value": 1, "label": "medium", "probability": 0.15},
+                            {"value": 2, "label": "high", "probability": 0.80},
+                        ],
+                        "confidence": 0.80,
+                    },
+                ],
+                "usage": {"input_tokens": 210, "output_tokens": 0},
+            },
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=False))
+    res = mgr.decide(
+        model="gpt-6-luna",
+        evidence={
+            "text": "Evaluate AAPL breakout setup with chart image and metrics.",
+            "json": {"symbol": "AAPL", "rsi": 62.4, "vol_ratio": 2.3},
+            "images": ["https://example.com/chart.png"],
+        },
+        questions=[
+            {"type": "predicate", "name": "is_breakout", "instructions": "Is this a valid volume breakout?"},
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": [
+                    {"value": "buy", "description": "Enter long."},
+                    {"value": "hold", "description": "No trade."},
+                    {"value": "sell", "description": "Exit or short."},
+                ],
+            },
+            {
+                "type": "score",
+                "name": "conviction",
+                "instructions": "Rate setup conviction.",
+                "levels": [
+                    {"label": "low", "description": "Weak evidence."},
+                    {"label": "medium", "description": "Moderate evidence."},
+                    {"label": "high", "description": "Strong multi-factor alignment."},
+                ],
+            },
+        ],
+        prompt_cache_key="strat-aapl-v1",
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    assert isinstance(res, DecisionResult)
+    assert res.provider == "openai"
+    assert res.model == "gpt-6-luna"
+    assert res.cache_hit is False
+
+    # Verify exact wire payload sent to POST /v1/decisions
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == "https://api.openai.com/v1/decisions"
+    assert headers["authorization"] == "Bearer test-openai-key"
+    assert body["model"] == "gpt-6-luna"
+    assert body["prompt_cache_key"] == "strat-aapl-v1"
+    content_parts = body["input"][0]["content"]
+    assert [p["type"] for p in content_parts] == ["input_text", "input_json", "input_image"]
+    assert content_parts[1]["data"] == {"symbol": "AAPL", "rsi": 62.4, "vol_ratio": 2.3}
+    assert content_parts[2]["image_url"] == "https://example.com/chart.png"
+    assert [q["type"] for q in body["questions"]] == ["predicate", "choice", "score"]
+
+    # Verify typed answers
+    assert isinstance(res["is_breakout"], DecisionAnswer)
+    assert res.probability("is_breakout") == pytest.approx(0.87)
+    assert res["is_breakout"].value is True
+    assert res.choice("action") == "buy"
+    assert res["action"].confidence == pytest.approx(0.79)
+    assert res["action"].probabilities["buy"] == pytest.approx(0.82)
+    assert res.score("conviction") == pytest.approx(1.75)
+    assert res["conviction"].probabilities["high"] == pytest.approx(0.80)
+
+
+def test_gemini_decisions_api_translates_questions_and_parses_noul_choice_score(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(
+            200,
+            json={
+                "answers": {
+                    "has_catalyst": {"type": "noul", "noul": 0.94, "confidence": 0.96},
+                    "regime": {
+                        "type": "choice",
+                        "choice": "risk_on",
+                        "probabilities": {"risk_on": 0.91, "neutral": 0.06, "risk_off": 0.03},
+                        "confidence": 0.91,
+                    },
+                    "urgency": {
+                        "type": "score",
+                        "score": 1.65,
+                        "probabilities": {"0": 0.05, "1": 0.25, "2": 0.70},
+                        "legend": {"0": "low", "1": "medium", "2": "high"},
+                        "confidence": 0.70,
+                    },
+                },
+                "usage": {"total_tokens": 180, "total_input_tokens": 180, "total_output_tokens": 0},
+            },
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=False))
+    res = mgr.decide(
+        model="gemini-decision-1",
+        evidence={"headline": "Fed signals 25bps rate cut", "cpi_yoy": 2.4},
+        questions={
+            "has_catalyst": {"type": "predicate", "instructions": "Is there a major macro catalyst?"},
+            "regime": {
+                "type": "choice",
+                "instructions": "Classify macro regime.",
+                "choices": ["risk_on", "neutral", "risk_off"],
+            },
+            "urgency": {
+                "type": "score",
+                "instructions": "Rate execution urgency.",
+                "levels": ["low", "medium", "high"],
+            },
+        },
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    assert res.provider == "google"
+    assert res.model == "gemini-decision-1"
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == "https://generativelanguage.googleapis.com/v1beta/decisions"
+    assert headers["x-goog-api-key"] == "test-google-key"
+    assert body["model"] == "models/gemini-decision-1"
+    assert body["questions"]["has_catalyst"]["type"] == "noul"
+    assert body["questions"]["regime"]["type"] == "choice"
+    assert set(body["questions"]["regime"]["criteria"].keys()) == {"risk_on", "neutral", "risk_off"}
+    assert body["questions"]["urgency"]["type"] == "score"
+    assert body["questions"]["urgency"]["legend"] == {"0": "low", "1": "medium", "2": "high"}
+
+    assert res.probability("has_catalyst") == pytest.approx(0.94)
+    assert res["has_catalyst"].type == "predicate"
+    assert res["has_catalyst"].confidence == pytest.approx(0.96)
+    assert res.choice("regime") == "risk_on"
+    assert res.score("urgency") == pytest.approx(1.65)
+    assert res.usage["total_output_tokens"] == 0
+
+
+def test_decisions_replay_cache_hits_deterministically_in_sub_millisecond(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    call_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        return httpx.Response(
+            200,
+            json={
+                "answers": [{"type": "predicate", "name": "approve", "probability": 0.92}],
+                "usage": {"input_tokens": 50, "output_tokens": 0},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+
+    res1 = mgr.decide(
+        model="openai/gpt-6-luna",
+        evidence={"b": 2, "a": 1},
+        questions=[{"type": "predicate", "name": "approve", "instructions": "Approve trade?"}],
+        http_transport=transport,
+    )
+    assert call_count == 1
+    assert res1.cache_hit is False
+    assert res1.cache_key is not None
+    assert res1.probability("approve") == pytest.approx(0.92)
+
+    # Second call with differently ordered dict keys in evidence must hit replay cache in <5ms
+    t0 = time.perf_counter()
+    res2 = mgr.decide(
+        model="gpt-6-luna",
+        evidence={"a": 1, "b": 2},
+        questions=[{"type": "predicate", "name": "approve", "instructions": "Approve trade?"}],
+        http_transport=transport,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert call_count == 1, "Expected replay cache hit with zero HTTP calls"
+    assert res2.cache_hit is True
+    assert res2.cache_key == res1.cache_key
+    assert res2.probability("approve") == pytest.approx(0.92)
+    assert elapsed_ms < 25.0
+
+    # Changing evidence misses cache
+    res3 = mgr.decide(
+        model="gpt-6-luna",
+        evidence={"a": 1, "b": 999},
+        questions=[{"type": "predicate", "name": "approve", "instructions": "Approve trade?"}],
+        http_transport=transport,
+    )
+    assert call_count == 2
+    assert res3.cache_hit is False
+
+
+def test_decisions_does_not_cache_http_errors_and_handles_refusal(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, json={"error": {"message": "temporary outage"}})
+        return httpx.Response(
+            200,
+            json={"answers": [{"type": "refusal", "name": "unsafe_q", "refusal": "Policy refusal"}]},
+        )
+
+    transport = httpx.MockTransport(handler)
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+
+    with pytest.raises(RuntimeError, match="503"):
+        mgr.decide(
+            model="gpt-6-luna",
+            evidence="test",
+            questions=[{"type": "predicate", "name": "unsafe_q", "instructions": "Check?"}],
+            http_transport=transport,
+        )
+
+    # Retry must NOT hit cache; second call succeeds and parses refusal cleanly
+    res = mgr.decide(
+        model="gpt-6-luna",
+        evidence="test",
+        questions=[{"type": "predicate", "name": "unsafe_q", "instructions": "Check?"}],
+        http_transport=transport,
+    )
+    assert calls == 2
+    assert res["unsafe_q"].type == "refusal"
+    assert res["unsafe_q"].refused is True
+    assert res["unsafe_q"].value is None

@@ -274,7 +274,7 @@ def _normalize_questions(questions: list[dict[str, Any]] | dict[str, dict[str, A
             raise ValueError(f"Decision questions must have unique non-empty names (problem at {name!r}).")
         seen_names.add(name)
         qtype = _normalize_question_type(spec.get("type", ""))
-        instructions = spec.get("instructions")
+        instructions = spec.get("instructions") or spec.get("prompt")
         if not instructions:
             raise ValueError(f"Decision question {name!r} requires non-empty 'instructions'.")
 
@@ -646,7 +646,45 @@ def execute_decision(
             return DecisionResult.from_dict(cached, cache_hit=True, cache_key=cache_key, latency_ms=0)
 
     t0 = time.perf_counter()
-    if provider == "openai":
+    managed_gateway_url = str(os.environ.get("BOTSPOT_AI_GATEWAY_URL") or "").strip().rstrip("/")
+    managed_gateway_token = str(os.environ.get("BOTSPOT_AI_GATEWAY_TOKEN") or "").strip()
+    has_byok_key = bool(api_key) or (
+        bool(os.environ.get("OPENAI_API_KEY"))
+        if provider == "openai"
+        else bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
+    )
+
+    if not has_byok_key and not base_url and managed_gateway_url and managed_gateway_token:
+        import uuid as _uuid
+
+        url = (
+            managed_gateway_url
+            if managed_gateway_url.endswith("/v1/decisions")
+            else f"{managed_gateway_url}/v1/decisions"
+        )
+        headers = {
+            "Authorization": f"Bearer {managed_gateway_token}",
+            "Content-Type": "application/json",
+        }
+        provider_body = (
+            _build_openai_request(
+                clean_model,
+                normalized_evidence,
+                normalized_questions,
+                prompt_cache_key=prompt_cache_key,
+            )
+            if provider == "openai"
+            else _build_gemini_request(clean_model, normalized_evidence, normalized_questions)
+        )
+        body = {
+            "requestId": str(_uuid.uuid4()),
+            "provider": provider,
+            "model": clean_model,
+            "serviceTier": "default",
+            "input": provider_body.get("input", normalized_evidence),
+            "questions": provider_body.get("questions", normalized_questions),
+        }
+    elif provider == "openai":
         resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         if not resolved_key:
             raise RuntimeError("OpenAI Decisions API requires OPENAI_API_KEY (or explicit api_key).")

@@ -308,3 +308,45 @@ def test_decisions_does_not_cache_http_errors_and_handles_refusal(tmp_path, monk
     assert res["unsafe_q"].type == "refusal"
     assert res["unsafe_q"].refused is True
     assert res["unsafe_q"].value is None
+
+
+def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
+    import json
+    import httpx
+    from lumibot.components.agents.decisions import execute_decision
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("BOTSPOT_AI_GATEWAY_URL", "https://api.botspot.trade/ai-gateway")
+    monkeypatch.setenv("BOTSPOT_AI_GATEWAY_TOKEN", "test-capability-token")
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-6-luna",
+                "resolvedModel": "gpt-6-luna",
+                "answers": [
+                    {"name": "action", "type": "choice", "choice": "BUY", "probabilities": {"BUY": 0.88, "HOLD": 0.12}},
+                ],
+                "usage": {"inputTokens": 42, "outputTokens": 0},
+            },
+        )
+
+    res = execute_decision(
+        model="openai/gpt-6-luna",
+        evidence={"symbol": "BTC", "ret_5m_pct": 1.2},
+        questions=[{"name": "action", "type": "choice", "prompt": "Buy or hold?", "choices": ["BUY", "HOLD"]}],
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert seen["url"] == "https://api.botspot.trade/ai-gateway/v1/decisions"
+    assert seen["auth"] == "Bearer test-capability-token"
+    assert seen["body"]["provider"] == "openai"
+    assert seen["body"]["model"] == "gpt-6-luna"
+    assert res.choice("action") == "BUY"

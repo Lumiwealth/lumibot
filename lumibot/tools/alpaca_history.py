@@ -7,12 +7,13 @@ request to cache series and back to the SDK ``BarSet.df`` shape.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pandas as pd
 
 from lumibot.data_sources.exceptions import InvalidBars
-from lumibot.tools import shared_bar_cache
+from lumibot.tools import option_bar_bundle, shared_bar_cache
 
 
 def _value(value):
@@ -115,62 +116,102 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
     ):
         return method(request)
 
-    adjustment = _value(getattr(request, "adjustment", None))
-    legacy_scopes = _legacy_scopes(client)
-    series = {
-        symbol: shared_bar_cache.BarSeries.make(
-            "alpaca",
-            symbol,
-            _timestep(request.timeframe),
-            # One Alpaca cache for every connection. What changes the numbers is in the
-            # contract below (feed, adjustment, bar size...), never who asked. Plans differ only
-            # in access to the latest 15 minutes, and the cache never stores unsettled bars.
-            scope=shared_bar_cache.shared_scope("alpaca"),
-            legacy_scopes=legacy_scopes,
-            adjusted=adjustment not in (None, "raw"),
-            requestType=type(request).__name__,
-            timeframe=str(request.timeframe),
-            feed=_value(getattr(request, "feed", None)),
-            adjustment=adjustment,
-            asof=getattr(request, "asof", None),
-            currency=_value(getattr(request, "currency", None)),
-        )
-        for symbol in symbols
-    }
-    by_series = {item: symbol for symbol, item in series.items()}
+    asset_class = _request_asset_class(request)
+    ts_str = _timestep(request.timeframe)
+    bundle_results: dict[str, pd.DataFrame] = {}
+    remaining_symbols = list(symbols)
 
-    def fetch(members, start, stop):
-        wanted = [by_series[item] for item in members]
-        params = request.model_copy(
-            update={"symbol_or_symbols": wanted, "start": start.to_pydatetime(), "end": stop.to_pydatetime()}
-        )
-        frame = _frame(method(params), wanted)
-        from lumibot.tools import backtest_telemetry
+    # Expired OCC option bars are packed into one bundled Parquet per (root, YYYY-MM, timestep)
+    # to cut S3 GET/PUT counts by ~100x-200x. Check bundles first and fall back seamlessly to
+    # per-contract shared_bar_cache for active or unbundled contracts.
+    if asset_class == "option" and not refresh:
+        today = pd.Timestamp(now).date() if now is not None else datetime.now(timezone.utc).date()
+        groups: dict[tuple[str, str], list[str]] = {}
+        for sym in symbols:
+            parsed = option_bar_bundle.parse_occ_key(sym)
+            if parsed is not None and parsed[1] < today:
+                groups.setdefault((parsed[0], parsed[2]), []).append(sym)
+        if groups:
+            for (root, expiry_month), grp_syms in groups.items():
+                loaded, confirmed_empty = option_bar_bundle.read_bundle_symbols(
+                    root=root,
+                    expiry_month=expiry_month,
+                    timestep=ts_str,
+                    symbols=grp_syms,
+                    start=request.start,
+                    end=request.end,
+                    use_remote_cache=True,
+                )
+                for sym, frame in loaded.items():
+                    bundle_results[sym] = frame
+                for sym in confirmed_empty:
+                    if sym not in bundle_results:
+                        bundle_results[sym] = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+            remaining_symbols = [sym for sym in symbols if sym not in bundle_results]
 
-        backtest_telemetry.record_provider_rows(len(frame))
-        out = {}
-        for item in members:
-            symbol = by_series[item]
-            if not frame.empty and symbol in frame.index.get_level_values(0):
-                out[item] = frame.xs(symbol, level=0)
-            else:
-                out[item] = None
-        return out
+    results = {}
+    series = {}
+    if remaining_symbols:
+        adjustment = _value(getattr(request, "adjustment", None))
+        legacy_scopes = _legacy_scopes(client)
+        series = {
+            symbol: shared_bar_cache.BarSeries.make(
+                "alpaca",
+                symbol,
+                ts_str,
+                # One Alpaca cache for every connection. What changes the numbers is in the
+                # contract below (feed, adjustment, bar size...), never who asked. Plans differ only
+                # in access to the latest 15 minutes, and the cache never stores unsettled bars.
+                scope=shared_bar_cache.shared_scope("alpaca"),
+                legacy_scopes=legacy_scopes,
+                adjusted=adjustment not in (None, "raw"),
+                requestType=type(request).__name__,
+                timeframe=str(request.timeframe),
+                feed=_value(getattr(request, "feed", None)),
+                adjustment=adjustment,
+                asof=getattr(request, "asof", None),
+                currency=_value(getattr(request, "currency", None)),
+            )
+            for symbol in remaining_symbols
+        }
+        by_series = {item: symbol for symbol, item in series.items()}
 
-    try:
-        results = shared_bar_cache.read_bars_many(
-            list(series.values()), request.start, request.end, fetch, now=now, refresh=refresh,
-            strict_ohlcv=True,  # Alpaca's existing contract: invalid provider OHLCV is an explicit error
-            confirmed_empty=(lambda item: bool(empty_ok(by_series[item]))) if empty_ok is not None else None,
-        )
-    except InvalidBars as exc:
-        raise InvalidBars("Alpaca returned invalid OHLCV bars; shared cache was not written") from exc
-    pieces = [
-        pd.concat([results[series[symbol]]], keys=[symbol], names=["symbol", "timestamp"])
-        for symbol in symbols
-        if not results[series[symbol]].empty
-    ]
+        def fetch(members, start, stop):
+            wanted = [by_series[item] for item in members]
+            params = request.model_copy(
+                update={"symbol_or_symbols": wanted, "start": start.to_pydatetime(), "end": stop.to_pydatetime()}
+            )
+            frame = _frame(method(params), wanted)
+            from lumibot.tools import backtest_telemetry
+
+            backtest_telemetry.record_provider_rows(len(frame))
+            out = {}
+            for item in members:
+                symbol = by_series[item]
+                if not frame.empty and symbol in frame.index.get_level_values(0):
+                    out[item] = frame.xs(symbol, level=0)
+                else:
+                    out[item] = None
+            return out
+
+        try:
+            results = shared_bar_cache.read_bars_many(
+                list(series.values()), request.start, request.end, fetch, now=now, refresh=refresh,
+                strict_ohlcv=True,  # Alpaca's existing contract: invalid provider OHLCV is an explicit error
+                confirmed_empty=(lambda item: bool(empty_ok(by_series[item]))) if empty_ok is not None else None,
+            )
+        except InvalidBars as exc:
+            raise InvalidBars("Alpaca returned invalid OHLCV bars; shared cache was not written") from exc
+
+    pieces = []
+    for symbol in symbols:
+        frame = bundle_results[symbol] if symbol in bundle_results else results[series[symbol]]
+        if not frame.empty:
+            pieces.append(pd.concat([frame], keys=[symbol], names=["symbol", "timestamp"]))
     result = pd.concat(pieces).sort_index() if pieces else _empty()
     stats = next(iter(results.values())).attrs.get("historyCache", {}) if results else {}
+    if bundle_results:
+        stats = dict(stats)
+        stats["optionBundleHits"] = len(bundle_results)
     result.attrs["historyCache"] = dict(stats)
     return SimpleNamespace(df=result)

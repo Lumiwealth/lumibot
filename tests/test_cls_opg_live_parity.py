@@ -12,6 +12,13 @@ from lumibot.entities import Asset, Data, Order
 from lumibot.strategies import Strategy
 
 
+@pytest.fixture(autouse=True)
+def _isolate_pandas_data_source(monkeypatch):
+    """Ensure local .env BACKTESTING_DATA_SOURCE never overrides PandasDataBacktesting in unit tests."""
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCE", raising=False)
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCES", raising=False)
+
+
 def _make_daily_data(symbol: str = "SPY") -> dict:
     dates = pd.bdate_range("2025-01-02", periods=6, freq="B", tz="America/New_York")
     # Distinct open vs close on every bar so fill price proves which auction filled.

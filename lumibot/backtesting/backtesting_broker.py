@@ -13,7 +13,6 @@ from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytz
 
 from lumibot.brokers import Broker
@@ -2986,12 +2985,12 @@ class BacktestingBroker(Broker):
                     )
                     continue
 
-            # PERF (IBKR futures/crypto, Trades history): When bid/ask are not available, calling
+            # PERF (IBKR / Pandas OHLC-only trades history): When bid/ask are not available, calling
             # `get_quote()` is pure overhead and eventually falls back to the OHLC model anyway.
             # Detect that scenario and skip the quote path entirely.
             skip_quote_fills = (
                 (not audit_enabled)
-                and data_source_name in {"INTERACTIVEBROKERSREST"}
+                and data_source_name in {"INTERACTIVEBROKERSREST", "PANDAS"}
                 and order.order_type == Order.OrderType.MARKET
                 and (order.is_buy_order() or order.is_sell_order())
                 and not self._is_option_asset(getattr(order, "asset", None))
@@ -3367,6 +3366,8 @@ class BacktestingBroker(Broker):
                             if df_check is not None and hasattr(df_check, "index"):
                                 last_dt = df_check.index.max()
                             elif df_check is not None and hasattr(df_check, "columns"):
+                                import polars as pl
+
                                 dt_col = None
                                 for col in df_check.columns:
                                     try:
@@ -3547,6 +3548,8 @@ class BacktestingBroker(Broker):
 
                 # Handle both pandas and polars DataFrames
                 if hasattr(df_original, 'select'):  # Polars DataFrame
+                    import polars as pl
+
                     # Find datetime column
                     dt_col = None
                     for col in df_original.columns:
@@ -3724,7 +3727,8 @@ class BacktestingBroker(Broker):
                                 strategy=strategy,
                             ):
                                 continue
-                            logger.error(
+                            log_fn = logger.error if self.is_market_open() else logger.debug
+                            log_fn(
                                 "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
                                 "refusing to fabricate fill (order=%s).",
                                 selected_ts,
@@ -4008,14 +4012,21 @@ class BacktestingBroker(Broker):
         return any(self._is_invalid_price(val) for val in values)
 
     def _coerce_timestamps_for_execution_check(self, bar_dt, sim_dt) -> tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-        try:
-            bar_ts = pd.Timestamp(bar_dt)
-            sim_ts = pd.Timestamp(sim_dt)
-        except Exception:
-            return None, None
+        if type(bar_dt) is pd.Timestamp and type(sim_dt) is pd.Timestamp:
+            if bar_dt is pd.NaT or sim_dt is pd.NaT:
+                return None, None
+            if bar_dt.tzinfo == sim_dt.tzinfo:
+                return bar_dt, sim_dt
+            bar_ts, sim_ts = bar_dt, sim_dt
+        else:
+            try:
+                bar_ts = bar_dt if type(bar_dt) is pd.Timestamp else pd.Timestamp(bar_dt)
+                sim_ts = sim_dt if type(sim_dt) is pd.Timestamp else pd.Timestamp(sim_dt)
+            except Exception:
+                return None, None
 
-        if pd.isna(bar_ts) or pd.isna(sim_ts):
-            return None, None
+            if bar_ts is pd.NaT or sim_ts is pd.NaT or pd.isna(bar_ts) or pd.isna(sim_ts):
+                return None, None
 
         try:
             if bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:

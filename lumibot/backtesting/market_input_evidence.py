@@ -29,6 +29,13 @@ MARKET_COLUMNS = {"open", "high", "low", "close", "volume", "dividend", "dividen
 
 
 def _scalar(value):
+    t = type(value)
+    if t is float:
+        if math.isfinite(value):
+            return value
+        return None if math.isnan(value) else str(value)
+    if t is int or t is str or t is bool:
+        return value
     if value is None or pd.isna(value):
         return None
     if hasattr(value, "item"):
@@ -59,9 +66,10 @@ def _column_raw_values(frame, columns):
     if callable(iget_values):
         col_index = frame.columns
         if col_index.is_unique:
-            positions = col_index.get_indexer(columns)
-            if (positions >= 0).all():
-                return [iget_values(int(pos)) for pos in positions]
+            try:
+                return [iget_values(int(col_index.get_loc(col))) for col in columns]
+            except KeyError:
+                pass
     return [frame[column]._values for column in columns]
 
 
@@ -125,9 +133,9 @@ class _SeenRows:
     row is reused, so a reused row is the same row, byte for byte.
     """
 
-    __slots__ = ("rows", "index_dtype", "index", "dtypes", "arrays", "blob", "starts", "ends", "digest")
+    __slots__ = ("rows", "index_dtype", "index", "dtypes", "arrays", "blob", "starts", "ends", "digest", "first_iso", "last_iso")
 
-    def __init__(self, frame, arrays, blob, starts, ends, digest):
+    def __init__(self, frame, arrays, blob, starts, ends, digest, first_iso=None, last_iso=None):
         self.rows = len(frame)
         self.index_dtype = frame.index.dtype
         self.index = frame.index.asi8.copy()
@@ -136,6 +144,24 @@ class _SeenRows:
         # Frame digest after all of these rows, before it closes; a frame that starts with
         # exactly these rows (a growing history) continues it instead of rehashing them.
         self.blob, self.starts, self.ends, self.digest = blob, starts, ends, digest
+        self.first_iso = first_iso
+        self.last_iso = last_iso
+
+    def row_iso(self, pos):
+        """Return the ISO timestamp string for stored row *pos* without boxing a pd.Timestamp."""
+        if pos == 0 and self.first_iso is not None:
+            return self.first_iso
+        if pos == self.rows - 1 and self.last_iso is not None:
+            return self.last_iso
+        start = int(self.starts[pos])
+        end = int(self.ends[pos])
+        # Each encoded row is a JSON array starting with ["<iso>",...]
+        row_bytes = self.blob[start:end]
+        if len(row_bytes) >= 4 and row_bytes[0:2] == b'["':
+            close_quote = row_bytes.find(b'"', 2)
+            if close_quote > 2:
+                return row_bytes[2:close_quote].decode("ascii")
+        return None
 
     def overlap(self, frame, arrays):
         """``(k, n)``: frame rows ``[0, n)`` equal this stream's rows ``[k, k + n)``, else None.
@@ -156,13 +182,22 @@ class _SeenRows:
             return None
         return k, n
 
+    def piece_bounds(self, k, n):
+        origin = int(self.starts[k])
+        end_off = int(self.ends[k + n - 1])
+        return origin, end_off
+
     def piece(self, k, n):
-        origin = self.starts[k]
-        return self.blob[origin:self.ends[k + n - 1]], self.starts[k:k + n] - origin, self.ends[k:k + n] - origin
+        origin = int(self.starts[k])
+        end_off = int(self.ends[k + n - 1])
+        return bytearray(self.blob[origin:end_off]), self.starts[k:k + n] - origin, self.ends[k:k + n] - origin
+
+
+_JSON_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False).encode
 
 
 def _encoded(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _JSON_ENCODER(value)
 
 
 def _close_spool(connection, directory):
@@ -255,6 +290,7 @@ class MarketInputEvidence:
         self._prefix_states = OrderedDict()
         self._identity_cache = {}
         self._columns_cache = {}
+        self._last_frame_obs = {}
         self.incomplete = set()
         self.lock = RLock()
         self._row_count = 0
@@ -262,6 +298,8 @@ class MarketInputEvidence:
         self._last_price_payload_bytes = 0
         self._last_scalar_observation = None
         self._batch_depth = 0
+        self._deferred_commit_depth = 0
+        self._deferred_pending_writes = 0
         self._directory = tempfile.TemporaryDirectory(prefix="lumibot-market-input-")
         self.spool_directory = Path(self._directory.name)
         try:
@@ -284,19 +322,56 @@ class MarketInputEvidence:
         self.rows = _InputRows(self)
         self.observations = _Observations(self)
 
+    def _flush_deferred_locked(self):
+        if self._deferred_pending_writes or self._connection.in_transaction:
+            try:
+                self._connection.commit()
+            except Exception:
+                self._connection.rollback()
+                self._serialized_rows.clear()
+                self._prefix_states.clear()
+                self._last_frame_obs.clear()
+                self._last_scalar_observation = None
+                self.incomplete.add("capture_error")
+            finally:
+                self._deferred_pending_writes = 0
+
     def close(self):
         with self.lock:
+            if not self._batch_depth:
+                self._flush_deferred_locked()
             self._finalizer()
             self._serialized_rows.clear()
+            self._last_frame_obs.clear()
             self._last_scalar_observation = None
 
     @contextmanager
+    def deferred_commits(self):
+        """Defer SQLite commits across many backtest iterations WITHOUT holding ``self.lock``.
+
+        Unlike ``batch()`` (which holds ``self.lock`` across a single grouped history fetch),
+        ``deferred_commits()`` releases ``self.lock`` during ``yield`` so concurrent broker
+        stream threads can safely record observations without any lock-order inversion.
+        """
+        with self.lock:
+            self._deferred_commit_depth += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._deferred_commit_depth = max(0, self._deferred_commit_depth - 1)
+                if not self._deferred_commit_depth and not self._batch_depth:
+                    self._flush_deferred_locked()
+
+    @contextmanager
     def _transaction(self):
-        """One record's writes: its own commit, or a savepoint inside an open ``batch()``."""
-        if not self._batch_depth:
+        """One record's writes: its own commit, or a savepoint inside an open batch/deferred window."""
+        if not self._batch_depth and not self._deferred_commit_depth:
             with self._connection:
                 yield
             return
+        if not self._connection.in_transaction:
+            self._connection.execute("BEGIN")
         self._connection.execute("SAVEPOINT market_input_record")
         try:
             yield
@@ -305,6 +380,10 @@ class MarketInputEvidence:
             self._connection.execute("RELEASE market_input_record")
             raise
         self._connection.execute("RELEASE market_input_record")
+        if self._deferred_commit_depth and not self._batch_depth:
+            self._deferred_pending_writes += 1
+            if self._deferred_pending_writes >= 256:
+                self._flush_deferred_locked()
 
     @contextmanager
     def batch(self):
@@ -415,18 +494,35 @@ class MarketInputEvidence:
                     for state in self._prefix_states.get(stream, ()):
                         span = state.overlap(frame, arrays)
                         if span is not None:
-                            reused = (state, *state.piece(*span), sum(span) >= state.rows and len(frame) >= state.rows)
+                            # Exact repeat of an already-committed observation on the same clock
+                            # (e.g. multiple self.indicators calls on the same bar): identical rows
+                            # and identical observation fingerprint would be an INSERT OR IGNORE no-op.
+                            if (
+                                span == (0, len(frame))
+                                and state.rows == len(frame)
+                                and self._last_frame_obs.get((stream, purpose)) == (observed, state)
+                            ):
+                                return
+                            replaces = sum(span) >= state.rows and len(frame) >= state.rows
                             # These rows are already in the committed spool; only the digest needs them.
                             if span == (0, state.rows):
                                 digest = state.digest.copy()
+                                if replaces:
+                                    reused = (state, state.blob, state.starts, state.ends, True, True)
+                                else:
+                                    reused = (state, *state.piece(*span), False, False)
                             else:
-                                digest.update(reused[1])
+                                origin, end_off = state.piece_bounds(*span)
+                                digest.update(memoryview(state.blob)[origin:end_off])
+                                reused = (state, span, replaces, False)
                             count = span[1]
-                            first, last = frame.index[0].isoformat(), frame.index[count - 1].isoformat()
+                            first = state.row_iso(span[0]) or frame.index[0].isoformat()
+                            last = state.row_iso(span[0] + count - 1) or frame.index[count - 1].isoformat()
                             break
             try:
                 with self._transaction():
                     if frame is not None:
+                        row_key_prefix = None
                         if arrays is not None and _frame_rows is _DEFAULT_FRAME_ROWS:
                             row_iter = _iter_plain_rows(frame, arrays, count)
                         else:
@@ -434,15 +530,25 @@ class MarketInputEvidence:
                             row_iter = _frame_rows(unread, columns)
                         for index, *row in row_iter:
                             signature = (identity, timestep_str, columns_tuple, timezone_name, index.value,
-                                         tuple((type(v), v.hex() if isinstance(v, float) else v) for v in row))
+                                         tuple(v.hex() if type(v) is float else (type(v), v) for v in row))
                             try:
                                 cached = self._serialized_rows.get(signature)
                             except TypeError:
                                 signature, cached = None, None
                             if cached is None:
                                 converted = [index.isoformat(), *(_scalar(v) for v in row)]
-                                key = hashlib.sha256(_encoded({**context, "values": converted}).encode()).hexdigest()
-                                cached = [converted, key, _encoded(converted), False]
+                                encoded = _encoded(converted)
+                                if row_key_prefix is None:
+                                    # Keys of {**context, "values": converted} in sorted order:
+                                    # asset, columns, timestep, values — bit-identical to _encoded(...)
+                                    row_key_prefix = (
+                                        '{"asset":' + _encoded(identity)
+                                        + ',"columns":' + _encoded(columns_encoded)
+                                        + ',"timestep":' + _encoded(timestep_str)
+                                        + ',"values":'
+                                    )
+                                key = hashlib.sha256((row_key_prefix + encoded + "}").encode()).hexdigest()
+                                cached = [converted, key, encoded, False]
                                 if signature is not None and self.max_cache_rows:
                                     self._serialized_rows[signature] = cached
                                     if len(self._serialized_rows) > self.max_cache_rows:
@@ -494,7 +600,10 @@ class MarketInputEvidence:
             self._row_count += added_rows
             self._observation_count += inserted
             if stream is not None:
-                self._remember_rows(stream, frame, arrays, reused, new_encoded, open_digest)
+                self._remember_rows(stream, frame, arrays, reused, new_encoded, open_digest, first_iso=first, last_iso=last)
+                states_for_stream = self._prefix_states.get(stream)
+                if states_for_stream:
+                    self._last_frame_obs[(stream, purpose)] = (observed, states_for_stream[0])
 
     def record_last_price(self, *, asset, quote, exchange, when, value, unavailable_reason=None):
         """Record a literal API return, never a historical bar or a price fetch."""
@@ -513,13 +622,13 @@ class MarketInputEvidence:
             literal = scalar
         else:
             literal, reason = None, reason or "unsupported_scalar"
-        observation = {"asset": _encoded(asset_identity(asset, quote)),
-                       "timestep": "", "columns": "[]", "purpose": "last_price",
-                       "method": "get_last_price", "observedAt": when.isoformat(),
-                       "exchange": exchange, "value": literal, "valueType": value_type,
-                       "unavailableReason": reason}
-        fingerprint = _encoded(observation)
         with self.lock:
+            observation = {"asset": self._encoded_identity(asset, quote),
+                           "timestep": "", "columns": "[]", "purpose": "last_price",
+                           "method": "get_last_price", "observedAt": when.isoformat(),
+                           "exchange": exchange, "value": literal, "valueType": value_type,
+                           "unavailableReason": reason}
+            fingerprint = _encoded(observation)
             # A cached same-clock read adds no new observation or disk write.
             if fingerprint == self._last_scalar_observation:
                 return
@@ -549,7 +658,7 @@ class MarketInputEvidence:
             self._last_price_payload_bytes += payload_bytes * inserted
             self._last_scalar_observation = fingerprint
 
-    def _remember_rows(self, stream, frame, arrays, reused, new_encoded, open_digest):
+    def _remember_rows(self, stream, frame, arrays, reused, new_encoded, open_digest, *, first_iso=None, last_iso=None):
         candidates = self._prefix_states.pop(stream, [])
         if len(frame) > self.max_prefix_rows:
             if candidates:
@@ -558,24 +667,58 @@ class MarketInputEvidence:
         lengths = np.fromiter((len(text) for text in new_encoded), dtype=np.int64, count=len(new_encoded))
         added = ",".join(new_encoded).encode()  # json.dumps output is ASCII: one byte per character
         if reused is None:
-            blob, starts, ends = b"", np.empty(0, np.int64), np.empty(0, np.int64)
+            blob, starts, ends = bytearray(), np.empty(0, np.int64), np.empty(0, np.int64)
+        elif len(reused) == 4:
+            state, span, replaces, _ = reused
+            blob, starts, ends = state.piece(*span)
+            if replaces:
+                candidates = [entry for entry in candidates if entry is not state]
         else:
-            state, blob, starts, ends, replaces = reused
+            state, blob, starts, ends, replaces, in_place_blob = reused
+            if not in_place_blob:
+                blob = bytearray(blob)
             if replaces:  # the new entry is at least as long and continues past the old one
                 candidates = [entry for entry in candidates if entry is not state]
         if added:
             offset = len(blob) + 1 if blob else 0
-            blob = blob + b"," + added if blob else added
+            if blob:
+                blob.append(44)  # b","
+                blob.extend(added)
+            else:
+                blob = bytearray(added)
             new_starts = offset + np.concatenate(([0], np.cumsum(lengths[:-1] + 1))).astype(np.int64)
             starts = np.concatenate((starts, new_starts))
             ends = np.concatenate((ends, new_starts + lengths))
-        candidates.insert(0, _SeenRows(frame, arrays, blob, starts, ends, open_digest))
+        candidates.insert(0, _SeenRows(frame, arrays, blob, starts, ends, open_digest, first_iso=first_iso, last_iso=last_iso))
         states = self._prefix_states
         states[stream] = candidates[: self.max_prefix_states_per_stream]
         total = sum(state.rows for entries in states.values() for state in entries)
         while len(states) > self.max_prefix_states or total > self.max_prefix_rows:
             _, dropped = states.popitem(last=False)
             total -= sum(state.rows for state in dropped)
+
+
+@contextmanager
+def market_input_deferred_commits(source):
+    """Defer SQLite commits for a backtest run without holding the recorder lock across yield."""
+    recorder = getattr(source, "_market_input_evidence", None)
+    try:
+        if recorder is None:
+            recorder = MarketInputEvidence()
+            source._market_input_evidence = recorder
+        ctx = recorder.deferred_commits()
+        ctx.__enter__()
+    except Exception:
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            ctx.__exit__(None, None, None)
+        except Exception:
+            with recorder.lock:
+                recorder.incomplete.add("capture_error")
 
 
 @contextmanager
@@ -666,6 +809,8 @@ def write_market_input_evidence(source, directory, *, prefix="", finalize=False)
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         with recorder.lock:
+            if not recorder._batch_depth:
+                recorder._flush_deferred_locked()
             if getattr(source, "_market_input_evidence_capture_error", False) is True:
                 recorder.incomplete.add("capture_error")
             manifest_path = directory / (prefix + "market_input_manifest.json")

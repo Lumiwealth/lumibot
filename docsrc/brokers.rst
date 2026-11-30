@@ -55,6 +55,24 @@ An optional :doc:`MetaMask Agent Wallet beta <brokers.metamask>` adds dedicated 
 Brokers by asset class
 ----------------------
 
+Popular Crypto Exchanges (CCXT)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Jump directly to LumiBot setup guides for top crypto spot, perpetuals, and options exchanges:
+:doc:`Hyperliquid <brokers.ccxt.hyperliquid>`,
+:doc:`Binance <brokers.ccxt.binance>`,
+:doc:`Bybit <brokers.ccxt.bybit>`,
+:doc:`Coinbase <brokers.ccxt.coinbase>`,
+:doc:`Kraken <brokers.ccxt.kraken>`,
+:doc:`OKX <brokers.ccxt.okx>`,
+:doc:`Bitget <brokers.ccxt.bitget>`,
+:doc:`Deribit <brokers.ccxt.deribit>`,
+:doc:`Gate.io <brokers.ccxt.gate>`,
+:doc:`KuCoin <brokers.ccxt.kucoin>`,
+:doc:`dYdX <brokers.ccxt.dydx>`, and
+:doc:`Phemex <brokers.ccxt.phemex>`
+(plus 80+ additional exchanges in the :doc:`CCXT comparison <brokers.ccxt>`).
+
 Many brokers trade more than one asset class. In the menu each broker appears under every asset class it supports. Alpaca, for example, is listed under Stocks, Options and Crypto. Use this table to find brokers for stocks, options, futures, crypto, forex or prediction markets.
 
 .. list-table:: Asset classes each broker supports in LumiBot

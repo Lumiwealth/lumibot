@@ -1,8 +1,8 @@
-ProjectX / TopstepX
-===================
+TopstepX / ProjectX Futures API Trading Bot in Python
+=====================================================
 
 .. meta::
-   :description: Lumibot's ProjectX path is a futures-only broker integration currently documented for TopstepX.
+   :description: Automate TopstepX and ProjectX futures trading in Python with LumiBot. Connect continuous futures contracts, real-time quotes, bracket orders, and paper or live execution.
 
 Lumibot's ProjectX path is a **futures-only broker integration** currently documented for TopstepX. The lower-level adapter contains firm-specific ProjectX environment-variable prefixes, but new firms should be treated as advanced and validation-required until they are tested in Lumibot.
 

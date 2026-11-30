@@ -82,6 +82,59 @@
   }
   window.__lumibotDocsPostHogLoaded = true;
 
+  var DESTINATION_AB_FLAG = "lumibot_docs_destination_ab_v1";
+  var activeDestinationArm = "control";
+
+  function isAiExamplePage(pathname) {
+    var path = String(pathname || "");
+    return /\/agents_example[^/]*\.html$/i.test(path) || /\/agents_examples\.html$/i.test(path);
+  }
+
+  function rewriteBotspotDestinationUrl(href, pagePathname, arm) {
+    if (arm !== "test" || !href) {
+      return href;
+    }
+    try {
+      var parsed = new URL(href);
+      if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
+        return href;
+      }
+      var targetPath = parsed.pathname || "/";
+      var isSales = targetPath === "/sales" || targetPath.indexOf("/sales/") === 0;
+      var isColdBootcamp = targetPath === "/courses/ai-trading-bootcamp" || targetPath.indexOf("/courses/ai-trading-bootcamp/") === 0;
+      if (!isSales && !isColdBootcamp) {
+        return href;
+      }
+      parsed.pathname = isAiExamplePage(pagePathname) ? "/marketplace" : "/agents";
+      parsed.searchParams.set("utm_exp_flag", DESTINATION_AB_FLAG);
+      parsed.searchParams.set("utm_exp_arm", "test");
+      return parsed.toString();
+    } catch (error) {
+      return href;
+    }
+  }
+
+  function applyDestinationAbLinks(arm) {
+    activeDestinationArm = arm === "test" ? "test" : "control";
+    if (typeof document === "undefined" || !document.querySelectorAll) {
+      return;
+    }
+    var links = document.querySelectorAll('a[href*="botspot.trade"]');
+    for (var i = 0; i < links.length; i++) {
+      var anchor = links[i];
+      if (!anchor.getAttribute("data-orig-href")) {
+        anchor.setAttribute("data-orig-href", anchor.href);
+      }
+      var originalHref = anchor.getAttribute("data-orig-href") || anchor.href;
+      var updatedHref = rewriteBotspotDestinationUrl(originalHref, window.location.pathname, activeDestinationArm);
+      if (updatedHref && updatedHref !== anchor.href) {
+        anchor.href = updatedHref;
+      }
+    }
+  }
+
+  window.__lumibotRewriteBotspotDestinationUrl = rewriteBotspotDestinationUrl;
+
   var script = document.createElement("script");
   script.async = true;
   script.src = "https://us-assets.i.posthog.com/static/array.js";
@@ -110,6 +163,16 @@
           docs_host: window.location.hostname
         });
         capture("lumibot_docs_pageview");
+        if (typeof posthog.onFeatureFlags === "function") {
+          posthog.onFeatureFlags(function () {
+            try {
+              var variant = posthog.getFeatureFlag(DESTINATION_AB_FLAG);
+              applyDestinationAbLinks(variant === "test" ? "test" : "control");
+            } catch (error) {
+              applyDestinationAbLinks("control");
+            }
+          });
+        }
       }
     });
   };
@@ -157,9 +220,11 @@
         link_path: link.pathname || "",
         destination: link.pathname.startsWith("/challenges") ? "challenge" :
           link.pathname.startsWith("/courses/ai-trading-bootcamp") ? "bootcamp" :
-          link.pathname.startsWith("/marketplace/") ? "marketplace" :
+          link.pathname.startsWith("/marketplace") ? "marketplace" :
           link.pathname === "/agents" ? "mcp" : "other",
-        link_utm_content: new URLSearchParams(link.search).get("utm_content") || ""
+        link_utm_content: new URLSearchParams(link.search).get("utm_content") || "",
+        destination_ab_flag: DESTINATION_AB_FLAG,
+        destination_ab_arm: activeDestinationArm
       });
       return;
     }

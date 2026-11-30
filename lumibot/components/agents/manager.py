@@ -2847,6 +2847,14 @@ class AgentManager:
         # decision. Surfaced in parameters and settings.json "agent_health".
         self._skipped_runs: list[dict[str, Any]] = []
         self._skipped_run_counts: dict[str, int] = {}
+        # Optional live-only order approval hook (never invoked in backtesting).
+        self.order_approval_handler: Any | None = None
+
+    def set_order_approval_handler(self, handler: Any | None) -> None:
+        """Register or clear an optional live-only order approval callback."""
+        if handler is not None and not callable(handler):
+            raise TypeError("order_approval_handler must be callable or None.")
+        self.order_approval_handler = handler
 
     def _remote_mcp_tool_contracts(self, server: MCPServer) -> dict[str, dict[str, Any]]:
         cache_key = (server.name, str(server.url or server.command or ""))

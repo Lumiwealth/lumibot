@@ -4906,6 +4906,17 @@ def _bind_submit_order(strategy: Any, manager: Any) -> BoundTool:
         )
         memory = getattr(strategy, "memory", None)
         memory_context = _agent_memory_context_kwargs()
+        from .order_approval import evaluate_order_approval, order_to_approval_trade_payload
+
+        approval_intercept = evaluate_order_approval(
+            strategy=strategy,
+            manager=manager,
+            trade_payload=order_to_approval_trade_payload(created),
+            reason=reason,
+            tool_name="orders_submit_order",
+        )
+        if approval_intercept is not None:
+            return approval_intercept
         try:
             public_evidence = {"evidence": {"public_reason": public_reason}} if public_reason is not None else {}
             submitted = strategy.submit_order(created, reason=reason, **public_evidence)
@@ -4994,6 +5005,64 @@ def _bind_submit_orders(strategy: Any, manager: Any) -> BoundTool:
         # Validate cumulative closes too: two individually valid rows must not
         # close the same held option quantity twice.
         _validate_option_closing_orders(strategy, created)
+        from .order_approval import (
+            evaluate_order_approval,
+            order_to_approval_trade_payload,
+            resolve_order_approval_handler,
+        )
+
+        approval_handler = None
+        try:
+            approval_handler = resolve_order_approval_handler(
+                strategy=strategy,
+                explicit_handler=getattr(manager, "order_approval_handler", None),
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "tool_error": True,
+                "tool_name": "orders_submit_orders",
+                "orders": [_order_to_dict(order) for order in created],
+                "error": {"type": type(exc).__name__, "message": str(exc)},
+                "execution_outcome": _returned_submission_outcome("unknown"),
+            }
+        if approval_handler is not None:
+            approved_local_orders = []
+            approved_local_explanations = []
+            approvals = []
+            for order, explanation in zip(created, explanations):
+                intercept = evaluate_order_approval(
+                    strategy=strategy,
+                    manager=manager,
+                    trade_payload=order_to_approval_trade_payload(order),
+                    reason=explanation["reason"],
+                    tool_name="orders_submit_orders",
+                )
+                if intercept is None:
+                    approved_local_orders.append(order)
+                    approved_local_explanations.append(explanation)
+                else:
+                    approvals.append({"symbol": getattr(order.asset, "symbol", None), **intercept})
+            if not approved_local_orders:
+                all_ok = all(item.get("ok") is True for item in approvals)
+                any_pending = any(item.get("status") == "pending_approval" for item in approvals)
+                return {
+                    "ok": all_ok,
+                    "status": "pending_approval" if any_pending else (
+                        "approved_and_executed" if all_ok else "rejected"
+                    ),
+                    "approvals": approvals,
+                    "orders": [_order_to_dict(order) for order in created],
+                    "execution_outcome": {
+                        "certainty": "pending_approval" if any_pending else (
+                            "confirmed_submitted" if all_ok else "not_submitted"
+                        ),
+                        "retryability": "non_retryable",
+                        "decision_completed": True,
+                    },
+                }
+            created = approved_local_orders
+            explanations = approved_local_explanations
         try:
             submitted = strategy.submit_orders(
                 created, is_multileg=False, reason=reason, evidence={"orders": explanations},
@@ -5093,6 +5162,28 @@ def _bind_submit_multileg_order(strategy: Any, manager: Any) -> BoundTool:
 
         if public_reason is not None:
             submit_kwargs["evidence"] = {"public_reason": public_reason}
+        from .order_approval import evaluate_order_approval, multileg_to_approval_trade_payload
+
+        approval_intercept = evaluate_order_approval(
+            strategy=strategy,
+            manager=manager,
+            trade_payload=multileg_to_approval_trade_payload(
+                orders,
+                order_type=submit_kwargs["order_type"],
+                price=submit_kwargs.get("price"),
+                time_in_force=time_in_force,
+            ),
+            reason=reason,
+            tool_name="orders_submit_multileg",
+        )
+        if approval_intercept is not None:
+            return {
+                **approval_intercept,
+                "legs": [_order_to_dict(order) for order in orders],
+                "order_type": submit_kwargs["order_type"],
+                "time_in_force": time_in_force,
+                "datetime": strategy.get_datetime().isoformat(),
+            }
         submitted = strategy.submit_order(orders, reason=reason, **submit_kwargs)
         submitted_orders = submitted if isinstance(submitted, list) else [submitted]
         return {

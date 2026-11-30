@@ -28,6 +28,43 @@ control. For subscription-only execution, separately disable connected-app
 credit fallback in ChatGPT Usage. See :doc:`agents_chatgpt` for login, model
 discovery, sign-out and self-hosted setup.
 
+Live AI agent order approval
+----------------------------
+
+Optional, broker-neutral approval hooks for live AI agent strategies. These
+variables are ignored during backtesting and default to automatic execution.
+
+LUMIBOT_TRADE_APPROVAL_MODE
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Select whether live AI agent orders execute automatically or require owner approval first.
+- Values: ``auto`` (default) or ``require_approval``.
+- Default: ``auto``.
+
+LUMIBOT_TRADE_APPROVAL_URL
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: HTTP endpoint that receives proposed order JSON (``POST``) when ``LUMIBOT_TRADE_APPROVAL_MODE=require_approval`` and serves status readback at ``<url>/<actionId>`` (``GET``).
+- Default: unset.
+
+LUMIBOT_TRADE_APPROVAL_TOKEN
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Optional bearer token sent in the ``Authorization`` header to ``LUMIBOT_TRADE_APPROVAL_URL``. Falls back to ``LUMIBOT_RUNTIME_TOKEN`` when unset.
+- Default: unset.
+
+LUMIBOT_TRADE_APPROVAL_TIMEOUT_SECONDS
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Maximum seconds to poll ``<url>/<actionId>`` for a terminal decision before returning ``pending_approval`` cleanly to the agent (capped at ``300`` seconds). ``0`` returns ``pending_approval`` immediately after staging.
+- Default: ``0``.
+
+LUMIBOT_TRADE_APPROVAL_POLL_INTERVAL_SECONDS
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Delay in seconds between status poll requests while waiting for approval (minimum ``1`` second).
+- Default: ``5``.
+
 Backtesting configuration
 -------------------------
 

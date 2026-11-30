@@ -1,3 +1,9 @@
+# Mandatory Agent-Eval Gate for Skill, Prompt & Runtime Changes (Rob, 2026-11-30, ABSOLUTE)
+
+- Never edit `lumibot/components/agents/skills/*/SKILL.md`, agent prompts, `runtime.py`, `builtins.py`, `decisions.py`, or `manager.py` without running real evals. Changing agent skills or prompts without running evals is the exact same failure as changing Python code without running unit tests.
+- Follow `agent_eval_cases/HOW_TO_WRITE_EVALS.md` (cost-aware cadence): run scoped evals during fast local iteration on the `$0.00` Login with ChatGPT subscription pool, then run the **full** `agent_eval_cases/` catalog before merging any shared skill, prompt, or runtime change. Restore any skill rule whose removal caused a regression, and verify with `python scripts/qualify_agent_evals.py verify`.
+- Batch approved LumiBot changes into one consolidated `version/X.Y.Z` branch/PR off `dev` following `docs/DEPLOYMENT.md`: bump `setup.py`, update `CHANGELOG.md` with clear release highlights, verify green CI and eval receipts, tag `vX.Y.Z`, and publish proper GitHub Release notes.
+
 # LumiBot release authority and ownership (2026-11-23)
 
 - A generic LumiBot bug fix needs no further approval when a failing test reproduces the bug and the fix adds no new behavior. Fix it, test it, publish it, and report what broke, what changed and the test name.

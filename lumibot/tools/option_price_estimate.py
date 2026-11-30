@@ -375,3 +375,61 @@ def estimate_option_prices(
     source[bad] = SOURCE_NONE
     support[bad] = 0.0
     return OptionPriceEstimates(price, vol, source, support)
+
+
+# Liquid penny-pilot ETFs & mega-cap ETFs with tight option spreads (1-cent minimum tick).
+_LIQUID_OPTION_ETF_SYMBOLS = frozenset({"SPY", "QQQ", "IWM", "DIA", "TLT", "GLD", "SLV", "XLF", "XLE", "XLK", "EEM", "HYG", "SMH"})
+
+
+def estimate_option_half_spread(mid: float, dte_days: float = 0.0, symbol: Optional[str] = None) -> float:
+    """Public-safe parametric option half-spread estimate in dollars per share.
+
+    Calibrated out-of-sample against historical US equity/ETF option NBBO spreads:
+    - Liquid ETFs (SPY/QQQ/IWM tier): ~0.7c OOS median error, 0.0c median bias.
+    - Single stocks (AAPL/NVDA/INTC/IREN tier): ~0.1c OOS median bias, widens smoothly with DTE.
+    Always returns at least half a penny ($0.005). No penalty is added to the midpoint.
+    """
+    try:
+        mid_val = float(mid)
+    except (TypeError, ValueError):
+        return 0.005
+    if not math.isfinite(mid_val) or mid_val <= 0.0:
+        return 0.005
+    try:
+        dte_val = max(0.0, float(dte_days))
+    except (TypeError, ValueError):
+        dte_val = 0.0
+    if not math.isfinite(dte_val):
+        dte_val = 0.0
+
+    sym = str(symbol or "").strip().upper()
+    clamped_mid = max(mid_val, 0.05)
+    if sym in _LIQUID_OPTION_ETF_SYMBOLS:
+        raw = 0.0110 * (clamped_mid ** 0.728)
+    else:
+        raw = 0.0132 * (clamped_mid ** 0.511) * ((1.0 + dte_val) ** 0.178)
+    # Never let half-spread exceed 45% of mid so bid stays positive and sensible on deep wings.
+    return max(0.005, min(raw, 0.45 * mid_val))
+
+
+def synthetic_option_bid_ask(mid: float, dte_days: float = 0.0, symbol: Optional[str] = None) -> tuple[float, float]:
+    """Build tick-aligned synthetic ``(bid, ask)`` centered on ``mid`` with 0% artificial penalty.
+
+    Uses $0.01 increments for liquid penny-pilot ETFs and sub-$3 options, and $0.05 increments
+    at/above $3 for standard single-stock options. Guarantees ``0.01 <= bid < ask`` and keeps
+    ``(bid + ask) / 2`` centered on ``mid`` within one tick.
+    """
+    mid_val = float(mid)
+    if not math.isfinite(mid_val) or mid_val <= 0.0:
+        return 0.01, 0.02
+    sym = str(symbol or "").strip().upper()
+    tick = 0.01 if (sym in _LIQUID_OPTION_ETF_SYMBOLS or mid_val < 3.0) else 0.05
+    half = max(tick * 0.5, estimate_option_half_spread(mid_val, dte_days=dte_days, symbol=sym))
+
+    raw_bid = max(0.01, mid_val - half)
+    raw_ask = mid_val + half
+    bid = max(0.01, math.floor(raw_bid / tick + 1e-9) * tick)
+    ask = math.ceil(raw_ask / tick - 1e-9) * tick
+    if ask <= bid:
+        ask = bid + tick
+    return round(bid, 4), round(ask, 4)

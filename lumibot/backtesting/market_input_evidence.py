@@ -231,6 +231,8 @@ class MarketInputEvidence:
         self.max_cache_rows = min(max_cache_rows, max_rows) if max_rows is not None else max_cache_rows
         self._serialized_rows = OrderedDict()
         self._prefix_states = OrderedDict()
+        self._identity_cache = {}
+        self._columns_cache = {}
         self.incomplete = set()
         self.lock = RLock()
         self._row_count = 0
@@ -242,11 +244,12 @@ class MarketInputEvidence:
         self.spool_directory = Path(self._directory.name)
         try:
             self._connection = sqlite3.connect(self.spool_directory / "capture.sqlite", check_same_thread=False)
-            self._connection.execute("PRAGMA journal_mode = WAL")
-            self._connection.execute("PRAGMA synchronous = NORMAL")
-            self._connection.execute("PRAGMA cache_size = -2048")
-            self._connection.execute("PRAGMA temp_store = FILE")
-            self._connection.execute("PRAGMA wal_autocheckpoint = 128")
+            # Ephemeral per-run spool deleted on close(): disable disk fsyncs so every
+            # get_historical_prices() call in a high-frequency backtest does not stall on disk I/O.
+            self._connection.execute("PRAGMA journal_mode = MEMORY")
+            self._connection.execute("PRAGMA synchronous = OFF")
+            self._connection.execute("PRAGMA cache_size = -4096")
+            self._connection.execute("PRAGMA temp_store = MEMORY")
             self._connection.execute("CREATE TABLE input_rows (fingerprint TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             self._connection.execute("CREATE TABLE observations (fingerprint TEXT UNIQUE, sequence INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
             self._connection.commit()

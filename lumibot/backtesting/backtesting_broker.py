@@ -5780,10 +5780,15 @@ class BacktestingBroker(Broker):
 
     def _quote_price_now(self, order) -> Optional[float]:
         try:
-            quote = self.get_quote(order.asset, quote=order.quote)
+            # Read raw data-source quotes only so synthetic option quotes never loop back
+            # into market-order fill estimation.
+            quote = self.data_source.get_quote(order.asset, quote=order.quote)
         except Exception:
             return None
         if quote is None or not self._quote_matches_current_execution_bar(quote, order):
+            return None
+        raw_meta = getattr(quote, "raw_data", None)
+        if isinstance(raw_meta, dict) and raw_meta.get("synthetic_quote"):
             return None
         price = self._coerce_price(getattr(quote, "ask" if order.is_buy_order() else "bid", None))
         if price is None or self._is_invalid_price(price):
@@ -6127,6 +6132,75 @@ class BacktestingBroker(Broker):
         except Exception:
             return None
         return estimate if math.isfinite(estimate) and estimate >= 0 else None
+
+    def get_quote(self, asset: Asset, quote: Asset = None, exchange: str = None):
+        """Return the latest quote, synthesizing calibrated bid/ask for trade-only option feeds.
+
+        When the underlying data source already supplies real bid and ask quotes, return them
+        untouched. On trade-only option feeds (e.g. Alpaca option history where ``bid`` and
+        ``ask`` are ``None`` and ``last_price`` can be hours stale), mark the option at the
+        current simulated bar using the broker's unpenalized trade/smile estimator and wrap it
+        in a calibrated synthetic bid/ask spread so both ``get_quote()`` callers and
+        ``SMART_LIMIT`` orders operate accurately without downgrading to market.
+        """
+        from lumibot.entities import Quote
+
+        raw_quote = self.data_source.get_quote(asset, quote, exchange)
+        asset_type = self._normalize_asset_type(getattr(asset, "asset_type", ""))
+        if asset_type != "option":
+            return raw_quote
+
+        existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
+        existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
+        if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
+            return raw_quote
+
+        probe = self._MarkProbe(asset, quote)
+        mid = None
+        price_source = None
+        try:
+            bar_open = self._leg_bar_open_now(probe)
+            if bar_open is not None:
+                mid, price_source = bar_open, "trade"
+            else:
+                est = self._estimate_option_price_now(probe)
+                if est is not None:
+                    mid, price_source = est, "estimated"
+        except Exception:
+            mid, price_source = None, None
+        mid_val = self._coerce_price(mid)
+        if mid_val is None or mid_val <= 0:
+            return raw_quote
+
+        from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+
+        dte_days = 0.0
+        now_dt = None
+        try:
+            now_dt = self.datetime
+            years = self._option_years_to_expiry(asset, now_dt)
+            if years is not None and math.isfinite(years) and years > 0:
+                dte_days = float(years) * 365.0
+        except Exception:
+            dte_days = 0.0
+
+        bid, ask = synthetic_option_bid_ask(mid_val, dte_days=dte_days, symbol=getattr(asset, "symbol", None))
+        existing_raw = getattr(raw_quote, "raw_data", None)
+        merged_raw = dict(existing_raw) if isinstance(existing_raw, dict) else {}
+        merged_raw.update(
+            {
+                "synthetic_quote": True,
+                "price_source": price_source or "estimated",
+            }
+        )
+        return Quote(
+            asset=asset,
+            price=float(mid_val),
+            bid=bid,
+            ask=ask,
+            timestamp=now_dt or getattr(raw_quote, "timestamp", None),
+            raw_data=merged_raw,
+        )
 
     def _option_fill_price_at_bar(self, order) -> tuple:
         """(price, source) for an option order at the current bar; (None, None) if no price.

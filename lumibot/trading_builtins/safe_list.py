@@ -347,3 +347,13 @@ class SafeOrderDict:
             return self.__items.values()
         with lock:
             return list(self.__items.values())
+
+    def get_by_identifier(self, identifier):
+        if identifier is None:
+            return None
+        key = identifier if isinstance(identifier, str) else str(identifier)
+        lock = self.__lock
+        if lock is None:
+            return self.__items.get(key)
+        with lock:
+            return self.__items.get(key)

@@ -56,6 +56,18 @@ REBUILT = {
     "ai_trading_team_bull_bear_leveraged_etf.py": (
         "AITradingTeamBullBearLeveragedETFStrategy", ["researcher", "bull", "bear", "trader"], set()
     ),
+    "ai_diamonds_in_the_rough.py": (
+        "DiamondsInTheRoughStrategy", ["researcher", "trader"], {"researcher"}
+    ),
+    "ai_weekly_investor_views_vidiq.py": (
+        "WeeklyInvestorViewsVidIQStrategy", ["researcher", "trader"], {"researcher"}
+    ),
+    "ai_model_arena.py": (
+        "AIModelArenaStrategy", ["researcher", "trader"], {"researcher"}
+    ),
+    "ai_kalshi_prediction_bot.py": (
+        "KalshiAIPredictionBot", ["researcher", "trader"], {"researcher"}
+    ),
 }
 # Older one-agent demos, rebuilt 2026-09-29 on LumiBot's generic tools (they
 # used to hand-write their own FRED, price, and news tools with requests).
@@ -99,13 +111,26 @@ def _created_agents(name: str) -> list[dict]:
     return agents
 
 
+# External remote MCP server examples use LumiBot's built-in MCPServer client
+# rather than hand-written custom Python tools.
+MCP_SERVER_EXAMPLES = {"ai_weekly_investor_views_vidiq.py"}
+
+
 def test_no_ai_example_writes_its_own_tools():
     # Rob, 2026-09-29: examples show off LumiBot's generic tools. A tool written
     # for one example (or one website) is never allowed, in the example or in core.
     for path in [*EXAMPLES.glob("ai_*.py"), *EXAMPLES.glob("agent_*.py")]:
         source = path.read_text()
-        for banned in ("@agent_tool", "agent_tool(", "import requests", "tools=[", "mcp_servers="):
+        banned_tokens = ("@agent_tool", "agent_tool(", "import requests")
+        if path.name not in MCP_SERVER_EXAMPLES:
+            banned_tokens = (*banned_tokens, "mcp_servers=")
+        for banned in banned_tokens:
             assert banned not in source, (path.name, banned)
+        # Ban custom tools=[...] keyword arguments (without colliding with MCPServer's exposed_tools=[...]).
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    assert kw.arg != "tools", (path.name, "tools=")
 
 
 def test_no_ai_example_imports_example_helpers():
@@ -132,8 +157,13 @@ def test_rebuilt_example_imports_only_lumibot_and_keeps_runtime_wiring(name):
                 assert {alias.name for alias in node.names} == {"TradingFee"}, (name, node.names)
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
-    assert modules <= {"datetime", "lumibot.strategies", "lumibot.backtesting", "lumibot.credentials",
-                       "lumibot.entities"}, (name, modules)
+    allowed_modules = {
+        "datetime", "lumibot.strategies", "lumibot.backtesting", "lumibot.credentials",
+        "lumibot.entities",
+    }
+    if name in MCP_SERVER_EXAMPLES:
+        allowed_modules.add("lumibot.components.agents")
+    assert modules <= allowed_modules, (name, modules)
     for banned in ("rules_path", "os.environ", "budget=", "run_cycle", "interpreter"):
         assert banned not in source, (name, banned)
 
@@ -197,7 +227,8 @@ def test_rebuilt_example_ends_with_the_standard_main_block(name):
     main = source[source.index('if __name__ == "__main__":'):]
     templates = (STANDARD_MAIN, STANDARD_MAIN_WITH_CONTRACT_FEES)
     assert any(main == template.format(source=ds, cls=cls)
-               for template in templates for ds in ("YahooDataBacktesting", "AlpacaBacktesting")), main
+               for template in templates
+               for ds in ("YahooDataBacktesting", "AlpacaBacktesting", "KalshiBacktesting")), main
 
 
 # Prompts are plain English a non-technical trader could write. LumiBot's
@@ -344,3 +375,102 @@ def test_pelosi_bots_run_both_agents_every_day_with_no_python_gate(name):
             del type(strategy).agents
         assert [call[0] for call in calls] == ["researcher", "trader"]
         assert answer in calls[1][1].values(), "the trader gets the research"
+
+
+def test_diamonds_in_the_rough_has_zero_hardcoded_ticker_universe():
+    source = (EXAMPLES / "ai_diamonds_in_the_rough.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # No module-level or class-level hardcoded ticker lists/tuples/sets.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            string_items = [
+                elt.value for elt in node.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+            assert not any(len(item) <= 5 and item.isupper() and item.isalpha() for item in string_items), string_items
+    assert "UNIVERSE" not in source
+    assert "5 to 10" in source
+    assert "20%" in source
+
+
+def test_fast_decision_crypto_futures_bot_uses_decide_and_supports_crypto_and_futures():
+    import pandas as pd
+    from lumibot.entities import Asset
+    from lumibot.example_strategies.ai_fast_decision_crypto_futures_bot import FastDecisionCryptoFuturesBot
+
+    closes = [100.0 + i * 0.5 for i in range(30)]
+    fake_bars = SimpleNamespace(df=pd.DataFrame({"close": closes}))
+
+    for asset_type, symbol, expected_type in (
+        ("crypto", "BTC", Asset.AssetType.CRYPTO),
+        ("cont_future", "MNQ", Asset.AssetType.CONT_FUTURE),
+    ):
+        strategy = object.__new__(FastDecisionCryptoFuturesBot)
+        strategy.__dict__["parameters"] = {
+            **FastDecisionCryptoFuturesBot.parameters,
+            "symbol": symbol,
+            "asset_type": asset_type,
+        }
+        decide_calls = []
+        orders = []
+
+        class _DecisionResult:
+            def choice(self, name):
+                return "BUY" if name == "action" else None
+
+            def probability(self, name):
+                return 0.82 if name == "high_conviction" else 0.0
+
+        class _FastAgents:
+            def decide(self, **kwargs):
+                decide_calls.append(kwargs)
+                return _DecisionResult()
+
+        strategy._agents_for_test = _FastAgents()
+        strategy.get_historical_prices = lambda asset, length, timestep, quote=None: fake_bars
+        strategy.get_position = lambda asset: None
+        strategy.log_message = lambda *args, **kwargs: None
+        strategy.create_order = lambda asset, qty, side, **kwargs: (asset, qty, side, kwargs)
+        strategy.submit_order = lambda order: orders.append(order)
+        type(strategy).agents = property(lambda self: self._agents_for_test)
+        type(strategy).cash = property(lambda self: 10000.0)
+        try:
+            strategy.on_trading_iteration()
+        finally:
+            del type(strategy).agents
+            del type(strategy).cash
+
+        assert len(decide_calls) == 1
+        assert decide_calls[0]["model"] == "openai/gpt-6-luna"
+        assert len(orders) == 1
+        assert orders[0][0].symbol == symbol
+        assert orders[0][0].asset_type == expected_type
+        assert orders[0][2] == "buy"
+
+
+def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_ctas():
+    docs = Path(__file__).resolve().parents[1] / "docsrc"
+    slugs = (
+        "agents_example_diamonds_in_the_rough",
+        "agents_example_weekly_investor_views_vidiq",
+        "agents_example_model_arena",
+        "agents_example_kalshi_prediction_bot",
+        "agents_example_fast_decision_crypto_futures_bot",
+        "agents_example_nancy_pelosi_copy_trading_bot",
+        "agents_example_nancy_pelosi_trading_bot",
+    )
+    for slug in slugs:
+        text = (docs / f"{slug}.rst").read_text(encoding="utf-8")
+        assert (
+            f"https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content={slug}"
+            in text
+        ), slug
+        assert (
+            f"https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content={slug}_courses"
+            in text
+        ), slug
+        assert (
+            f"https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content={slug}_challenge"
+            in text
+        ), slug
+

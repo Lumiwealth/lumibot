@@ -53,6 +53,21 @@ PAGES = {
     "agents_example_ray_dalio_idea_meritocracy": (
         "Ray Dalio Idea Meritocracy AI Trading Team", "ai_trading_team_ray_dalio_idea_meritocracy.py"
     ),
+    "agents_example_diamonds_in_the_rough": (
+        "Diamonds in the Rough AI Turnaround Bot", "ai_diamonds_in_the_rough.py"
+    ),
+    "agents_example_weekly_investor_views_vidiq": (
+        "Weekly Investor Views AI Trading Bot (vidIQ MCP)", "ai_weekly_investor_views_vidiq.py"
+    ),
+    "agents_example_model_arena": (
+        "AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)", "ai_model_arena.py"
+    ),
+    "agents_example_kalshi_prediction_bot": (
+        "Kalshi AI Prediction Market Trading Bot", "ai_kalshi_prediction_bot.py"
+    ),
+    "agents_example_fast_decision_crypto_futures_bot": (
+        "Fast Decision-Model 24/7 Crypto and Futures Bot", "ai_fast_decision_crypto_futures_bot.py"
+    ),
 }
 OLD_SLUGS = {
     "agents_example_congress_disclosures": "agents_example_nancy_pelosi_trading_bot",
@@ -74,6 +89,11 @@ TEAR_SHEET_PENDING = {
     "agents_example_nancy_pelosi_trading_bot",
     "agents_example_nancy_pelosi_copy_trading_bot",
     "agents_example_iron_condor_ai_trading_bot",
+    "agents_example_diamonds_in_the_rough",
+    "agents_example_weekly_investor_views_vidiq",
+    "agents_example_model_arena",
+    "agents_example_kalshi_prediction_bot",
+    "agents_example_fast_decision_crypto_futures_bot",
 }
 JARGON = ("form 4", "disclosure agent", "congressional disclosure", "experiment", "two-agent", "showcase",
           "authenticated", "interpreter", "agent_cycle", "run_cycle")

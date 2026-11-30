@@ -5258,7 +5258,24 @@ class _Strategy:
         if not state_file:
             return
 
-        state_json = self._serialize_variables_for_backup(self.vars.all())
+        vars_payload = dict(self.vars.all())
+        # Prune orphan `_agent_runtime_state` when the current strategy revision registers no
+        # AI agents (prevents stale multi-hundred-KB agent history blobs from persisting across
+        # strategy revisions after agents are removed).
+        if "_agent_runtime_state" in vars_payload:
+            agents_mgr = getattr(self, "_agents_manager", None) or getattr(self, "_agents", None)
+            registered_agents = getattr(agents_mgr, "_agents", None) if agents_mgr is not None else None
+            if not registered_agents:
+                vars_payload.pop("_agent_runtime_state", None)
+                try:
+                    self.vars.delete("_agent_runtime_state")
+                except Exception:
+                    try:
+                        del self.vars._data["_agent_runtime_state"]
+                    except Exception:
+                        pass
+
+        state_json = self._serialize_variables_for_backup(vars_payload)
         if state_json == self._last_backup_state:
             self.logger.info("No variables changed. Not backing up scheduled state.")
             return

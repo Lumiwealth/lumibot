@@ -3676,6 +3676,22 @@ class BacktestingBroker(Broker):
                                     )
                                 continue
                             df = past_bars.iloc[-1:]
+                            # Telemetry-only counter for past-bar execution fallbacks (no behavior change):
+                            # tracks how often orders rely on the pre-4.6.107 past-bar fallback path.
+                            count = int(getattr(self, "_past_bar_fallback_count", 0)) + 1
+                            self._past_bar_fallback_count = count
+                            if count == 1 and strategy is not None:
+                                try:
+                                    fallback_ts = df.index[0] if len(df) else None
+                                    strategy.log_message(
+                                        f"[FILL_DIAG] Past-bar execution fallback triggered "
+                                        f"(symbol={getattr(order.asset, 'symbol', order.asset)}, "
+                                        f"clock={self.datetime}, fallback_bar={fallback_ts}); "
+                                        f"recorded for diagnostics without changing fill rules.",
+                                        color="yellow",
+                                    )
+                                except Exception:
+                                    pass
 
                     if len(df) == 0:
                         self._handle_unavailable_execution_data(
@@ -5517,6 +5533,8 @@ class BacktestingBroker(Broker):
 
             bid = self._coerce_price(getattr(quote, "bid", None)) if quote is not None else None
             ask = self._coerce_price(getattr(quote, "ask", None)) if quote is not None else None
+            q_raw = getattr(quote, "raw_data", None) if quote is not None else None
+            used_synthetic_quote = bool(isinstance(q_raw, dict) and q_raw.get("synthetic_quote") is True)
 
         if bid is None or ask is None or self._is_invalid_price(bid) or self._is_invalid_price(ask):
             if not state.get("missing_quote_warned", False):
@@ -5584,7 +5602,11 @@ class BacktestingBroker(Broker):
             else getattr(order.asset, "multiplier", 1)
         ) or 1
         order.trade_slippage = abs(fill_price - mid) * float(order.quantity) * multiplier
-        setattr(order, "_price_source", "smart_limit")
+        is_synthetic_fill = bool(locals().get("used_synthetic_quote", False))
+        price_source_label = "estimated_smart_limit" if is_synthetic_fill else "smart_limit"
+        setattr(order, "_price_source", price_source_label)
+        if is_synthetic_fill:
+            self._record_fill_price_source("estimated")
         if audit_enabled:
             payload: dict[str, Any] = {
                 "fill.model": "smart_limit_net" if order.order_class is Order.OrderClass.MULTILEG else "smart_limit",
@@ -6319,7 +6341,12 @@ class BacktestingBroker(Broker):
             mid, price_source = None, None
         mid_val = self._coerce_price(mid)
         if mid_val is None or mid_val <= 0:
-            return raw_quote
+            raw_price = self._coerce_price(getattr(raw_quote, "price", None)) if raw_quote is not None else None
+            if raw_price is not None and raw_price > 0:
+                mid_val = raw_price
+                price_source = price_source or "trade_bar"
+            else:
+                return raw_quote
 
         from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
 
@@ -6489,7 +6516,13 @@ class BacktestingBroker(Broker):
         Contracts that have a real quote or trade on the valuation bar, and contracts that cannot
         be estimated, are left out: the caller keeps the price it already has for them.
         """
-        from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
+        fns = getattr(self, "_option_estimate_fns", None)
+        if fns is None:
+            from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
+
+            fns = (black_scholes_forward_price, implied_volatility_forward)
+            self._option_estimate_fns = fns
+        black_scholes_forward_price, implied_volatility_forward = fns
 
         marks = {}
         now = pd.Timestamp(self.datetime)

@@ -3026,14 +3026,53 @@ class AgentManager:
             metadata=dict(tool.metadata or {}),
         )
 
+    _BACKTEST_BAR_READONLY_TOOLS = frozenset({
+        "market_last_price",
+        "market_last_prices",
+        "market_quote",
+        "market_quotes",
+        "market_historical_prices",
+        "options_get_chain",
+        "options_get_strikes",
+        "options_get_greeks",
+        "options_find_strike_for_delta",
+        "options_evaluate_market",
+        "options_find_expiration",
+        "get_indicator",
+        "get_indicators",
+        "alpaca_news",
+    })
+
     def _with_tool_result_cache(self, tool: BoundTool) -> BoundTool:
         metadata = dict(tool.metadata or {})
         cache_scope = str(metadata.get("cache_scope") or "").strip()
+        if not cache_scope and tool.name in self._BACKTEST_BAR_READONLY_TOOLS:
+            cache_scope = "backtest_bar"
         if not cache_scope or os.environ.get("LUMIBOT_AGENT_TOOL_CACHE", "1").strip().lower() in {"0", "false", "no"}:
             return tool
 
         @functools.wraps(tool.function)
         def cached_function(*args: Any, **kwargs: Any) -> Any:
+            if cache_scope == "backtest_bar":
+                # Live trading must always read fresh broker/market data; DuckDB table loads
+                # have side effects (creating a table) so bypass memoization when table_name is set.
+                if not getattr(self.strategy, "is_backtesting", False) or kwargs.get("table_name"):
+                    return tool.function(*args, **kwargs)
+                bar_ts = _iso_or_none(_current_strategy_datetime(self.strategy)) or "unknown"
+                if getattr(self, "_bar_tool_cache_ts", None) != bar_ts:
+                    self._bar_tool_cache_ts = bar_ts
+                    self._bar_tool_cache: dict[str, Any] = {}
+                cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
+                cached = self._bar_tool_cache.get(cache_key)
+                if cached is not None:
+                    return _normalize_json(cached)
+                result = tool.function(*args, **kwargs)
+                if not (isinstance(result, dict) and result.get("tool_error") is True):
+                    if len(self._bar_tool_cache) >= 512:
+                        self._bar_tool_cache.clear()
+                    self._bar_tool_cache[cache_key] = _normalize_json(result)
+                return result
+
             cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
             cached = self._tool_result_cache.get(cache_key)
             if cached is not None:

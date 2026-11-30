@@ -370,3 +370,30 @@ changed, so the profit of a closed position is the same.
 
 Limit to know: on daily bars the closing price of each leg is still that leg's last trade of the
 day, and two legs' last trades can be minutes or hours apart. Minute bars do not have this limit.
+
+Market-On-Open (``opg``) and Market-On-Close (``cls``) orders
+--------------------------------------------------------------
+
+Orders submitted with ``time_in_force="opg"`` (Market-On-Open) or ``time_in_force="cls"``
+(Market-On-Close) follow live auction semantics and the strict next-price rule:
+
+- **``opg`` (Market-On-Open):** fills at the opening price of the first eligible session bar at or
+  after order submission, matching live opening-auction behavior. Mid-session bid/ask quote fill
+  shortcuts are skipped so an ``opg`` order never fills at an arbitrary intraday quote.
+- **``cls`` (Market-On-Close):** fills at the closing price of the current (unfinished) session
+  bar when submitted before the close, or the next session's close when submitted after the close.
+  It never fills at a closing price from a bar the strategy has already observed (no look-ahead),
+  and mid-session quote fill shortcuts are skipped.
+
+Synthetic option quotes and ``estimated_smart_limit`` provenance
+----------------------------------------------------------------
+
+When a data provider supplies real option bid/ask quotes (``bid > 0`` and ``ask >= bid``),
+``BacktestingBroker.get_quote()`` returns the real quote unchanged. When a trade-bar-only option
+feed (such as Alpaca historical option bars) has no bid/ask, LumiBot derives a calibrated synthetic
+``{bid, ask}`` around the observed trade price (or Black-Scholes forward mark) so ``SMART_LIMIT``
+orders can simulate realistic spread crossing. Every such quote carries
+``raw_data["synthetic_quote"] = True``, and every fill relying on a synthetic quote is explicitly
+labeled ``estimated_smart_limit`` in the trade log and counted under ``estimated`` in
+``data_provenance.json``.
+

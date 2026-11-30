@@ -3469,6 +3469,8 @@ class Strategy(_Strategy):
         try:
             if self.broker.option_source and asset.asset_type == "option":
                 return self.broker.option_source.get_quote(asset, quote=quote, exchange=exchange)
+            elif getattr(self.broker, "IS_BACKTESTING_BROKER", False) and asset.asset_type == "option":
+                return self.broker.get_quote(asset, quote=quote, exchange=exchange)
             else:
                 return self.broker.data_source.get_quote(asset, quote=quote, exchange=exchange)
         except UnsupportedAsset:

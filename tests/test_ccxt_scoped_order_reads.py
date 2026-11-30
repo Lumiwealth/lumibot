@@ -114,3 +114,63 @@ def test_bare_symbol_with_no_market_of_that_base_is_refused():
     broker = _reader()
     with pytest.raises(ValueError):
         broker.set_order_read_markets(["DOGE"])
+
+
+def test_scoped_read_bypasses_full_phemex_stream_bootstrap():
+    # Live Phemex single-trade cancel sets set_order_read_markets(["ETH/USDT:USDT"]) on a
+    # broker with an active stream. Calling _bootstrap_phemex_orders() scans all ~700 markets
+    # for ~57s and can crash on stale/delisted contracts before ever reading ETH/USDT:USDT.
+    broker = _reader(bases=("BTC", "ETH", "SOL"))
+    broker.stream = SimpleNamespace(
+        subscribe=Mock(),
+        wait_subscribed=Mock(),
+    )
+    broker._bootstrap_phemex_orders = Mock(side_effect=AssertionError("scoped read must not bootstrap all markets"))
+    broker.set_order_read_markets(["ETH/USDT:USDT"])
+
+    orders = broker._pull_all_orders("reader", SimpleNamespace(name="reader"))
+
+    assert [call.args[0] for call in broker.api.fetch_open_orders.call_args_list] == ["ETH/USDT:USDT"]
+    assert [order.identifier for order in orders] == ["ord-ETH/USDT:USDT"]
+    broker._bootstrap_phemex_orders.assert_not_called()
+
+
+def test_phemex_full_bootstrap_skips_delisted_symbol_10500():
+    # Live Phemex Testnet (Nov 30, 2026) lists stale symbols such as LINKUSD in markets that
+    # fail fetch_open_orders with {"msg":"Failed to find symbol LINKUSD","code":10500}.
+    # A single stale market must not abort order sync for the entire account.
+    import ccxt
+
+    broker = _reader(bases=("LINK", "ETH"))
+
+    def fake_fetch(symbol, *a, **k):
+        if symbol == "LINK/USDT:USDT":
+            raise ccxt.ExchangeError('phemex {"msg":"Failed to find symbol LINKUSD","code":10500}')
+        return [_order(symbol)]
+
+    broker.api.fetch_open_orders = Mock(side_effect=fake_fetch)
+    broker._bootstrap_phemex_orders()
+
+    assert "ord-ETH/USDT:USDT" in broker._stream_orders
+
+
+def test_phemex_scoped_multi_market_skips_delisted_symbol_10500_but_single_market_raises():
+    import ccxt
+
+    broker = _reader(bases=("ETH",))
+    broker.api.set_markets(list(broker.api.markets.values()) + [_spot("ETH", "USDT")])
+
+    def fake_fetch(symbol, *a, **k):
+        if symbol == "ETH/USDT":
+            raise ccxt.ExchangeError('phemex {"msg":"Failed to find symbol ETHUSDT","code":10500}')
+        return [_order(symbol)]
+
+    broker.api.fetch_open_orders = Mock(side_effect=fake_fetch)
+    broker.set_order_read_markets(["ETH"])
+    orders = broker._pull_all_orders("reader", SimpleNamespace(name="reader"))
+    assert [order.identifier for order in orders] == ["ord-ETH/USDT:USDT"]
+
+    broker.set_order_read_markets(["ETH/USDT"])
+    with pytest.raises(ccxt.ExchangeError):
+        broker._pull_all_orders("reader", SimpleNamespace(name="reader"))
+

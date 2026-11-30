@@ -189,6 +189,24 @@ class _FallbackReadClient:
             return None
         return result, time.perf_counter() - started
 
+    def _fallback_head_executor(self):
+        executor = getattr(self, "_head_executor", None)
+        if executor is None:
+            with self._lock:
+                executor = getattr(self, "_head_executor", None)
+                if executor is None:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="s3-fallback-head")
+                    self._head_executor = executor
+        return executor
+
+    def _head_size(self, bucket: str, key: str) -> int:
+        try:
+            return int(self._primary.head_object(Bucket=bucket, Key=key).get("ContentLength") or 0)
+        except Exception:
+            return 0
+
     def _fallback_is_larger(self, bucket, key) -> bool:
         """True when the fallback holds the same key with more bytes than the primary copy.
 
@@ -208,9 +226,10 @@ class _FallbackReadClient:
         larger = False
         if fallback_key is not None:
             try:
-                fallback_size = int(self._primary.head_object(
-                    Bucket=self._settings.fallback_bucket, Key=fallback_key).get("ContentLength") or 0)
-                primary_size = int(self._primary.head_object(Bucket=bucket, Key=key).get("ContentLength") or 0)
+                pool = self._fallback_head_executor()
+                fb_future = pool.submit(self._head_size, self._settings.fallback_bucket, fallback_key)
+                primary_size = self._head_size(bucket, key)
+                fallback_size = fb_future.result()
                 larger = fallback_size > primary_size > 0
             except Exception:
                 larger = False
@@ -221,6 +240,68 @@ class _FallbackReadClient:
     def get_object(self, *args, **kwargs):
         bucket = kwargs.get("Bucket")
         key = kwargs.get("Key")
+        # Fast path: when fallback_prefer_larger is enabled and the key has not been checked yet,
+        # overlap the primary get_object with the fallback head_object so the common case
+        # (primary >= fallback) completes in 1 RTT instead of 3 sequential S3 round-trips.
+        if (
+            self._settings.fallback_prefer_larger
+            and isinstance(key, str)
+            and isinstance(bucket, str)
+        ):
+            with self._lock:
+                unusable = self._unusable
+                known = self._larger.get(key)
+            if not unusable and known is None:
+                fallback_key = self._fallback_key(bucket, key)
+                if fallback_key is not None:
+                    pool = self._fallback_head_executor()
+                    fb_size_future = pool.submit(
+                        self._head_size, self._settings.fallback_bucket, fallback_key
+                    )
+                    try:
+                        primary_resp = self._primary.get_object(*args, **kwargs)
+                    except Exception as exc:
+                        fb_size_future.cancel()
+                        if not BacktestCacheManager._is_not_found_error(exc):
+                            raise
+                        served = self._try_fallback(
+                            fallback_key,
+                            lambda fb_bucket, fb_key: self._primary.get_object(
+                                **{**kwargs, "Bucket": fb_bucket, "Key": fb_key}
+                            ),
+                        )
+                        if served is None:
+                            raise exc
+                        response, elapsed = served
+                        nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+                        self._manager._record_fallback_hit(key, nbytes, elapsed)
+                        return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
+                    primary_size = int(primary_resp.get("ContentLength") or 0) if isinstance(primary_resp, dict) else 0
+                    fallback_size = fb_size_future.result()
+                    larger = fallback_size > primary_size > 0
+                    with self._lock:
+                        self._larger[key] = larger
+                    if not larger:
+                        return primary_resp
+                    # Fallback is larger: close primary stream cleanly and serve fallback copy.
+                    body = primary_resp.get("Body") if isinstance(primary_resp, dict) else None
+                    if body is not None and hasattr(body, "close"):
+                        try:
+                            body.close()
+                        except Exception:
+                            pass
+                    served = self._try_fallback(
+                        fallback_key,
+                        lambda fb_bucket, fb_key: self._primary.get_object(
+                            **{**kwargs, "Bucket": fb_bucket, "Key": fb_key}
+                        ),
+                    )
+                    if served is None:
+                        return self._primary.get_object(*args, **kwargs)
+                    response, elapsed = served
+                    nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+                    self._manager._record_fallback_hit(key, nbytes, elapsed)
+                    return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
         try:
             if self._fallback_is_larger(bucket, key):
                 raise _PreferFallback()
@@ -733,13 +814,36 @@ class BacktestCacheManager:
             if not relative or ".." in relative.split("/"):
                 return None
         else:
-            try:
-                relative = local_path.resolve().relative_to(Path(LUMIBOT_CACHE_FOLDER).resolve()).as_posix()
-            except ValueError:
-                logger.debug(
-                    "[REMOTE_CACHE][SKIP] %s is outside the cache root.", local_path.as_posix()
-                )
-                return None
+            raw_root = str(LUMIBOT_CACHE_FOLDER)
+            cached_root = getattr(self, "_resolved_cache_root_entry", None)
+            if cached_root is None or cached_root[0] != raw_root:
+                norm_raw_root = os.path.normpath(os.path.abspath(raw_root))
+                resolved_root_path = Path(raw_root).resolve()
+                resolved_root_str = str(resolved_root_path)
+                cached_root = (raw_root, norm_raw_root, resolved_root_str, resolved_root_path)
+                self._resolved_cache_root_entry = cached_root
+            _, norm_raw_root, resolved_root_str, resolved_root_path = cached_root
+            # Fast path avoids repeated PosixPath.resolve() realpath syscalls (measured 8.3s / 349 calls on Fargate)
+            # whenever local_path is already lexically inside the cache root without '..' traversal.
+            raw_local = os.path.normpath(os.path.abspath(str(local_path)))
+            rel_posix = None
+            for root_prefix in (resolved_root_str, norm_raw_root):
+                prefix_with_sep = root_prefix if root_prefix.endswith(os.sep) else root_prefix + os.sep
+                if raw_local.startswith(prefix_with_sep):
+                    rel_part = raw_local[len(prefix_with_sep):]
+                    if rel_part and not os.path.islink(local_path):
+                        rel_posix = rel_part.replace(os.sep, "/")
+                        break
+            if rel_posix is not None:
+                relative = rel_posix
+            else:
+                try:
+                    relative = local_path.resolve().relative_to(resolved_root_path).as_posix()
+                except ValueError:
+                    logger.debug(
+                        "[REMOTE_CACHE][SKIP] %s is outside the cache root.", local_path.as_posix()
+                    )
+                    return None
 
         components = [
             self._settings.prefix if self._settings and self._settings.prefix else None,

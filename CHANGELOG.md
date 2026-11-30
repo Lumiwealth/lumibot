@@ -1,5 +1,34 @@
 # Changelog
 
+## 4.6.111 - 2026-11-30
+
+### Performance & Reliability
+
+- **Options & Shared Cache (`backtest_cache.py`, `shared_bar_cache.py`, `alpaca_history.py`, `backtesting_broker.py`):**
+  - Overlapped primary `get_object` with fallback `head_object` in `_FallbackReadClient` so `fallback_prefer_larger` reads finish in 1 S3 round-trip instead of 3 sequential calls (measured `-18.2 s` on 1-month Dev options profile).
+  - Replaced repeated `PosixPath.resolve()` syscalls in `BacktestCacheManager.remote_key_for()` with a cached root prefix fast path (measured `8.28 s -> ~0.002 s` across 349 lookups on Fargate).
+  - Replaced `pq.read_table(BytesIO)` (`ParquetDataset`) with direct `pq.ParquetFile(BytesIO).read()` and cached local directory creation in `shared_bar_cache.py`.
+  - Opportunistically populate expired `(root, YYYY-MM, timestep)` `option_bar_bundle` Parquet files on multi-contract Alpaca fetches so subsequent runs hit 1 S3 GET instead of hundreds.
+  - Hoisted `option_price_estimate` import out of the per-bar `option_marks_for_valuation` loop.
+- **Futures (`routed_backtesting.py`, `ibkr_helper.py`):**
+  - Added a monotonic forward-clock fast-cover check in `_IbkrRoutingAdapter.update_pandas_data()` before session-calendar walks (eliminating ~11,500 redundant `_futures_history_start_for_bars` calls and `-11.7 s` on 2-week 5M futures).
+  - Fetch multi-segment `cont_future` contract windows concurrently via `ThreadPoolExecutor` while preserving exact deterministic stitching order.
+- **All Intraday Backtests (`market_input_evidence.py`):**
+  - Replaced `DatetimeIndex.is_unique` hash-table checks on sorted bar frames with O(N) NumPy `int64` monotonicity checks.
+- **AI Strategies (`components/agents/manager.py`):**
+  - Added per-simulation-bar `backtest_bar` memoization for read-only market/option/indicator tools shared across multi-agent committees (strictly bypassed in live trading and when `table_name` is passed).
+
+### Fixed
+
+- Phemex scoped open-order reads and stale catalog tolerance (`lumibot/brokers/ccxt.py`): honor `set_order_read_markets(...)` even when a live stream is attached so single-order cancel/modify operations query only the named market instead of scanning all ~700 Phemex markets via `_bootstrap_phemex_orders()`, and skip delisted/stale catalog symbols returning Phemex code `10500` (`Failed to find symbol`) during multi-market scans so one stale market never aborts account order sync.
+- Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (with `raw_quote.price` fallback) so trade-only Alpaca option feeds return calibrated synthetic `{bid, ask}` spreads for `SMART_LIMIT` orders.
+- Explicitly tag `SMART_LIMIT` fills backed by synthetic option quotes as `_price_source = "estimated_smart_limit"` and record `"estimated"` fill provenance so estimated quotes are never presented as real NBBO quotes.
+- Added a non-intrusive diagnostic counter (`_past_bar_fallback_count` + one-time `[FILL_DIAG]` log) on the `past_bars.iloc[-1:]` execution fallback path (zero change to fill behavior).
+- Prune orphan `_agent_runtime_state` in scheduled state backups when a strategy revision registers no AI agents, preserving all user `self.vars`.
+- Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()`.
+- Documented `cls` (MOC), `opg` (MOO), and synthetic option quote provenance in `docsrc/backtesting.how_orders_fill.rst`.
+- Isolate `lumibot` logger level in `test_backtest_env_override_logging.py` against prior `BACKTESTING_QUIET_LOGS=true` xdist tests.
+
 ## 4.6.110 - 2026-11-30
 
 ### Fixed
@@ -11,6 +40,13 @@
 - Prevent `cls`/`opg` auction market orders from being bypassed by mid-session bid/ask quote-fill shortcuts.
 
 ## 4.6.109 - 2026-11-30
+
+### Performance & Added
+
+- O(1) tracked order index (`broker.py`, `safe_list.py`), non-fsyncing SQLite memory spool + `deferred_commits()` (`market_input_evidence.py`, `strategy_executor.py`), exact NumPy `_fast_sma`, per-bar slice reuse, and lazy `polars`/`apscheduler` imports.
+- Calibrated synthetic option `{bid, ask}` estimator (`option_price_estimate.py`, `backtesting_broker.py`) for trade-only option feeds (real NBBO quotes always take precedence unchanged).
+- Bundled expired-option Parquet cache (`option_bar_bundle.py`, `alpaca_history.py`), live-parity `cls`/`opg` order support, opt-in AI primitives (`replay_scope="research"`, `run_if_triggered`, `run_batch`), DST fall-back safe `tz_localize`, and Polars `with_columns` guard.
+- Note: existing backtest fill-timing rules were preserved unchanged from `4.6.108` (`past_bars.iloc[-1:]` fallback retained pending explicit fill-rule approval).
 
 ## 4.6.108 - 2026-11-28
 

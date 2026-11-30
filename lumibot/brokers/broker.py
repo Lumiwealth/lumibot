@@ -3768,6 +3768,7 @@ class Broker(ABC):
             return order
 
         reserved_quantity = 0.0
+        oco_group_reserved: dict[Any, float] = {}
         active_orders = self.get_active_tracked_orders(order.strategy, order.asset)
         if additional_active_orders:
             active_orders.extend(
@@ -3794,7 +3795,23 @@ class Broker(ABC):
                 float(transaction.quantity)
                 for transaction in getattr(active_order, "transactions", [])
             )
-            reserved_quantity += max(0.0, float(active_order.quantity) - filled_quantity)
+            rem_qty = max(0.0, float(active_order.quantity) - filled_quantity)
+            # Mutually exclusive OCO / bracket exit legs (linked via dependent_order or shared
+            # parent_identifier with oco/bracket class) can only fill one leg, so reserve max(leg)
+            # per mutually exclusive group rather than double-counting both legs.
+            dep = getattr(active_order, "dependent_order", None)
+            parent_id = getattr(active_order, "parent_identifier", None)
+            order_cls = str(getattr(active_order, "order_class", "") or "").lower()
+            if dep is not None and getattr(dep, "dependent_order", None) is active_order:
+                key = ("dep", min(id(active_order), id(dep)), max(id(active_order), id(dep)))
+                oco_group_reserved[key] = max(oco_group_reserved.get(key, 0.0), rem_qty)
+            elif parent_id and order_cls in {"oco", "bracket"}:
+                key = ("parent", str(parent_id))
+                oco_group_reserved[key] = max(oco_group_reserved.get(key, 0.0), rem_qty)
+            else:
+                reserved_quantity += rem_qty
+
+        reserved_quantity += sum(oco_group_reserved.values())
 
         remaining_closable = max(0.0, abs(position_quantity) - reserved_quantity)
         requested_quantity = float(order.quantity)

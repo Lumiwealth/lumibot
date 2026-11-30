@@ -159,7 +159,7 @@ def test_smart_limit_single_leg_and_multileg_options_use_synthetic_quote_without
     assert cancel is False
     assert fill_price is not None
     assert abs(fill_price - 4.10) <= 0.05
-    assert getattr(order, "_price_source", None) == "smart_limit"
+    assert getattr(order, "_price_source", None) == "estimated_smart_limit"
 
     # 2. Multi-leg vertical debit spread SMART_LIMIT (net mid = 4.10 - 1.90 = 2.20)
     leg1 = Order("strat", opt_long, 1, "buy_to_open")
@@ -180,3 +180,44 @@ def test_smart_limit_single_leg_and_multileg_options_use_synthetic_quote_without
     assert abs(net_fill - 2.20) <= 0.05
     assert getattr(parent, "_price_source", None) == "smart_limit"
     assert not any("downgrading to market" in m for m in logs)
+
+
+def test_strategy_get_quote_routes_backtest_options_through_broker_and_uses_raw_trade_bar_price():
+    """Strategy.get_quote(option) on trade-only Alpaca bars must return calibrated synthetic bid/ask."""
+    from datetime import timezone
+
+    from lumibot.strategies.strategy import Strategy
+
+    opt = Asset("SPY", asset_type="option", expiration=date(2025, 3, 21), strike=600.0, right="call")
+    now = datetime(2025, 2, 10, 16, 0, tzinfo=timezone.utc)
+    raw_trade_quote = Quote(
+        asset=opt,
+        price=14.42,
+        bid=None,
+        ask=None,
+        timestamp=now,
+        raw_data={"source": "alpaca_trade_bars"},
+    )
+    broker = BacktestingBroker.__new__(BacktestingBroker)
+    broker.IS_BACKTESTING_BROKER = True
+    broker.option_source = None
+    broker.data_source = SimpleNamespace(
+        get_datetime=lambda: now,
+        get_quote=lambda asset, quote=None, exchange=None: raw_trade_quote,
+    )
+    broker._leg_bar_open_now = lambda probe: None
+    broker._estimate_option_price_now = lambda probe: None
+    broker._option_years_to_expiry = lambda a, dt: 39.0 / 365.0
+
+    strat = object.__new__(Strategy)
+    strat.broker = broker
+    strat._sanitize_user_asset = lambda a: a
+    strat.log_message = lambda *a, **k: None
+
+    q = strat.get_quote(opt)
+    assert q is not None
+    assert q.bid is not None and q.ask is not None
+    assert 0 < q.bid < q.price < q.ask
+    assert q.price == pytest.approx(14.42)
+    assert q.raw_data["synthetic_quote"] is True
+    assert q.raw_data["price_source"] == "trade_bar"

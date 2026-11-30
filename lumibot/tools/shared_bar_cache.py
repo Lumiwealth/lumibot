@@ -590,16 +590,15 @@ def _encode_partition(part: _Partition) -> bytes:
 def _read_partition_frame(body: bytes) -> pd.DataFrame:
     """The partition frame and its ``attrs``, as ``pd.read_parquet`` returns them, with less overhead.
 
-    A delta pick decodes about 57 small partitions; ``pd.read_parquet`` spent about 0.9 ms
-    each, mostly fixed overhead. Reading the table with pyarrow and restoring pandas' stored
-    ``attrs`` gives the same frame (pinned by a test) in about 0.7 ms. Anything unexpected
+    Using ``pq.ParquetFile(BytesIO(body)).read()`` directly skips ``ParquetDataset`` construction
+    overhead (measured 5.2s across 358 small option partitions on Fargate). Anything unexpected
     falls back to ``pd.read_parquet``.
     """
     try:
         import pyarrow.parquet as pq
 
-        table = pq.read_table(io.BytesIO(body))
-        frame = table.to_pandas()
+        table = pq.ParquetFile(io.BytesIO(body)).read()
+        frame = table.to_pandas(date_as_object=False, split_blocks=False)
         stored = (table.schema.metadata or {}).get(b"PANDAS_ATTRS")
         if stored:
             frame.attrs = json.loads(stored)
@@ -646,9 +645,30 @@ def _decode_partition(part: _Partition, body: bytes | None) -> _Partition:
     return part
 
 
+_KNOWN_LOCAL_DIRS: set[str] = set()
+_KNOWN_LOCAL_DIRS_LOCK = threading.Lock()
+
+
+def _ensure_local_dir(parent: Path) -> None:
+    key = str(parent)
+    with _KNOWN_LOCAL_DIRS_LOCK:
+        if key in _KNOWN_LOCAL_DIRS:
+            return
+    parent.mkdir(parents=True, exist_ok=True)
+    with _KNOWN_LOCAL_DIRS_LOCK:
+        if len(_KNOWN_LOCAL_DIRS) > 16_384:
+            _KNOWN_LOCAL_DIRS.clear()
+        _KNOWN_LOCAL_DIRS.add(key)
+
+
 def _write_local(path: Path, body: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    _ensure_local_dir(path.parent)
+    try:
+        fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    except FileNotFoundError:
+        # Directory may have been removed externally (e.g. test cleanup); recreate once.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(body)

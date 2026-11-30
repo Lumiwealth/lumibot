@@ -17,14 +17,17 @@
   - Replaced `DatetimeIndex.is_unique` hash-table checks on sorted bar frames with O(N) NumPy `int64` monotonicity checks.
 - **AI Strategies (`components/agents/manager.py`):**
   - Added per-simulation-bar `backtest_bar` memoization for read-only market/option/indicator tools shared across multi-agent committees (strictly bypassed in live trading and when `table_name` is passed).
-- **Fixed & Provenance (`strategy.py`, `_strategy.py`, `backtesting_broker.py`, `broker.py`, `docsrc/backtesting.how_orders_fill.rst`):**
-  - Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (with `raw_quote.price` fallback) so trade-only Alpaca option feeds return calibrated synthetic `{bid, ask}` spreads for `SMART_LIMIT` orders.
-  - Explicitly tag `SMART_LIMIT` fills backed by synthetic option quotes as `_price_source = "estimated_smart_limit"` and record `"estimated"` fill provenance so estimated quotes are never presented as real NBBO quotes.
-  - Added a non-intrusive diagnostic counter (`_past_bar_fallback_count` + one-time `[FILL_DIAG]` log) on the `past_bars.iloc[-1:]` execution fallback path (zero change to fill behavior).
-  - Prune orphan `_agent_runtime_state` in scheduled state backups when a strategy revision registers no AI agents, preserving all user `self.vars`.
-  - Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()`.
-  - Documented `cls` (MOC), `opg` (MOO), and synthetic option quote provenance in `docsrc/backtesting.how_orders_fill.rst`.
-  - Isolate `lumibot` logger level in `test_backtest_env_override_logging.py` against prior `BACKTESTING_QUIET_LOGS=true` xdist tests.
+
+### Fixed
+
+- Phemex scoped open-order reads and stale catalog tolerance (`lumibot/brokers/ccxt.py`): honor `set_order_read_markets(...)` even when a live stream is attached so single-order cancel/modify operations query only the named market instead of scanning all ~700 Phemex markets via `_bootstrap_phemex_orders()`, and skip delisted/stale catalog symbols returning Phemex code `10500` (`Failed to find symbol`) during multi-market scans so one stale market never aborts account order sync.
+- Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (with `raw_quote.price` fallback) so trade-only Alpaca option feeds return calibrated synthetic `{bid, ask}` spreads for `SMART_LIMIT` orders.
+- Explicitly tag `SMART_LIMIT` fills backed by synthetic option quotes as `_price_source = "estimated_smart_limit"` and record `"estimated"` fill provenance so estimated quotes are never presented as real NBBO quotes.
+- Added a non-intrusive diagnostic counter (`_past_bar_fallback_count` + one-time `[FILL_DIAG]` log) on the `past_bars.iloc[-1:]` execution fallback path (zero change to fill behavior).
+- Prune orphan `_agent_runtime_state` in scheduled state backups when a strategy revision registers no AI agents, preserving all user `self.vars`.
+- Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()`.
+- Documented `cls` (MOC), `opg` (MOO), and synthetic option quote provenance in `docsrc/backtesting.how_orders_fill.rst`.
+- Isolate `lumibot` logger level in `test_backtest_env_override_logging.py` against prior `BACKTESTING_QUIET_LOGS=true` xdist tests.
 
 ## 4.6.110 - 2026-11-30
 

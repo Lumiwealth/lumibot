@@ -661,10 +661,43 @@ class Ccxt(Broker):
             return list(self._order_read_markets)
         return [market["symbol"] for market in self.api.markets.values() if market.get("active") is not False]
 
+    @staticmethod
+    def _is_phemex_missing_symbol_error(exc):
+        """Return True when Phemex reports a catalog symbol is missing/delisted (code 10500)."""
+        if type(exc).__name__ == "BadSymbol":
+            return True
+        text = str(exc)
+        lowered = text.lower()
+        return "failed to find symbol" in lowered or '"code":10500' in lowered or '"code": 10500' in lowered
+
+    def _fetch_phemex_open_orders(self, symbols):
+        """Fetch open orders for Phemex symbols, tolerating stale/delisted catalog entries on multi-market scans."""
+        rows = []
+        skipped_errors = []
+        succeeded = 0
+        for symbol in symbols:
+            try:
+                rows.extend(self.api.fetch_open_orders(symbol))
+                succeeded += 1
+            except Exception as exc:
+                if len(symbols) > 1 and self._is_phemex_missing_symbol_error(exc):
+                    logger.warning(f"phemex open-order read skipped missing symbol {symbol}: {exc}")
+                    skipped_errors.append(exc)
+                    continue
+                raise
+        if symbols and succeeded == 0 and skipped_errors:
+            raise skipped_errors[0]
+        return rows
+
     def _pull_broker_all_orders(self):
         """Get the broker open orders"""
         if self.api.id == "phemex":
             self._ensure_markets_loaded()
+            # When the caller explicitly scoped open-order reads (e.g., a single-order
+            # cancel/modify or single-chart read), query only those markets instead of
+            # bootstrapping all ~700 Phemex markets over REST.
+            if self._order_read_markets is not None:
+                return self._fetch_phemex_open_orders(self._order_scan_markets())
             if self.stream is not None:
                 scopes = []
                 if any(m.get("spot") for m in self.api.markets.values()):
@@ -686,10 +719,7 @@ class Ccxt(Broker):
             # Phemex REST requires a market symbol. A stream-disabled account
             # needs the full discovery scan to avoid losing external orders,
             # unless the reader named the markets it shows.
-            orders = []
-            for symbol in self._order_scan_markets():
-                orders.extend(self.api.fetch_open_orders(symbol))
-            return orders
+            return self._fetch_phemex_open_orders(self._order_scan_markets())
 
         if self.stream is not None and self.api.apiKey:
             self.stream.subscribe("watch_orders")
@@ -729,10 +759,12 @@ class Ccxt(Broker):
             generation = self._order_stream_generation
             self._rest_order_buffer = []
         try:
-            rows = []
-            for market in self.api.markets.values():
-                if market.get("active") is not False:
-                    rows.extend(self.api.fetch_open_orders(market["symbol"]))
+            active_symbols = [
+                market["symbol"]
+                for market in self.api.markets.values()
+                if market.get("active") is not False
+            ]
+            rows = self._fetch_phemex_open_orders(active_symbols)
         except Exception:
             with self._lock:
                 self._rest_order_buffer = None

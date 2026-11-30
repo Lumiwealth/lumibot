@@ -1476,6 +1476,22 @@ def _market_quote_payload(strategy: Any, asset: Any, quote: Any, exchange: Any, 
         raw = source.get(field) if isinstance(source, dict) else None
         result[field] = raw.isoformat() if hasattr(raw, "isoformat") else str(raw) if raw is not None else None
     result["available"] = any(result[field] is not None and result[field] > 0 for field in ("price", "bid", "ask"))
+    # In backtesting, empty Quote objects default Quote.timestamp to wall-clock
+    # datetime.now(), which looks like a future timestamp relative to the
+    # simulated clock and causes agents to reject valid runs. Never emit a
+    # wall-clock construction timestamp past strategy.get_datetime() in backtests.
+    if getattr(strategy, "is_backtesting", False):
+        sim_dt = strategy.get_datetime()
+        for field in ("timestamp", "quote_time", "bid_time", "ask_time"):
+            raw = getattr(value, field, None)
+            if raw is None:
+                continue
+            try:
+                if not result["available"] or (hasattr(raw, "timestamp") and hasattr(sim_dt, "timestamp") and raw.timestamp() > sim_dt.timestamp()):
+                    result[field] = None
+            except Exception:
+                if not result["available"]:
+                    result[field] = None
     return result
 
 

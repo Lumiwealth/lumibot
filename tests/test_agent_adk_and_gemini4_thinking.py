@@ -75,3 +75,21 @@ def test_installed_google_adk_exposes_thread_pool_and_builtin_planner():
     cfg = RunConfig(max_llm_calls=10, tool_thread_pool_config=ToolThreadPoolConfig(max_workers=4))
     assert cfg.tool_thread_pool_config.max_workers == 4
     assert BuiltInPlanner is not None
+
+
+def test_market_quote_payload_strips_future_wall_clock_timestamp_in_backtest():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from lumibot.components.agents.builtins import _market_quote_payload
+    from lumibot.entities import Asset, Quote
+
+    sim_dt = datetime(2026, 10, 19, 9, 30, tzinfo=timezone.utc)
+    future_wall = datetime(2026, 11, 30, 17, 10, tzinfo=timezone.utc)
+    asset = Asset("SPY", Asset.AssetType.STOCK)
+    empty_quote = Quote(asset=asset, timestamp=future_wall)
+    strategy = SimpleNamespace(is_backtesting=True, get_datetime=lambda: sim_dt)
+
+    payload = _market_quote_payload(strategy, asset, None, None, empty_quote)
+    assert payload["available"] is False
+    assert payload["timestamp"] is None
+    assert payload["datetime"] == sim_dt.isoformat()

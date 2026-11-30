@@ -5920,10 +5920,14 @@ class BacktestingBroker(Broker):
         return float(price)
 
     def _quote_price_now(self, order) -> Optional[float]:
+        prev_suppress = getattr(self, "_suppress_synthetic_option_quote", False)
+        self._suppress_synthetic_option_quote = True
         try:
             quote = self.get_quote(order.asset, quote=order.quote)
         except Exception:
             return None
+        finally:
+            self._suppress_synthetic_option_quote = prev_suppress
         if quote is None or not self._quote_matches_current_execution_bar(quote, order):
             return None
         raw_meta = getattr(quote, "raw_data", None)
@@ -6285,6 +6289,8 @@ class BacktestingBroker(Broker):
         from lumibot.entities import Quote
 
         raw_quote = self.data_source.get_quote(asset, quote, exchange)
+        if getattr(self, "_suppress_synthetic_option_quote", False):
+            return raw_quote
         asset_type = self._normalize_asset_type(getattr(asset, "asset_type", ""))
         if asset_type != "option":
             return raw_quote

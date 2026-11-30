@@ -1405,7 +1405,9 @@ class ToolGateStrategy(GateStrategy):
         )
 
 
-def test_drex_answers_a_bounded_verdict_and_replays_apart_from_the_agent_model(monkeypatch, tmp_path):
+@pytest.mark.parametrize("replay_scope", ["full", "research"])
+def test_drex_answers_a_bounded_verdict_and_replays_apart_from_the_agent_model(monkeypatch, tmp_path, replay_scope):
+    monkeypatch.setattr(GateStrategy, "create_kwargs", {**GateStrategy.create_kwargs, "replay_scope": replay_scope})
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
     monkeypatch.setenv("NACE_API_KEY", "nace_sk_test")
     monkeypatch.delenv("NACE_DEFAULT_DECISION_MODEL", raising=False)

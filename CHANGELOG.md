@@ -1,5 +1,7 @@
 # Changelog
 
+## 4.6.113 - Unreleased
+
 ## 4.6.112 - 2026-11-30
 
 ### Backtesting Speed & Reliability (Futures, Forex, Multi-Symbol Alpaca, & Options)

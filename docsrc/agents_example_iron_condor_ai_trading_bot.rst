@@ -10,6 +10,17 @@ AI Iron Condor Trading Bot
 
 This example considers a short iron condor on SPY near the market close. A researcher assesses the opportunity; a dedicated trader chooses the contracts, quantity and prices, places orders and manages risk. Protective options bound the expiration payoff, while quiet minute observations use no model. The trader may decline an unsuitable setup.
 
+.. admonition:: View or Run on BotSpot Marketplace
+   :class: tip
+
+   Explore live AI trading bots, cloud backtests, and one-click broker connections on BotSpot Marketplace without local setup.
+
+   .. raw:: html
+
+      <div class="course-cta-row">
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_iron_condor_ai_trading_bot_top">View / Run on BotSpot Marketplace</a>
+      </div>
+
 How it works
 ------------
 
@@ -22,6 +33,8 @@ Run it on BotSpot
 -----------------
 
 `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_ai_trading_bot>`_ provides strategy creation, backtesting and broker connections. This example's attention API shipped in LumiBot 4.6.52. Confirm your installed runtime, options-account compatibility and model funding before a start. Matching example revisions are saved on BotSpot, but no running bot or Marketplace listing is claimed. Hosted Login with ChatGPT funding was still pending as last checked November 11, 2026; local subscription login does not establish hosted availability.
+
+Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_ai_trading_bot_challenge>`_.
 
 Audited local backtest
 ----------------------

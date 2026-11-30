@@ -12,6 +12,17 @@ This bot estimates Nancy Pelosi's publicly disclosed household stock and listed-
 
 Want her call options too? The :doc:`agents_example_nancy_pelosi_copy_trading_bot` copies those as well.
 
+.. admonition:: View or Run on BotSpot Marketplace
+   :class: tip
+
+   Explore live AI trading bots, cloud backtests, and one-click broker connections on BotSpot Marketplace without local setup.
+
+   .. raw:: html
+
+      <div class="course-cta-row">
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_nancy_pelosi_trading_bot_top">View / Run on BotSpot Marketplace</a>
+      </div>
+
 How it works
 ------------
 
@@ -26,6 +37,8 @@ Run it on BotSpot
 -----------------
 
 Run this bot on `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
+
+Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot_challenge>`_.
 
 The code
 --------

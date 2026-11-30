@@ -72,16 +72,23 @@
     align-items: center;
     border: 1px solid transparent;
     border-radius: 8px;
+    box-sizing: border-box;
     display: inline-flex;
     font-size: 1rem;
     font-weight: 700;
     justify-content: center;
+    max-width: 100%;
     min-height: 46px;
     padding: 12px 22px;
-    line-height: 1.2;
+    line-height: 1.25;
+    text-align: center;
     box-shadow: 0 10px 22px rgba(17, 24, 39, 0.18);
     text-decoration: none;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.admonition .course-cta-row {
+    margin: 14px 0 6px;
 }
 
 .course-button-primary,

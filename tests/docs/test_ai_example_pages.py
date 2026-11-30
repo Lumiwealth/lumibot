@@ -138,3 +138,47 @@ def test_old_urls_redirect_to_the_new_pages(old, new):
     assert f'url={new}.html"' in stub
     assert f'rel="canonical" href="https://lumibot.lumiwealth.com/{new}.html"' in stub
     assert (DOCS / f"{new}.rst").is_file()
+
+
+EXISTING_AUDITED_PAGES = (
+    "agents_example_nancy_pelosi_trading_bot",
+    "agents_example_nancy_pelosi_copy_trading_bot",
+    "agents_example_insider_trading_bot",
+    "agents_example_fear_and_greed_index_trading_bot",
+    "agents_example_iron_condor_ai_trading_bot",
+    "agents_example_put_credit_spread_ai_trading_bot",
+    "agents_example_0dte_options_ai_trading_bot",
+    "agents_example_vwap_strategy_ai_trading_bot",
+    "agents_example_opening_range_breakout_ai_trading_bot",
+    "agents_example_warren_buffett_ai_stock_picker",
+    "agents_example_bill_ackman_portfolio_ai_trading_bot",
+    "agents_example_bull_vs_bear_ai_stock_trading_bot",
+    "agents_example_tqqq_strategy_ai_trading_bot",
+    "agents_example_citadel_sector_pods",
+    "agents_example_ray_dalio_idea_meritocracy",
+)
+
+
+def test_top_marketplace_cta_and_citadel_dalio_variants():
+    for slug in EXISTING_AUDITED_PAGES:
+        text = (DOCS / f"{slug}.rst").read_text()
+        head = text.split("\nHow it works\n", 1)[0]
+        assert "View or Run on BotSpot Marketplace" in head, slug
+        assert "https://botspot.trade/marketplace" in head, slug
+        assert "https://botspot.trade/courses" in text, slug
+        assert "https://botspot.trade/challenges" in text, slug
+
+    citadel = (DOCS / "agents_example_citadel_sector_pods.rst").read_text()
+    assert "Regular vs. Leveraged variants" in citadel
+    assert "4fb6cf2f-272c-4a73-96e7-edd7383b1a33" in citadel
+    assert "da83818b-f994-4163-8ef3-99ea346325b4" in citadel
+    assert "ai_trading_team_citadel_sector_pods.py" in citadel
+    assert "ai_trading_team_citadel_sector_pods_leveraged.py" in citadel
+
+    dalio = (DOCS / "agents_example_ray_dalio_idea_meritocracy.rst").read_text()
+    assert "Regular vs. Leveraged variants" in dalio
+    assert "b00c5f9c-beea-46fe-bdba-fc65c1315d5f" in dalio
+    assert "6a51fe9f-aabe-4e60-95a1-886f45fdc49e" in dalio
+    assert "362a50a1-d501-4b08-8d42-c7701a363731" in dalio
+    assert "ai_trading_team_ray_dalio_idea_meritocracy.py" in dalio
+    assert "ai_trading_team_ray_dalio_idea_meritocracy_leveraged.py" in dalio

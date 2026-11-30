@@ -93,3 +93,35 @@ def test_market_quote_payload_strips_future_wall_clock_timestamp_in_backtest():
     assert payload["available"] is False
     assert payload["timestamp"] is None
     assert payload["datetime"] == sim_dt.isoformat()
+
+
+def test_managed_gateway_clamps_anthropic_128k_max_output_tokens_to_65536(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import types
+    from lumibot.components.agents.managed_gateway import BotSpotManagedLlm
+
+    seen = {}
+
+    def fake_resolved_inference(self, payload):
+        seen.update(payload)
+        return {
+            "model": "claude-opus-5-5",
+            "parts": [{"type": "text", "text": "ok"}],
+            "usage": {"inputTokens": 10, "outputTokens": 2},
+        }
+
+    monkeypatch.setattr(BotSpotManagedLlm, "_resolved_inference", fake_resolved_inference)
+    llm = BotSpotManagedLlm(model="anthropic/claude-opus-5-5", reasoning_effort="medium", gateway_url="https://api.botspot.trade/ai-gateway", access_token="test-token")
+    req = SimpleNamespace(
+        config=SimpleNamespace(max_output_tokens=128_000, temperature=None, system_instruction="hi", tools=[]),
+        contents=[types.Content(role="user", parts=[types.Part(text="hello")])],
+        previous_interaction_id=None,
+    )
+
+    async def _run():
+        return [resp async for resp in llm.generate_content_async(req)]
+
+    resps = asyncio.run(_run())
+    assert len(resps) == 1
+    assert seen["maxOutputTokens"] == 65_536

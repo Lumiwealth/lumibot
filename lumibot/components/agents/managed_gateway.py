@@ -392,7 +392,7 @@ class BotSpotManagedLlm(BaseLlm):
             "model": self.model,
             "messages": _messages(llm_request),
             "tools": _tools(llm_request),
-            "maxOutputTokens": int(getattr(config, "max_output_tokens", None) or 16_384),
+            "maxOutputTokens": min(int(getattr(config, "max_output_tokens", None) or 16_384), 65_536),
         }
         continuation_id = getattr(llm_request, "previous_interaction_id", None)
         if continuation_id:

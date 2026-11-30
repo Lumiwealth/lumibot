@@ -244,7 +244,7 @@ What is ``@agent_tool`` and how do I use it?
 What are MCP servers and how do they work with LumiBot?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. LumiBot can connect to any MCP-compatible server via URL -- there are over 20,000 available today covering news, economic data, filings, social sentiment, and more. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
+MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. For a remote server, provide its URL and list the names of the tools the agent may call. Replace ``get_quote`` below with a tool your server offers. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
 
 .. code-block:: python
 
@@ -255,7 +255,11 @@ MCP (Model Context Protocol) servers are external services that provide tools an
         default_model="openai/gpt-6-luna",
         system_prompt="Your strategy prompt.",
         mcp_servers=[
-            MCPServer(name="my-server", url="https://my-mcp-server.example.com/mcp"),
+            MCPServer(
+                name="my-server",
+                url="https://my-mcp-server.example.com/mcp",
+                exposed_tools=["get_quote"],
+            ),
         ],
     )
 

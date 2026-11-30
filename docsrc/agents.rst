@@ -220,10 +220,11 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
     MCPServer(
         name="my-data-server",
         url="https://my-mcp-server.example.com/mcp",
+        exposed_tools=["get_quote"],
         timeout_seconds=120,
     )
 
-Any MCP server that speaks the Model Context Protocol over HTTP or Streamable HTTP works with LumiBot. There are over 20,000 MCP servers available today covering news, economic data, filings, social sentiment, and more.
+For an HTTP or Streamable HTTP server, replace the URL with your endpoint and ``get_quote`` with a tool it offers. List at least one tool in ``exposed_tools`` and include only the tools this agent may call.
 
 Built-in Tools
 --------------

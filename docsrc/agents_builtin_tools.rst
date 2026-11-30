@@ -571,3 +571,37 @@ order count absent from the user's task.
 and ``remaining_quantity`` when backed by retained order transactions. These fields
 allow a later partial fill to be distinguished from an older canceled receipt at the
 same average price. Missing history leaves the fields absent, not zero.
+
+Prediction-Market Tools
+-----------------------
+
+When a strategy uses a prediction-market broker or data source (such as ``Kalshi``,
+``KalshiData``, or ``KalshiBacktesting``), LumiBot automatically exposes four generic
+prediction-market tools (and hides them on non-prediction brokers to avoid prompt bloat):
+
+- ``prediction_discover_markets``: search or list open prediction-market events and
+  child contracts with settlement rules (redacting future prices and unsettled outcomes
+  during backtests).
+- ``prediction_get_market``: inspect one contract's metadata, settlement rules, YES/NO
+  quotes, and orderbook liquidity.
+- ``prediction_quote``: read current YES and/or NO bid, ask, mid, spread, last price,
+  and sizes using ``Asset.AssetType.PREDICTION_CONTRACT``.
+- ``prediction_submit_order``: submit a limit or market YES/NO contract order (honors
+  ``allow_trading=True``; excluded when ``allow_trading=False``).
+
+Fast Decision Models (``self.agents.decide``)
+---------------------------------------------
+
+For low-latency classification, probability gating, and rubric scoring without full
+multi-turn tool loops, call ``self.agents.decide(model=..., evidence=..., questions=...)``
+on ``AgentManager``:
+
+- **OpenAI Decisions API** (``model="gpt-6-luna"`` or ``"openai/gpt-6-luna"``):
+  calls ``POST /v1/decisions`` using ``OPENAI_API_KEY`` with text, ``input_json``,
+  and image inputs.
+- **Google Gemini Decisions API** (``model="gemini-decision-1"`` or
+  ``"google/gemini-decision-1"``): calls ``POST /v1beta/decisions`` using
+  ``GOOGLE_API_KEY`` or ``GEMINI_API_KEY`` in a single zero-output-token pass.
+- Both adapters return a typed ``DecisionResult`` (``probability(name)``,
+  ``choice(name)``, ``score(name)``) and integrate with ``AgentReplayCache`` for
+  deterministic sub-millisecond backtest replay.

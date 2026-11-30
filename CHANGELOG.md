@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.6.113 - 2026-11-30
+
+### Added
+
+- **Generic Prediction-Market Agent Tools (`lumibot/components/agents/builtins.py`):** Added `prediction_discover_markets`, `prediction_get_market`, `prediction_quote`, and `prediction_submit_order` under `BuiltinTools.prediction` (auto-enabled on prediction-market brokers/data sources such as Kalshi, auto-disabled on other brokers, backtest future-redaction safe, and honoring `allow_trading=True`).
+- **Fast Decision-Model Support (`lumibot/components/agents/decisions.py`, `AgentManager.decide`):** Added `self.agents.decide(model=..., evidence=..., questions=...)` supporting OpenAI Decisions API (`POST /v1/decisions`, `gpt-6-luna` with text, `input_json`, and images) and Google Gemini Decisions API (`POST /v1beta/decisions`, `gemini-decision-1`) with typed `DecisionResult` / `DecisionAnswer` parsing (`predicate`, `choice`, `score`, `refusal`) and deterministic `AgentReplayCache` replay.
+
+### Performance & Changed
+
+- **Google ADK Upgrade & Parallel Tool Execution (`setup.py`, `runtime.py`, `manager.py`):**
+  - Upgraded `google-adk[extensions]` requirement to `>=2.15.1,<3.0.0`.
+  - Enabled ADK `ToolThreadPoolConfig(max_workers=8)` on `RunConfig` and removed coarse `_shared_state_lock` serialization from concurrent-safe read-only tools (quotes, prices, history without `table_name`, options/prediction reads, indicators, news, SEC filings, FRED, docs, web fetches) while keeping mutating, DuckDB-write, browser, and custom `self.vars` tools strictly serialized and preserving deterministic ADK trace ordering.
+  - Made tool-result cache and per-run tool audit journaling thread-safe under concurrent tool execution.
+- **Built-In Agent Skill Compression (`lumibot/components/agents/skills/*/SKILL.md`):** Compressed all 4 built-in skills from `92,759` bytes to `31,492` bytes (`-66.0%`) while preserving all execution/safety contracts and passing all skill contract tests.
+- **Clean Omitted `task_prompt` (`runtime.py`, `manager.py`):** Normalized omitted/whitespace `task_prompt` across `AgentHandle.run(context=...)`, `run_if_triggered`, `run_batch`, and `run_together` with a concise default prompt so standing instructions in `system_prompt` are not duplicated.
+
+### Fixed
+
+- **Gemini 4+ ThinkingConfig (`lumibot/components/agents/runtime.py`):** Extended `_maybe_build_gemini_thinking_planner` to enable native `BuiltInPlanner(thinking_config=ThinkingConfig(include_thoughts=True))` for `gemini-3*`, `gemini-4*` (`gemini-4-neon`, `gemini-4-argon`), and future `gemini-<N>` (`N >= 3`) thinking models while excluding specialized non-thinking endpoints (`gemini-decision-*`, `gemini-embedding-*`), and registered `gemini-4` context limits.
+
 ## 4.6.112 - 2026-11-30
 
 ### Backtesting Speed & Reliability (Futures, Forex, Multi-Symbol Alpaca, & Options)

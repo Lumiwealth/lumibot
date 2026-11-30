@@ -37,7 +37,16 @@ def _normalized_strike(asset_type: Any, strike: Any) -> Any:
     if strike is not None:
         return strike
     normalized_type = _normalize_asset_type(asset_type)
-    if normalized_type in {Asset.AssetType.STOCK, Asset.AssetType.FOREX, Asset.AssetType.CRYPTO, Asset.AssetType.INDEX}:
+    if normalized_type in {
+        Asset.AssetType.STOCK,
+        Asset.AssetType.FOREX,
+        Asset.AssetType.CRYPTO,
+        Asset.AssetType.INDEX,
+        Asset.AssetType.FUTURE,
+        Asset.AssetType.CONT_FUTURE,
+        Asset.AssetType.CRYPTO_FUTURE,
+        Asset.AssetType.PREDICTION_CONTRACT,
+    }:
         return 0.0
     return strike
 
@@ -67,7 +76,11 @@ def _assets_match(
 
 
 def _iter_data_store_assets(strategy: Any):
-    data_source = getattr(strategy, "_data_source", None) or getattr(strategy, "data_source", None)
+    data_source = (
+        getattr(strategy, "_data_source", None)
+        or getattr(strategy, "data_source", None)
+        or getattr(getattr(strategy, "broker", None), "data_source", None)
+    )
     data_store = getattr(data_source, "_data_store", None)
     if not isinstance(data_store, dict):
         return

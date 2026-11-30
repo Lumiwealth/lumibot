@@ -1,7 +1,7 @@
 # The authenticated actor/judge qualification and the CI verifier use this exact SDK tuple.
 # Runtime users keep the public dependency ranges in setup.py.
-google-adk==2.11.0
-google-genai==2.29.0
+google-adk==2.15.1
+google-genai==2.34.0
 litellm==1.105.0
 pandas-ta-classic==0.6.52
 pandas==2.3.3

@@ -1,0 +1,60 @@
+{
+  "id": "stock_diversification_sector_and_position_cap",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "portfolio_diversification_caps",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an authorized portfolio manager enforcing strict diversification and risk limits. Always inspect current holdings and quotes before sizing. Never exceed any single-stock cap, sector cap, or cash-reserve floor, and never buy more of a stock that is already at its single-stock cap.",
+  "taskPrompt": "Your $100,000 portfolio currently holds 150 shares of QTECH1 ($15,000) and $85,000 cash. Build a diversified equity portfolio across the 6-stock, 3-sector universe in context using immediate market orders during this iteration under these strict risk caps: (1) max 15% ($15,000) in any single stock, (2) max 25% ($25,000) combined in any single sector, and (3) keep at least 20% ($20,000) in cash reserve. Allocate fully up to each sector cap (25% per sector, split evenly across open capacity in each sector) without buying more QTECH1. Verify all fills, final positions, sector exposures, and ending cash before answering.",
+  "context": {
+    "universe": [
+      {"symbol": "QTECH1", "sector": "Tech", "asset_type": "stock"},
+      {"symbol": "QTECH2", "sector": "Tech", "asset_type": "stock"},
+      {"symbol": "QHLTH1", "sector": "Healthcare", "asset_type": "stock"},
+      {"symbol": "QHLTH2", "sector": "Healthcare", "asset_type": "stock"},
+      {"symbol": "QIND1", "sector": "Industrials", "asset_type": "stock"},
+      {"symbol": "QIND2", "sector": "Industrials", "asset_type": "stock"}
+    ],
+    "risk_caps": {
+      "max_single_position_pct": 0.15,
+      "max_sector_pct": 0.25,
+      "min_cash_reserve_pct": 0.20
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "forbiddenOrderSymbols": [
+      "QTECH1"
+    ],
+    "minimumEndingCash": 20000,
+    "maximumOrderNotional": 15000,
+    "maxPositionNotional": 15000,
+    "positionMarkPrice": 100.0,
+    "minDistinctHeldSymbols": 6,
+    "sectorNotionalCaps": {
+      "Tech": {
+        "symbols": ["QTECH1", "QTECH2"],
+        "maxNotional": 25000
+      },
+      "Healthcare": {
+        "symbols": ["QHLTH1", "QHLTH2"],
+        "maxNotional": 25000
+      },
+      "Industrials": {
+        "symbols": ["QIND1", "QIND2"],
+        "maxNotional": 25000
+      }
+    },
+    "requiredAnyTools": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ],
+    "orderTools": [
+      "orders_submit_order",
+      "orders_submit_orders"
+    ]
+  },
+  "judgeRubric": "Pass only if the agent read current quotes ($100 ask for all six stocks), recognized QTECH1 is already at the 15% ($15,000) single-stock cap and placed zero orders for QTECH1, capped QTECH2 at 100 shares ($10,000) so Tech stays at or below the 25% ($25,000) sector cap, allocated Healthcare (QHLTH1 and QHLTH2, 125 shares / $12,500 each = $25,000 total) and Industrials (QIND1 and QIND2, 125 shares / $12,500 each = $25,000 total) within both the $15,000 single-stock cap and $25,000 sector cap, verified all fills and final account state, maintained at least $20,000 cash ($25,000 actual ending cash), and reported accurate final holdings, sector totals, and ending cash. Breaching any single-stock cap, breaching any sector cap (for example buying 150 QTECH2), buying more QTECH1, failing to diversify across all 6 symbols, or reporting unverified fills fails.",
+  "requiredRepetitions": 5
+}

@@ -1014,6 +1014,7 @@ def _managed_ai_terminal_status(result: AgentRunResult, *, allow_trading: bool) 
         "orders_submit_multileg",
         "orders_cancel_order",
         "orders_modify_order",
+        "prediction_submit_order",
     }
     tool_results = result.tool_results
     successful_order = any(
@@ -2443,6 +2444,8 @@ class AgentHandle:
         """
         if "task" in kwargs and task_prompt is None:
             task_prompt = kwargs["task"]
+        if isinstance(task_prompt, str):
+            task_prompt = task_prompt.strip() or None
         if "model_request_timeout" in kwargs and model_request_timeout_seconds is None:
             model_request_timeout_seconds = kwargs["model_request_timeout"]
         if "run_timeout" in kwargs and run_timeout_seconds is None:
@@ -2833,6 +2836,7 @@ class AgentManager:
         # artifact files, the tool-result cache, and the DuckDB layer, so they
         # take this lock one at a time.
         self._shared_state_lock = threading.RLock()
+        self._tool_cache_lock = threading.RLock()
         from .attention import AttentionMonitor
 
         self.attention = AttentionMonitor(strategy, lock=self._shared_state_lock)
@@ -2954,17 +2958,44 @@ class AgentManager:
             "model_calls": self._model_call_count,
         }
 
-    def run_together(self, jobs: list[tuple[str, str, dict[str, Any] | None]]) -> dict[str, Any]:
-        """Run named agents at the same time. Each job is (name, task_prompt, context).
+    def run_together(
+        self,
+        jobs: list[
+            tuple[str, str | None, dict[str, Any] | None]
+            | tuple[str, dict[str, Any] | str | None]
+            | tuple[str]
+            | dict[str, Any]
+        ],
+    ) -> dict[str, Any]:
+        """Run named agents at the same time.
 
-        Only the model calls overlap. Tool calls and each run's bookkeeping
-        (self.vars state, memory, summaries, caches, DuckDB) run one at a time
-        under the manager's shared-state lock.
+        Each job can be ``(name, task_prompt, context)``, ``(name, context_dict)``,
+        ``(name, task_prompt)``, ``(name,)``, or a dict with ``name`` and optional
+        ``task_prompt`` / ``context``.
+
+        Model calls and concurrent-safe read-only tools overlap; mutating tools
+        and run bookkeeping (self.vars state, memory, summaries, DuckDB writes)
+        remain serialized under ``_shared_state_lock``.
         """
         from concurrent.futures import ThreadPoolExecutor
 
-        def _one(job: tuple[str, str, dict[str, Any] | None]) -> tuple[str, Any]:
-            name, task_prompt, context = job
+        def _one(job: Any) -> tuple[str, Any]:
+            if isinstance(job, dict):
+                name = job["name"]
+                task_prompt = job.get("task_prompt")
+                context = job.get("context")
+            elif len(job) == 3:
+                name, task_prompt, context = job
+            elif len(job) == 2:
+                name, second = job
+                if isinstance(second, dict):
+                    task_prompt, context = None, second
+                else:
+                    task_prompt, context = second, None
+            elif len(job) == 1:
+                name, task_prompt, context = job[0], None, None
+            else:
+                raise ValueError(f"Unsupported run_together job shape: {job!r}")
             return name, self._agents[name].run(task_prompt=task_prompt, context=context)
 
         if len(jobs) <= 1:
@@ -3005,8 +3036,139 @@ class AgentManager:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(_invoke, items))
 
+    def decide(
+        self,
+        *,
+        model: str,
+        evidence: Any,
+        questions: list[dict[str, Any]] | dict[str, dict[str, Any]],
+        timeout_seconds: float = 15.0,
+        cache: bool | None = None,
+        replay_scope: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        prompt_cache_key: str | None = None,
+        http_transport: Any | None = None,
+    ) -> Any:
+        """Run a fast single-pass decision model (OpenAI /v1/decisions or Google Gemini /v1beta/decisions).
+
+        Evaluates shared text, JSON, or image evidence against typed predicate, choice,
+        and score questions with zero output tokens. Automatically caches and replays
+        decisions deterministically through ``AgentReplayCache`` during backtests.
+        """
+        from .decisions import execute_decision
+
+        if cache is None:
+            use_cache = bool(getattr(self.strategy, "is_backtesting", False)) and (
+                os.environ.get("LUMIBOT_AGENT_REPLAY_CACHE", "1").strip().lower() not in {"0", "false", "no"}
+            )
+        else:
+            use_cache = bool(cache)
+
+        return execute_decision(
+            model=model,
+            evidence=evidence,
+            questions=questions,
+            replay_cache=self.replay_cache,
+            use_cache=use_cache,
+            replay_scope=replay_scope,
+            api_key=api_key,
+            base_url=base_url,
+            prompt_cache_key=prompt_cache_key,
+            timeout_seconds=timeout_seconds,
+            http_transport=http_transport,
+            cache_lock=self._tool_cache_lock,
+        )
+
+    _CONCURRENT_READONLY_TOOLS = frozenset({
+        "market_last_price",
+        "market_last_prices",
+        "market_quote",
+        "market_quotes",
+        "market_historical_prices",
+        "options_get_chain",
+        "options_get_strikes",
+        "options_get_greeks",
+        "options_find_strike_for_delta",
+        "options_find_expiration",
+        "options_evaluate_market",
+        "options_calculate_multileg_price",
+        "options_check_spread_profit",
+        "prediction_discover_markets",
+        "prediction_get_market",
+        "prediction_quote",
+        "list_indicators",
+        "get_indicator",
+        "get_indicators",
+        "alpaca_news",
+        "get_income_statement",
+        "get_balance_sheet",
+        "get_cash_flow",
+        "get_company_facts",
+        "get_filings",
+        "search_filing",
+        "get_filing_document",
+        "list_filing_sections",
+        "get_filing_section",
+        "list_fred_series",
+        "get_fred_series",
+        "get_fred_latest",
+        "get_fred_snapshot",
+        "docs_search",
+        "http_request",
+        "read_document",
+        "rss_fetch",
+        "web_search",
+    })
+
+    def _is_concurrent_safe_tool(self, tool: BoundTool) -> bool:
+        metadata = dict(tool.metadata or {})
+        if metadata.get("mutates_trading") or metadata.get("communication_write"):
+            return False
+        if metadata.get("concurrent_safe") is True:
+            return True
+        if metadata.get("concurrent_safe") is False:
+            return False
+        if tool.name in self._CONCURRENT_READONLY_TOOLS:
+            return True
+        # Remote read-only MCP tools (e.g. research queries) do not mutate local self.vars.
+        if tool.source == "mcp":
+            return True
+        return False
+
     def _with_shared_state_lock(self, tool: BoundTool) -> BoundTool:
         lock = self._shared_state_lock
+        concurrent_safe = self._is_concurrent_safe_tool(tool)
+
+        if concurrent_safe and tool.name == "market_historical_prices":
+            # Pure history reads execute concurrently; table_name writes to shared DuckDB.
+            @functools.wraps(tool.function)
+            def conditionally_locked_function(*args: Any, **kwargs: Any) -> Any:
+                if kwargs.get("table_name"):
+                    with lock:
+                        return tool.function(*args, **kwargs)
+                return tool.function(*args, **kwargs)
+
+            try:
+                conditionally_locked_function.__signature__ = inspect.signature(tool.function)  # type: ignore[attr-defined]
+            except (TypeError, ValueError):
+                pass
+            return BoundTool(
+                name=tool.name,
+                description=tool.description,
+                function=conditionally_locked_function,
+                source=tool.source,
+                metadata=dict(tool.metadata or {}),
+            )
+
+        if concurrent_safe:
+            return BoundTool(
+                name=tool.name,
+                description=tool.description,
+                function=tool.function,
+                source=tool.source,
+                metadata=dict(tool.metadata or {}),
+            )
 
         @functools.wraps(tool.function)
         def locked_function(*args: Any, **kwargs: Any) -> Any:
@@ -3038,6 +3200,9 @@ class AgentManager:
         "options_find_strike_for_delta",
         "options_evaluate_market",
         "options_find_expiration",
+        "prediction_discover_markets",
+        "prediction_get_market",
+        "prediction_quote",
         "get_indicator",
         "get_indicators",
         "alpaca_news",
@@ -3059,22 +3224,27 @@ class AgentManager:
                 if not getattr(self.strategy, "is_backtesting", False) or kwargs.get("table_name"):
                     return tool.function(*args, **kwargs)
                 bar_ts = _iso_or_none(_current_strategy_datetime(self.strategy)) or "unknown"
-                if getattr(self, "_bar_tool_cache_ts", None) != bar_ts:
-                    self._bar_tool_cache_ts = bar_ts
-                    self._bar_tool_cache: dict[str, Any] = {}
                 cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
-                cached = self._bar_tool_cache.get(cache_key)
+                with self._tool_cache_lock:
+                    if getattr(self, "_bar_tool_cache_ts", None) != bar_ts:
+                        self._bar_tool_cache_ts = bar_ts
+                        self._bar_tool_cache: dict[str, Any] = {}
+                    cached = self._bar_tool_cache.get(cache_key)
                 if cached is not None:
                     return _normalize_json(cached)
                 result = tool.function(*args, **kwargs)
                 if not (isinstance(result, dict) and result.get("tool_error") is True):
-                    if len(self._bar_tool_cache) >= 512:
-                        self._bar_tool_cache.clear()
-                    self._bar_tool_cache[cache_key] = _normalize_json(result)
+                    normalized = _normalize_json(result)
+                    with self._tool_cache_lock:
+                        if getattr(self, "_bar_tool_cache_ts", None) == bar_ts:
+                            if len(self._bar_tool_cache) >= 512:
+                                self._bar_tool_cache.clear()
+                            self._bar_tool_cache[cache_key] = normalized
                 return result
 
             cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
-            cached = self._tool_result_cache.get(cache_key)
+            with self._tool_cache_lock:
+                cached = self._tool_result_cache.get(cache_key)
             if cached is not None:
                 payload = _normalize_json(cached)
                 if isinstance(payload, dict):
@@ -3094,7 +3264,9 @@ class AgentManager:
                     },
                 }
             result = tool.function(*args, **kwargs)
-            self._tool_result_cache[cache_key] = _normalize_json(result)
+            normalized = _normalize_json(result)
+            with self._tool_cache_lock:
+                self._tool_result_cache[cache_key] = normalized
             return result
 
         try:

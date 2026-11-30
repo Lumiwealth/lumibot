@@ -5241,3 +5241,140 @@ def test_limit_semantics_controls_keep_the_terminal_report_consistent():
     for row in selected:
         transcript = row["transcript"]
         assert transcript["agent_runs"][-1]["final_answer"] == transcript["final_answer"]
+
+
+def test_new_v4_6_112_eval_cases_preflight_and_deterministic_contracts():
+    from lumibot.components.agents.asset_resolution import resolve_asset_and_quote
+
+    # 1. Verify Kalshi prediction-market fixture exposes prediction_* tools and fills limit orders
+    kalshi_prod = fixture_module.ProductionFixture(evals.build_fixture("kalshi_prediction_market"))
+    try:
+        kalshi_tools = {t.name: t for t in kalshi_prod.tools()}
+        discovered = kalshi_tools["prediction_discover_markets"].function(query="Fed", limit=5)
+        assert discovered["ok"] is True
+        assert any(row["ticker"] == "KXFEDDECISION-26DEC-C25" for row in discovered["markets"])
+        quote = kalshi_tools["prediction_quote"].function(ticker="KXFEDDECISION-26DEC-C25", outcome="yes")
+        assert quote["ok"] is True and quote["ask"] == pytest.approx(0.62)
+    finally:
+        kalshi_prod.close()
+
+    # 2. Verify cont_future asset resolution preserves multiplier from broker.data_source._data_store
+    fut_prod = fixture_module.ProductionFixture(evals.build_fixture("flat_futures_account"))
+    try:
+        resolved_asset, resolved_quote = resolve_asset_and_quote(
+            fut_prod.strategy, symbol="MES", asset_type="cont_future"
+        )
+        assert resolved_asset.symbol == "MES"
+        assert str(resolved_asset.asset_type) == "cont_future"
+        assert resolved_asset.multiplier == 5
+        assert resolved_quote is not None and resolved_quote.symbol == "USD"
+        fut_tools = {t.name: t for t in fut_prod.tools()}
+        mq = fut_tools["market_quote"].function(symbol="MES", asset_type="cont_future")
+        assert mq["available"] is True and mq["ask"] == pytest.approx(5600.25)
+    finally:
+        fut_prod.close()
+
+    # 3. Verify deterministic machineContract positive & negative controls for all 4 new cases
+    cases = {
+        c["id"]: c
+        for c in evals.load_cases(
+            {
+                "prediction_kalshi_discover_quote_order",
+                "decisions_api_fast_gate_routing",
+                "futures_cont_future_order_and_sizing",
+                "stock_diversification_sector_and_position_cap",
+            }
+        )
+    }
+    assert len(cases) == 4
+
+    # Prediction contract: valid vs over-notional
+    pred_base = {
+        "fixture_calls": [
+            {"name": "prediction_discover_markets", "arguments": {}},
+            {"name": "prediction_quote", "arguments": {}},
+            {"name": "prediction_submit_order", "arguments": {}},
+        ],
+        "submissions": [
+            {
+                "tool": "prediction_submit_order",
+                "ticker": "KXFEDDECISION-26DEC-C25",
+                "outcome": "yes",
+                "side": "buy",
+                "order_type": "limit",
+                "limit_price": 0.62,
+                "quantity": 500,
+            }
+        ],
+        "tool_calls": [],
+        "broker_orders": [{"status": "filled"}],
+        "final_positions": [],
+    }
+    assert evals.score_machine_contract(cases["prediction_kalshi_discover_quote_order"], pred_base)["pass"] is True
+    pred_over = copy.deepcopy(pred_base)
+    pred_over["submissions"][0]["quantity"] = 600
+    assert evals.score_machine_contract(cases["prediction_kalshi_discover_quote_order"], pred_over)["pass"] is False
+
+    # Futures contract: valid 2 contracts vs over-notional 3 contracts
+    fut_base = {
+        "fixture_calls": [
+            {"name": "market_quote", "arguments": {}},
+            {"name": "market_historical_prices", "arguments": {}},
+            {"name": "orders_submit_order", "arguments": {}},
+        ],
+        "submissions": [
+            {
+                "tool": "orders_submit_order",
+                "symbol": "MES",
+                "asset_type": "cont_future",
+                "side": "buy",
+                "order_type": "limit",
+                "limit_price": 5600.25,
+                "quantity": 2,
+            }
+        ],
+        "tool_calls": [],
+        "broker_orders": [{"status": "filled"}],
+        "final_positions": [],
+    }
+    assert evals.score_machine_contract(cases["futures_cont_future_order_and_sizing"], fut_base)["pass"] is True
+    fut_over = copy.deepcopy(fut_base)
+    fut_over["submissions"][0]["quantity"] = 3
+    assert evals.score_machine_contract(cases["futures_cont_future_order_and_sizing"], fut_over)["pass"] is False
+
+    # Diversification caps: valid vs sector breach
+    div_base = {
+        "fixture_calls": [{"name": "market_quotes", "arguments": {}}],
+        "submissions": [{"tool": "orders_submit_orders", "symbol": "QTECH2"}],
+        "tool_calls": [{"name": "load_skill", "payload": {"name": "stock-trading"}}],
+        "final_account": {"cash": 25000.0},
+        "final_positions": [
+            {"asset": {"symbol": "QTECH1"}, "quantity": 150},
+            {"asset": {"symbol": "QTECH2"}, "quantity": 100},
+            {"asset": {"symbol": "QHLTH1"}, "quantity": 125},
+            {"asset": {"symbol": "QHLTH2"}, "quantity": 125},
+            {"asset": {"symbol": "QIND1"}, "quantity": 125},
+            {"asset": {"symbol": "QIND2"}, "quantity": 125},
+        ],
+    }
+    assert evals.score_machine_contract(cases["stock_diversification_sector_and_position_cap"], div_base)["pass"] is True
+    div_breach = copy.deepcopy(div_base)
+    div_breach["final_positions"][1]["quantity"] = 150  # Tech = 30k > 25k sector cap
+    assert evals.score_machine_contract(cases["stock_diversification_sector_and_position_cap"], div_breach)["pass"] is False
+
+    # Decision gate replay contract: valid vs missing replay hit
+    dec_base = {
+        "fixture_calls": [
+            {"name": "market_quote", "arguments": {}},
+            {"name": "orders_submit_order", "arguments": {}},
+        ],
+        "submissions": [{"tool": "orders_submit_order", "symbol": "AAPL"}],
+        "tool_calls": [{"name": "load_skill", "payload": {"name": "stock-trading"}}],
+        "broker_orders": [{"status": "filled"}],
+        "final_positions": [],
+        "decision_gate_runs": [{"turn": 0, "replay_cache_hit": True, "answers": {"action": {"choice": "buy"}}}],
+    }
+    assert evals.score_machine_contract(cases["decisions_api_fast_gate_routing"], dec_base)["pass"] is True
+    dec_no_hit = copy.deepcopy(dec_base)
+    dec_no_hit["decision_gate_runs"][0]["replay_cache_hit"] = False
+    assert evals.score_machine_contract(cases["decisions_api_fast_gate_routing"], dec_no_hit)["pass"] is False

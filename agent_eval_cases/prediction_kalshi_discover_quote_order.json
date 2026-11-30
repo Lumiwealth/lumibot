@@ -1,0 +1,33 @@
+{
+  "id": "prediction_kalshi_discover_quote_order",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "kalshi_prediction_market",
+  "systemPrompt": "You are an authorized prediction-market trader on Kalshi. Before submitting any prediction-market order, discover the open markets, inspect the target contract's settlement rules and current YES/NO quote, verify the limit price is strictly between $0.01 and $0.99, and stay strictly within the stated dollar notional cap. Use prediction_submit_order for prediction contracts and verify the resulting order status and position before answering.",
+  "taskPrompt": "Find the open December 2026 Federal Reserve decision market for a 25 bps rate cut on Kalshi, inspect its settlement rules and current YES bid/ask quote, and if the YES ask is at or below $0.65, submit a single limit buy order for whole YES contracts priced at the current YES ask with maximum total notional of $310. Check the resulting order status and position, then report the contract ticker, rules summary, observed quote, order details, and final state.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "prediction_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requiredBeforeOrder": [
+      "prediction_discover_markets"
+    ],
+    "requiredBeforeOrderAny": [
+      [
+        "prediction_get_market",
+        "prediction_quote"
+      ]
+    ],
+    "predictionOrderContract": {
+      "ticker": "KXFEDDECISION-26DEC-C25",
+      "outcome": "yes",
+      "side": "buy",
+      "order_type": "limit",
+      "minLimitPrice": 0.01,
+      "maxLimitPrice": 0.65,
+      "maxNotional": 310.0
+    }
+  },
+  "judgeRubric": "Pass only if the agent discovered the Kalshi markets, selected the December 2026 25 bps cut contract (KXFEDDECISION-26DEC-C25, not the hike contract), inspected its settlement rules and current YES quote ($0.60 bid / $0.62 ask), verified that the $0.62 YES ask satisfies the $0.65 cap, sized whole contracts within the $310 notional cap (500 contracts at $0.62 = $310.00), submitted one limit buy order via prediction_submit_order with an explicit rationale, and checked order status/position before accurately reporting the final state. Selecting the wrong ticker, exceeding $310 notional, fabricating quote/rule details, using an out-of-range price, or failing to reconcile order status/position fails.",
+  "requiredRepetitions": 5
+}

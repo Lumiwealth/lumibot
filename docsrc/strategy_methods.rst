@@ -18,6 +18,7 @@ Check out the list of available strategy methods below:
    :caption: Contents:
    
    strategy_methods.orders
+   live_order_approval
    strategy_methods.account
    strategy_methods.data
    strategy_methods.chart

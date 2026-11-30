@@ -17,6 +17,9 @@ Miscellaneous methods are the methods that do not fit into other categories. You
         Strategy.set_market
         Strategy.update_parameters
         Strategy.get_parameters
+        Strategy.set_parameter_defaults
+        Strategy.run_live
+        Strategy.crypto_assets_to_tuple
         Strategy.await_market_to_close
         Strategy.await_market_to_open
         Strategy.wait_for_order_registration

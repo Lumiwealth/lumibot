@@ -27,11 +27,19 @@ not measure a requested later session's return.
     :toctree: strategy_methods.data
     :template: strategy_methods_template.rst
 
+        Strategy.create_asset
         Strategy.get_last_price
         Strategy.get_last_prices
+        Strategy.get_tick
         Strategy.get_historical_prices
         Strategy.get_historical_prices_for_assets
         Strategy.get_quote
         Strategy.get_quotes
+        Strategy.start_realtime_bars
+        Strategy.get_realtime_bars
+        Strategy.cancel_realtime_bars
         Strategy.get_yesterday_dividend
+        Strategy.get_yesterday_dividends
+        Strategy.get_yesterday_stock_split
+        Strategy.get_yesterday_stock_splits
         Strategy.get_next_trading_day

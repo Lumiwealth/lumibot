@@ -275,7 +275,7 @@ BotSpot managed research
 Live order approval (optional)
 ------------------------------
 
-- ``LUMIBOT_TRADE_APPROVAL_MODE``: controls live order approval before broker submission (default ``auto`` = zero change). Set to ``require_approval`` to route live ``Strategy.submit_order`` / ``Strategy.submit_orders`` calls through an external approval callback. Strictly live-only; never triggered in backtesting.
+- ``LUMIBOT_TRADE_APPROVAL_MODE``: controls live order approval before broker submission (default ``auto`` = zero change). Set to ``require_approval`` to route live ``Strategy.submit_order`` / ``Strategy.submit_orders`` calls through an external approval callback. Strictly live-only; never triggered in backtesting. See :doc:`live_order_approval`.
 - ``LUMIBOT_TRADE_APPROVAL_URL``: HTTPS endpoint that stages proposed live orders and returns approval status when ``LUMIBOT_TRADE_APPROVAL_MODE=require_approval``.
 - ``LUMIBOT_TRADE_APPROVAL_TOKEN``: optional bearer token sent in the ``Authorization`` header to ``LUMIBOT_TRADE_APPROVAL_URL``.
 - ``LUMIBOT_TRADE_APPROVAL_API_KEY``: optional ``x-api-key`` header sent when no bearer token is configured.

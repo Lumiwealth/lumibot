@@ -131,7 +131,7 @@ Many brokers trade more than one asset class. In the menu each broker appears un
      - Yes
      -
      -
-   * - Kalshi (see :doc:`brokers.prediction_markets`)
+   * - :doc:`Kalshi <brokers.kalshi>`
      -
      -
      -
@@ -145,6 +145,13 @@ Many brokers trade more than one asset class. In the menu each broker appears un
      -
      -
      - Yes
+   * - :doc:`Webull <brokers.webull>`
+     - Yes
+     -
+     -
+     - Yes
+     -
+     -
 
 Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=brokers&utm_campaign=lumibot&utm_content=broker_setup_text&sample=lumibot_deploy_sample>`_ because the broker connection, strategy runtime, account checks, monitoring, alerts, audit history, and kill-switch controls live in one platform.
 
@@ -186,7 +193,7 @@ Brokers by type
 * **Forex:** :doc:`Interactive Brokers <brokers.interactive_brokers>`. See :doc:`brokers.forex`.
 * **Futures:** :doc:`Tradovate <brokers.tradovate>`, :doc:`TopstepX through ProjectX <brokers.projectx>`, :doc:`Interactive Brokers <brokers.interactive_brokers>`, plus crypto perpetuals on :doc:`Bitunix <brokers.bitunix>` and many crypto exchanges. See :doc:`brokers.futures`.
 * **Crypto:** 100+ exchanges (Binance, Coinbase, Kraken, OKX, Bybit, Hyperliquid and more), :doc:`Bitunix <brokers.bitunix>` and :doc:`Alpaca <brokers.alpaca>`. See :doc:`brokers.crypto`.
-* **Prediction markets:** Kalshi and :doc:`Polymarket <brokers.polymarket>`. See :doc:`brokers.prediction_markets`.
+* **Prediction markets:** :doc:`Kalshi <brokers.kalshi>` and :doc:`Polymarket <brokers.polymarket>`. See :doc:`brokers.prediction_markets`.
 * **Backtesting data sources:** you do not need a broker to backtest. See :doc:`brokers.data_sources` for Yahoo, Polygon, ThetaData, Databento, Interactive Brokers, Alpaca and your own CSV data.
 * **Every broker and exchange:** :doc:`brokers.all` lists all of them in one table you can filter.
 * **Stops, trailing stops, brackets and OCO:** :doc:`brokers.order_support` shows which broker can hold which order.

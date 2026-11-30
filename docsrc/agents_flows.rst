@@ -148,6 +148,43 @@ In the trading iteration, your strategy decides whether these agents run in a
 chain, in parallel, only on certain symbols, or only when deterministic filters
 find an interesting setup.
 
+Parallel Execution and Hybrid Gates
+-----------------------------------
+
+Run independent specialist agents concurrently with ``self.agents.run_together(...)``
+so model calls and concurrent-safe read-only tools overlap while state and
+order writes remain serialized:
+
+.. code-block:: python
+
+   reports = self.agents.run_together([
+       ("news_researcher", "Find recent catalysts for NVDA.", {"symbol": "NVDA"}),
+       ("filing_researcher", "Check recent 10-Q/10-K risks for NVDA.", {"symbol": "NVDA"}),
+       ("macro_researcher", {"focus": "rates and liquidity"}),
+   ])
+   decision = self.agents["portfolio_manager"].run(
+       task_prompt="Weigh the specialist reports and decide whether to trade.",
+       context={name: res.summary for name, res in reports.items()},
+   )
+
+Use ``self.agents.run_batch(agent_name, items, max_concurrency=4)`` to fan one
+analyst agent across a list of symbols with bounded parallelism, or gate a full
+agent call behind a cheap Python condition with
+``agent.run_if_triggered(condition, task_prompt=..., context=..., skip_reason=...)``:
+
+.. code-block:: python
+
+   triggered = self.indicators.crossed_above("SPY", "sma_20", "sma_50")
+   review = self.agents["trader"].run_if_triggered(
+       triggered,
+       task_prompt="Evaluate the fresh SMA crossover and decide position sizing.",
+       skip_reason="No crossover on this bar",
+   )
+
+For sub-second single-pass classification, probability gating, or chart scoring
+without a multi-turn tool loop, use ``self.agents.decide(...)``. See
+:doc:`agents_decisions`.
+
 Hybrid Deterministic + Agent Flow
 ---------------------------------
 

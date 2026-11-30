@@ -23,8 +23,10 @@ When building strategies, lifecycle methods needs to be overloaded. Trading logi
    lifecycle_methods.before_starting_trading
    lifecycle_methods.before_market_closes
    lifecycle_methods.after_market_closes
+   lifecycle_methods.on_closed_market_iteration
    lifecycle_methods.on_abrupt_closing
    lifecycle_methods.on_bot_crash
+   lifecycle_methods.on_strategy_end
    lifecycle_methods.trace_stats
    lifecycle_methods.tearsheet_custom_metrics
    lifecycle_methods.on_new_order

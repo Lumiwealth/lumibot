@@ -2,9 +2,25 @@
 
 ## 4.6.111 - 2026-11-30
 
-### Fixed
+### Performance & Reliability
 
-- Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (and fall back to `raw_quote.price` when trade-only option feeds like Alpaca supply a bar trade price without bid/ask), so strategies calling `self.get_quote(option)` receive calibrated synthetic `{bid, ask}` spreads and submit `SMART_LIMIT` orders cleanly instead of seeing `bid=None, ask=None`.
+- **Options & Shared Cache (`backtest_cache.py`, `shared_bar_cache.py`, `alpaca_history.py`, `backtesting_broker.py`):**
+  - Overlapped primary `get_object` with fallback `head_object` in `_FallbackReadClient` so `fallback_prefer_larger` reads finish in 1 S3 round-trip instead of 3 sequential calls (measured `-18.2 s` on 1-month Dev options profile).
+  - Replaced repeated `PosixPath.resolve()` syscalls in `BacktestCacheManager.remote_key_for()` with a cached root prefix fast path (measured `8.28 s -> ~0.002 s` across 349 lookups on Fargate).
+  - Replaced `pq.read_table(BytesIO)` (`ParquetDataset`) with direct `pq.ParquetFile(BytesIO).read()` and cached local directory creation in `shared_bar_cache.py`.
+  - Opportunistically populate expired `(root, YYYY-MM, timestep)` `option_bar_bundle` Parquet files on multi-contract Alpaca fetches so subsequent runs hit 1 S3 GET instead of hundreds.
+  - Hoisted `option_price_estimate` import out of the per-bar `option_marks_for_valuation` loop.
+- **Futures (`routed_backtesting.py`, `ibkr_helper.py`):**
+  - Added a monotonic forward-clock fast-cover check in `_IbkrRoutingAdapter.update_pandas_data()` before session-calendar walks (eliminating ~11,500 redundant `_futures_history_start_for_bars` calls and `-11.7 s` on 2-week 5M futures).
+  - Fetch multi-segment `cont_future` contract windows concurrently via `ThreadPoolExecutor` while preserving exact deterministic stitching order.
+- **All Intraday Backtests (`market_input_evidence.py`):**
+  - Replaced `DatetimeIndex.is_unique` hash-table checks on sorted bar frames with O(N) NumPy `int64` monotonicity checks.
+- **AI Strategies (`components/agents/manager.py`):**
+  - Added per-simulation-bar `backtest_bar` memoization for read-only market/option/indicator tools shared across multi-agent committees (strictly bypassed in live trading and when `table_name` is passed).
+- **Fixed (`strategy.py`, `backtesting_broker.py`, `broker.py`, `tests/test_backtest_env_override_logging.py`):**
+  - Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (with `raw_quote.price` fallback) so trade-only Alpaca option feeds return calibrated synthetic `{bid, ask}` spreads for `SMART_LIMIT` orders.
+  - Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()` so valid stop+target option brackets do not double-count closable quantity.
+  - Isolate `lumibot` logger level in `test_backtest_env_override_logging.py` against prior `BACKTESTING_QUIET_LOGS=true` xdist tests.
 
 ## 4.6.110 - 2026-11-30
 

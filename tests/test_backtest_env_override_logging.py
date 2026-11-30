@@ -33,6 +33,8 @@ def test_backtest_window_override_warns_through_lumibot_without_touching_root(mo
 
     capture = _Capture(level=logging.WARNING)
     lumibot_logger = logging.getLogger("lumibot")
+    saved_lumibot_level = lumibot_logger.level
+    lumibot_logger.setLevel(logging.WARNING)
     lumibot_logger.addHandler(capture)
 
     monkeypatch.setenv("BACKTESTING_START", "2025-01-02")
@@ -46,6 +48,7 @@ def test_backtest_window_override_warns_through_lumibot_without_touching_root(mo
         added_to_root = root.handlers[:]
     finally:
         lumibot_logger.removeHandler(capture)
+        lumibot_logger.setLevel(saved_lumibot_level)
         for handler in root.handlers[:]:
             root.removeHandler(handler)
         for handler in saved_handlers:

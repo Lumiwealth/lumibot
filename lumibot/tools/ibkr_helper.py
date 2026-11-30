@@ -1353,7 +1353,7 @@ def get_price_data(
         except Exception:
             pass
 
-        frames: list[pd.DataFrame] = []
+        segment_jobs: list[tuple[Asset, datetime, datetime]] = []
         for i, (seg_asset, seg_start, seg_end) in enumerate(segments):
             # Clamp each segment to the requested window.
             seg_start = _to_utc(seg_start)
@@ -1378,7 +1378,11 @@ def get_price_data(
             seg_end = min(_to_utc(seg_end), end_utc)
             if seg_start >= seg_end:
                 continue
-            df_seg = get_price_data(
+            segment_jobs.append((seg_asset, seg_start, seg_end))
+
+        def _load_segment(job: tuple[Asset, datetime, datetime]) -> pd.DataFrame:
+            seg_asset, seg_start, seg_end = job
+            return get_price_data(
                 asset=seg_asset,
                 quote=quote,
                 timestep=timestep,
@@ -1389,8 +1393,24 @@ def get_price_data(
                 source=source,
                 history_as_of=history_as_of,
             )
-            if df_seg is not None and not df_seg.empty:
-                frames.append(df_seg)
+
+        frames: list[pd.DataFrame] = []
+        if len(segment_jobs) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(
+                max_workers=min(4, len(segment_jobs)),
+                thread_name_prefix="ibkr-cont-fut",
+            ) as pool:
+                ordered_results = list(pool.map(_load_segment, segment_jobs))
+            for df_seg in ordered_results:
+                if df_seg is not None and not df_seg.empty:
+                    frames.append(df_seg)
+        else:
+            for job in segment_jobs:
+                df_seg = _load_segment(job)
+                if df_seg is not None and not df_seg.empty:
+                    frames.append(df_seg)
         if not frames:
             return pd.DataFrame()
         stitched = pd.concat(frames, axis=0)

@@ -203,6 +203,44 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
         except InvalidBars as exc:
             raise InvalidBars("Alpaca returned invalid OHLCV bars; shared cache was not written") from exc
 
+        # Opportunistically pack expired multi-contract option batches into one bundled Parquet
+        # per (root, YYYY-MM, timestep) so repeat backtests and later strike probes hit 1 S3 GET
+        # instead of hundreds of per-contract Parquet files.
+        if asset_class == "option" and not refresh and len(remaining_symbols) >= 8:
+            try:
+                today = pd.Timestamp(now).date() if now is not None else datetime.now(timezone.utc).date()
+                by_group: dict[tuple[str, str], tuple[dict[str, pd.DataFrame], list[str]]] = {}
+                for sym in remaining_symbols:
+                    parsed = option_bar_bundle.parse_occ_key(sym)
+                    if parsed is None or parsed[1] >= today:
+                        continue
+                    grp_frames, grp_empty = by_group.setdefault((parsed[0], parsed[2]), ({}, []))
+                    frame = results.get(series[sym])
+                    if frame is not None and not frame.empty:
+                        grp_frames[sym] = frame
+                    elif empty_ok is not None and empty_ok(sym):
+                        grp_empty.append(sym)
+                if by_group:
+                    remote = option_bar_bundle._get_remote_cache()
+                    publish_remote = bool(
+                        remote is not None
+                        and str(getattr(getattr(remote, "mode", None), "value", getattr(remote, "mode", ""))).endswith("readwrite")
+                    )
+                    for (root, expiry_month), (grp_frames, grp_empty) in by_group.items():
+                        if len(grp_frames) + len(grp_empty) >= 8:
+                            option_bar_bundle.write_bundle(
+                                root=root,
+                                expiry_month=expiry_month,
+                                timestep=ts_str,
+                                frames=grp_frames,
+                                confirmed_empty=grp_empty,
+                                coverage_start=request.start,
+                                coverage_end=request.end,
+                                publish_remote=publish_remote,
+                            )
+            except Exception:
+                pass
+
     pieces = []
     for symbol in symbols:
         frame = bundle_results[symbol] if symbol in bundle_results else results[series[symbol]]

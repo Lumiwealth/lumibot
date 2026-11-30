@@ -6494,7 +6494,13 @@ class BacktestingBroker(Broker):
         Contracts that have a real quote or trade on the valuation bar, and contracts that cannot
         be estimated, are left out: the caller keeps the price it already has for them.
         """
-        from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
+        fns = getattr(self, "_option_estimate_fns", None)
+        if fns is None:
+            from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
+
+            fns = (black_scholes_forward_price, implied_volatility_forward)
+            self._option_estimate_fns = fns
+        black_scholes_forward_price, implied_volatility_forward = fns
 
         marks = {}
         now = pd.Timestamp(self.datetime)

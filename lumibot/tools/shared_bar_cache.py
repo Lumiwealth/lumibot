@@ -1138,20 +1138,25 @@ class _Store:
 
     # Saving ----------------------------------------------------------------
 
-    def _write_merged(self, part: _Partition) -> None:
-        """Merge ``part`` into its local file under a lock."""
+    def _write_merged(self, part: _Partition) -> tuple[_Partition, bytes]:
+        """Merge ``part`` into its local file under a lock and return ``(merged, encoded)``."""
         part.path.parent.mkdir(parents=True, exist_ok=True)
         with _path_lock(part.path):
             try:
                 current_bytes = part.path.read_bytes() if part.path.exists() else None
             except OSError:
                 current_bytes = None
-            current = _decode_partition(_Partition(part.series, part.start, part.stop, part.path), current_bytes)
-            merged = _merge_partitions(part, current)
-            _write_local(part.path, _encode_partition(merged))
+            if current_bytes is None:
+                merged = part
+            else:
+                current = _decode_partition(_Partition(part.series, part.start, part.stop, part.path), current_bytes)
+                merged = _merge_partitions(part, current)
+            encoded = _encode_partition(merged)
+            _write_local(part.path, encoded)
             with self._memory_lock:
                 self._downloaded.add(str(part.path))
             self._remember(merged, part.path.stat().st_mtime)
+            return merged, encoded
 
     def save(self, part: _Partition) -> None:
         """Keep the partition for this process now; write it (and publish it) off the caller's path.
@@ -1167,13 +1172,17 @@ class _Store:
         client, manager, path = self.client, self.manager, part.path
 
         def write_and_upload(remote_allowed: bool = True):
-            self._write_merged(part)
+            local, encoded = self._write_merged(part)
             if not remote_allowed:
                 return
-            local = _decode_partition(_Partition(part.series, part.start, part.stop, path), path.read_bytes())
-            remote = _decode_partition(
-                _Partition(part.series, part.start, part.stop, path), _remote_get(client, manager, path)
-            )
+            remote_bytes = _remote_get(client, manager, path)
+            if remote_bytes is None:
+                _remote_put(client, manager, path, encoded)
+                return
+            remote = _decode_partition(_Partition(part.series, part.start, part.stop, path), remote_bytes)
+            if remote.rows.empty and not remote.coverage and not remote.empty:
+                _remote_put(client, manager, path, encoded)
+                return
             _remote_put(client, manager, path, _encode_partition(_merge_partitions(local, remote)))
 
         _UPLOADER.submit(str(path), write_and_upload)

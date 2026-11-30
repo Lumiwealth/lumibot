@@ -221,3 +221,91 @@ def test_alpaca_option_bundle_packs_for_two_or_more_expired_contracts(monkeypatc
     )
     assert len(written) == 1
     assert len(written[0]["frames"]) == 4
+
+
+def test_shared_bar_cache_save_encodes_once_on_remote_miss_and_merges_on_remote_hit(monkeypatch, tmp_path):
+    """Uploading a brand-new partition must not re-decode local disk or encode Parquet twice."""
+    from lumibot.tools import shared_bar_cache as sbc
+
+    encode_calls = 0
+    decode_calls = 0
+    put_payloads = []
+    real_encode = sbc._encode_partition
+    real_decode = sbc._decode_partition
+
+    def counting_encode(part):
+        nonlocal encode_calls
+        encode_calls += 1
+        return real_encode(part)
+
+    def counting_decode(part, data):
+        nonlocal decode_calls
+        decode_calls += 1
+        return real_decode(part, data)
+
+    monkeypatch.setattr(sbc, "_encode_partition", counting_encode)
+    monkeypatch.setattr(sbc, "_decode_partition", counting_decode)
+    monkeypatch.setattr(sbc, "_remote_get", lambda client, manager, path: None)
+    monkeypatch.setattr(sbc, "_remote_put", lambda client, manager, path, body: put_payloads.append(body))
+
+    series = sbc.BarSeries(
+        provider="alpaca",
+        symbol="SPY250221P00560000",
+        timestep="1d",
+        contract=(("asset_type", "option"),),
+        adjusted=False,
+    )
+    idx = pd.DatetimeIndex([pd.Timestamp("2025-01-06 14:30:00", tz="UTC")])
+    df = pd.DataFrame(
+        {"open": [1.0], "high": [1.2], "low": [0.9], "close": [1.1], "volume": [10.0]},
+        index=idx,
+    )
+    part_path = tmp_path / "2025-01.parquet"
+    part = sbc._Partition(
+        series=series,
+        start=pd.Timestamp("2025-01-01", tz="UTC"),
+        stop=pd.Timestamp("2025-02-01", tz="UTC"),
+        path=part_path,
+        rows=df,
+        coverage=[(pd.Timestamp("2025-01-01", tz="UTC"), pd.Timestamp("2025-02-01", tz="UTC"))],
+    )
+
+    store = sbc._Store()
+    store.client = object()
+    store.manager = object()
+    store.writable = True
+    submitted = []
+    monkeypatch.setattr(sbc._UPLOADER, "submit", lambda key, fn: submitted.append(fn))
+    store.save(part)
+    assert len(submitted) == 1
+    submitted[0](True)
+
+    # Local write encoded once; remote miss reused those exact bytes with 0 extra encodes/decodes.
+    assert encode_calls == 1
+    assert decode_calls == 0
+    assert len(put_payloads) == 1
+    assert put_payloads[0] == part_path.read_bytes()
+
+    # When remote already has another row, write_and_upload merges and uploads the combined frame.
+    remote_idx = pd.DatetimeIndex([pd.Timestamp("2025-01-07 14:30:00", tz="UTC")])
+    remote_part = sbc._Partition(
+        series=series,
+        start=part.start,
+        stop=part.stop,
+        path=part_path,
+        rows=pd.DataFrame(
+            {"open": [1.5], "high": [1.6], "low": [1.4], "close": [1.55], "volume": [20.0]},
+            index=remote_idx,
+        ),
+        coverage=[(pd.Timestamp("2025-01-07", tz="UTC"), pd.Timestamp("2025-01-08", tz="UTC"))],
+    )
+    remote_bytes = real_encode(remote_part)
+    monkeypatch.setattr(sbc, "_remote_get", lambda client, manager, path: remote_bytes)
+    submitted.clear()
+    put_payloads.clear()
+    store.save(part)
+    submitted[0](True)
+    merged_remote = real_decode(
+        sbc._Partition(series, part.start, part.stop, part_path), put_payloads[0]
+    )
+    assert len(merged_remote.rows) == 2

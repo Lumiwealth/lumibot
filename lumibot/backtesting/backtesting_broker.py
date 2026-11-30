@@ -2985,12 +2985,12 @@ class BacktestingBroker(Broker):
                     )
                     continue
 
-            # PERF (IBKR / Pandas OHLC-only trades history): When bid/ask are not available, calling
+            # PERF (IBKR futures/crypto, Trades history): When bid/ask are not available, calling
             # `get_quote()` is pure overhead and eventually falls back to the OHLC model anyway.
             # Detect that scenario and skip the quote path entirely.
             skip_quote_fills = (
                 (not audit_enabled)
-                and data_source_name in {"INTERACTIVEBROKERSREST", "PANDAS"}
+                and data_source_name in {"INTERACTIVEBROKERSREST"}
                 and order.order_type == Order.OrderType.MARKET
                 and (order.is_buy_order() or order.is_sell_order())
                 and not self._is_option_asset(getattr(order, "asset", None))
@@ -3618,13 +3618,14 @@ class BacktestingBroker(Broker):
                         # across 2022-2024 because that row was the penultimate bar in
                         # `df_original` and the forward filter caught it.
                         #
-                        # Correct semantics for next-price fills (no past-bar fallback):
-                        # 1) Prefer the earliest bar at or after `self.datetime` within a
-                        #    bounded future window (5 days for daily bars to bridge holiday
-                        #    weekends; 2 hours for hourly; 5 minutes for intraday).
-                        # 2) Never fall back to a past bar (`<= self.datetime`) that the
-                        #    strategy already observed — keep the order working until a real
-                        #    future session bar arrives.
+                        # Correct semantics for a daily-cadence market fill:
+                        # 1) Prefer a bar within a narrow future window (same session or
+                        #    the next session) so we still price forward when the current
+                        #    bar is available.
+                        # 2) Otherwise fall back to the most recent bar AT OR BEFORE
+                        #    `self.datetime` — never to an arbitrary future bar.
+                        # 3) If nothing is within a reasonable window of `self.datetime`,
+                        #    refuse to fill (skip the order) rather than inventing a price.
                         sim_ts = pd.Timestamp(self.datetime)
                         # Normalize timezone safely across DST fall-back transitions.
                         try:
@@ -3641,7 +3642,7 @@ class BacktestingBroker(Broker):
                             pass
 
                         if str(timestep) == "day":
-                            future_window = timedelta(days=5)
+                            future_window = timedelta(days=2)
                         elif str(timestep) == "hour":
                             future_window = timedelta(hours=2)
                         else:
@@ -3654,19 +3655,23 @@ class BacktestingBroker(Broker):
                         if len(future_bars) > 0:
                             df = future_bars.iloc[:1]
                         else:
-                            # No future bar within the window (e.g. closed session / end of data).
-                            # Never fill from a past bar; leave the order working for the next bar.
-                            if strategy is not None and self.is_market_open():
-                                display_symbol = getattr(order.asset, "symbol", order.asset)
-                                order_identifier = getattr(order, "identifier", None)
-                                if order_identifier is None:
-                                    order_identifier = getattr(order, "id", "<unknown>")
-                                strategy.log_message(
-                                    f"[DIAG] No future bar near {self.datetime} for {display_symbol}; "
-                                    f"leaving {order.order_type} id={order_identifier} working for next bar",
-                                    color="yellow",
-                                )
-                            continue
+                            past_bars = df_original[df_original.index <= sim_ts]
+                            if len(past_bars) == 0:
+                                # No bar at or before sim time AND no bar in the future
+                                # window. Refuse to fabricate a fill. Skip this order this
+                                # iteration; it will retry next bar.
+                                if strategy is not None:
+                                    display_symbol = getattr(order.asset, "symbol", order.asset)
+                                    order_identifier = getattr(order, "identifier", None)
+                                    if order_identifier is None:
+                                        order_identifier = getattr(order, "id", "<unknown>")
+                                    strategy.log_message(
+                                        f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                        f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                        color="yellow",
+                                    )
+                                continue
+                            df = past_bars.iloc[-1:]
 
                     if len(df) == 0:
                         self._handle_unavailable_execution_data(
@@ -5916,9 +5921,7 @@ class BacktestingBroker(Broker):
 
     def _quote_price_now(self, order) -> Optional[float]:
         try:
-            # Read raw data-source quotes only so synthetic option quotes never loop back
-            # into market-order fill estimation.
-            quote = self.data_source.get_quote(order.asset, quote=order.quote)
+            quote = self.get_quote(order.asset, quote=order.quote)
         except Exception:
             return None
         if quote is None or not self._quote_matches_current_execution_bar(quote, order):

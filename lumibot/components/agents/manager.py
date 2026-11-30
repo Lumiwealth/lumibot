@@ -1988,7 +1988,7 @@ class AgentHandle:
             }
             for tool in bound_tools
         ]
-        if self.replay_scope == "research":
+        if getattr(self, "replay_scope", "full") == "research":
             # Research-scope cache key: decouple market research memos from portfolio sizing,
             # risk parameters, memory notes, and strategy-file edits so iterating on risk rules
             # reuses cached LLM research for the same simulated clock, prompt, and context.

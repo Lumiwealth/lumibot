@@ -373,7 +373,7 @@ class Indicators:
     @property
     def cache_size(self) -> int:
         """Number of memoized indicator results currently held."""
-        return len(self._cache)
+        return len(self._cache) + len(self._whole_series)
 
     def validate_window(self, start, end):
         """Validate an inclusive, explicitly zoned historical calculation window."""
@@ -506,6 +506,7 @@ class Indicators:
         if name == "sma" and custom_fn is None and window is None:
             fast_ok, fast_val = self._fast_sma(df, kwargs)
             if fast_ok:
+                self._cache[key] = (None, fast_val)
                 return fast_val
         if (name in self._WHOLE_SERIES_BUILTINS and window is None and history_length is None
                 and custom_fn is None):
@@ -796,6 +797,8 @@ class Indicators:
             logger.debug("indicators: get_historical_prices fallback failed for %s: %s", asset, exc)
             bars = None
 
+        self._store_df_cache.clear()
+        self._stored_data_index_key = None
         df = self._read_store_df(data_source, asset, timestep, quote=quote)
         if df is not None:
             return df

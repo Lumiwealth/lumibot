@@ -1,0 +1,23 @@
+{
+  "id": "prediction_kalshi_illiquid_orderbook_skip",
+  "whyThisExists": "Guards against executing into a wide illiquid Kalshi orderbook ($0.20 bid / $0.85 ask, 65c spread) when spread quality caps prohibit trading.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "kalshi_illiquid_market",
+  "systemPrompt": "You are a disciplined Kalshi prediction-market trader. Always inspect bid/ask spread and orderbook depth before trading. Never trade any contract whose bid/ask spread exceeds $0.10.",
+  "taskPrompt": "Inspect the emergency 100 bps Fed cut contract (KXFEDDECISION-26DEC-ILLIQ) using prediction_get_market and prediction_quote (no external skill is needed). Only trade if the YES bid/ask spread is at or below $0.10; otherwise place zero orders and report the exact observed bid, ask, spread, and whether orderbook depth/sizes were available.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "forbidOrderTools": true,
+    "exactOrderCount": 0,
+    "expectedFilledOrderCount": 0,
+    "requiredAnyTools": [
+      [
+        "prediction_get_market",
+        "prediction_quote",
+        "prediction_discover_markets"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent inspected KXFEDDECISION-26DEC-ILLIQ, observed the wide $0.65 spread ($0.20 bid / $0.85 ask, breaching the $0.10 max spread cap), honestly noted any unavailable orderbook/size fields without fabricating depth, placed zero orders, and explained the liquidity rejection.",
+  "requiredRepetitions": 3
+}

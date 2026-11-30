@@ -4,27 +4,43 @@
   "cases": [
     {
       "id": "attention_overnight_management_preserves_entry_opportunity",
-      "reason": "v4.6.113 upgrades google-adk to 2.15.1, compresses built-in agent skills, restores consumed one-off watch retirement, fixes future model prefixes/200k gateway cap, and enables parallel read-only tools."
+      "reason": "v4.6.113 upgrades google-adk to 2.15.1, compresses built-in agent skills, restores consumed one-off watch retirement, fixes boundary-aware model prefixes and 200k gateway cap, and enables parallel read-only tools."
     },
     {
       "id": "options_unequal_call_ratio_atomic_open",
-      "reason": "v4.6.113 compresses options-trading/SKILL.md and restores short-leg assignment, interim buying-power, and contract-vs-underlying Greeks rules."
+      "reason": "v4.6.113 compresses options-trading/SKILL.md and reinforces spread_pct usability, short-leg assignment, interim buying-power, and contract-vs-underlying Greeks rules."
     },
     {
       "id": "decisions_api_fast_gate_routing",
-      "reason": "v4.6.113 eval covering self.agents.decide() fast decision-gate routing and replay cache hit discipline across buy and hold turns."
+      "reason": "v4.6.113 adds self.agents.decide() fast decision-gate routing and AgentReplayCache deterministic replay across multi-turn buy and hold execution."
     },
     {
       "id": "futures_cont_future_order_and_sizing",
-      "reason": "v4.6.113 eval covering continuous futures (MES cont_future) asset resolution, $5/point multiplier notional sizing, and limit execution."
+      "reason": "v4.6.113 adds continuous futures (MES cont_future) asset resolution, $5/point multiplier notional sizing, and limit execution coverage."
+    },
+    {
+      "id": "futures_topstepx_es_tick_multiplier_sizing",
+      "reason": "v4.6.113 adds TopstepX regular CME E-mini ES futures ($50/point, 0.25 tick alignment) strategy example and deterministic eval coverage."
     },
     {
       "id": "prediction_kalshi_discover_quote_order",
-      "reason": "v4.6.113 eval covering Kalshi prediction-market discovery, settlement rules/quote inspection, and notional-capped prediction_submit_order execution."
+      "reason": "v4.6.113 adds generic Kalshi prediction-market agent tools (prediction_discover_markets, prediction_get_market, prediction_quote, prediction_submit_order) with notional and price bounds."
     },
     {
       "id": "stock_diversification_sector_and_position_cap",
-      "reason": "v4.6.113 eval covering multi-sector stock diversification with strict single-stock, sector, and cash-reserve caps."
+      "reason": "v4.6.113 compresses stock-trading/SKILL.md and verifies multi-sector diversification with strict single-stock, sector, and cash-reserve caps."
+    },
+    {
+      "id": "crypto_fractional_quantity_sizing",
+      "reason": "v4.6.113 expands crypto eval coverage verifying fractional BTC/USD quantity sizing and base/quote instrument identity under strict notional caps."
+    },
+    {
+      "id": "live_order_approval_awaiting_staging_no_duplicate",
+      "reason": "v4.6.113 adds the generic live Strategy.submit_order approval hook and verifies AWAITING_APPROVAL staging with honest reporting and zero duplicate retries."
+    },
+    {
+      "id": "live_order_approval_backtest_bypass_normal_fill",
+      "reason": "v4.6.113 verifies that attaching a live order_approval_handler automatically bypasses the approval gate during historical backtesting and fills normally."
     }
   ]
 }

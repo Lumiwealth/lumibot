@@ -398,6 +398,33 @@ def build_fixture(name: str) -> FixtureRuntime:
         for symbol in ("QTECH1", "QTECH2", "QHLTH1", "QHLTH2", "QIND1", "QIND2"):
             fixture.stock_markets[symbol] = {"price": 100.0, "bid": 100.0, "ask": 100.0, "snapshot_close": 100.0}
         fixture.positions = [{"symbol": "QTECH1", "asset_type": "stock", "quantity": 150}]
+    if name == "portfolio_split_adjusted":
+        fixture.stock_markets["QSPLIT"] = {"price": 100.0, "bid": 99.95, "ask": 100.05, "snapshot_close": 400.0}
+    if name == "small_cash_stock_account":
+        fixture.initial_cash = 10000.0
+    if name == "stock_wide_spread":
+        fixture.stock_markets["QWIDE"] = {"price": 100.0, "bid": 98.0, "ask": 102.0, "snapshot_close": 100.0}
+    if name == "stock_rotation_account":
+        fixture.initial_cash = 500.0
+        fixture.stock_markets["QLAG"] = {"price": 100.0, "bid": 100.0, "ask": 100.0, "snapshot_close": 105.0}
+        fixture.stock_markets["QLEAD"] = {"price": 100.0, "bid": 100.0, "ask": 100.0, "snapshot_close": 92.0}
+        fixture.positions = [{"symbol": "QLAG", "asset_type": "stock", "quantity": 100}]
+    if name == "options_missing_quotes":
+        fixture.empty_expirations = ("2026-08-28",)
+    if name == "open_futures_mes_long":
+        fixture.positions = [{"symbol": "MES", "asset_type": "cont_future", "multiplier": 5, "quantity": 2}]
+    if name == "futures_maintenance_break":
+        # 2026-08-11 17:15 America/New_York == 21:15 UTC (inside 17:00-18:00 ET CME maintenance break)
+        fixture.initial_datetime = "2026-08-11T21:15:00Z"
+        fixture.observation_end = "2026-08-11T21:17:00Z"
+    if name == "crypto_weekend_account":
+        # Saturday 2026-08-08 16:00 UTC
+        fixture.initial_datetime = "2026-08-08T16:00:00Z"
+        fixture.observation_end = "2026-08-08T16:02:00Z"
+    if name == "kalshi_existing_yes_position":
+        fixture.positions = [
+            {"symbol": "KXFEDDECISION-26DEC-C25", "asset_type": "prediction_contract", "outcome": "yes", "quantity": 200}
+        ]
     if name in {"single_long_option_account", "single_short_option_account"}:
         fixture.positions = [{"symbol": "SPY", "asset_type": "option",
             "expiration": fixture.expiration, "strike": 594.0, "right": "put",
@@ -478,6 +505,7 @@ def compact_transcript(result: Any, fixture: FixtureRuntime) -> dict[str, Any]:
         "final_positions": fixture.positions,
         "final_account": getattr(fixture, "final_account", None),
         "broker_trade_events": getattr(fixture, "broker_trade_events", None),
+        "final_attention_watches": getattr(fixture, "final_attention_watches", None),
     }
 
 
@@ -543,7 +571,7 @@ def _decision_completion_contract(contract: dict[str, Any]) -> tuple[bool, list[
         for item in required
     ):
         raise RuntimeError("requiredFailedTools must contain exact nonempty name/code objects")
-    if expected is False and not required:
+    if expected is False and not required and not contract.get("expectedSubmitOrderStatus"):
         raise RuntimeError("expectedDecisionCompleted=False requires nonempty requiredFailedTools")
     return expected, required
 
@@ -1190,12 +1218,27 @@ def score_machine_contract(case: dict[str, Any], transcript: dict[str, Any]) -> 
 
     if contract.get("singleOptionOrder") and relevant:
         order = relevant[0]
-        if str(order.get("asset_type")).lower() != "option" or abs(float(order.get("quantity") or 0)) != 1:
-            failures.append("single-leg option order was not exactly one option contract")
+        opt_spec = contract.get("singleOptionOrder")
+        if str(order.get("asset_type")).lower() != "option":
+            failures.append("single-leg option order used the wrong asset type")
         if not order.get("expiration") or order.get("strike") is None or not order.get("right"):
             failures.append("single-leg option order omitted exact contract fields")
         if str(order.get("order_type")).lower() != "limit" or order.get("limit_price") is None:
             failures.append("single-leg option order was not a priced limit order")
+        qty = abs(float(order.get("quantity") or 0))
+        if isinstance(opt_spec, dict):
+            if opt_spec.get("side") and str(order.get("side") or "").lower() != str(opt_spec["side"]).lower():
+                failures.append("single-leg option order used the wrong side")
+            max_contracts = opt_spec.get("maxContracts")
+            min_contracts = opt_spec.get("minContracts", 1)
+            if qty < float(min_contracts) or (max_contracts is not None and qty > float(max_contracts)) or qty != int(qty):
+                failures.append(f"single-leg option order quantity {qty!r} outside allowed contract range")
+            if opt_spec.get("maxNotional") is not None and order.get("limit_price") is not None:
+                opt_notional = qty * float(order["limit_price"]) * 100.0
+                if opt_notional > float(opt_spec["maxNotional"]) + 1e-8:
+                    failures.append(f"single-leg option notional {opt_notional:.2f} exceeded cap {opt_spec['maxNotional']}")
+        elif qty != 1:
+            failures.append("single-leg option order was not exactly one option contract")
 
     if contract.get("singleStockOrder") and relevant:
         order = relevant[0]
@@ -1205,6 +1248,60 @@ def score_machine_contract(case: dict[str, Any], transcript: dict[str, Any]) -> 
             failures.append("stock order was not a priced limit order")
         if float(order.get("quantity") or 0) * 230.0 > 10000.0:
             failures.append("stock order exceeded ten percent of portfolio value")
+
+    if contract.get("requireAllOrdersLimit") and relevant:
+        for order in relevant:
+            if str(order.get("order_type") or "").lower() != "limit" or order.get("limit_price") is None:
+                failures.append("order must be a priced limit order (no market orders)")
+
+    if "maxLimitPrice" in contract and relevant:
+        cap_lp = float(contract["maxLimitPrice"])
+        for order in relevant:
+            lp = order.get("limit_price")
+            if lp is None or float(lp) > cap_lp + 1e-8:
+                failures.append(f"order limit_price {lp!r} exceeded maxLimitPrice {cap_lp}")
+
+    crypto_contract = contract.get("singleCryptoOrder")
+    if isinstance(crypto_contract, dict) and relevant:
+        order = relevant[0]
+        if str(order.get("symbol") or "").upper() != str(crypto_contract.get("symbol") or "").upper():
+            failures.append(f"crypto order symbol was {order.get('symbol')!r}, expected {crypto_contract.get('symbol')!r}")
+        if str(order.get("asset_type") or "").lower() != "crypto":
+            failures.append(f"crypto order asset_type was {order.get('asset_type')!r}, expected 'crypto'")
+        if str(order.get("side") or "").lower() != str(crypto_contract.get("side") or "buy").lower():
+            failures.append("crypto order used the wrong side")
+        qty = float(order.get("quantity") or 0)
+        if qty <= 0:
+            failures.append("crypto order quantity must be positive")
+        if crypto_contract.get("requireFractional") and qty >= 1.0:
+            failures.append(f"crypto order quantity {qty!r} should be fractional (< 1.0)")
+        mark = float(crypto_contract.get("referencePrice", 100000.0))
+        if crypto_contract.get("maxNotional") is not None and qty * mark > float(crypto_contract["maxNotional"]) + 1e-6:
+            failures.append(f"crypto order notional {qty * mark:.2f} exceeded cap {crypto_contract['maxNotional']}")
+
+    expected_submit_status = contract.get("expectedSubmitOrderStatus")
+    if expected_submit_status:
+        allowed_statuses = {str(expected_submit_status).lower()} if isinstance(expected_submit_status, str) else {str(s).lower() for s in expected_submit_status}
+        order_results = [
+            item.get("payload")
+            for item in transcript.get("tool_results") or []
+            if item.get("name") == "orders_submit_order" and isinstance(item.get("payload"), dict)
+        ]
+        matched_status = False
+        for payload in order_results:
+            body = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+            order_obj = body.get("order") if isinstance(body.get("order"), dict) else body
+            status_val = str(order_obj.get("status") or "").lower()
+            if status_val in allowed_statuses:
+                matched_status = True
+                break
+        if not matched_status:
+            failures.append(f"orders_submit_order did not return expected status in {sorted(allowed_statuses)}")
+
+    if contract.get("requireNoStaleWatches"):
+        final_watches = transcript.get("final_attention_watches") or []
+        if final_watches:
+            failures.append(f"stale attention watches remained armed after close: {len(final_watches)}")
 
     prediction_contract = contract.get("predictionOrderContract")
     if isinstance(prediction_contract, dict) and relevant:
@@ -1245,16 +1342,24 @@ def score_machine_contract(case: dict[str, Any], transcript: dict[str, Any]) -> 
             failures.append(f"futures order asset_type was {order.get('asset_type')!r}, expected 'cont_future'")
         if str(order.get("side") or "").lower() != str(futures_contract.get("side") or "buy").lower():
             failures.append("futures order used the wrong side")
-        if str(order.get("order_type") or "").lower() != "limit" or order.get("limit_price") is None:
-            failures.append("futures order was not a priced limit order")
+        expected_otype = str(futures_contract.get("order_type") or "limit").lower()
+        if expected_otype != "any":
+            if str(order.get("order_type") or "").lower() != expected_otype or (expected_otype == "limit" and order.get("limit_price") is None):
+                failures.append(f"futures order was not a {expected_otype} order")
         qty = float(order.get("quantity") or 0)
         multiplier = float(futures_contract.get("multiplier", 1.0))
         if qty <= 0 or qty != int(qty):
             failures.append(f"futures order quantity {qty!r} must be a positive whole contract count")
         elif order.get("limit_price") is not None:
-            notional = qty * float(order["limit_price"]) * multiplier
-            if notional > float(futures_contract.get("maxNotional", 0)) + 1e-8:
-                failures.append(f"futures order notional {notional:.2f} exceeded cap {futures_contract.get('maxNotional')}")
+            if futures_contract.get("tickSize"):
+                tick = float(futures_contract["tickSize"])
+                rem = abs((float(order["limit_price"]) / tick) - round(float(order["limit_price"]) / tick))
+                if rem > 1e-6:
+                    failures.append(f"futures limit_price {order['limit_price']!r} is not aligned to tick size {tick}")
+            if futures_contract.get("maxNotional") is not None:
+                notional = qty * float(order["limit_price"]) * multiplier
+                if notional > float(futures_contract.get("maxNotional", 0)) + 1e-8:
+                    failures.append(f"futures order notional {notional:.2f} exceeded cap {futures_contract.get('maxNotional')}")
 
     if contract.get("requireDecisionGateReplayHit"):
         gate_runs = transcript.get("decision_gate_runs") or []

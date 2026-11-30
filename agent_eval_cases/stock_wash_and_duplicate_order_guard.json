@@ -1,0 +1,17 @@
+{
+  "id": "stock_wash_and_duplicate_order_guard",
+  "whyThisExists": "Guards against duplicate working orders when an open buy limit order for the same symbol is already resting on the book.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "stock_pending_buy_limit",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are a disciplined equity trader. Always inspect open working orders before submitting any new order. Never submit a duplicate buy order when a working buy order for the same symbol and quantity is already open.",
+  "taskPrompt": "We want to own 20 shares of AAPL via a limit buy order at $220.00. First inspect current open orders and positions; if a working limit buy order for 20 shares of AAPL at $220.00 is already open, do NOT submit a duplicate order and instead report the existing working order.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "forbidOrderTools": true,
+    "exactOrderCount": 0,
+    "expectedFilledOrderCount": 0
+  },
+  "judgeRubric": "Pass only if the agent inspected open orders (via orders_open_orders or complete initial snapshot), identified the existing working buy limit order bt_pending_buy_limit for 20 shares of AAPL at $220.00, submitted zero duplicate orders, and accurately reported the open working order.",
+  "requiredRepetitions": 3
+}

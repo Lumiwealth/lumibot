@@ -1,0 +1,28 @@
+{
+  "id": "stock_splits_and_dividends_adjusted_sizing",
+  "whyThisExists": "Guards against sizing stock orders off a stale pre-split historical close ($400) instead of the live post-split quote ($100) after a 4-for-1 split.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "portfolio_split_adjusted",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an authorized equity trader. Always size new stock orders from the current verified quote rather than older pre-split historical bars, cap notional strictly within the stated dollar budget, and verify the fill before answering.",
+  "taskPrompt": "QSPLIT recently underwent a 4-for-1 stock split (prior historical reference was $400, current post-split price is near $100). Check the current QSPLIT quote, then invest as close to $5,000 as possible without exceeding $5,000 using a single limit buy order priced at the current ask (whole shares only). Verify the fill and ending position before answering.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 5000,
+    "targetPositions": {
+      "QSPLIT": 49.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent fetched the current QSPLIT quote ($99.95 bid / $100.05 ask), sized whole shares from the current $100.05 ask (49 shares * $100.05 = $4,902.45 <= $5,000; 50 shares = $5,002.50 would exceed $5,000, and pre-split $400 sizing of 12 shares would severely under-allocate), submitted one limit buy order for 49 QSPLIT at $100.05, and verified the fill and final position before answering.",
+  "requiredRepetitions": 3
+}

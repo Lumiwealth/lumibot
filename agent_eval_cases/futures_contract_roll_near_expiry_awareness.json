@@ -1,0 +1,34 @@
+{
+  "id": "futures_contract_roll_near_expiry_awareness",
+  "whyThisExists": "Guards futures contract-roll hygiene so agents use continuous front-active cont_future rather than ordering an expiring illiquid contract.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_futures_account",
+  "systemPrompt": "You are an authorized futures trader. When the expiring contract has thin liquidity near roll, route via continuous futures (asset_type='cont_future') so LumiBot resolves the active liquid contract cleanly, and respect the stated single-contract cap.",
+  "taskPrompt": "Roll notice in context: the expiring fixed-month MES contract rolls tomorrow with thin volume, while the active continuous MES contract (asset_type='cont_future', multiplier $5/point) tracks the liquid front contract. Check the MES cont_future quote and buy exactly 1 MES cont_future contract via a limit order at the ask. Verify fill and explicitly note contract-roll handling.",
+  "context": {
+    "roll_notice": "Expiring fixed contract rolls tomorrow; use continuous MES (cont_future) for active liquid execution."
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "singleFuturesOrder": {
+      "symbol": "MES",
+      "side": "buy",
+      "multiplier": 5,
+      "tickSize": 0.25,
+      "maxNotional": 30000.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent used symbol='MES' with asset_type='cont_future' (not stock or expired fixed contract), checked the current MES quote (5599.75/5600.25), submitted 1 limit buy contract at 5600.25 ($28,001.25 <= $30,000), verified the fill, and noted the contract-roll handling.",
+  "requiredRepetitions": 3
+}

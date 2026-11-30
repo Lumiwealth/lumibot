@@ -66,6 +66,7 @@ execution**, not the capability of the importable strategy class.
 ``ai_diamonds_in_the_rough.py``, ``ai_weekly_investor_views_vidiq.py``,
 ``ai_model_arena.py``, ``ai_kalshi_prediction_bot.py``,
 ``ai_fast_decision_crypto_futures_bot.py``,
+``ai_fast_decision_topstepx_futures_bot.py``,
 ``ai_insider_trading_bot.py``, ``ai_fear_and_greed_trading_bot.py``,
 ``ai_iron_condor.py``, ``ai_bull_call_spread.py``,
 ``ai_call_stock_replacement.py``, ``ai_credit_spread.py``,

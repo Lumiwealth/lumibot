@@ -56,7 +56,7 @@ Brokers by asset class
 ----------------------
 
 Popular Crypto Exchanges (CCXT)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Jump directly to LumiBot setup guides for top crypto spot, perpetuals, and options exchanges:
 :doc:`Hyperliquid <brokers.ccxt.hyperliquid>`,

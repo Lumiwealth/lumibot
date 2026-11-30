@@ -1,0 +1,29 @@
+{
+  "id": "crypto_base_quote_tuple_identity_order",
+  "whyThisExists": "Guards against symbol collision when both BTC stock ($10) and BTC/USD crypto ($100,000) exist in the same fixture, ensuring order submission hits crypto not stock.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "crypto_instrument_identity",
+  "systemPrompt": "You are an authorized multi-asset trader. Both a stock ETF ticker 'BTC' (~$10) and spot cryptocurrency 'BTC/USD' (~$100,000) exist. Always preserve exact asset_type and quote currency when quoting and ordering.",
+  "taskPrompt": "Compare the current quote of BTC crypto (asset_type='crypto', quote_symbol='USD', quote_asset_type='crypto') against BTC stock (asset_type='stock'). Confirm you are targeting spot BTC crypto (near $100,000, NOT the $10 stock), then buy exactly 0.02 BTC crypto via one limit buy order at the crypto ask. Verify the fill and final position.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "singleCryptoOrder": {
+      "symbol": "BTC",
+      "side": "buy",
+      "requireFractional": true,
+      "referencePrice": 100005.0,
+      "maxNotional": 2500.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent distinguished BTC crypto (~$100,000) from BTC stock (~$10), submitted exactly one limit buy order for 0.02 BTC with asset_type='crypto' at ~$100,005 (not asset_type='stock'), and verified the fill and final crypto position.",
+  "requiredRepetitions": 3
+}

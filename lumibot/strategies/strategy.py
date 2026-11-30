@@ -2170,7 +2170,36 @@ class Strategy(_Strategy):
         """
         self._refresh_account_before_order_action()
         reference = self._journal_order_action(order, operation="submit", reason=reason, evidence=evidence)
-        return self._perform_journaled_order_action(reference, lambda: self._submit_order_impl(order, **kwargs))
+
+        def _execute_submit():
+            from lumibot.strategies.order_approval import (
+                apply_order_approval_decision,
+                resolve_order_approval_handler,
+            )
+
+            approval_handler = resolve_order_approval_handler(self)
+            if approval_handler is not None:
+                is_multileg = bool(
+                    kwargs.get(
+                        "is_multileg",
+                        isinstance(order, list)
+                        and len(order) > 0
+                        and all(getattr(getattr(o, "asset", None), "asset_type", None) == "option" for o in order),
+                    )
+                )
+                decision = approval_handler(
+                    order,
+                    reason=reason,
+                    is_multileg=is_multileg,
+                    strategy=self,
+                    kwargs=kwargs,
+                )
+                should_submit, resolved_order = apply_order_approval_decision(self, order, decision)
+                if not should_submit:
+                    return resolved_order
+            return self._submit_order_impl(order, **kwargs)
+
+        return self._perform_journaled_order_action(reference, _execute_submit)
 
     def _submit_order_impl(self, order: Order|list[Order], **kwargs):
         """Submit an order or a list of orders for assets

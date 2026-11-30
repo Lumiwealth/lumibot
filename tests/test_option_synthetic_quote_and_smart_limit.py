@@ -159,7 +159,7 @@ def test_smart_limit_single_leg_and_multileg_options_use_synthetic_quote_without
     assert cancel is False
     assert fill_price is not None
     assert abs(fill_price - 4.10) <= 0.05
-    assert getattr(order, "_price_source", None) == "smart_limit"
+    assert getattr(order, "_price_source", None) == "estimated_smart_limit"
 
     # 2. Multi-leg vertical debit spread SMART_LIMIT (net mid = 4.10 - 1.90 = 2.20)
     leg1 = Order("strat", opt_long, 1, "buy_to_open")

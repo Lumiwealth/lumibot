@@ -225,7 +225,10 @@ def test_month_of_option_picks_makes_no_bar_requests_when_warm(monkeypatch, tmp_
     telemetry = bt.snapshot()
     assert _provider(telemetry, "alpaca", "option")["requests"] == 0
     layers = {row["layer"]: row for row in telemetry["caches"] if row["source"] == "alpaca"}
-    assert layers["shared_bars"]["hits"] > 0 and layers["shared_bars"]["misses"] == 0
+    warm_bar_layer = layers.get("option_bar_bundle") or layers.get("shared_bars")
+    assert warm_bar_layer is not None and warm_bar_layer["hits"] > 0 and warm_bar_layer["misses"] == 0
+    if "shared_bars" in layers:
+        assert layers["shared_bars"]["misses"] == 0
     assert layers["alpaca_option_chains"]["misses"] == 0
 
 

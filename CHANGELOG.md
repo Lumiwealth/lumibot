@@ -17,9 +17,13 @@
   - Replaced `DatetimeIndex.is_unique` hash-table checks on sorted bar frames with O(N) NumPy `int64` monotonicity checks.
 - **AI Strategies (`components/agents/manager.py`):**
   - Added per-simulation-bar `backtest_bar` memoization for read-only market/option/indicator tools shared across multi-agent committees (strictly bypassed in live trading and when `table_name` is passed).
-- **Fixed (`strategy.py`, `backtesting_broker.py`, `broker.py`, `tests/test_backtest_env_override_logging.py`):**
+- **Fixed & Provenance (`strategy.py`, `_strategy.py`, `backtesting_broker.py`, `broker.py`, `docsrc/backtesting.how_orders_fill.rst`):**
   - Route `Strategy.get_quote(option)` through `BacktestingBroker.get_quote()` in backtests (with `raw_quote.price` fallback) so trade-only Alpaca option feeds return calibrated synthetic `{bid, ask}` spreads for `SMART_LIMIT` orders.
-  - Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()` so valid stop+target option brackets do not double-count closable quantity.
+  - Explicitly tag `SMART_LIMIT` fills backed by synthetic option quotes as `_price_source = "estimated_smart_limit"` and record `"estimated"` fill provenance so estimated quotes are never presented as real NBBO quotes.
+  - Added a non-intrusive diagnostic counter (`_past_bar_fallback_count` + one-time `[FILL_DIAG]` log) on the `past_bars.iloc[-1:]` execution fallback path (zero change to fill behavior).
+  - Prune orphan `_agent_runtime_state` in scheduled state backups when a strategy revision registers no AI agents, preserving all user `self.vars`.
+  - Deduplicate mutually exclusive OCO/bracket exit legs (`dependent_order` pairs) in `Broker.resolve_option_order_intent()`.
+  - Documented `cls` (MOC), `opg` (MOO), and synthetic option quote provenance in `docsrc/backtesting.how_orders_fill.rst`.
   - Isolate `lumibot` logger level in `test_backtest_env_override_logging.py` against prior `BACKTESTING_QUIET_LOGS=true` xdist tests.
 
 ## 4.6.110 - 2026-11-30
@@ -33,6 +37,13 @@
 - Prevent `cls`/`opg` auction market orders from being bypassed by mid-session bid/ask quote-fill shortcuts.
 
 ## 4.6.109 - 2026-11-30
+
+### Performance & Added
+
+- O(1) tracked order index (`broker.py`, `safe_list.py`), non-fsyncing SQLite memory spool + `deferred_commits()` (`market_input_evidence.py`, `strategy_executor.py`), exact NumPy `_fast_sma`, per-bar slice reuse, and lazy `polars`/`apscheduler` imports.
+- Calibrated synthetic option `{bid, ask}` estimator (`option_price_estimate.py`, `backtesting_broker.py`) for trade-only option feeds (real NBBO quotes always take precedence unchanged).
+- Bundled expired-option Parquet cache (`option_bar_bundle.py`, `alpaca_history.py`), live-parity `cls`/`opg` order support, opt-in AI primitives (`replay_scope="research"`, `run_if_triggered`, `run_batch`), DST fall-back safe `tz_localize`, and Polars `with_columns` guard.
+- Note: existing backtest fill-timing rules were preserved unchanged from `4.6.108` (`past_bars.iloc[-1:]` fallback retained pending explicit fill-rule approval).
 
 ## 4.6.108 - 2026-11-28
 

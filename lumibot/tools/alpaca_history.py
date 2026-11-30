@@ -147,6 +147,18 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
                 for sym in confirmed_empty:
                     if sym not in bundle_results:
                         bundle_results[sym] = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+                if loaded or confirmed_empty:
+                    try:
+                        from lumibot.tools import backtest_telemetry
+
+                        backtest_telemetry.record_cache(
+                            "hit",
+                            layer="option_bar_bundle",
+                            source="alpaca",
+                            asset_class="option",
+                        )
+                    except Exception:
+                        pass
             remaining_symbols = [sym for sym in symbols if sym not in bundle_results]
 
     results = {}

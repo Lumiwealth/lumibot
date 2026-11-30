@@ -208,3 +208,73 @@ def test_agent_manager_backtest_bar_tool_memoization_and_live_bypass():
     r4 = wrapped.function(symbol="SPY", length=20)
     r5 = wrapped.function(symbol="SPY", length=20)
     assert r4["n"] == 4 and r5["n"] == 5
+
+
+def test_scheduled_state_prunes_orphan_agent_runtime_state_preserving_user_vars(tmp_path, monkeypatch):
+    from lumibot.strategies._strategy import _Strategy
+
+    state_file = tmp_path / "state.json"
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_STATE_FILE", str(state_file))
+
+    class _FakeVars:
+        def __init__(self, data):
+            self._data = dict(data)
+
+        def all(self):
+            return dict(self._data)
+
+        def delete(self, key):
+            self._data.pop(key, None)
+
+    stub = SimpleNamespace(
+        vars=_FakeVars({"user_flag": True, "entry_price": 420.5, "_agent_runtime_state": {"runs": ["x" * 5000]}}),
+        _agents_manager=None,
+        _agents=None,
+        _last_backup_state=None,
+        logger=SimpleNamespace(info=lambda *a, **k: None),
+        _serialize_variables_for_backup=lambda payload: json.dumps(payload, sort_keys=True),
+    )
+
+    _Strategy._backup_variables_to_scheduled_state_file(stub)
+    persisted = json.loads(state_file.read_text(encoding="utf-8"))
+    assert "_agent_runtime_state" not in persisted
+    assert persisted == {"entry_price": 420.5, "user_flag": True}
+    assert "_agent_runtime_state" not in stub.vars.all()
+
+
+def test_smart_limit_synthetic_quote_labels_estimated_price_source():
+    from lumibot.backtesting.backtesting_broker import BacktestingBroker
+    from lumibot.entities import Quote, SmartLimitConfig
+
+    opt = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=datetime.date(2025, 3, 21), strike=600.0, right=Asset.OptionRight.CALL)
+    recorded_sources: list[str] = []
+
+    class _StubBroker:
+        _smart_limit_backtest_price = BacktestingBroker._smart_limit_backtest_price
+        _coerce_price = BacktestingBroker._coerce_price
+        _is_invalid_price = BacktestingBroker._is_invalid_price
+        _audit_enabled = lambda self: False
+        _get_strategy_slippage_amount = lambda self, strategy, order: 0.0
+        _record_fill_price_source = lambda self, src: recorded_sources.append(src)
+        datetime = datetime.datetime(2025, 3, 1, 10, 30, tzinfo=datetime.timezone.utc)
+
+        def __init__(self, quote_obj):
+            self._quote_obj = quote_obj
+
+        def get_quote(self, asset, quote=None):
+            return self._quote_obj
+
+    syn_quote = Quote(asset=opt, price=10.0, bid=9.90, ask=10.10, raw_data={"synthetic_quote": True, "price_source": "trade"})
+    real_quote = Quote(asset=opt, price=10.0, bid=9.90, ask=10.10, raw_data={"source": "nbbo"})
+
+    order_syn = Order("strat", opt, 1, Order.OrderSide.BUY_TO_OPEN, order_type=Order.OrderType.SMART_LIMIT, smart_limit=SmartLimitConfig())
+    price_syn, _ = _StubBroker(syn_quote)._smart_limit_backtest_price(order_syn, None, 10.0, 10.1, 9.9)
+    assert price_syn is not None
+    assert getattr(order_syn, "_price_source") == "estimated_smart_limit"
+    assert recorded_sources == ["estimated"]
+
+    order_real = Order("strat", opt, 1, Order.OrderSide.BUY_TO_OPEN, order_type=Order.OrderType.SMART_LIMIT, smart_limit=SmartLimitConfig())
+    price_real, _ = _StubBroker(real_quote)._smart_limit_backtest_price(order_real, None, 10.0, 10.1, 9.9)
+    assert price_real is not None
+    assert getattr(order_real, "_price_source") == "smart_limit"
+    assert recorded_sources == ["estimated"]

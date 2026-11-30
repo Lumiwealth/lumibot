@@ -1,5 +1,7 @@
 # Changelog
 
+## 4.6.112 - Unreleased
+
 ## 4.6.111 - 2026-11-30
 
 ### Performance & Reliability

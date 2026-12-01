@@ -2825,7 +2825,7 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
         url: str,
         find: str | None = None,
         start: int = 0,
-        max_chars: int = 4_000,
+        max_chars: int = 16_000,
         credential_profile: str | None = None,
         available_at: str | None = None,
         expected_sha256: str | None = None,
@@ -2991,10 +2991,11 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             result["matched_lines"] = len(matched)
             text = "\n".join(matched)
             links = [link for link in links if needle in f"{link['text']} {link['url']}".lower()]
-        # Return up to 8,000 characters per page (default 4,000) so large filings and
-        # transcripts finish in 3-4 turns instead of 12+ sequential turns.
+        # Return up to 32,000 characters per page (default 16,000, consistent with
+        # get_filing_document's 20,000 default) so large filings and transcripts finish
+        # in 1-2 turns instead of 14+ sequential LLM round-trips.
         start = max(int(start or 0), 0)
-        max_chars = min(max(int(max_chars or 4_000), 1), 8_000)
+        max_chars = min(max(int(max_chars or 16_000), 1), 32_000)
         end = start + max_chars
         result.update(
             {
@@ -3043,7 +3044,7 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             "tool to test their refusal. Live reads and undated-source approximations remain supported. "
             "Read any file or web page at a URL: PDF, Word, Excel, CSV, tab-separated text, ZIP (every file "
             "inside), HTML (text plus the links on the page), JSON, or plain text. Arguments: url, optional "
-            "find (keep only the lines and links that contain this text), start and max_chars (default 4000, at most 8000) "
+            "find (keep only the lines and links that contain this text), start and max_chars (default 16000, at most 32000) "
             "to page through long text: call again with start=next_start until next_start is null. Every table in the file "
             "(a CSV, an Excel sheet, a table file inside a ZIP) is loaded for duckdb_query: the result lists "
             "each table_name, its columns and sample rows, so filter, sort and add up rows with SQL instead of "

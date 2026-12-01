@@ -1242,6 +1242,40 @@ def _iter_timestamp_candidates(value: Any, *, path: str = "payload", hinted: boo
             yield path, value, parsed
 
 
+_EPHEMERAL_REPLAY_CACHE_KEYS = frozenset(
+    {
+        "decision_id",
+        "action_id",
+        "previous_action_id",
+        "decision.decision_id",
+        "decision.action_id",
+        "decision.model_call_id",
+        "decision.reason_sha256",
+        "decision_provenance",
+        "decision_journal",
+    }
+)
+
+
+def _strip_ephemeral_replay_cache_fields(value: Any) -> Any:
+    """Remove per-run ephemeral audit UUIDs from runtime_context before hashing the replay cache key.
+
+    Replaying cached orders generates fresh local decision/action UUIDs on each run.
+    Keeping those random UUIDs inside the cache key invalidated AgentReplayCache on
+    every bar after the first trade. Real economic/broker state (positions, cash,
+    equity, symbols, quantities, prices, statuses, timestamps) stays intact.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _strip_ephemeral_replay_cache_fields(item)
+            for key, item in value.items()
+            if key not in _EPHEMERAL_REPLAY_CACHE_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_ephemeral_replay_cache_fields(item) for item in value]
+    return value
+
+
 def _stable_tool_metadata_for_cache(tool: BoundTool) -> dict[str, Any]:
     metadata = dict(tool.metadata or {})
     if tool.source == "mcp":
@@ -1532,11 +1566,16 @@ class AgentHandle:
         compact_orders: list[dict[str, Any]] = []
         for order in orders[-limit:]:
             payload = dict(_order_to_dict(order))
-            # Omit bulky embedded decision_journal reason essays from the repeated
-            # per-turn runtime snapshot (retain decision_id if present).
+            # Omit bulky embedded decision_journal reason essays and verbose provenance
+            # hashes from the repeated per-turn runtime snapshot (retain decision_id if present).
             journal = payload.pop("decision_journal", None)
-            if isinstance(journal, dict) and journal.get("decision_id"):
-                payload["decision_id"] = journal["decision_id"]
+            provenance = payload.pop("decision_provenance", None)
+            decision_id = (
+                (journal.get("decision_id") if isinstance(journal, dict) else None)
+                or (provenance.get("decision_id") if isinstance(provenance, dict) else None)
+            )
+            if decision_id:
+                payload["decision_id"] = decision_id
             compact_orders.append(payload)
         return compact_orders
 
@@ -2219,8 +2258,8 @@ class AgentHandle:
             "builtin_skill_fingerprint": builtin_skill_fingerprint,
             "task_prompt": task_prompt,
             "context": context or {},
-            "runtime_context": runtime_context,
-            "memory_state": memory_state or {},
+            "runtime_context": _strip_ephemeral_replay_cache_fields(runtime_context),
+            "memory_state": _strip_ephemeral_replay_cache_fields(memory_state or {}),
             "model": model,
             "reasoning_effort": reasoning_effort,
             "runtime_capabilities": runtime_capability_fingerprint(bound_tools, self._runtime),

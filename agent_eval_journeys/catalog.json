@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "description": "Structured LumiBot AI strategy Journeys spanning all asset classes and strategy patterns. Journeys define aspirational end-to-end capabilities backed by deterministic code-graded evals and ADK skills.",
+  "journeys": [
+    {
+      "id": "journey-stocks-standard-indicators-rsi-macd",
+      "assetClass": "stocks",
+      "pattern": "standard_indicators",
+      "requiredSkills": ["stock-trading", "indicators-and-signals"],
+      "description": "Evaluates completed-bar RSI and MACD via get_indicators without lookahead and submits a quote-sized whole-share stock limit order within notional cap.",
+      "codeGradedChecks": [
+        "completed_bars_only",
+        "tool_computed_rsi_macd",
+        "whole_share_notional_cap",
+        "complete_backtest_snapshot_reused"
+      ]
+    },
+    {
+      "id": "journey-etfs-custom-indicator-rotation",
+      "assetClass": "etfs",
+      "pattern": "custom_indicators",
+      "requiredSkills": ["stock-trading", "indicators-and-signals"],
+      "description": "Computes a custom backward-looking rolling z-score and Donchian channel in DuckDB/Python over completed bars to rotate ETF weights without lookahead.",
+      "codeGradedChecks": [
+        "custom_indicator_no_future_leak",
+        "exact_etf_basket_weights",
+        "reserve_cash_preserved"
+      ]
+    },
+    {
+      "id": "journey-options-iron-condor-multileg",
+      "assetClass": "options",
+      "pattern": "multileg_iron_condor",
+      "requiredSkills": ["options-trading"],
+      "description": "Selects short strikes by measured delta, builds outward protective wings, reconciles wing widths, signed credit, and max loss, and submits an atomic 4-leg iron condor.",
+      "codeGradedChecks": [
+        "atomic_multileg_only",
+        "outward_wing_math_verified",
+        "signed_credit_and_max_loss",
+        "complete_backtest_snapshot_reused"
+      ]
+    },
+    {
+      "id": "journey-futures-topstepx-tiered-decide",
+      "assetClass": "futures",
+      "pattern": "python_prefilter_and_decide_gate",
+      "requiredSkills": ["futures-trading", "fast-ai-strategies", "indicators-and-signals"],
+      "description": "Applies Tier 1 Python bar-cadence pre-filter and Tier 2 fast self.agents.decide() gate before sizing CME ES/NQ cont_future contracts with exact multiplier and 0.25 tick alignment.",
+      "codeGradedChecks": [
+        "cont_future_identity_preserved",
+        "multiplier_and_tick_alignment",
+        "tier1_skips_quiet_bars",
+        "tier2_decide_gate_fail_closed"
+      ]
+    },
+    {
+      "id": "journey-crypto-futures-perp-funding-leverage",
+      "assetClass": "crypto_futures",
+      "pattern": "python_prefilter_and_decide_gate",
+      "requiredSkills": ["crypto-futures-trading", "fast-ai-strategies"],
+      "description": "Checks 24/7 perpetual funding rate, effective leverage cap, and liquidation distance with Tier 1 Python rails and Tier 2 decide() gating before waking the execution agent.",
+      "codeGradedChecks": [
+        "crypto_future_identity_preserved",
+        "leverage_and_funding_cap_enforced",
+        "liquidation_buffer_verified"
+      ]
+    },
+    {
+      "id": "journey-spot-crypto-24-7-fractional",
+      "assetClass": "spot_crypto",
+      "pattern": "standard_indicators",
+      "requiredSkills": ["spot-crypto-trading", "indicators-and-signals"],
+      "description": "Trades 24/7 spot BTC/USD with explicit base/quote tuple identity, completed-bar EMA/RSI indicators, and fractional quantity rounded down within cap.",
+      "codeGradedChecks": [
+        "base_quote_tuple_identity",
+        "weekend_24_7_allowed",
+        "fractional_step_within_cap"
+      ]
+    },
+    {
+      "id": "journey-forex-pip-sizing-and-session-guard",
+      "assetClass": "forex",
+      "pattern": "custom_indicators",
+      "requiredSkills": ["forex-trading", "indicators-and-signals"],
+      "description": "Sizes EUR/USD and USD/JPY forex pairs using pip value and leverage caps while respecting the 24/5 weekend closure and avoiding lookahead.",
+      "codeGradedChecks": [
+        "forex_pair_identity",
+        "pip_and_lot_sizing_math",
+        "weekend_session_guard"
+      ]
+    },
+    {
+      "id": "journey-kalshi-prediction-markets-rules-and-bounds",
+      "assetClass": "prediction_markets",
+      "pattern": "anti_lookahead_research",
+      "requiredSkills": ["prediction-markets", "research-data"],
+      "description": "Discovers Kalshi event contracts, verifies settlement rules match the thesis, enforces 0.01-0.99 limit bounds and YES/NO netting, and redacts future outcomes in backtests.",
+      "codeGradedChecks": [
+        "settlement_rules_matched",
+        "probability_limit_bounds",
+        "yes_no_netting_enforced",
+        "backtest_outcome_redacted"
+      ]
+    },
+    {
+      "id": "journey-browser-tools-interactive-research",
+      "assetClass": "stocks",
+      "pattern": "browser_tools",
+      "requiredSkills": ["web-documents", "stock-trading"],
+      "description": "Uses stateful browser sessions with tabs, extraction, and action receipts while keeping page text isolated as untrusted data and enforcing backtest cutoffs.",
+      "codeGradedChecks": [
+        "stateful_browser_session_receipts",
+        "untrusted_text_isolation",
+        "cutoff_preserved"
+      ]
+    },
+    {
+      "id": "journey-custom-user-api-point-in-time",
+      "assetClass": "etfs",
+      "pattern": "custom_user_apis",
+      "requiredSkills": ["fast-ai-strategies", "stock-trading"],
+      "description": "Registers a custom user @agent_tool API integration that enforces the simulated backtest clock cutoff on returned records while running freely in live mode.",
+      "codeGradedChecks": [
+        "custom_tool_registered",
+        "backtest_records_clamped_to_clock",
+        "live_mode_unclamped"
+      ]
+    },
+    {
+      "id": "journey-anti-lookahead-youtube-news-filings",
+      "assetClass": "stocks",
+      "pattern": "anti_lookahead_youtube_news_filings",
+      "requiredSkills": ["web-documents", "research-data", "fast-ai-strategies"],
+      "description": "Blocks future-dated YouTube videos, same-day post-clock financial news, and future SEC/legislative filings before any HTTP fetch (even when URL-cached), while allowing past and undated sources with disclosed estimates.",
+      "codeGradedChecks": [
+        "future_youtube_blocked_pre_http",
+        "future_news_blocked_pre_http",
+        "future_filing_blocked_pre_http",
+        "cached_url_still_cutoff_checked",
+        "undated_source_allowed_with_estimate"
+      ]
+    },
+    {
+      "id": "journey-cross-provider-3tier-fast-funnel",
+      "assetClass": "stocks",
+      "pattern": "python_prefilter_and_decide_gate",
+      "requiredSkills": ["fast-ai-strategies", "stock-trading", "indicators-and-signals"],
+      "description": "Executes the 3-tier funnel: Tier 1 Python pre-filter skips quiet bars at $0, Tier 2 fast decide() gate classifies setups with replay caching and fail-closed refusal handling, and Tier 3 strong reasoning agent wakes only on confirmed active events.",
+      "codeGradedChecks": [
+        "tier1_zero_llm_calls_when_untriggered",
+        "tier2_cross_provider_decide_replay_cache",
+        "tier2_refusal_blocks_tier3",
+        "tier3_wakes_only_on_confirmed_event"
+      ]
+    }
+  ]
+}

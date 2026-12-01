@@ -382,3 +382,51 @@ def test_the_table_tool_is_a_calculator_for_portfolio_weights():
         "FROM (VALUES ('AAPL', 15000000.5), ('GOOGL', 15000000.5), ('AB', 3000000.5)) AS h(ticker, mid) ORDER BY ticker"
     )["rows"]
     assert rows == [{"ticker": "AAPL", "pct": 45.45}, {"ticker": "AB", "pct": 9.09}, {"ticker": "GOOGL", "pct": 45.45}]
+
+
+def test_read_document_caches_fetched_document_across_pages_and_days_and_supports_8000_char_pages():
+    calls = {"count": 0}
+    long_doc = ("Header line\n" + ("Pelosi NVDA disclosure row. " * 400)).encode("utf-8")
+
+    def handler(request):
+        calls["count"] += 1
+        return httpx.Response(200, content=long_doc, headers={"content-type": "text/plain"})
+
+    strategy = SimpleNamespace(
+        is_backtesting=True,
+        get_datetime=lambda: datetime(2026, 9, 15, 10, 35, tzinfo=timezone(timedelta(hours=-4))),
+    )
+    strategy._agent_web_client = WebClient(
+        transport=httpx.MockTransport(handler),
+        resolver=lambda host: ["93.184.216.34"],
+    )
+    tool = BuiltinTools.web.read_document().binder(strategy, SimpleNamespace(duckdb=DuckDBQueryLayer(strategy)))
+
+    page1 = tool.function(url="https://clerk.example/2026FD.txt", start=0, max_chars=8_000)
+    assert page1["ok"] is True
+    assert len(page1["text"]) == 8_000
+    assert page1["next_start"] == 8_000
+    assert page1["cache_hit"] is False
+    assert calls["count"] == 1
+
+    # Second page and find query reuse the cached parsed bytes with zero extra HTTP fetches.
+    page2 = tool.function(url="https://clerk.example/2026FD.txt", start=8_000, max_chars=8_000)
+    assert page2["ok"] is True
+    assert page2["cache_hit"] is True
+    assert page1["text"] + page2["text"] == long_doc.decode("utf-8")
+    assert calls["count"] == 1
+
+    filtered = tool.function(url="https://clerk.example/2026FD.txt", find="Header")
+    assert filtered["ok"] is True
+    assert filtered["cache_hit"] is True
+    assert "Header line" in filtered["text"]
+    assert calls["count"] == 1
+
+    # Anti-lookahead cutoff STILL blocks future available_at even when URL is already cached.
+    future = tool.function(
+        url="https://clerk.example/2026FD.txt",
+        available_at="2026-10-01T14:00:00Z",
+    )
+    assert future["ok"] is False
+    assert future["error"]["code"] == "document_after_cutoff"
+    assert calls["count"] == 1

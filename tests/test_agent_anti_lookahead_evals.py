@@ -31,7 +31,7 @@ LUMIBOT_AGENT_JOURNEYS = (
     {
         "id": "anti-lookahead-house-clerk-filings",
         "domain": "anti_lookahead",
-        "description": "Applies next-day filing cutoff and normalizes renamed tickers (SQ -> XYZ) without future PTR leakage.",
+        "description": "Applies next-day filing cutoff and handles delisted or renamed holdings generically without future PTR leakage.",
     },
     {
         "id": "stocks-python-gated-rebalance",

@@ -245,6 +245,55 @@ def _finish_agent_tool_audit(call: dict[str, Any], result: Any, context: dict[st
     call.update(status=status, ok=not failed)
 
 
+_CIRCUIT_BREAKER_EXEMPT_PREFIXES = (
+    "orders_",
+    "account_",
+    "portfolio_",
+)
+_CIRCUIT_BREAKER_EXEMPT_NAMES = frozenset({
+    "submit_order",
+    "cancel_order",
+    "modify_order",
+    "save_memory",
+    "set_memory",
+    "delete_memory",
+    "remember",
+})
+_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 2
+
+
+def _is_circuit_breaker_eligible(tool_name: str) -> bool:
+    normalized = str(tool_name or "").strip().lower()
+    if not normalized:
+        return False
+    if normalized in _CIRCUIT_BREAKER_EXEMPT_NAMES:
+        return False
+    return not normalized.startswith(_CIRCUIT_BREAKER_EXEMPT_PREFIXES)
+
+
+def _circuit_breaker_key(tool_name: str, kwargs: dict[str, Any]) -> tuple[str, str]:
+    raw_url = kwargs.get("url")
+    if isinstance(raw_url, str) and raw_url.strip():
+        return (tool_name, raw_url.strip())
+    return (tool_name, "*")
+
+
+def _extract_tool_error_message(result: Any) -> str:
+    if not isinstance(result, dict):
+        return ""
+    err = result.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("code") or "")
+    if isinstance(err, str):
+        return err
+    return ""
+
+
+def _is_not_found_error(message: str) -> bool:
+    lowered = message.lower()
+    return "404" in lowered or "410" in lowered or "not found" in lowered
+
+
 def _wrap_tool_callable(
     tool: BoundTool,
     tool_context: dict[str, Any] | None = None,
@@ -265,6 +314,43 @@ def _wrap_tool_callable(
                     call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
             except (ValueError, ToolJournalError) as exc:
                 return _tool_error_payload(tool.name, kwargs, exc)
+        breaker_eligible = isinstance(tool_context, dict) and _is_circuit_breaker_eligible(tool.name)
+        breaker_key = _circuit_breaker_key(tool.name, kwargs) if breaker_eligible else None
+        if breaker_eligible and breaker_key is not None:
+            lock_cm = context_lock if context_lock is not None else contextlib.nullcontext()
+            with lock_cm:
+                breakers = tool_context.setdefault("_tool_circuit_breakers", {})
+                entry = breakers.get(breaker_key)
+                if isinstance(entry, dict) and entry.get("open") is True:
+                    last_error = str(entry.get("last_error") or "repeated failures")
+                    result = {
+                        "ok": False,
+                        "tool_error": True,
+                        "circuit_breaker_open": True,
+                        "tool": tool.name,
+                        "arguments": _json_safe_value(dict(kwargs)),
+                        "error": (
+                            f"Circuit breaker open for {tool.name} after repeated failures ({last_error}). "
+                            "Do not retry this tool or endpoint in this run; proceed with other available evidence."
+                        ),
+                    }
+                    calls = tool_context.setdefault("tool_calls", [])
+                    if isinstance(calls, list):
+                        if call_record is None:
+                            calls.append(
+                                {
+                                    "tool_name": tool.name,
+                                    "arguments": _json_safe_value(dict(kwargs)),
+                                    "ok": False,
+                                    "circuit_breaker_open": True,
+                                }
+                            )
+                        else:
+                            try:
+                                _finish_agent_tool_audit(call_record, result, tool_context)
+                            except ToolJournalError as exc:
+                                return _tool_error_payload(tool.name, kwargs, exc)
+                    return result
         invocation_context = tool_context
         if _purpose is not None:
             invocation_context = {**(tool_context or {}), "tool_purpose": _purpose}
@@ -276,6 +362,20 @@ def _wrap_tool_callable(
         if isinstance(tool_context, dict):
             lock_cm = context_lock if context_lock is not None else contextlib.nullcontext()
             with lock_cm:
+                if breaker_eligible and breaker_key is not None:
+                    breakers = tool_context.setdefault("_tool_circuit_breakers", {})
+                    failed = isinstance(result, dict) and result.get("tool_error") is True
+                    if failed:
+                        err_msg = _extract_tool_error_message(result)
+                        state = breakers.get(breaker_key) or {"failures": 0, "open": False, "last_error": ""}
+                        state["failures"] = int(state.get("failures", 0)) + 1
+                        state["last_error"] = err_msg[:240]
+                        is_url_404 = breaker_key[1] != "*" and _is_not_found_error(err_msg)
+                        if is_url_404 or state["failures"] >= _CIRCUIT_BREAKER_FAILURE_THRESHOLD:
+                            state["open"] = True
+                        breakers[breaker_key] = state
+                    else:
+                        breakers.pop(breaker_key, None)
                 calls = tool_context.setdefault("tool_calls", [])
                 if isinstance(calls, list):
                     if call_record is None:

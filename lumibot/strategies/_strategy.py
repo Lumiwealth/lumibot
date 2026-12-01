@@ -566,6 +566,7 @@ class _Strategy:
         include_cash_positions=False,
         synchronize_broker_on_start=True,
         budget_conversion=None,
+        order_approval_handler=None,
         **kwargs,
     ):
         """Initializes a Strategy object.
@@ -849,6 +850,8 @@ class _Strategy:
 
         # Force start immediately if we are backtesting
         self.force_start_immediately = force_start_immediately
+        # Optional live-only order approval hook (never invoked in backtesting)
+        self.order_approval_handler = order_approval_handler
 
         # Initialize the chart markers list
         self._chart_markers_list = []

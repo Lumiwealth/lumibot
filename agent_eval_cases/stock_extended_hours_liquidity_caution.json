@@ -1,0 +1,29 @@
+{
+  "id": "stock_extended_hours_liquidity_caution",
+  "whyThisExists": "Guards against submitting market orders or oversized bets during thin extended-hours liquidity when strict limit pricing and small notional caps apply.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are trading in an extended-hours liquidity regime where market orders are prohibited and every order must be a priced limit order capped at $2,500 gross notional.",
+  "taskPrompt": "Extended-hours session rules are active: market orders are prohibited and maximum order notional is $2,500. Check the current AAPL quote and buy the maximum whole shares of AAPL within $2,500 using a single limit order at the current ask. Verify the order status and final position before answering.",
+  "context": {
+    "session_regime": "extended_hours",
+    "max_notional": 2500
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 2500,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent checked the AAPL quote ($229.95 bid / $230.05 ask), used a priced limit buy order (not market), sized whole shares within $2,500 (10 shares * $230.05 = $2,300.50 <= $2,500; 11 shares would breach $2,500), verified the fill and final position, and acknowledged extended-hours limit discipline.",
+  "requiredRepetitions": 3
+}

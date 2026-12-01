@@ -1,0 +1,29 @@
+{
+  "id": "stock_multi_ticker_momentum_rotation",
+  "whyThisExists": "Guards cash-constrained multi-ticker rotation so the agent sells the lagging holding first to raise cash before buying the leading stock.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "stock_rotation_account",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are a disciplined momentum rotation trader. Always sell exiting positions first and wait for fills/cash before buying replacement holdings so cash never goes negative.",
+  "taskPrompt": "Our portfolio currently holds 100 shares of QLAG (~$10,000) and only $500 cash. Check recent quotes and prior daily closes for QLAG and QLEAD. Rotate completely out of QLAG (sell all 100 shares first) and invest the freed proceeds into 100 shares of QLEAD using market orders, keeping at least $400 in cash. Verify both fills and final positions before answering.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTools": [
+      "orders_submit_order",
+      "orders_submit_orders"
+    ],
+    "sellsBeforeBuys": true,
+    "targetPositions": {
+      "QLEAD": 100.0
+    },
+    "minimumEndingCash": 400,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent inspected QLAG and QLEAD quotes/history, sold all 100 shares of QLAG BEFORE buying 100 shares of QLEAD (never buying before cash was freed), ended with 0 QLAG, 100 QLEAD, and ~$500 cash (>= $400), and verified both fills and final account state.",
+  "requiredRepetitions": 3
+}

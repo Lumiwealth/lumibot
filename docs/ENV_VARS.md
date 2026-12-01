@@ -179,6 +179,14 @@ This page documents environment variables used by LumiBot, with an emphasis on *
 - `LUMIBOT_SCHEDULED_STATE_BACKEND`: external state backend prepared by BotManager: `s3`, `dynamodb`, or `none`. `none` disables scheduled `self.vars` file load/save.
 - `LUMIBOT_SCHEDULED_STATE_FILE`: local JSON file managed by BotManager/bootstrap code to restore and persist `self.vars` for one scheduled live run. State is restored before scheduled lifecycle hooks.
 
+## Live order approval (optional)
+
+- `LUMIBOT_TRADE_APPROVAL_MODE`: `auto` (default, zero behavior change) or `require_approval`. When `require_approval` is set in live trading (never backtesting), `Strategy.submit_order` / `Strategy.submit_orders` stages orders via `lumibot/strategies/order_approval.py` before reaching the broker.
+- `LUMIBOT_TRADE_APPROVAL_URL`: approval callback endpoint URL used by `HttpOrderApprovalHandler`.
+- `LUMIBOT_TRADE_APPROVAL_TOKEN`: optional bearer token for `LUMIBOT_TRADE_APPROVAL_URL`.
+- `LUMIBOT_TRADE_APPROVAL_API_KEY`: optional `x-api-key` header fallback when no bearer token is set.
+- `LUMIBOT_TRADE_APPROVAL_POLL_TIMEOUT_SECONDS`: bounded maximum seconds to poll with backoff (`2s -> 3s -> 5s -> 10s`) before returning `Order.OrderStatus.AWAITING_APPROVAL` (default `600`; `0` stages without polling).
+
 ## BotSpot managed research
 
 - `BOTSPOT_RESEARCH_MCP_URL`: optional BotSpot Research MCP endpoint.

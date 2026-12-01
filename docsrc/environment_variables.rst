@@ -272,6 +272,15 @@ BotSpot managed research
 - ``LUMIBOT_HIDE_BOTSPOT_TIP``: set to ``1`` to hide the one-time "BotSpot MCP is not connected" tip that LumiBot logs when a backtest or live run starts without a BotSpot connection. The tip is also hidden in CI, with ``LUMIBOT_NO_BOTSPOT_HINT=1`` or ``DO_NOT_TRACK=1``, and when ``BOTSPOT_RESEARCH_MCP_TOKEN``, ``BOTSPOT_RESEARCH_MCP_RENEW_URL`` or ``BOTSPOT_API_KEY`` is set.
 - ``lumibot connect botspot`` checks a Research key with BotSpot and writes the URL and token to ``.env``. See :doc:`cli`.
 
+Live order approval (optional)
+------------------------------
+
+- ``LUMIBOT_TRADE_APPROVAL_MODE``: controls live order approval before broker submission (default ``auto`` = zero change). Set to ``require_approval`` to route live ``Strategy.submit_order`` / ``Strategy.submit_orders`` calls through an external approval callback. Strictly live-only; never triggered in backtesting. See :doc:`live_order_approval`.
+- ``LUMIBOT_TRADE_APPROVAL_URL``: HTTPS endpoint that stages proposed live orders and returns approval status when ``LUMIBOT_TRADE_APPROVAL_MODE=require_approval``.
+- ``LUMIBOT_TRADE_APPROVAL_TOKEN``: optional bearer token sent in the ``Authorization`` header to ``LUMIBOT_TRADE_APPROVAL_URL``.
+- ``LUMIBOT_TRADE_APPROVAL_API_KEY``: optional ``x-api-key`` header sent when no bearer token is configured.
+- ``LUMIBOT_TRADE_APPROVAL_POLL_TIMEOUT_SECONDS``: bounded maximum seconds to poll for approval before returning an ``awaiting_approval`` order status (default ``600``; ``0`` stages and returns immediately).
+
 ``GITHUB_TOKEN`` is used only in tagged release CI with repository ``actions: read`` permission to restore compatible agent-eval freshness evidence. The source workflow commit must be an ancestor of the exact tagged candidate. If no trustworthy artifact is available, stale cases run normally. Never log or commit token values.
 
 Backtest artifacts + UX flags

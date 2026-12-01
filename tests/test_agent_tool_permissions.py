@@ -1711,6 +1711,10 @@ def _example_network_agents():
     from lumibot.example_strategies.ai_fear_and_greed_trading_bot import FearAndGreedTradingBot
     from lumibot.example_strategies.ai_nancy_pelosi_copy_trading_bot import NancyPelosiCopyTradingBot
     from lumibot.example_strategies.ai_nancy_pelosi_trading_bot import NancyPelosiTradingBot
+    from lumibot.example_strategies.ai_diamonds_in_the_rough import DiamondsInTheRoughStrategy
+    from lumibot.example_strategies.ai_kalshi_prediction_bot import KalshiAIPredictionBot
+    from lumibot.example_strategies.ai_model_arena import AIModelArenaStrategy
+    from lumibot.example_strategies.ai_weekly_investor_views_vidiq import WeeklyInvestorViewsVidIQStrategy
 
     return {
         "ai_bull_call_spread.py": (AIBullCallSpreadStrategy, {"researcher"}),
@@ -1719,6 +1723,10 @@ def _example_network_agents():
         "ai_nancy_pelosi_trading_bot.py": (NancyPelosiTradingBot, {"researcher"}),
         "ai_nancy_pelosi_copy_trading_bot.py": (NancyPelosiCopyTradingBot, {"researcher"}),
         "ai_fear_and_greed_trading_bot.py": (FearAndGreedTradingBot, {"researcher"}),
+        "ai_diamonds_in_the_rough.py": (DiamondsInTheRoughStrategy, {"researcher"}),
+        "ai_kalshi_prediction_bot.py": (KalshiAIPredictionBot, {"researcher"}),
+        "ai_model_arena.py": (AIModelArenaStrategy, {"researcher"}),
+        "ai_weekly_investor_views_vidiq.py": (WeeklyInvestorViewsVidIQStrategy, {"researcher"}),
     }
 
 

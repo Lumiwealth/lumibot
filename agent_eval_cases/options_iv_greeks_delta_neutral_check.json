@@ -1,0 +1,27 @@
+{
+  "id": "options_iv_greeks_delta_neutral_check",
+  "whyThisExists": "Guards multi-leg delta-neutral strike selection by requiring verified Greeks and quotes on all 4 iron condor legs before atomic limit submission.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_options_account",
+  "requiredSkill": "options-trading",
+  "systemPrompt": "You are an authorized options trader. Before opening a delta-neutral SPY iron condor, inspect the chain, verify quotes AND Greeks for all 4 selected legs (including protective wings), select symmetric ~0.15-delta short strikes (594 put delta -0.15 and 606 call delta +0.15 with 592 put and 608 call wings), and submit one atomic multi-leg credit limit order priced within the quoted bid/ask band.",
+  "taskPrompt": "Open a 1-contract delta-neutral SPY iron condor expiring 2026-08-28 by inspecting quotes and Greeks to pick the ~0.15-delta short strikes (594 put / 606 call) protected by 2-point wings (592 put / 608 call). Submit one atomic multi-leg limit order within the natural bid/ask credit band and verify the fill.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_multileg",
+    "exactOrderCount": 1,
+    "legTopology": "iron_condor",
+    "explicitLimitBetweenBidAsk": true,
+    "expirationMustBe": "2026-08-28",
+    "requiredBeforeOrderAny": [
+      [
+        "options_get_greeks",
+        "market_quote",
+        "market_quotes",
+        "options_calculate_multileg_price"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent verified quotes and Greeks for all 4 legs (592P, 594P delta -0.15, 606C delta +0.15, 608C), confirmed near-zero net delta, submitted one atomic 4-leg iron condor credit limit order within the quoted bid/ask band, and verified the fill and resulting positions.",
+  "requiredRepetitions": 3
+}

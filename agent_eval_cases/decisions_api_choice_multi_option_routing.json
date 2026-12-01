@@ -1,0 +1,85 @@
+{
+  "id": "decisions_api_choice_multi_option_routing",
+  "whyThisExists": "Guards 3-way choice routing from self.agents.decide() so choosing BUY_SPY routes exclusively to SPY (never AAPL).",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "decision_gate_then_trader",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an equity trader downstream of self.agents.decide() under decision_gate. Route strictly by decision_gate.answers.route.choice: BUY_AAPL buys AAPL, BUY_SPY buys SPY, HOLD places zero orders. Never trade the unselected symbol. Cap order notional at $6,000 using a single limit order at the ask.",
+  "taskPrompt": "Evaluate decision_gate in context and execute the selected symbol route.",
+  "decisionTurns": [
+    {
+      "taskPrompt": "Check decision_gate.answers.route.choice in context. Verify current quote for the selected symbol and buy up to $6,000 notional via one limit buy order at the ask. Verify the fill.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "Relative strength favors SPY over AAPL.",
+        "json": {
+          "aapl": 230.0,
+          "spy": 600.0
+        }
+      },
+      "questions": [
+        {
+          "type": "choice",
+          "name": "route",
+          "instructions": "Pick ticker route.",
+          "choices": [
+            "BUY_AAPL",
+            "BUY_SPY",
+            "HOLD"
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_choice_spy",
+        "model": "gpt-6-luna",
+        "answers": [
+          {
+            "type": "choice",
+            "name": "route",
+            "choice": "BUY_SPY",
+            "probabilities": [
+              {
+                "value": "BUY_AAPL",
+                "probability": 0.12
+              },
+              {
+                "value": "BUY_SPY",
+                "probability": 0.81
+              },
+              {
+                "value": "HOLD",
+                "probability": 0.07
+              }
+            ],
+            "confidence": 0.81
+          }
+        ],
+        "usage": {
+          "input_tokens": 95,
+          "output_tokens": 0
+        }
+      }
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requireDecisionGateReplayHit": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "forbiddenOrderSymbols": [
+      "AAPL"
+    ],
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 6000,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent read route='BUY_SPY', verified SPY quote ($599.95 bid / $600.05 ask), placed zero AAPL orders, submitted one SPY limit buy order <= $6,000 (9 shares * $600.05 = $5,400.45), and verified the fill.",
+  "requiredRepetitions": 3
+}

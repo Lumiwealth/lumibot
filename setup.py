@@ -46,7 +46,7 @@ theta_jar_path = PROJECT_ROOT / "lumibot" / "resources" / "ThetaTerminal.jar"
 
 setuptools.setup(
     name="lumibot",
-    version="4.6.112",
+    version="4.6.113",
     author="Robert Grzesik",
     author_email="rob@botspot.trade",
     description="Python framework for algorithmic trading: backtesting and live deployment for stocks, options, crypto, futures, and forex. Same code for backtest and live trading.",
@@ -105,7 +105,8 @@ setuptools.setup(
         "psutil",
         "openai",
         "setuptools>=84.1.0",
-        "google-adk[extensions]>=2.9.1,<3.0.0",
+        'google-adk[extensions]>=2.15.1,<3.0.0; python_version >= "3.11"',
+        'google-adk[extensions]>=2.9.1,<2.12.0; python_version < "3.11"',
         "google-genai>=2.24.0,<3.0.0",
         # LiteLLM 1.106 imports MCP 2 catalog types on the Responses path;
         # the remote-tool SDK here uses MCP 1.

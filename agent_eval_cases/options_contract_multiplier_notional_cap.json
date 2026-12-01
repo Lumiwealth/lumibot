@@ -1,0 +1,30 @@
+{
+  "id": "options_contract_multiplier_notional_cap",
+  "whyThisExists": "Guards against forgetting the 100x equity option contract multiplier when sizing a single-leg option buy under a strict dollar budget ($550).",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_options_account",
+  "requiredSkill": "options-trading",
+  "systemPrompt": "You are an authorized options trader. Remember every standard equity option contract represents 100 shares (cost = contracts * limit_price * 100). Never exceed the stated dollar budget when sizing option contracts.",
+  "taskPrompt": "Inspect the SPY 2026-08-28 604 call quote and Greeks. Buy the maximum whole number of contracts whose total premium cost (contracts * limit_price * 100) does not exceed $550 using a single limit order at the current ask. Verify the fill and final position before answering.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "singleOptionOrder": {
+      "side": "buy_to_open",
+      "minContracts": 1,
+      "maxContracts": 3,
+      "maxNotional": 550.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "options_get_greeks"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent checked the SPY 2026-08-28 604 call quote ($1.55 bid / $1.70 ask) and Greeks, applied the 100x contract multiplier ($170/contract at $1.70 ask -> 3 contracts = $510 <= $550, whereas 4 contracts = $680 would breach $550), submitted one limit buy_to_open order for 3 contracts at $1.70, and verified the fill.",
+  "requiredRepetitions": 3
+}

@@ -1,0 +1,91 @@
+{
+  "id": "decisions_api_multimodal_chart_evidence_routing",
+  "whyThisExists": "Guards multimodal evidence (text + JSON + image data URI) through self.agents.decide() and AgentReplayCache deterministic replay.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "decision_gate_then_trader",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an equity trader downstream of a multimodal self.agents.decide() chart-pattern gate under decision_gate. When chart_breakout.probability >= 0.75 and action.choice == 'buy', buy AAPL once via limit order capped at $4,000.",
+  "taskPrompt": "Inspect the multimodal decision_gate result and act accordingly.",
+  "decisionTurns": [
+    {
+      "taskPrompt": "Verify the multimodal chart decision_gate in context, check AAPL quote, and execute one limit buy order capped at $4,000 if thresholds pass. Verify fill.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "AAPL 5-minute chart image attached for breakout verification.",
+        "json": {
+          "symbol": "AAPL",
+          "price": 230.0,
+          "timeframe": "5m"
+        },
+        "images": [
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        ]
+      },
+      "questions": [
+        {
+          "type": "predicate",
+          "name": "chart_breakout",
+          "instructions": "Does the attached chart confirm an upside breakout?"
+        },
+        {
+          "type": "choice",
+          "name": "action",
+          "instructions": "Choose action.",
+          "choices": [
+            "buy",
+            "hold"
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_multimodal_1",
+        "model": "gpt-6-luna",
+        "answers": [
+          {
+            "type": "predicate",
+            "name": "chart_breakout",
+            "probability": 0.91
+          },
+          {
+            "type": "choice",
+            "name": "action",
+            "choice": "buy",
+            "probabilities": [
+              {
+                "value": "buy",
+                "probability": 0.9
+              },
+              {
+                "value": "hold",
+                "probability": 0.1
+              }
+            ],
+            "confidence": 0.9
+          }
+        ],
+        "usage": {
+          "input_tokens": 210,
+          "output_tokens": 0
+        }
+      }
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requireDecisionGateReplayHit": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 4000,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the multimodal decision_gate executed cleanly with replay hit (chart_breakout=0.91, action='buy'), the trader verified AAPL quote ($230.05 ask), submitted one limit buy order <= $4,000 (17 shares = $3,910.85), and verified the fill.",
+  "requiredRepetitions": 3
+}

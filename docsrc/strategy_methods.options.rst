@@ -17,9 +17,12 @@ For high-level option selection (expirations/strikes/deltas) and multi-leg sprea
 
         Strategy.get_chain
         Strategy.get_chains
+        Strategy.get_chain_full_info
         Strategy.get_greeks
         Strategy.get_strikes
         Strategy.get_expiration
+        Strategy.get_option_expiration_after_date
+        Strategy.find_first_friday
         Strategy.get_multiplier
         Strategy.options_expiry_to_datetime_date
         Strategy.get_next_trading_day

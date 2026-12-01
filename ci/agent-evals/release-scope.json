@@ -1,6 +1,46 @@
 {
   "version": 1,
-  "package_version": "4.6.112",
-  "cases": [],
-  "no_cases_reason": "Author review for 4.6.112 (release captain Antigravity, Nov 30 2026): CME/US futures weekend and daily-break coverage in ibkr_helper.frame_covers_requested_window, spot-metal (XAU/XAG) 60m break accuracy, routed_backtesting value-equality has_coarser_loaded 1-minute skip for futures and forex plus existing_df fast-cover, AlpacaSymbolHistoryUnavailable negative-cached graceful None for pre-IPO/empty multi-symbol tickers, and lowered opportunistic expired option_bar_bundle packing threshold (>=2 contracts for spreads/iron condors). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained Pandas fixtures; zero new model runs."
+  "package_version": "4.6.113",
+  "cases": [
+    {
+      "id": "attention_overnight_management_preserves_entry_opportunity",
+      "reason": "v4.6.113 upgrades google-adk to 2.15.1, compresses built-in agent skills, restores consumed one-off watch retirement, fixes boundary-aware model prefixes and 200k gateway cap, and enables parallel read-only tools."
+    },
+    {
+      "id": "options_unequal_call_ratio_atomic_open",
+      "reason": "v4.6.113 compresses options-trading/SKILL.md and reinforces spread_pct usability, short-leg assignment, interim buying-power, and contract-vs-underlying Greeks rules."
+    },
+    {
+      "id": "decisions_api_fast_gate_routing",
+      "reason": "v4.6.113 adds self.agents.decide() fast decision-gate routing and AgentReplayCache deterministic replay across multi-turn buy and hold execution."
+    },
+    {
+      "id": "futures_cont_future_order_and_sizing",
+      "reason": "v4.6.113 adds continuous futures (MES cont_future) asset resolution, $5/point multiplier notional sizing, and limit execution coverage."
+    },
+    {
+      "id": "futures_topstepx_es_tick_multiplier_sizing",
+      "reason": "v4.6.113 adds TopstepX regular CME E-mini ES futures ($50/point, 0.25 tick alignment) strategy example and deterministic eval coverage."
+    },
+    {
+      "id": "prediction_kalshi_discover_quote_order",
+      "reason": "v4.6.113 adds generic Kalshi prediction-market agent tools (prediction_discover_markets, prediction_get_market, prediction_quote, prediction_submit_order) with notional and price bounds."
+    },
+    {
+      "id": "stock_diversification_sector_and_position_cap",
+      "reason": "v4.6.113 compresses stock-trading/SKILL.md and verifies multi-sector diversification with strict single-stock, sector, and cash-reserve caps."
+    },
+    {
+      "id": "crypto_fractional_quantity_sizing",
+      "reason": "v4.6.113 expands crypto eval coverage verifying fractional BTC/USD quantity sizing and base/quote instrument identity under strict notional caps."
+    },
+    {
+      "id": "live_order_approval_awaiting_staging_no_duplicate",
+      "reason": "v4.6.113 adds the generic live Strategy.submit_order approval hook and verifies AWAITING_APPROVAL staging with honest reporting and zero duplicate retries."
+    },
+    {
+      "id": "live_order_approval_backtest_bypass_normal_fill",
+      "reason": "v4.6.113 verifies that attaching a live order_approval_handler automatically bypasses the approval gate during historical backtesting and fills normally."
+    }
+  ]
 }

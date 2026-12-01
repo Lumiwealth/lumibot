@@ -207,6 +207,7 @@ def test_native_catalog_bindings_use_pandas_backtesting_not_live_provider_adapte
     from unittest.mock import patch
 
     from lumibot.backtesting import BacktestingBroker, PandasDataBacktesting
+    from lumibot.backtesting.kalshi_backtesting import KalshiBacktesting
     from lumibot.entities import Asset
     from scripts import run_agent_evals as evals
     from scripts.agent_eval_isolation import fixture_network_boundary
@@ -215,6 +216,10 @@ def test_native_catalog_bindings_use_pandas_backtesting_not_live_provider_adapte
     cases = {case['fixture']: case for case in evals.load_cases()}
     # The real-model fixtures must never enter the live stream owner whose
     # bootstrap-only bodies are outside their source-compatibility comparison.
+    # Live order-approval fixtures keep the in-memory BacktestingBroker and
+    # PandasDataBacktesting while toggling IS_BACKTESTING_BROKER=False solely
+    # to exercise Strategy.submit_order's live approval hook.
+    live_approval_fixtures = {'live_approval_awaiting', 'live_approval_rejected'}
     observed_quotes = []
     with fixture_network_boundary(), patch('lumibot.tools.projectx_helpers.ProjectXStreaming',
             side_effect=AssertionError('Native model fixtures cannot construct a live ProjectX stream')), \
@@ -229,10 +234,14 @@ def test_native_catalog_bindings_use_pandas_backtesting_not_live_provider_adapte
                     owner.__module__.startswith('lumibot.example_strategies')
                     for owner in type(fixture.strategy).__mro__
                 ), name
-                assert fixture.broker.IS_BACKTESTING_BROKER is True, name
-                assert isinstance(fixture.broker.data_source, PandasDataBacktesting), name
+                if name in live_approval_fixtures:
+                    assert fixture.broker.IS_BACKTESTING_BROKER is False, name
+                else:
+                    assert fixture.broker.IS_BACKTESTING_BROKER is True, name
+                assert isinstance(fixture.broker.data_source, (PandasDataBacktesting, KalshiBacktesting)), name
                 fixture.create_agent(case, None)._ensure_bound_tools()
-                observed_quotes.append(fixture.strategy.get_quote(Asset('AAPL')))
+                if isinstance(fixture.broker.data_source, PandasDataBacktesting):
+                    observed_quotes.append(fixture.strategy.get_quote(Asset('AAPL')))
             finally:
                 fixture.close()
     assert any(quote is not None for quote in observed_quotes)

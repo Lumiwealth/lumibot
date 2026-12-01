@@ -666,10 +666,10 @@ def test_funding_receipt_matches_the_actual_sdk_wire_time_bounds():
     receipt = result.to_dict(producer_kind="account_snapshot", batch_index=0, batch_size=50)
     assert receipt["state"] == "complete"
     assert result.end.microsecond == 0
-    assert params[-1]["endDate"] == result.end.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert max(query["endDate"] for query in params) == result.end.strftime("%Y-%m-%dT%H:%M:%SZ")
     # Query before the declared inclusive start, even if the provider treats
     # startDate as exclusive. Extra overlapping rows are filtered and deduped.
-    assert dt.datetime.fromisoformat(params[0]["startDate"].replace("Z", "+00:00")) < start
+    assert min(dt.datetime.fromisoformat(query["startDate"].replace("Z", "+00:00")) for query in params) < start
 
 
 def test_audited_windows_allow_boundary_overlap_without_exceeding_provider_maximum():

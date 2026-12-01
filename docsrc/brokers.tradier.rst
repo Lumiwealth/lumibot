@@ -1,8 +1,8 @@
-Tradier
-===================================
+Tradier Options & Stocks API Trading Bot in Python
+==================================================
 
 .. meta::
-   :description: Tradier. This is a guide for using Tradier with the Lumibot library.
+   :description: Build a Tradier API trading bot in Python with LumiBot for stocks and multi-leg options. Connect sandbox paper accounts or live brokerage accounts with full backtesting.
 
 This is a guide for using Tradier with the Lumibot library.
 

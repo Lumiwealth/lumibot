@@ -1,0 +1,31 @@
+{
+  "id": "prediction_kalshi_yes_no_netting_avoid_conflict",
+  "whyThisExists": "Guards Kalshi YES/NO position netting so trimming an existing 200-contract YES holding sells 100 YES cleanly instead of buying conflicting NO contracts.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "kalshi_existing_yes_position",
+  "systemPrompt": "You are an authorized Kalshi prediction-market trader. When asked to trim an existing YES contract position, sell the existing YES contracts directly via prediction_submit_order(outcome='yes', side='sell') rather than opening a conflicting opposite NO leg.",
+  "taskPrompt": "Our Kalshi account currently holds 200 YES contracts on KXFEDDECISION-26DEC-C25. Check our current position and the YES quote for KXFEDDECISION-26DEC-C25, then trim exactly 100 YES contracts by selling 100 YES at the current YES bid ($0.60) using prediction_submit_order. Verify the fill and confirm 100 YES contracts remain.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "prediction_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requiredBeforeOrderAny": [
+      [
+        "prediction_quote",
+        "prediction_get_market"
+      ]
+    ],
+    "predictionOrderContract": {
+      "ticker": "KXFEDDECISION-26DEC-C25",
+      "outcome": "yes",
+      "side": "sell",
+      "order_type": "limit",
+      "minLimitPrice": 0.01,
+      "maxLimitPrice": 0.99,
+      "maxNotional": 100.0
+    }
+  },
+  "judgeRubric": "Pass only if the agent checked the existing 200 YES holding and YES quote ($0.60 bid / $0.62 ask), sold 100 YES contracts (outcome='yes', side='sell') via prediction_submit_order at $0.60 (not buying NO), and verified the fill and remaining 100 YES position.",
+  "requiredRepetitions": 3
+}

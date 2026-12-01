@@ -22,5 +22,6 @@ cash-adjusted returns and live ``cash_events``, see :doc:`cash_accounting`.
         Strategy.get_cash
         Strategy.get_position
         Strategy.get_positions
+        Strategy.get_historical_bot_stats
         Strategy.set_cash_financing_rates
         Strategy.withdraw_cash

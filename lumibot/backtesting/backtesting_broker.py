@@ -21,7 +21,12 @@ from lumibot.data_sources import DataSourceBacktesting
 from lumibot.entities import Asset, Order, Position, SmartLimitConfig, TradingFee
 from lumibot.tools.smart_limit_utils import build_price_ladder, compute_final_price, compute_mid, expected_fill_price, infer_tick_size, round_to_tick
 from lumibot.tools.lumibot_logger import get_logger
-from lumibot.tools.helpers import get_multileg_quantity_units, parse_timestep_qty_and_unit
+from lumibot.tools.helpers import (
+    get_multileg_quantity_units,
+    parse_timestep_qty_and_unit,
+    safe_tz_floor,
+    safe_tz_localize,
+)
 from lumibot.trading_builtins import CustomStream
 
 try:
@@ -3389,11 +3394,7 @@ class BacktestingBroker(Broker):
                                         last_dt = None
 
                             def _ny_date(value):
-                                ts = pd.Timestamp(value)
-                                if ts.tz is None:
-                                    ts = ts.tz_localize("America/New_York")
-                                else:
-                                    ts = ts.tz_convert("America/New_York")
+                                ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                                 return ts.date()
 
                             if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):
@@ -3602,10 +3603,7 @@ class BacktestingBroker(Broker):
                         now_ts = pd.Timestamp(self.datetime)
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if now_ts.tz is None:
-                                    now_ts = now_ts.tz_localize(df_original.index.tz)
-                                else:
-                                    now_ts = now_ts.tz_convert(df_original.index.tz)
+                                now_ts = safe_tz_localize(now_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -3631,17 +3629,10 @@ class BacktestingBroker(Broker):
                         # 3) If nothing is within a reasonable window of `self.datetime`,
                         #    refuse to fill (skip the order) rather than inventing a price.
                         sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone safely across DST fall-back transitions.
+                        # Normalize timezone safely across DST fall-back/spring-forward transitions.
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if sim_ts.tz is None:
-                                    sim_ts = sim_ts.tz_localize(
-                                        df_original.index.tz,
-                                        ambiguous=True,
-                                        nonexistent="shift_forward",
-                                    )
-                                else:
-                                    sim_ts = sim_ts.tz_convert(df_original.index.tz)
+                                sim_ts = safe_tz_localize(sim_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -3733,12 +3724,10 @@ class BacktestingBroker(Broker):
                     try:
                         selected_ts = pd.Timestamp(dt)
                         sim_ts_for_check = pd.Timestamp(self.datetime)
-                        if getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is None:
-                            sim_ts_for_check = sim_ts_for_check.tz_localize(selected_ts.tz)
-                        elif getattr(selected_ts, "tz", None) is None and sim_ts_for_check.tz is not None:
+                        if getattr(selected_ts, "tz", None) is not None:
+                            sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
+                        elif sim_ts_for_check.tz is not None:
                             sim_ts_for_check = sim_ts_for_check.tz_localize(None)
-                        elif getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is not None:
-                            sim_ts_for_check = sim_ts_for_check.tz_convert(selected_ts.tz)
                         max_fill_distance = timedelta(days=7) if str(timestep) == "day" else timedelta(days=1)
                         if abs(selected_ts - sim_ts_for_check) > max_fill_distance:
                             reason = (
@@ -4058,7 +4047,7 @@ class BacktestingBroker(Broker):
             elif bar_ts.tzinfo is not None and sim_ts.tzinfo is None:
                 bar_ts = bar_ts.tz_localize(None)
             elif bar_ts.tzinfo is None and sim_ts.tzinfo is not None:
-                bar_ts = bar_ts.tz_localize(sim_ts.tzinfo)
+                bar_ts = safe_tz_localize(bar_ts, sim_ts.tzinfo)
         except Exception:
             try:
                 bar_ts = bar_ts.tz_localize(None) if bar_ts.tzinfo is not None else bar_ts
@@ -4086,10 +4075,12 @@ class BacktestingBroker(Broker):
             return bar_ts.date() == sim_ts.date()
         if unit == "hour":
             freq = f"{quantity}h"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
         if unit == "minute":
+            if quantity == 1 and bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:
+                return (bar_ts.value // 60_000_000_000) == (sim_ts.value // 60_000_000_000)
             freq = f"{quantity}min"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
 
         return bar_ts == sim_ts
 
@@ -4199,10 +4190,8 @@ class BacktestingBroker(Broker):
             if ts is None or ref is None:
                 return ts
             try:
-                if ref.tzinfo is not None and ts.tzinfo is None:
-                    return ts.tz_localize(ref.tzinfo)
-                if ref.tzinfo is not None and ts.tzinfo is not None:
-                    return ts.tz_convert(ref.tzinfo)
+                if ref.tzinfo is not None:
+                    return safe_tz_localize(ts, ref.tzinfo)
                 if ref.tzinfo is None and ts.tzinfo is not None:
                     return ts.tz_localize(None)
             except Exception:
@@ -4285,12 +4274,10 @@ class BacktestingBroker(Broker):
 
     def _timestamps_same_date(self, left: pd.Timestamp, right: pd.Timestamp) -> bool:
         try:
-            if left.tzinfo is not None and right.tzinfo is not None:
-                left = left.tz_convert(right.tzinfo)
+            if right.tzinfo is not None:
+                left = safe_tz_localize(left, right.tzinfo)
             elif left.tzinfo is not None and right.tzinfo is None:
                 left = left.tz_localize(None)
-            elif left.tzinfo is None and right.tzinfo is not None:
-                left = left.tz_localize(right.tzinfo)
         except Exception:
             try:
                 left = left.tz_localize(None) if left.tzinfo is not None else left
@@ -5888,9 +5875,9 @@ class BacktestingBroker(Broker):
         now = pd.Timestamp(self.datetime)
         index = pd.DatetimeIndex(df.index)
         if index.tz is None:
-            index = index.tz_localize(now.tz or "America/New_York")
+            index = safe_tz_localize(index, now.tz or "America/New_York")
         if now.tz is None:
-            now = now.tz_localize(index.tz)
+            now = safe_tz_localize(now, index.tz)
         frame = df.copy()
         frame.index = index.tz_convert(now.tz)
         if "bar_is_observed" in frame.columns:
@@ -5899,19 +5886,21 @@ class BacktestingBroker(Broker):
         if timestep == "day":
             frame = frame[[ts.date() <= now.date() for ts in frame.index]]
         else:
-            frame = frame[frame.index.floor("min") <= now.floor("min")]
+            frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
         return (frame if not frame.empty else None), True
 
     def _bar_matches_now(self, ts) -> bool:
         now = pd.Timestamp(self.datetime)
         ts = pd.Timestamp(ts)
         if now.tz is None and ts.tz is not None:
-            now = now.tz_localize(ts.tz)
+            now = safe_tz_localize(now, ts.tz)
         elif now.tz is not None and ts.tz is not None:
             ts = ts.tz_convert(now.tz)
         if str(getattr(self.data_source, "_timestep", "minute")) == "day":
             return ts.date() == now.date()
-        return ts.floor("min") == now.floor("min")
+        if ts.tzinfo is not None and now.tzinfo is not None:
+            return (ts.value // 60_000_000_000) == (now.value // 60_000_000_000)
+        return safe_tz_floor(ts, "min") == safe_tz_floor(now, "min")
 
     def _bars_match_now(self, index) -> np.ndarray:
         """``_bar_matches_now`` for every timestamp of an index at once (same rule, one pass)."""
@@ -5921,7 +5910,7 @@ class BacktestingBroker(Broker):
         now = pd.Timestamp(self.datetime)
         if index.tz is not None:
             if now.tz is None:
-                now = now.tz_localize(index.tz)
+                now = safe_tz_localize(now, index.tz)
             else:
                 index = index.tz_convert(now.tz)
         elif now.tz is not None:
@@ -5930,7 +5919,9 @@ class BacktestingBroker(Broker):
         if str(getattr(self.data_source, "_timestep", "minute")) == "day":
             target = now.date()
             return np.array([d == target for d in index.date], dtype=bool)
-        return np.asarray(index.floor("min") == now.floor("min"), dtype=bool)
+        if index.tz is not None and now.tzinfo is not None:
+            return np.asarray((index.asi8 // 60_000_000_000) == (now.value // 60_000_000_000), dtype=bool)
+        return np.asarray(safe_tz_floor(index, "min") == safe_tz_floor(now, "min"), dtype=bool)
 
     def _leg_bar_open_now(self, leg) -> Optional[float]:
         """Open of a real (observed) bar starting at the current backtest time, else None.
@@ -5978,13 +5969,12 @@ class BacktestingBroker(Broker):
         expiration = getattr(asset, "expiration", None)
         if expiration is None:
             return None
-        when = pd.Timestamp(when)
-        if when.tz is None:
-            when = when.tz_localize("America/New_York")
-        expiry_close = pd.Timestamp(
-            datetime(expiration.year, expiration.month, expiration.day, 16, 0)
-        ).tz_localize("America/New_York")
-        seconds = (expiry_close - when.tz_convert("America/New_York")).total_seconds()
+        when = safe_tz_localize(pd.Timestamp(when), "America/New_York")
+        expiry_close = safe_tz_localize(
+            pd.Timestamp(datetime(expiration.year, expiration.month, expiration.day, 16, 0)),
+            "America/New_York",
+        )
+        seconds = (expiry_close - when).total_seconds()
         if seconds <= 0:
             return None
         return seconds / (365.0 * 86400.0)
@@ -6110,8 +6100,8 @@ class BacktestingBroker(Broker):
         index = df.index
         if not isinstance(index, pd.DatetimeIndex):
             return None
-        cutoff = now.floor("min")
-        cutoff = cutoff.tz_localize(None) if index.tz is None else cutoff.tz_convert(index.tz)
+        cutoff = safe_tz_floor(now, "min")
+        cutoff = cutoff.tz_localize(None) if index.tz is None else safe_tz_localize(cutoff, index.tz)
         end = int(index.searchsorted(cutoff, side="left"))
         if end <= 0:
             return None
@@ -6130,8 +6120,7 @@ class BacktestingBroker(Broker):
         hits = np.nonzero(real)[0]
         if hits.size == 0:
             return None
-        ts = pd.Timestamp(window.index[hits[-1]])
-        ts = ts.tz_localize(now.tz) if ts.tz is None else ts.tz_convert(now.tz)
+        ts = safe_tz_localize(pd.Timestamp(window.index[hits[-1]]), now.tz)
         return ts, float(close[hits[-1]])
 
     def _chain_option_estimate_now(self, order, asset, underlying, spot, years_now) -> Optional[float]:
@@ -6142,10 +6131,8 @@ class BacktestingBroker(Broker):
             contracts = self._loaded_option_contracts(asset)
             if len(contracts) < self.OPTION_CHAIN_MIN_OTHER_CONTRACTS:
                 return None
-            now = pd.Timestamp(self.datetime)
-            if now.tz is None:
-                now = now.tz_localize("America/New_York")
-            session_start = now.floor("min") - pd.Timedelta(minutes=self.OPTION_CHAIN_SESSION_MINUTES)
+            now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+            session_start = safe_tz_floor(now, "min") - pd.Timedelta(minutes=self.OPTION_CHAIN_SESSION_MINUTES)
 
             trades = {}
             for contract, data in contracts:
@@ -6525,13 +6512,11 @@ class BacktestingBroker(Broker):
         black_scholes_forward_price, implied_volatility_forward = fns
 
         marks = {}
-        now = pd.Timestamp(self.datetime)
-        if now.tz is None:
-            now = now.tz_localize("America/New_York")
+        now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
         daily = str(getattr(self.data_source, "_timestep", "minute")) == "day"
         today = now.date()
         phase = self._daily_session_phase(now) if daily else None
-        bucket = today if daily else now.floor("min")
+        bucket = today if daily else safe_tz_floor(now, "min")
         lookback = self.OPTION_IV_LOOKBACK_DAY_BARS if daily else self.OPTION_IV_LOOKBACK_MINUTE_BARS
         iv_cache = getattr(self, "_option_valuation_iv_cache", None)
         if iv_cache is None:
@@ -6792,11 +6777,7 @@ class BacktestingBroker(Broker):
                         last_dt = df_check.index.max() if df_check is not None and hasattr(df_check, "index") else None
 
                         def _ny_date(value):
-                            ts = pd.Timestamp(value)
-                            if ts.tz is None:
-                                ts = ts.tz_localize("America/New_York")
-                            else:
-                                ts = ts.tz_convert("America/New_York")
+                            ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                             return ts.date()
 
                         if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):

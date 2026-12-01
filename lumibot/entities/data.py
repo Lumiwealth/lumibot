@@ -7,7 +7,7 @@ import pandas as pd
 
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ as DEFAULT_PYTZ
 from lumibot.tools.candles import resample_ohlcv
-from lumibot.tools.helpers import parse_timestep_qty_and_unit, to_datetime_aware
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_localize, to_datetime_aware
 from lumibot.tools.lumibot_logger import get_logger
 
 from .asset import Asset
@@ -82,7 +82,7 @@ def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
     try:
         ts = pd.Timestamp(dt)
         if ts.tzinfo is None and index_tz is not None:
-            ts = ts.tz_localize(index_tz)
+            ts = safe_tz_localize(ts, index_tz)
         elif ts.tzinfo is not None and index_tz is None:
             ts = ts.tz_localize(None)
         dt_ns = int(ts.value)
@@ -1038,11 +1038,11 @@ class Data:
                 dt_cmp = dt_ts.tz_convert(bar_ts.tzinfo)
                 bar_cmp = bar_ts
             elif bar_ts.tzinfo is not None:
-                dt_cmp = dt_ts.tz_localize(bar_ts.tzinfo)
+                dt_cmp = safe_tz_localize(dt_ts, bar_ts.tzinfo)
                 bar_cmp = bar_ts
             elif dt_ts.tzinfo is not None:
                 dt_cmp = dt_ts
-                bar_cmp = bar_ts.tz_localize(dt_ts.tzinfo)
+                bar_cmp = safe_tz_localize(bar_ts, dt_ts.tzinfo)
             else:
                 dt_cmp = dt_ts
                 bar_cmp = bar_ts

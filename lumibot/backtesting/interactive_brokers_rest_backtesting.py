@@ -9,7 +9,7 @@ from lumibot.data_sources import PandasData
 from lumibot.entities import Asset, Data
 import lumibot.tools.ibkr_helper as ibkr_helper
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
-from lumibot.tools.helpers import parse_timestep_qty_and_unit
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_localize
 from lumibot.tools.data_downloader_queue_client import set_queue_client_id
 from lumibot.tools.ibkr_equity_basis import EquityBasisError, EquityBasisSnapshot, assert_same_basis, equity_basis_from_frame
 from lumibot.tools.frame_metadata import share_frame_attrs
@@ -512,10 +512,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         try:
             index = df.index
             stamp = pd.Timestamp(now)
-            if index.tz is not None and stamp.tzinfo is None:
-                stamp = stamp.tz_localize(index.tz)
-            elif index.tz is not None:
-                stamp = stamp.tz_convert(index.tz)
+            if index.tz is not None:
+                stamp = safe_tz_localize(stamp, index.tz)
             position = int(index.searchsorted(stamp, side="right")) - 1
         except Exception:
             return None
@@ -1007,9 +1005,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 req_start = pd.Timestamp(start_dt)
                 base_start = pd.Timestamp(self.datetime_start - timedelta(days=lookback_days))
                 if req_start.tzinfo is None and base_start.tzinfo is not None:
-                    req_start = req_start.tz_localize(base_start.tzinfo)
+                    req_start = safe_tz_localize(req_start, base_start.tzinfo)
                 elif req_start.tzinfo is not None and base_start.tzinfo is None:
-                    base_start = base_start.tz_localize(req_start.tzinfo)
+                    base_start = safe_tz_localize(base_start, req_start.tzinfo)
                 prefetch_start = min(req_start, base_start).to_pydatetime()
                 prefetch_end = self.datetime_end
                 self._update_pandas_data(

@@ -30,6 +30,8 @@ from lumibot.tools.helpers import (
     get_trading_days,
     get_trading_times,
     quantize_to_num_decimals,
+    safe_tz_floor,
+    safe_tz_localize,
 )
 from lumibot.tools.lumibot_logger import get_logger
 
@@ -2232,7 +2234,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                         price = opens[position] if printed_now else closes[position]
                     else:
                         bar_ts = pd.Timestamp(frame.index[position])
-                        printed_now = bar_ts.floor("min") == pd.Timestamp(self._datetime).floor("min")
+                        printed_now = safe_tz_floor(bar_ts, "min") == safe_tz_floor(pd.Timestamp(self._datetime), "min")
                         price = frame["open"].iat[position] if printed_now else frame["close"].iat[position]
                     if price is None or pd.isna(price):
                         return None
@@ -2257,7 +2259,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             return self._daily_bar_mark(df_local, asset, quote)
         bar_ts = pd.Timestamp(df_local.index[-1])
         now = pd.Timestamp(self._datetime)
-        printed_now = bar_ts.floor("min") == now.floor("min")
+        printed_now = safe_tz_floor(bar_ts, "min") == safe_tz_floor(now, "min")
         # A bar that printed now: its open, which is the fill price the broker uses.
         # Otherwise the close of the latest earlier print is the last real trade.
         price = df_local["open"].iloc[-1] if printed_now else df_local["close"].iloc[-1]
@@ -2612,10 +2614,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if is_option:
             # Ensure 'timestamp' is a pandas timestamp object
             df['timestamp'] = pd.to_datetime(df['timestamp'])
-            if df['timestamp'].dt.tz is None:
-                df['timestamp'] = df['timestamp'].dt.tz_localize(tzinfo)
-            else:
-                df['timestamp'] = df['timestamp'].dt.tz_convert(tzinfo)
+            df['timestamp'] = safe_tz_localize(df['timestamp'], tzinfo)
             return self._finish_option_frame(key, df, tzinfo, data_datetime_start, data_datetime_end)
 
         return self._finish_window_frame(key, df, timestep, tzinfo, data_datetime_start, data_datetime_end)
@@ -2628,10 +2627,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         """
         # Ensure 'timestamp' is a pandas timestamp object
         df['timestamp'] = pd.to_datetime(df['timestamp'])
-        if df['timestamp'].dt.tz is None:
-            df['timestamp'] = df['timestamp'].dt.tz_localize(tzinfo)
-        else:
-            df['timestamp'] = df['timestamp'].dt.tz_convert(tzinfo)
+        df['timestamp'] = safe_tz_localize(df['timestamp'], tzinfo)
 
         # A real copy: the fills below then write to this frame, not to a view of the
         # provider's rows (pandas logged several SettingWithCopyWarning lines per symbol).
@@ -2915,7 +2911,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if df.empty or not pd.api.types.is_datetime64_any_dtype(stamps):
             # Already datetimes (the shared cache returns them): converting again only costs time.
             stamps = pd.to_datetime(stamps, utc=df.empty)
-        stamps = stamps.dt.tz_localize(tzinfo) if stamps.dt.tz is None else stamps.dt.tz_convert(tzinfo)
+        stamps = safe_tz_localize(stamps, tzinfo)
         df = df[['timestamp', 'open', 'high', 'low', 'close', 'volume']].copy()
         df['timestamp'] = stamps
         if not (df['timestamp'].is_monotonic_increasing and df['timestamp'].is_unique):
@@ -3156,10 +3152,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty.insert(0, "timestamp", pd.DatetimeIndex([], tz=self.tzinfo))
             return empty
         df["timestamp"] = pd.to_datetime(df["timestamp"])
-        if df["timestamp"].dt.tz is None:
-            df["timestamp"] = df["timestamp"].dt.tz_localize(self.tzinfo)
-        else:
-            df["timestamp"] = df["timestamp"].dt.tz_convert(self.tzinfo)
+        df["timestamp"] = safe_tz_localize(df["timestamp"], self.tzinfo)
         return df[columns]
 
     def get_historical_prices_between_dates(
@@ -3269,7 +3262,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 tz = df['timestamp'].iloc[0].tz
 
                 missing_row = pd.DataFrame({
-                    'timestamp': [pd.Timestamp(date).tz_localize(tz)],
+                    'timestamp': [safe_tz_localize(pd.Timestamp(date), tz)],
                     'open': [None],
                     'high': [None],
                     'low': [None],

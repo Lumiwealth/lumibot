@@ -18,7 +18,7 @@ from lumibot.data_sources.data_source_backtesting import DataSourceBacktesting
 from lumibot.entities import Asset, AssetsMapping, Data
 from lumibot._lazy_imports import LazyModule
 from lumibot.tools import ibkr_helper
-from lumibot.tools.helpers import parse_timestep_qty_and_unit
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_floor, safe_tz_localize
 from lumibot.tools.ibkr_equity_basis import EquityBasisSnapshot, assert_same_basis, equity_basis_from_frame
 from lumibot.tools.frame_metadata import share_frame_attrs
 
@@ -196,12 +196,10 @@ def _align_timestamp_to_index_tz(ts_value: datetime, ref_index_ts: pd.Timestamp)
     """Return a comparable timestamp aligned to the timezone mode of `ref_index_ts`."""
     ts = pd.Timestamp(ts_value)
     ref = pd.Timestamp(ref_index_ts)
-    if ref.tzinfo is not None and ts.tzinfo is None:
-        ts = ts.tz_localize(ref.tzinfo)
-    elif ref.tzinfo is None and ts.tzinfo is not None:
+    if ref.tzinfo is not None:
+        ts = safe_tz_localize(ts, ref.tzinfo)
+    elif ts.tzinfo is not None:
         ts = ts.tz_localize(None)
-    elif ref.tzinfo is not None and ts.tzinfo is not None and ts.tzinfo != ref.tzinfo:
-        ts = ts.tz_convert(ref.tzinfo)
     return ts
 
 
@@ -1625,7 +1623,7 @@ class _BinanceBulkRoutingAdapter(_DataFrameRoutingAdapter):
         if symbol not in self._marks:
             try:
                 self._marks[symbol] = cached_candles(
-                    self.client, market, symbol, "hour", pd.Timestamp(self._router.datetime_start).floor("h"),
+                    self.client, market, symbol, "hour", safe_tz_floor(pd.Timestamp(self._router.datetime_start), "h"),
                     pd.Timestamp(self._router.datetime_end) + timedelta(hours=1), kind="markPriceKlines")
             except BinanceBulkDataError as exc:
                 raise self._unavailable(exc, symbol) from exc
@@ -2039,7 +2037,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             return None
         now = now.tz_convert("America/New_York")
         delta = pd.Timedelta(minutes=quantity)
-        newest = now.floor(f"{quantity}min") - delta  # the newest finished bar
+        newest = safe_tz_floor(now, f"{quantity}min") - delta  # the newest finished bar
         oldest = newest - delta * (int(length) - 1)
         if int(length) < 1 or oldest.date() != now.date():
             return None
@@ -2095,7 +2093,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             if column in session.columns:
                 how[column] = "last"
         ordered = {column: how[column] for column in session.columns if column in how}
-        grouped = session.groupby(pd.DatetimeIndex(session.index).floor(f"{quantity}min"))
+        grouped = session.groupby(safe_tz_floor(pd.DatetimeIndex(session.index), f"{quantity}min"))
         frame = grouped.agg(ordered)
         # A bar is kept only when every one of its minutes is loaded and traded. Anything else
         # (a placeholder row, a minute that is not loaded) is left to the provider series.
@@ -2551,7 +2549,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                     actions = ibkr_helper._get_cached_equity_actions(symbol, last_needed_datetime=end)
                     if actions is not None and not actions.empty and "Dividends" in actions.columns:
                         index = pd.DatetimeIndex(actions.index)
-                        index = index.tz_localize(LUMIBOT_DEFAULT_PYTZ) if index.tz is None else index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+                        index = safe_tz_localize(index, LUMIBOT_DEFAULT_PYTZ)
                         amounts = pd.to_numeric(actions["Dividends"], errors="coerce").fillna(0.0).to_numpy()
                         for ts, amount in zip(index, amounts):
                             if amount > 0:

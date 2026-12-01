@@ -3,7 +3,7 @@
   "source_commit": "68ff48915f68d83a36885767c98567d8e35156ac",
   "receipt_sha256": "0c79138a02f2f68eefe3b1d97b0e60d2e6fae095674f9d85ab35c08bfacd4075",
   "author_review": {
-    "candidate_runtime_fingerprint": "26b9341664339fc88e23590beb52145b65389c3c93b747b45285738bc58123b0",
+    "candidate_runtime_fingerprint": "16b8fbbeb6f2fb00fb3749b02eca0f606b3d516646f6c1c0fe2dc6248f0f38c2",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "options_unequal_call_ratio_atomic_open"

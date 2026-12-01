@@ -1926,6 +1926,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         """
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
         key = self._get_asset_key(base_asset=asset, quote_asset=quote, timestep=timestep)
+        self._state("_option_speculative_keys", set).discard(key)
         store = self._state("_data_store", dict)
         if key not in store and self._first_load_from_lookup_month(asset):
             # Detect a strategy scanning strikes 1-by-1 on an expiry already loaded by
@@ -1946,6 +1947,11 @@ class AlpacaBacktesting(DataSourceBacktesting):
             scan_misses[scan_key] = misses
             siblings = self._listed_sibling_options(asset, quote, timestep) if misses == 2 else []
             if len(siblings) >= 2:
+                speculative = self._state("_option_speculative_keys", set)
+                for sib in siblings:
+                    sib_key = self._get_asset_key(base_asset=sib, quote_asset=quote, timestep=timestep)
+                    if sib_key != key and sib_key not in store:
+                        speculative.add(sib_key)
                 self.prefetch_option_bars(siblings, quote, timestep, until=self._datetime)
             else:
                 self.prefetch_option_bars([asset], quote, timestep, until=self._datetime, through_window_end=True)
@@ -2061,13 +2067,15 @@ class AlpacaBacktesting(DataSourceBacktesting):
         covered = self._state("_option_covered_until", dict)
         groups = {}
         for key, (asset, quote) in contracts.items():
-            loaded_from = loaded_from_map.pop(key, None)
+            loaded_from = loaded_from_map.get(key)
             if loaded_from is not None:
                 groups.setdefault(loaded_from, []).append((key, asset, quote))
         size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
         for loaded_from, members in sorted(groups.items(), key=lambda kv: kv[0]):
             for offset in range(0, len(members), size):
                 chunk = members[offset:offset + size]
+                for key, _a, _q in chunk:
+                    loaded_from_map.pop(key, None)
                 _key, first_asset, first_quote = chunk[0]
                 client, request = self._history_request(
                     base_asset=first_asset, quote_asset=first_quote, timestep=timestep,
@@ -2539,9 +2547,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
             return []
         store = self.__dict__.get("_data_store") or {}
         owners = self.__dict__.get("_option_key_assets") or {}
+        speculative = self.__dict__.get("_option_speculative_keys") or set()
         out = []
         for key, contract in list(owners.items()):
-            if contract.symbol != symbol or contract.expiration != expiration:
+            if key in speculative or contract.symbol != symbol or contract.expiration != expiration:
                 continue
             frame = store.get(key)
             if isinstance(frame, pd.DataFrame) and not frame.empty and "close" in frame.columns:
@@ -3313,8 +3322,9 @@ class AlpacaBacktesting(DataSourceBacktesting):
             except AlpacaOptionsDataPlanError:
                 raise
             except Exception as exc:
-                logger.warning("Failed to fetch option history batch before %s: %s", loaded_start.date(), exc)
-                bars = None
+                raise RuntimeError(
+                    f"Failed to fetch option history batch before {loaded_start.date()}: {exc}"
+                ) from exc
             by_symbol = self._rows_by_symbol(bars.df) if bars is not None else {}
             for _mk, m_asset, _mq, seg_key in chunk:
                 rows = by_symbol.get(self._occ_symbol(m_asset))

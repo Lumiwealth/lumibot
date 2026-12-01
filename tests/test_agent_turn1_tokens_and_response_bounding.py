@@ -360,3 +360,67 @@ def test_runtime_context_compacts_recent_orders_and_recent_trades():
     assert "decision.reason_sha256" not in trade
     assert "decision.action_id" not in trade
 
+
+def test_replay_cache_key_ignores_ephemeral_decision_uuids_across_replayed_runs(tmp_path, monkeypatch):
+    from lumibot.components.agents.replay_cache import AgentReplayCache
+
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    cache = AgentReplayCache()
+    strategy = _Strategy()
+    handle = AgentManager(strategy).create(name="trader", allow_trading=True)
+    rc1 = handle._runtime_context()
+    rc1["recent_orders"] = [
+        {"identifier": "bt_1", "symbol": "AAPL", "quantity": 99.0, "status": "fill", "decision_id": "decision_run1_aaa"}
+    ]
+    rc1["recent_trades"] = [
+        {"identifier": "bt_1", "symbol": "AAPL", "status": "fill", "decision.decision_id": "decision_run1_aaa"}
+    ]
+    rc2 = handle._runtime_context()
+    rc2["recent_orders"] = [
+        {"identifier": "bt_1", "symbol": "AAPL", "quantity": 99.0, "status": "fill", "decision_id": "decision_run2_bbb"}
+    ]
+    rc2["recent_trades"] = [
+        {"identifier": "bt_1", "symbol": "AAPL", "status": "fill", "decision.decision_id": "decision_run2_bbb"}
+    ]
+
+    p1 = handle._cache_payload(
+        task_prompt=None,
+        context={"filing_id": "PTR-2"},
+        model="chatgpt/gpt-6-luna",
+        runtime_context=rc1,
+        memory_state={},
+        effective_system_prompt="sys",
+        base_system_prompt="base",
+        builtin_skill_fingerprint="fp",
+        reasoning_effort="medium",
+    )
+    p2 = handle._cache_payload(
+        task_prompt=None,
+        context={"filing_id": "PTR-2"},
+        model="chatgpt/gpt-6-luna",
+        runtime_context=rc2,
+        memory_state={},
+        effective_system_prompt="sys",
+        base_system_prompt="base",
+        builtin_skill_fingerprint="fp",
+        reasoning_effort="medium",
+    )
+
+    assert cache.compute_key(p1) == cache.compute_key(p2)
+
+    # Real economic changes (like a different filled quantity) MUST still bust the cache key.
+    rc2["recent_orders"][0]["quantity"] = 50.0
+    p3 = handle._cache_payload(
+        task_prompt=None,
+        context={"filing_id": "PTR-2"},
+        model="chatgpt/gpt-6-luna",
+        runtime_context=rc2,
+        memory_state={},
+        effective_system_prompt="sys",
+        base_system_prompt="base",
+        builtin_skill_fingerprint="fp",
+        reasoning_effort="medium",
+    )
+    assert cache.compute_key(p1) != cache.compute_key(p3)
+
+

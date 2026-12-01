@@ -2603,7 +2603,7 @@ def _bind_orders_wait_for_terminal(strategy: Any, manager: Any) -> BoundTool:
         name="orders_wait_for_terminal",
         description="Poll order IDs until terminal/timeout; returns fills + post-fill account_snapshot in backtests.",
         function=wait_for_terminal,
-        metadata={"kind": "builtin"},
+        metadata={"kind": "builtin", "replay_on_cache": True},
     )
 
 

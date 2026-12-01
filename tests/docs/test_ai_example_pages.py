@@ -53,6 +53,24 @@ PAGES = {
     "agents_example_ray_dalio_idea_meritocracy": (
         "Ray Dalio Idea Meritocracy AI Trading Team", "ai_trading_team_ray_dalio_idea_meritocracy.py"
     ),
+    "agents_example_diamonds_in_the_rough": (
+        "Diamonds in the Rough AI Turnaround Bot", "ai_diamonds_in_the_rough.py"
+    ),
+    "agents_example_weekly_investor_views_vidiq": (
+        "Weekly Investor Sentiment AI Trading Bot", "ai_weekly_investor_views_vidiq.py"
+    ),
+    "agents_example_model_arena": (
+        "AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)", "ai_model_arena.py"
+    ),
+    "agents_example_kalshi_prediction_bot": (
+        "Kalshi AI Prediction Market Trading Bot", "ai_kalshi_prediction_bot.py"
+    ),
+    "agents_example_fast_decision_crypto_futures_bot": (
+        "Fast Decision-Model 24/7 Crypto and Futures Bot", "ai_fast_decision_crypto_futures_bot.py"
+    ),
+    "agents_example_fast_decision_topstepx_futures_bot": (
+        "Fast Decision-Model TopstepX Futures Bot (ES / NQ)", "ai_fast_decision_topstepx_futures_bot.py"
+    ),
 }
 OLD_SLUGS = {
     "agents_example_congress_disclosures": "agents_example_nancy_pelosi_trading_bot",
@@ -74,6 +92,12 @@ TEAR_SHEET_PENDING = {
     "agents_example_nancy_pelosi_trading_bot",
     "agents_example_nancy_pelosi_copy_trading_bot",
     "agents_example_iron_condor_ai_trading_bot",
+    "agents_example_diamonds_in_the_rough",
+    "agents_example_weekly_investor_views_vidiq",
+    "agents_example_model_arena",
+    "agents_example_kalshi_prediction_bot",
+    "agents_example_fast_decision_crypto_futures_bot",
+    "agents_example_fast_decision_topstepx_futures_bot",
 }
 JARGON = ("form 4", "disclosure agent", "congressional disclosure", "experiment", "two-agent", "showcase",
           "authenticated", "interpreter", "agent_cycle", "run_cycle")
@@ -138,3 +162,44 @@ def test_old_urls_redirect_to_the_new_pages(old, new):
     assert f'url={new}.html"' in stub
     assert f'rel="canonical" href="https://lumibot.lumiwealth.com/{new}.html"' in stub
     assert (DOCS / f"{new}.rst").is_file()
+
+
+EXISTING_AUDITED_PAGES = (
+    "agents_example_nancy_pelosi_trading_bot",
+    "agents_example_nancy_pelosi_copy_trading_bot",
+    "agents_example_insider_trading_bot",
+    "agents_example_fear_and_greed_index_trading_bot",
+    "agents_example_iron_condor_ai_trading_bot",
+    "agents_example_put_credit_spread_ai_trading_bot",
+    "agents_example_0dte_options_ai_trading_bot",
+    "agents_example_vwap_strategy_ai_trading_bot",
+    "agents_example_opening_range_breakout_ai_trading_bot",
+    "agents_example_warren_buffett_ai_stock_picker",
+    "agents_example_bill_ackman_portfolio_ai_trading_bot",
+    "agents_example_bull_vs_bear_ai_stock_trading_bot",
+    "agents_example_tqqq_strategy_ai_trading_bot",
+    "agents_example_citadel_sector_pods",
+    "agents_example_ray_dalio_idea_meritocracy",
+)
+
+
+def test_top_marketplace_cta_and_citadel_dalio_variants():
+    for slug in EXISTING_AUDITED_PAGES:
+        text = (DOCS / f"{slug}.rst").read_text()
+        head = text.split("\nHow it works\n", 1)[0]
+        assert "View or Run on BotSpot Marketplace" in head, slug
+        assert "https://botspot.trade/marketplace" in head, slug
+        assert "https://botspot.trade/courses" in text, slug
+        assert "https://botspot.trade/challenges" in text, slug
+
+    citadel = (DOCS / "agents_example_citadel_sector_pods.rst").read_text()
+    assert "Regular vs. Leveraged variants" in citadel
+    assert "https://botspot.trade/marketplace" in citadel
+    assert "ai_trading_team_citadel_sector_pods.py" in citadel
+    assert "ai_trading_team_citadel_sector_pods_leveraged.py" in citadel
+
+    dalio = (DOCS / "agents_example_ray_dalio_idea_meritocracy.rst").read_text()
+    assert "Regular vs. Leveraged variants" in dalio
+    assert "6a51fe9f-aabe-4e60-95a1-886f45fdc49e" in dalio
+    assert "ai_trading_team_ray_dalio_idea_meritocracy.py" in dalio
+    assert "ai_trading_team_ray_dalio_idea_meritocracy_leveraged.py" in dalio

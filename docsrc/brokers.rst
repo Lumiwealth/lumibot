@@ -55,6 +55,24 @@ An optional :doc:`MetaMask Agent Wallet beta <brokers.metamask>` adds dedicated 
 Brokers by asset class
 ----------------------
 
+Popular Crypto Exchanges (CCXT)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Jump directly to LumiBot setup guides for top crypto spot, perpetuals, and options exchanges:
+:doc:`Hyperliquid <brokers.ccxt.hyperliquid>`,
+:doc:`Binance <brokers.ccxt.binance>`,
+:doc:`Bybit <brokers.ccxt.bybit>`,
+:doc:`Coinbase <brokers.ccxt.coinbase>`,
+:doc:`Kraken <brokers.ccxt.kraken>`,
+:doc:`OKX <brokers.ccxt.okx>`,
+:doc:`Bitget <brokers.ccxt.bitget>`,
+:doc:`Deribit <brokers.ccxt.deribit>`,
+:doc:`Gate.io <brokers.ccxt.gate>`,
+:doc:`KuCoin <brokers.ccxt.kucoin>`,
+:doc:`dYdX <brokers.ccxt.dydx>`, and
+:doc:`Phemex <brokers.ccxt.phemex>`
+(plus 80+ additional exchanges in the :doc:`CCXT comparison <brokers.ccxt>`).
+
 Many brokers trade more than one asset class. In the menu each broker appears under every asset class it supports. Alpaca, for example, is listed under Stocks, Options and Crypto. Use this table to find brokers for stocks, options, futures, crypto, forex or prediction markets.
 
 .. list-table:: Asset classes each broker supports in LumiBot
@@ -131,7 +149,7 @@ Many brokers trade more than one asset class. In the menu each broker appears un
      - Yes
      -
      -
-   * - Kalshi (see :doc:`brokers.prediction_markets`)
+   * - :doc:`Kalshi <brokers.kalshi>`
      -
      -
      -
@@ -145,6 +163,13 @@ Many brokers trade more than one asset class. In the menu each broker appears un
      -
      -
      - Yes
+   * - :doc:`Webull <brokers.webull>`
+     - Yes
+     -
+     -
+     - Yes
+     -
+     -
 
 Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=brokers&utm_campaign=lumibot&utm_content=broker_setup_text&sample=lumibot_deploy_sample>`_ because the broker connection, strategy runtime, account checks, monitoring, alerts, audit history, and kill-switch controls live in one platform.
 
@@ -186,7 +211,7 @@ Brokers by type
 * **Forex:** :doc:`Interactive Brokers <brokers.interactive_brokers>`. See :doc:`brokers.forex`.
 * **Futures:** :doc:`Tradovate <brokers.tradovate>`, :doc:`TopstepX through ProjectX <brokers.projectx>`, :doc:`Interactive Brokers <brokers.interactive_brokers>`, plus crypto perpetuals on :doc:`Bitunix <brokers.bitunix>` and many crypto exchanges. See :doc:`brokers.futures`.
 * **Crypto:** 100+ exchanges (Binance, Coinbase, Kraken, OKX, Bybit, Hyperliquid and more), :doc:`Bitunix <brokers.bitunix>` and :doc:`Alpaca <brokers.alpaca>`. See :doc:`brokers.crypto`.
-* **Prediction markets:** Kalshi and :doc:`Polymarket <brokers.polymarket>`. See :doc:`brokers.prediction_markets`.
+* **Prediction markets:** :doc:`Kalshi <brokers.kalshi>` and :doc:`Polymarket <brokers.polymarket>`. See :doc:`brokers.prediction_markets`.
 * **Backtesting data sources:** you do not need a broker to backtest. See :doc:`brokers.data_sources` for Yahoo, Polygon, ThetaData, Databento, Interactive Brokers, Alpaca and your own CSV data.
 * **Every broker and exchange:** :doc:`brokers.all` lists all of them in one table you can filter.
 * **Stops, trailing stops, brackets and OCO:** :doc:`brokers.order_support` shows which broker can hold which order.

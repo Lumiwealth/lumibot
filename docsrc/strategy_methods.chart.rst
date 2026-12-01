@@ -17,3 +17,4 @@ Record and inspect the values plotted in your strategy's indicator charts:
         Strategy.add_ohlc
         Strategy.get_markers_df
         Strategy.get_lines_df
+        Strategy.get_ohlc_df

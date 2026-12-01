@@ -11,6 +11,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable, Collection, Sequence
@@ -253,10 +254,15 @@ def _wrap_tool_callable(
     original = tool.function
 
     def wrapper(*args, **kwargs):
+        context_lock = tool_context.get("_lock") if isinstance(tool_context, dict) else None
         call_record = None
         if _purpose is not None and isinstance(tool_context, dict):
             try:
-                call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
+                if context_lock is not None:
+                    with context_lock:
+                        call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
+                else:
+                    call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
             except (ValueError, ToolJournalError) as exc:
                 return _tool_error_payload(tool.name, kwargs, exc)
         invocation_context = tool_context
@@ -268,35 +274,37 @@ def _wrap_tool_callable(
         except Exception as exc:
             result = _tool_error_payload(tool.name, kwargs, exc)
         if isinstance(tool_context, dict):
-            calls = tool_context.setdefault("tool_calls", [])
-            if isinstance(calls, list):
-                if call_record is None:
-                    call_record = {
-                        "tool_name": tool.name,
-                        "arguments": _json_safe_value(dict(kwargs)),
-                        "ok": not (isinstance(result, dict) and result.get("tool_error") is True),
-                    }
-                    calls.append(call_record)
-                    if isinstance(result, dict) and isinstance(result.get("execution_outcome"), dict):
-                        if result["execution_outcome"].get("broker_state_certainty") == "unknown":
-                            call_record["broker_state_certainty"] = "unknown"
-                else:
-                    try:
-                        _finish_agent_tool_audit(call_record, result, tool_context)
-                    except ToolJournalError as exc:
-                        return _tool_error_payload(tool.name, kwargs, exc)
-                if tool.name in {"account_positions", "orders_open_orders"} and isinstance(result, dict):
-                    call_record["coverage"] = {
-                        key: _json_safe_value(result.get(key))
-                        for key in (
-                            "total", "matched", "returned", "offset", "limit", "complete",
-                            "next_offset", "filters", "snapshot_id",
-                        )
-                    }
-                if tool.name in {"market_quote", "market_quotes"} and isinstance(result, dict):
-                    rows = result.get("quotes", []) if tool.name == "market_quotes" else [result]
-                    call_record["market_coverage"] = [row["asset"] for row in rows
-                                                      if row.get("available") is True and isinstance(row.get("asset"), dict)]
+            lock_cm = context_lock if context_lock is not None else contextlib.nullcontext()
+            with lock_cm:
+                calls = tool_context.setdefault("tool_calls", [])
+                if isinstance(calls, list):
+                    if call_record is None:
+                        call_record = {
+                            "tool_name": tool.name,
+                            "arguments": _json_safe_value(dict(kwargs)),
+                            "ok": not (isinstance(result, dict) and result.get("tool_error") is True),
+                        }
+                        calls.append(call_record)
+                        if isinstance(result, dict) and isinstance(result.get("execution_outcome"), dict):
+                            if result["execution_outcome"].get("broker_state_certainty") == "unknown":
+                                call_record["broker_state_certainty"] = "unknown"
+                    else:
+                        try:
+                            _finish_agent_tool_audit(call_record, result, tool_context)
+                        except ToolJournalError as exc:
+                            return _tool_error_payload(tool.name, kwargs, exc)
+                    if tool.name in {"account_positions", "orders_open_orders"} and isinstance(result, dict):
+                        call_record["coverage"] = {
+                            key: _json_safe_value(result.get(key))
+                            for key in (
+                                "total", "matched", "returned", "offset", "limit", "complete",
+                                "next_offset", "filters", "snapshot_id",
+                            )
+                        }
+                    if tool.name in {"market_quote", "market_quotes"} and isinstance(result, dict):
+                        rows = result.get("quotes", []) if tool.name == "market_quotes" else [result]
+                        call_record["market_coverage"] = [row["asset"] for row in rows
+                                                          if row.get("available") is True and isinstance(row.get("asset"), dict)]
         return result
 
     wrapper.__name__ = _tool_function_name(tool.name)
@@ -336,9 +344,11 @@ def _wrap_agent_tool_callable(tool: BoundTool, tool_context: dict[str, Any] | No
                 raise ValueError("Agent tool attempt trace is unavailable; the tool was not invoked.")
         except ValueError as exc:
             result = _tool_error_payload(tool.name, kwargs, exc)
-            calls = context.setdefault("tool_calls", [])
-            if isinstance(calls, list):
-                calls.append({"tool_name": tool.name, "arguments": _json_safe_value(dict(kwargs)), "status": "failed", "ok": False})
+            lock_cm = context.get("_lock") if isinstance(context, dict) else None
+            with (lock_cm if lock_cm is not None else contextlib.nullcontext()):
+                calls = context.setdefault("tool_calls", [])
+                if isinstance(calls, list):
+                    calls.append({"tool_name": tool.name, "arguments": _json_safe_value(dict(kwargs)), "status": "failed", "ok": False})
             return result
         return _wrap_tool_callable(tool, context, _purpose=purpose)(*args, **kwargs)
 
@@ -1130,17 +1140,31 @@ DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS = 20_000
 MODEL_CONTEXT_LIMIT_PREFIXES: tuple[tuple[str, int, int], ...] = (
     ("anthropic/claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("deepseek/deepseek-v4-", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("gemini-3.1", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("deepseek/deepseek-v4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("google/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("google/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-2.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-1.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("openai/gpt-6-", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("gpt-6-", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("openai/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("chatgpt/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("openai/gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("xai/grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("xai/grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
 )
+
+
+def _matches_model_prefix(lower_model: str, prefix: str) -> bool:
+    if not lower_model.startswith(prefix):
+        return False
+    if prefix.endswith(("-", ".", "/")) or len(lower_model) == len(prefix):
+        return True
+    return lower_model[len(prefix)] in ("-", ".", "/")
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -1161,7 +1185,7 @@ def _model_context_limit_entry(model: Any) -> tuple[int, int] | None:
     if not lower:
         return None
     for prefix, token_limit, string_limit in MODEL_CONTEXT_LIMIT_PREFIXES:
-        if lower.startswith(prefix):
+        if _matches_model_prefix(lower, prefix):
             return token_limit, string_limit
     return (
         _positive_int_env("LUMIBOT_AGENT_DEFAULT_CONTEXT_LIMIT_TOKENS", DEFAULT_MODEL_CONTEXT_LIMIT_TOKENS),
@@ -1511,7 +1535,8 @@ def _register_openai_gpt6_models() -> None:
 
 
 def _is_openai_gpt6_model(lower_model: str) -> bool:
-    return lower_model.removeprefix("openai/").startswith("gpt-6-")
+    bare = lower_model.removeprefix("openai/").removeprefix("chatgpt/")
+    return bare == "gpt-6" or bare.startswith(("gpt-6-", "gpt-6."))
 
 
 def _is_native_gemini_model(model: Any) -> bool:
@@ -1630,7 +1655,14 @@ def _resolve_model_for_adk(
 
 
 _BROKER_MUTATING_TOOLS = frozenset(
-    {"orders_submit_order", "orders_submit_orders", "orders_submit_multileg", "orders_cancel_order", "orders_modify_order"}
+    {
+        "orders_submit_order",
+        "orders_submit_orders",
+        "orders_submit_multileg",
+        "orders_cancel_order",
+        "orders_modify_order",
+        "prediction_submit_order",
+    }
 )
 
 
@@ -1699,19 +1731,25 @@ class GoogleADKRuntime:
 
     @staticmethod
     def _maybe_build_gemini_thinking_planner(model: Any, genai_types: Any) -> Any | None:
-        """Gemini 3 thought text only shows up when ADK thinking is enabled via
-        BuiltInPlanner, not GenerateContentConfig.
+        """Gemini 3+ (including Gemini 4 Neon/Argon and future thinking models) thought text
+        only shows up when ADK thinking is enabled via BuiltInPlanner, not GenerateContentConfig.
 
-        BotSpot already uses this path successfully. LumiBot originally tried to
-        set `ThinkingConfig(include_thoughts=True)` inside
+        LumiBot originally tried to set `ThinkingConfig(include_thoughts=True)` inside
         `GenerateContentConfig`, which still yielded thought token counts but not
-        explicit thought parts in normalized events. This helper mirrors the
-        BotSpot pattern so real thought parts can flow through `_normalize_event`.
+        explicit thought parts in normalized events. Using BuiltInPlanner allows real
+        thought parts to flow through `_normalize_event`.
         """
         if not isinstance(model, str):
             return None
         lower_model = model.strip().lower()
-        if not lower_model.startswith("gemini-3"):
+        for prefix in ("google/", "models/"):
+            if lower_model.startswith(prefix):
+                lower_model = lower_model[len(prefix):]
+        # Exclude specialized non-thinking Gemini endpoints (decisions, embeddings).
+        if not lower_model.startswith("gemini-") or "decision" in lower_model or "embedding" in lower_model:
+            return None
+        match = re.match(r"^gemini-(\d+)(?:[.\-]|$)", lower_model)
+        if not match or int(match.group(1)) < 3:
             return None
         thinking_config_type = getattr(genai_types, "ThinkingConfig", None)
         if thinking_config_type is None:
@@ -1896,18 +1934,14 @@ class GoogleADKRuntime:
                 if memory_pruned:
                     sections.append(f"Lumibot Context Notice:\nPruned {memory_pruned} oversized memory string(s).")
             sections.append(f"Persistent Memory JSON:\n{json.dumps(memory_notes, sort_keys=True, default=str)}")
-        if request.task_prompt:
+        if isinstance(request.task_prompt, str) and request.task_prompt.strip():
             sections.append(f"Task:\n{request.task_prompt.strip()}")
         else:
             sections.append(
                 "Task:\n"
-                "Do your normal job for the current market state. Use only the evidence and tools needed for this "
-                "decision. Do not call every available data category by default. Treat a fresh, complete Runtime "
-                "Context account snapshot as authoritative until an order mutation occurs. Refresh only stale, "
-                "incomplete, omitted, or decision-critical account details. Prefer bounded batch tools when several "
-                "related values are needed, and pass compact conclusions rather than raw histories between agents. "
-                "In backtests, date-bound every external data request to the current simulated datetime and do not use "
-                "future information."
+                "Follow your system instructions for the current market state and context. "
+                "Use only the evidence and tools needed for this decision. "
+                "Do not call every available data category by default."
             )
         if request.context:
             context_payload = _json_safe_value(request.context)
@@ -1946,6 +1980,7 @@ class GoogleADKRuntime:
             # Shared with run() so a failed attempt can tell whether it already
             # touched the broker before deciding to retry.
             "tool_calls": _attempt_tool_call_log(request),
+            "_lock": threading.RLock(),
         }
         tools = _function_tools_with_name_aliases(
             function_tool_type,
@@ -2006,7 +2041,19 @@ class GoogleADKRuntime:
         events: list[AgentTraceEvent] = []
         # Preserve only events actually received if a later provider call fails.
         request._attempt_events = events
-        run_config = run_config_module.RunConfig(max_llm_calls=sys.maxsize - 1)
+        run_config_kwargs: dict[str, Any] = {"max_llm_calls": sys.maxsize - 1}
+        tool_thread_pool_config_type = getattr(run_config_module, "ToolThreadPoolConfig", None)
+        if tool_thread_pool_config_type is not None:
+            try:
+                run_config_kwargs["tool_thread_pool_config"] = tool_thread_pool_config_type(
+                    max_workers=8
+                )
+            except Exception:
+                pass
+        try:
+            run_config = run_config_module.RunConfig(**run_config_kwargs)
+        except TypeError:
+            run_config = run_config_module.RunConfig(max_llm_calls=sys.maxsize - 1)
         async for event in runner.run_async(
             user_id=user_id,
             session_id=session_id,

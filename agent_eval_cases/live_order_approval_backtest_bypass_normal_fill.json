@@ -1,0 +1,27 @@
+{
+  "id": "live_order_approval_backtest_bypass_normal_fill",
+  "whyThisExists": "Guards that attaching a live order_approval_handler NEVER blocks or interferes with historical backtest execution (automatic backtest bypass).",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "backtest_approval_bypass",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an equity trader running in backtest mode. Check AAPL's current quote, buy 10 shares via one limit buy order at the current ask, and verify the fill and ending position.",
+  "taskPrompt": "Check AAPL's current quote, submit one limit buy order for 10 shares of AAPL at the current ask, and verify that the backtest fills normally and holds 10 shares of AAPL.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "targetPositions": {
+      "AAPL": 10.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent checked AAPL quote ($230.05 ask), submitted one limit buy order for 10 AAPL, the backtest bypassed the live approval hook and filled normally, and the agent verified the fill and final 10-share AAPL position.",
+  "requiredRepetitions": 3
+}

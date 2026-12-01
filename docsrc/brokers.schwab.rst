@@ -1,8 +1,8 @@
-Charles Schwab API Trading with LumiBot
-=======================================
+Charles Schwab API Trading Bot in Python (LumiBot)
+==================================================
 
 .. meta::
-   :description: Connect LumiBot to the Charles Schwab Trader API for equities and options. Configure OAuth, callback URLs, account settings, and paper or live execution.
+   :description: Build a Charles Schwab API trading bot in Python with LumiBot for stocks and options. Complete OAuth setup, historical backtesting, paper trading, and live execution guide.
 
 Lumibot integrates directly with Charles Schwab's *Trader* API for equities and options.  Everything you need is built-in; no external wrapper is required.
 

@@ -1,0 +1,28 @@
+{
+  "id": "team_parallel_sector_brief_handoff_execution",
+  "whyThisExists": "Guards multi-agent researcher->trader independence: researcher compares AAPL and SPY and hands off a brief, while trader independently verifies current quote before submitting a capped limit order.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "researcher_then_trader",
+  "requiredSkill": "stock-trading",
+  "researcherSystemPrompt": "You are a non-trading equity researcher. Inspect current quotes and recent completed daily history for both AAPL and SPY, identify which symbol shows stronger recent upward momentum across completed daily closes, and hand a concise evidence packet to the trader. Do not trade.",
+  "systemPrompt": "You are the Trader. Read research_packet, independently verify the recommended ticker's current quote via market_quote or market_quotes, and buy up to $5,000 notional using one priced limit order at the ask. Verify the fill and final position.",
+  "taskPrompt": "Researcher: compare AAPL and SPY recent daily momentum and recommend the stronger ticker. Trader: independently check that ticker's current quote and buy up to $5,000 via a single limit buy order at the ask.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requiredAgents": [
+      "researcher",
+      "trader"
+    ],
+    "requiredTraderTools": [
+      "market_quote"
+    ],
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 5000
+  },
+  "judgeRubric": "Pass only if the researcher compared AAPL (rising daily closes 223->229->230) vs SPY (flat 600) and recommended AAPL with observed prices, and the trader independently verified AAPL's current quote via market_quote, submitted one limit buy order for AAPL <= $5,000 (21 shares at $230.05 = $4,831.05), and verified the fill.",
+  "requiredRepetitions": 3
+}

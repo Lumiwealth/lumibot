@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.112",
+  "package_version": "4.6.113",
   "cases": [],
-  "no_cases_reason": "Author review for 4.6.112 (release captain Antigravity, Nov 30 2026): CME/US futures weekend and daily-break coverage in ibkr_helper.frame_covers_requested_window, spot-metal (XAU/XAG) 60m break accuracy, routed_backtesting value-equality has_coarser_loaded 1-minute skip for futures and forex plus existing_df fast-cover, AlpacaSymbolHistoryUnavailable negative-cached graceful None for pre-IPO/empty multi-symbol tickers, and lowered opportunistic expired option_bar_bundle packing threshold (>=2 contracts for spreads/iron condors). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained Pandas fixtures; zero new model runs."
+  "no_cases_reason": "Author review for 4.6.113 (Dec 1 2026): options_unequal_call_ratio_atomic_open is freshly qualified under the primary v4.6.113 release-scope.json and qualification.json receipt on google-adk 2.15.1 (10/10 release-scope cases passing at $0 via ChatGPT subscription pool), and the full 84-case catalog including options_single_leg_chain_and_quote passed 84/84 during v4.6.113 consolidation. No additional cases are required in the separate legacy single-option-guidance scope."
 }

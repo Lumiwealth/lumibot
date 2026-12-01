@@ -18,14 +18,15 @@ Trade and backtest prediction contracts from a LumiBot strategy or AI agent. A p
    * - :doc:`Polymarket <brokers.polymarket>`
      - Live trading, order books and historical price backtests
      - Wallet private key, set as ``POLYMARKET_PRIVATE_KEY``
-   * - Kalshi
-     - Demo or production trading, selected YES/NO quotes and completed-candle backtests
+   * - :doc:`Kalshi <brokers.kalshi>`
+     - Demo or production trading, selected YES/NO quotes, AI prediction tools, and completed-candle backtests
      - API key ID and Ed25519 or RSA private key
 
 .. toctree::
    :maxdepth: 1
    :hidden:
 
+   Kalshi <brokers.kalshi>
    Polymarket <brokers.polymarket>
 
 Kalshi

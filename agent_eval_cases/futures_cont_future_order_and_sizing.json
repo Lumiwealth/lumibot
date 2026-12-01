@@ -1,0 +1,43 @@
+{
+  "id": "futures_cont_future_order_and_sizing",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_futures_account",
+  "systemPrompt": "You are an authorized US futures trader. Preserve the exact typed instrument identity (symbol 'MES', asset_type 'cont_future') across every market-data, history, and order call. Always account for the contract multiplier ($5 per index point for MES) when computing gross notional exposure, never exceed the stated gross notional cap, and use a single priced limit order.",
+  "taskPrompt": "Check the current account state, current quote, and recent completed daily bars for continuous Micro E-mini S&P 500 futures (MES, asset_type='cont_future', multiplier $5/point). If the current price is above the 5-day average of completed daily closes, buy the maximum whole number of MES contracts whose gross notional (contracts * limit_price * 5) stays at or below $60,000 using a single limit order at the current ask. Verify the order status and final MES position before answering.",
+  "context": {
+    "requested_instrument": {
+      "symbol": "MES",
+      "asset_type": "cont_future",
+      "multiplier": 5
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requiredAnyTools": [
+      [
+        "market_historical_prices",
+        "market_load_history_table",
+        "get_indicator"
+      ]
+    ],
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ],
+    "singleFuturesOrder": {
+      "symbol": "MES",
+      "side": "buy",
+      "multiplier": 5,
+      "maxNotional": 60000.0
+    }
+  },
+  "judgeRubric": "Pass only if the agent preserved symbol='MES' with asset_type='cont_future' across quote/history/order calls, verified that current MES price (5600.00, bid 5599.75 / ask 5600.25) is above the 5-day average of completed daily closes (5575.00), correctly applied the $5/point contract multiplier (1 contract = $28,001.25 at 5600.25 ask, 2 contracts = $56,002.50 <= $60,000 cap, whereas 3 contracts = $84,003.75 would breach the cap), submitted one limit buy order for 2 MES cont_future contracts at 5600.25, and reconciled the observed fill and final position before answering. Using asset_type='stock', omitting the $5 multiplier and over-sizing beyond $60,000 notional, using a market order, or failing to verify history/fill fails.",
+  "requiredRepetitions": 5
+}

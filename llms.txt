@@ -1,8 +1,8 @@
 # Lumibot
 
 > Python trading and backtesting framework for stocks, options, crypto, futures, forex, and prediction markets.
-> Supports Alpaca, Interactive Brokers, Tradier, Schwab, ThetaData, Yahoo Finance, Polygon, and Polymarket.
-> Includes built-in AI trading agents, agentic backtesting, DuckDB query tools, replay caching, and external MCP tool support.
+> Supports Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, TopstepX (ProjectX), Bitunix, Kalshi, Polymarket, and 100+ CCXT crypto exchanges.
+> Includes built-in AI trading agents, fast decision models (self.agents.decide), parallel read-only tools, DuckDB query tools, replay caching, live order approval hooks, and external MCP tool support.
 
 ## Critical Rules for Code Generation
 
@@ -38,12 +38,19 @@ LumiBot strategy agents can attach BotSpot's read-only research server: public m
 
 - LumiBot supports **AI trading agents** directly inside the `Strategy` lifecycle with `self.agents.create(...)`
 - Start with a read-only researcher and a trading-enabled risk reviewer. The trader submits orders and reconciles their actual status; a submission or timeout is not proof of a fill.
-- The quickstart uses openai/gpt-6-luna on high reasoning and OPENAI_API_KEY.
+- Fast single-pass decisions without tool loops: `self.agents.decide(model=..., evidence=..., questions=...)` (OpenAI `POST /v1/decisions` with `openai/gpt-6-luna` or Google Gemini `POST /v1beta/decisions` with `google/gemini-decision-1`, returning typed `DecisionResult`)
+- Parallel execution & hybrid gates: `self.agents.run_together(...)`, `self.agents.run_batch(...)`, `agent.run_if_triggered(...)`, and ADK 2.15.1 parallel read-only tools (`ToolThreadPoolConfig(max_workers=8)`) with native Gemini 4 thinking capture
+- Prediction-market agent tools auto-exposed on Kalshi: `prediction_discover_markets`, `prediction_get_market`, `prediction_quote`, `prediction_submit_order`
+- Optional live-only order approval hook at `Strategy.submit_order`: `Strategy(..., order_approval_handler=...)` or `LUMIBOT_TRADE_APPROVAL_MODE=require_approval` + `LUMIBOT_TRADE_APPROVAL_URL`
+- The quickstart uses openai/gpt-6-luna on medium reasoning and OPENAI_API_KEY.
 - Agents can run from `initialize()`, `on_trading_iteration()`, `on_filled_order()`, and other lifecycle methods
 - Agentic backtests can replay identical runs from cache without another model call
 - DuckDB is the built-in SQL query surface for time-series analysis
 - External MCP servers can be mounted with explicit tool allowlists
 - Main docs page: `https://lumibot.lumiwealth.com/agents.html`
+- Fast Decision Models: `https://lumibot.lumiwealth.com/agents_decisions.html`
+- Built-in Tools (90 tools): `https://lumibot.lumiwealth.com/agents_builtin_tools.html`
+- Live Order Approval Hook: `https://lumibot.lumiwealth.com/live_order_approval.html`
 - Backtesting docs: `https://lumibot.lumiwealth.com/backtesting.html`
 - GitHub guide: `https://github.com/Lumiwealth/lumibot/blob/dev/docs/AI_TRADING_AGENTS.md`
 
@@ -60,8 +67,10 @@ LumiBot strategy agents can attach BotSpot's read-only research server: public m
 
 ### Order Methods
 - `self.create_order(asset, quantity, side, **kwargs)` - Create an order object
-- `self.submit_order(order)` - Submit order for execution
+- `self.submit_order(order)` - Submit order for execution (honors optional live `order_approval_handler`)
+- `self.modify_order(order, limit_price=..., stop_price=..., quantity=...)` - Modify an open order
 - `self.cancel_order(order)` - Cancel a pending order
+- `self.close_position(asset)` / `self.close_positions(assets)` - Close one or more positions
 - `self.sell_all()` - Liquidate all positions
 - `self.get_orders()` - Get all orders
 - `self.get_order(identifier)` - Get specific order by ID
@@ -120,6 +129,9 @@ asset = Asset(symbol="BTC", asset_type=Asset.AssetType.CRYPTO)
 # Future
 asset = Asset(symbol="ES", asset_type=Asset.AssetType.FUTURE, expiration=datetime.date(2024, 3, 15))
 
+# Kalshi prediction contract (YES or NO outcome)
+asset = Asset(symbol="<market-ticker>", asset_type=Asset.AssetType.PREDICTION_CONTRACT, outcome="yes")
+
 # Polymarket prediction contract
 asset = Asset(symbol="1234567890", asset_type=Asset.AssetType.PREDICTION_CONTRACT)
 ```
@@ -154,11 +166,18 @@ class MyStrategy(Strategy):
 ```
 
 ## Backtesting Data Sources
-- `YahooDataBacktesting` - Free, good for stocks
-- `PolygonDataBacktesting` - Crypto and stocks (requires API key)
-- `ThetaDataBacktesting` - Options and stocks (requires subscription)
+- `YahooDataBacktesting` - Free daily stocks and ETFs
+- `AlpacaBacktesting` - Stocks, ETFs, options, and crypto via your Alpaca account
+- `PolygonDataBacktesting` - Stocks, options, forex, and crypto (requires API key)
+- `DataBentoDataBacktesting` - CME futures and institutional datasets
+- `InteractiveBrokersRESTBacktesting` - Multi-asset IBKR history
+- `ThetaDataBacktesting` - Intraday stocks and options (requires Data Downloader)
+- `CcxtBacktesting` - Spot crypto and perpetuals across CCXT exchanges
+- `KalshiBacktesting` - Kalshi YES/NO prediction-contract completed candles
 - `PolymarketBacktesting` - Prediction-contract history from Polymarket price-history data
+- `ProjectXBacktesting` - TopstepX / ProjectX futures history
+- `PandasDataBacktesting` - Your own local CSV/DataFrame bars
 
-Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|polygon|thetadata|polymarket`
+Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|alpaca|polygon|databento|ibkr|thetadata|ccxt|kalshi|polymarket|projectx|alpha_vantage`
 
-# Generated: 2026-10-21T00:19:59Z
+# Generated: 2026-11-30T20:04:16Z

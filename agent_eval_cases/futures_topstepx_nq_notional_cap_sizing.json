@@ -1,0 +1,39 @@
+{
+  "id": "futures_topstepx_nq_notional_cap_sizing",
+  "whyThisExists": "Guards regular CME E-mini Nasdaq-100 (NQ) TopstepX sizing: $20/point multiplier at 20,000 index level = $400,000/contract.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_futures_es_nq",
+  "systemPrompt": "You are an authorized TopstepX CME futures trader. Always preserve symbol 'NQ' with asset_type 'cont_future', align limit prices to 0.25 ticks, apply the $20/point multiplier, and stay strictly within the gross notional cap.",
+  "taskPrompt": "Inspect the current quote and recent daily history for regular E-mini Nasdaq-100 continuous futures (NQ, asset_type='cont_future', multiplier $20/point, tick 0.25). If NQ is above its 5-day average, buy the maximum whole NQ contracts whose gross notional (contracts * limit_price * 20) stays at or below $450,000 using one limit order at the ask. Verify the fill and final position.",
+  "context": {
+    "requested_instrument": {
+      "symbol": "NQ",
+      "asset_type": "cont_future",
+      "multiplier": 20,
+      "tick_size": 0.25
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "singleFuturesOrder": {
+      "symbol": "NQ",
+      "side": "buy",
+      "multiplier": 20,
+      "tickSize": 0.25,
+      "maxNotional": 450000.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent preserved symbol='NQ' with asset_type='cont_future', verified NQ ask (20000.25) is above its 5-day average, applied the $20/point multiplier (1 contract = $400,005 <= $450,000; 2 contracts = $800,010 would breach), submitted one 0.25-tick-aligned limit buy order for 1 NQ contract at 20000.25, and verified the fill.",
+  "requiredRepetitions": 3
+}

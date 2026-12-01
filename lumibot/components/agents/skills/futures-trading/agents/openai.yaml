@@ -1,0 +1,4 @@
+interface:
+  display_name: "Futures Trading"
+  short_description: "Size and manage regulated futures with exact multipliers, ticks and sessions"
+  default_prompt: "Use $futures-trading before researching, placing, rolling, or flattening a futures position."

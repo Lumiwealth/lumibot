@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prediction Markets"
+  short_description: "Trade Kalshi-style YES/NO contracts after checking settlement rules and caps"
+  default_prompt: "Use $prediction-markets before discovering, buying, or selling a prediction-market contract."

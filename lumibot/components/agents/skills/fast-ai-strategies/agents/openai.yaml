@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fast AI Strategies"
+  short_description: "3-tier Python pre-filter, fast decide() gate, and full reasoning agent with anti-lookahead"
+  default_prompt: "Use $fast-ai-strategies to structure a fast tiered AI strategy with Python gating, self.agents.decide(), and point-in-time safety."

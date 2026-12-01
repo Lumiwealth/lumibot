@@ -2,7 +2,7 @@ Ray Dalio Idea Meritocracy AI Trading Team
 ==========================================
 
 .. meta::
-   :description: An AI macro trading team inspired by Ray Dalio's idea meritocracy: growth, inflation, and debt agents argue before a trader builds an ETF portfolio. Free Python code for Regular and Leveraged variants.
+   :description: An AI macro trading team inspired by Ray Dalio's idea meritocracy: growth, inflation, and debt agents debate before a trader builds an ETF portfolio. Free code.
 
 .. image:: ../docs/assets/ai-trading-team-workflows/ray-dalio-idea-meritocracy.png
    :alt: Growth, inflation, and debt agents feed a disagreement agent and a trader, then the trade order

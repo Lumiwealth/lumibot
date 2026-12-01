@@ -2,7 +2,7 @@ Citadel Sector Pods AI Trading Team
 ===================================
 
 .. meta::
-   :description: An AI hedge fund team inspired by Citadel's sector pods: five sector agents pitch ideas, a risk manager pushes back, and a portfolio manager trades. Free Python code for Regular and Leveraged ETF variants.
+   :description: An AI hedge fund team inspired by Citadel's sector pods: five sector agents pitch ideas, a risk manager pushes back, and a PM trades. Free Python ETF code.
 
 .. image:: ../docs/assets/ai-trading-team-workflows/citadel-sector-pods.png
    :alt: Five sector agents feed a risk manager and a portfolio manager, then the trade order

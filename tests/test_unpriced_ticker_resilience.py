@@ -227,3 +227,66 @@ def test_portfolio_valuation_falls_back_to_the_fill_price_when_no_mark_was_ever_
     strategy = _portfolio_strategy(_RaisingSource(), [position])
 
     assert Strategy._update_portfolio_value(strategy) == pytest.approx(1_000.0 + 4 * 50.0)
+
+
+def test_stats_and_tearsheet_export_complete_when_holding_and_benchmark_are_unpriced(tmp_path, monkeypatch):
+    """End-to-end backtest completion: an unpriced holding plus a failing benchmark lookup
+    must still produce finite stats, CSV/tearsheet export, and zero unhandled exceptions."""
+    import lumibot.strategies._strategy as strategy_module
+
+    asset = Asset("OLDCO", Asset.AssetType.STOCK)
+    position = SimpleNamespace(asset=asset, quantity=10, avg_fill_price=80.0)
+    source = _RaisingSource()
+    strategy = _portfolio_strategy(source, [position], last_known={asset: 95.0})
+    strategy._stats_list = []
+    strategy._stats = None
+    strategy._stats_dirty = False
+    strategy._stats_file = str(tmp_path / "stats.csv")
+    strategy._analysis = {}
+    strategy._risk_free_rate = 0.0
+    strategy._benchmark_asset = "DELISTED_BENCH"
+    strategy._backtesting_start = DAY_ONE
+    strategy._backtesting_end = DAY_TWO + datetime.timedelta(days=2)
+    strategy._strategy_returns_df = None
+    strategy._benchmark_returns_df = None
+    strategy.parameters = {}
+
+    # Simulate 3 trading days where the holding stays unpriced and falls back cleanly.
+    for offset in range(3):
+        sim_dt = DAY_ONE + datetime.timedelta(days=offset)
+        strategy.broker.datetime = sim_dt
+        pv = Strategy._update_portfolio_value(strategy)
+        assert pv == pytest.approx(1_950.0)
+        Strategy._append_row(strategy, {"datetime": sim_dt, "portfolio_value": pv, "cash": 1_000.0})
+
+    def _failing_benchmark(*_args, **_kwargs):
+        raise LookupError("benchmark symbol delisted")
+
+    monkeypatch.setattr(strategy_module, "get_symbol_returns", _failing_benchmark)
+
+    # _dump_stats populates _strategy_returns_df and _analysis, then fetches benchmark gracefully.
+    Strategy._dump_stats(strategy)
+    assert strategy._strategy_returns_df is not None
+    assert not strategy._strategy_returns_df.empty
+    assert strategy._benchmark_returns_df is None
+    assert (tmp_path / "stats.csv").is_file()
+
+    # Tearsheet export succeeds gracefully with no benchmark returns.
+    captured = {}
+
+    def _fake_create_tearsheet(strategy_returns_df, strat_name, tearsheet_file, benchmark_returns_df, *_args, **_kwargs):
+        captured["rows"] = len(strategy_returns_df)
+        captured["benchmark"] = benchmark_returns_df
+        return strategy_returns_df
+
+    monkeypatch.setattr(strategy_module, "create_tearsheet", _fake_create_tearsheet)
+    result = Strategy.tearsheet(
+        strategy,
+        save_tearsheet=True,
+        tearsheet_file=str(tmp_path / "tearsheet.html"),
+        show_tearsheet=False,
+    )
+    assert result is not None
+    assert captured["rows"] >= 3
+    assert captured["benchmark"] is None
+

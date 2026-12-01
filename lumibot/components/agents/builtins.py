@@ -2825,11 +2825,12 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
         url: str,
         find: str | None = None,
         start: int = 0,
-        max_chars: int = 2_500,
+        max_chars: int = 4_000,
         credential_profile: str | None = None,
         available_at: str | None = None,
         expected_sha256: str | None = None,
     ) -> dict[str, Any]:
+        from collections import OrderedDict
         from .documents import read_document_bytes
 
         url = _require_non_empty_text("url", url)
@@ -2891,13 +2892,31 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
                     "message": "expected_sha256 must be an exact 64-character SHA-256 hex digest.",
                 },
             }
-        fetched = _web_client_for_strategy(strategy).request(
-            "GET", url, credential_profile=credential_profile, max_response_bytes=25_000_000, return_content=True
-        )
-        content = fetched.pop("content", b"") or b""
-        # No download time here: a page or file read now shows its current version,
-        # and agents mistook the download time for the document's date.
-        result = {key: fetched[key] for key in ("ok", "status_code", "url", "error") if key in fetched}
+        cache = getattr(strategy, "_agent_read_document_cache", None)
+        if cache is None:
+            cache = OrderedDict()
+            try:
+                setattr(strategy, "_agent_read_document_cache", cache)
+            except Exception:
+                cache = None
+        cache_key = (url, credential_profile or "")
+        cached_entry = cache.get(cache_key) if cache is not None else None
+        cache_hit = cached_entry is not None
+        if cached_entry is not None:
+            cache.move_to_end(cache_key)
+            fetched_meta, content, content_sha256, document = cached_entry
+            result = dict(fetched_meta)
+        else:
+            fetched = _web_client_for_strategy(strategy).request(
+                "GET", url, credential_profile=credential_profile, max_response_bytes=25_000_000, return_content=True
+            )
+            content = fetched.pop("content", b"") or b""
+            # No download time here: a page or file read now shows its current version,
+            # and agents mistook the download time for the document's date.
+            result = {key: fetched[key] for key in ("ok", "status_code", "url", "error") if key in fetched}
+            content_sha256 = hashlib.sha256(content).hexdigest() if fetched.get("ok") else None
+            document = None
+        result["cache_hit"] = cache_hit
         if historical_as_of is not None:
             result["dates"] = (
                 "Current bytes. When index tables record dates, SQL-filter EACH by UTC first-public/version "
@@ -2913,10 +2932,10 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             result["historical_as_of"] = historical_as_of
         if availability is not None:
             result["available_at"] = availability.isoformat()
-        if not fetched.get("ok"):
+        if not result.get("ok"):
             result["text"] = content[:2_000].decode("utf-8", errors="replace")
             return result
-        result["sha256"] = hashlib.sha256(content).hexdigest()
+        result["sha256"] = content_sha256
         if expected_sha256 is not None and result["sha256"] != expected_sha256.lower():
             return {
                 key: value
@@ -2952,12 +2971,18 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
                     "that version became public; a matching hash alone does not certify availability."
                 ),
             }
-        document = read_document_bytes(
-            content,
-            name=str(fetched.get("url") or url).rsplit("/", 1)[-1],
-            content_type=str(fetched.get("content_type") or ""),
-            url=str(fetched.get("url") or url),
-        )
+        if document is None:
+            document = read_document_bytes(
+                content,
+                name=str(result.get("url") or url).rsplit("/", 1)[-1],
+                content_type=str(fetched.get("content_type") or ""),
+                url=str(result.get("url") or url),
+            )
+            if cache is not None:
+                fetched_meta = {key: result[key] for key in ("ok", "status_code", "url", "error") if key in result}
+                cache[cache_key] = (fetched_meta, content, content_sha256, document)
+                while len(cache) > 64:
+                    cache.popitem(last=False)
         text = document["text"]
         links = document.get("links") or []
         if find:
@@ -2966,10 +2991,10 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             result["matched_lines"] = len(matched)
             text = "\n".join(matched)
             links = [link for link in links if needle in f"{link['text']} {link['url']}".lower()]
-        # The agent runtime cuts any tool result over 4,000 characters to its head and
-        # tail, so each call returns one small page and says where the next one starts.
+        # Return up to 8,000 characters per page (default 4,000) so large filings and
+        # transcripts finish in 3-4 turns instead of 12+ sequential turns.
         start = max(int(start or 0), 0)
-        max_chars = min(max(int(max_chars or 2_500), 1), 2_500)
+        max_chars = min(max(int(max_chars or 4_000), 1), 8_000)
         end = start + max_chars
         result.update(
             {
@@ -3018,7 +3043,7 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             "tool to test their refusal. Live reads and undated-source approximations remain supported. "
             "Read any file or web page at a URL: PDF, Word, Excel, CSV, tab-separated text, ZIP (every file "
             "inside), HTML (text plus the links on the page), JSON, or plain text. Arguments: url, optional "
-            "find (keep only the lines and links that contain this text), start and max_chars (at most 2500) "
+            "find (keep only the lines and links that contain this text), start and max_chars (default 4000, at most 8000) "
             "to page through long text: call again with start=next_start until next_start is null. Every table in the file "
             "(a CSV, an Excel sheet, a table file inside a ZIP) is loaded for duckdb_query: the result lists "
             "each table_name, its columns and sample rows, so filter, sort and add up rows with SQL instead of "

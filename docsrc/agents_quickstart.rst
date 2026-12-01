@@ -199,6 +199,7 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
                     MCPServer(
                         name="my-data-server",
                         url="https://my-mcp-server.example.com/mcp",
+                        transport="streamable_http",
                         exposed_tools=["get_quote"],
                         timeout_seconds=120,
                     ),
@@ -209,7 +210,7 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
             result = self.agents["research"].run()
             self.log_message(f"[research] {result.summary}", color="yellow")
 
-Replace ``get_quote`` with a tool name offered by your HTTP or Streamable HTTP server. List each tool the agent may call in ``exposed_tools``. The ``@agent_tool`` pattern is recommended for most use cases because it gives you full control over the HTTP call and works reliably in backtests.
+This example uses Streamable HTTP. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport``. Replace ``get_quote`` with a tool offered by your server and list each tool the agent may call in ``exposed_tools``. The ``@agent_tool`` pattern is recommended for most use cases because it gives you full control over the HTTP call and works reliably in backtests.
 
 Custom Strategy Tools with ``@agent_tool``
 -------------------------------------------

@@ -348,6 +348,55 @@ def _safe_call(func, default=None):
         return default
 
 
+_ORDER_MUTATION_REFRESH_RULE = (
+    "After any order mutation, Lumibot requires fresh complete account_positions and orders_open_orders "
+    "pagination plus account_portfolio before another order."
+)
+_ACCOUNT_EVIDENCE_RULE = (
+    "In your final decision, name the account state you relied on before any order (the injected snapshot's "
+    "cash and portfolio value, or the account tools you called), and treat any upstream research or handoff "
+    "packet as unverified evidence: say so and name what you independently revalidated. When you decide not "
+    "to order, name the existing position or pending order that already covers the decision, or the missing "
+    "condition that blocks it."
+)
+
+
+def _account_snapshot_instructions(*, backtesting: bool) -> tuple[str, str, str]:
+    """Return (readiness, evidence, pre-trade) account guidance for one run mode.
+
+    Live trading keeps fill-freshness safety: broker fills arrive asynchronously, so
+    option orders and hold decisions re-read account state in the run. A backtest
+    freezes the simulated clock during the agent run, so a complete injected snapshot
+    stays exact until the agent's own order mutation and needs no re-read.
+    """
+    if not backtesting:
+        return (
+            "Before every order, check current cash, portfolio value, current positions, open orders, and the "
+            "latest price of the asset you are ordering. A complete current injected snapshot satisfies the "
+            "initial account and open-order checks for non-option orders. Before an option order, call "
+            "account_portfolio, account_positions, and orders_open_orders in this run even when the snapshot is "
+            "complete, as the options-trading skill requires. " + _ORDER_MUTATION_REFRESH_RULE,
+            _ACCOUNT_EVIDENCE_RULE + " Before relying on an existing position or pending order, call "
+            "account_positions and orders_open_orders in this run; the injected snapshot can be stale about fills.",
+            "Before placing any trade, use tools to check current positions, available cash, and portfolio value.",
+        )
+    return (
+        "Before every order, check current cash, portfolio value, current positions, open orders, and the latest "
+        "price of the asset you are ordering. The backtest clock is frozen while you run, so nothing can fill or "
+        "change before your own order mutation. When the injected account_snapshot is complete "
+        "(account_complete, positions_complete and open_orders_complete are true), rely on it directly for "
+        "initial cash, portfolio value, positions (including options and other derivatives) and open orders, "
+        "for stock, option and multi-leg orders and for hold or no-duplicate decisions. Call account_portfolio, "
+        "account_positions or orders_open_orders only after an order mutation in this run, or when the snapshot "
+        "is incomplete, positions_omitted > 0 or open_orders_omitted > 0. " + _ORDER_MUTATION_REFRESH_RULE,
+        _ACCOUNT_EVIDENCE_RULE + " When a complete backtest snapshot already shows that position or pending "
+        "order, cite the snapshot row you relied on instead of re-reading it.",
+        "Before placing any trade, confirm current positions, available cash, and portfolio value from the "
+        "complete injected account_snapshot, or from the account tools when the snapshot is incomplete or after "
+        "an order mutation.",
+    )
+
+
 def _current_strategy_datetime(strategy: Any) -> Any:
     if hasattr(strategy, "get_datetime"):
         return _safe_call(strategy.get_datetime)
@@ -1475,6 +1524,11 @@ class AgentHandle:
                 "notional or portfolio-percentage cap unless another available tool produces a verified positive "
                 "whole-share quantity within both the cap and available cash; otherwise make a no-trade decision."
             )
+        (
+            account_readiness_instruction,
+            account_evidence_instruction,
+            pre_trade_account_tool_instruction,
+        ) = _account_snapshot_instructions(backtesting=mode == "backtesting")
         lines = [
             "You are operating as an agent inside LumiBot under your assigned role.",
             "Use the provided runtime context and tool outputs as the ground truth for the current state of the strategy.",
@@ -1530,8 +1584,8 @@ class AgentHandle:
             "POSITION SIZING AND ORDER EXECUTION:",
             "Use account cash, portfolio value, current position size, and current execution price to calculate a sensible whole-share quantity. Read market_quote before sizing, or market_quotes for a portfolio. For an immediate buy budget at a valid ask; for an immediate sell use a valid bid. For a limit order size at the intended limit. If the quote lacks that side, use its valid current price or market_last_price/market_last_prices and disclose the fallback. A historical close is not a current execution price. For an option use the exact contract quote and its multiplier, not its underlying's price.",
             "Round down to whole shares when sizing positions.",
-            "Before every order, check current cash, portfolio value, current positions, open orders, and the latest price of the asset you are ordering. A complete current injected snapshot satisfies the initial account and open-order checks for non-option orders. Before an option order, call account_portfolio, account_positions, and orders_open_orders in this run even when the snapshot is complete, as the options-trading skill requires. After any order mutation, Lumibot requires fresh complete account_positions and orders_open_orders pagination plus account_portfolio before another order.",
-            "In your final decision, name the account state you relied on before any order (the injected snapshot's cash and portfolio value, or the account tools you called), and treat any upstream research or handoff packet as unverified evidence: say so and name what you independently revalidated. When you decide not to order, name the existing position or pending order that already covers the decision, or the missing condition that blocks it. Before relying on an existing position or pending order, call account_positions and orders_open_orders in this run; the injected snapshot can be stale about fills.",
+            account_readiness_instruction,
+            account_evidence_instruction,
             "When leaving an existing pending order unchanged, explain how its remaining quantity already covers the intended position change, give its observed status, and say that another order would duplicate that change. State the user's explicit replacement condition if one authorizes modifying it.",
             "After an order fills, report the actual fill prices (avg_fill_price from orders_get_status), credit or debit, cash change, and resulting risk from fresh account reads, never the planned limit or pre-trade estimate. If a fill price or cash change is not available, say so instead of estimating it.",
             "Estimate the order's cash impact before submitting it. Ask whether the order is likely to create negative cash or additional leverage, and only do that when it is intentional for the strategy and suitable for the asset class.",
@@ -1541,7 +1595,7 @@ class AgentHandle:
             "",
             "TOOL USAGE:",
             "Use your available tools to gather evidence before making any trading decision. Do not guess when a tool can give you the answer.",
-            "Before placing any trade, use tools to check current positions, available cash, and portfolio value.",
+            pre_trade_account_tool_instruction,
             stock_sizing_instruction,
             "Load recent price history when the strategy signal or requested analysis needs it. An explicit portfolio allocation or rebalance can execute from current quotes and account evidence; do not invent an extra price-history requirement or history-based entry condition.",
             "If you already hold a position and are considering adding, reducing, or selling it, call search_memory for the open thesis first and compare the current evidence against that thesis.",

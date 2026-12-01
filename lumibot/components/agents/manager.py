@@ -45,12 +45,8 @@ _BOTSPOT_RESEARCH_TOOLS = [
 # pages are untrusted input, and a network tool is the channel that could send
 # agent context out. Keeping them out of the default toolset also keeps trading
 # agents focused on account and market tools.
-NETWORK_TOOL_NAMES = frozenset(
+BROWSER_TOOL_NAMES = frozenset(
     {
-        "http_request",
-        "read_document",
-        "rss_fetch",
-        "web_search",
         "browser_session_open",
         "browser_session_close",
         "browser_session_recover",
@@ -64,6 +60,103 @@ NETWORK_TOOL_NAMES = frozenset(
         "browser_screenshot",
     }
 )
+NETWORK_TOOL_NAMES = frozenset(
+    {
+        "http_request",
+        "read_document",
+        "rss_fetch",
+        "web_search",
+        *BROWSER_TOOL_NAMES,
+    }
+)
+BUILTIN_TOOL_GROUPS = frozenset(
+    {
+        "attention",
+        "browser",
+        "docs",
+        "duckdb",
+        "fundamentals",
+        "indicators",
+        "macro",
+        "memory",
+        "news",
+        "notifications",
+        "options",
+        "prediction",
+        "web",
+    }
+)
+
+
+def _builtin_tool_group(tool: Any) -> str | None:
+    name = str(getattr(tool, "name", "") or "")
+    if name in BROWSER_TOOL_NAMES or name.startswith("browser_"):
+        return "browser"
+    if name in {"http_request", "read_document", "rss_fetch", "web_search"}:
+        return "web"
+    if name.startswith("options_"):
+        return "options"
+    if name.startswith("attention_"):
+        return "attention"
+    if name.startswith("prediction_"):
+        return "prediction"
+    if name in {
+        "get_income_statement",
+        "get_balance_sheet",
+        "get_cash_flow",
+        "get_company_facts",
+        "get_filings",
+        "search_filing",
+        "get_filing_document",
+        "list_filing_sections",
+        "get_filing_section",
+    }:
+        return "fundamentals"
+    if name.startswith(("list_fred", "get_fred")):
+        return "macro"
+    if name in {"list_indicators", "get_indicator", "get_indicators"}:
+        return "indicators"
+    if name == "alpaca_news":
+        return "news"
+    if name == "duckdb_query":
+        return "duckdb"
+    if name == "lumibot_docs_search":
+        return "docs"
+    if name == "notify_user" or "email" in name or "slack" in name:
+        return "notifications"
+    if name in {
+        "remember",
+        "search_memory",
+        "remember_proposal",
+        "remember_risk_note",
+        "remember_decision",
+        "remember_lesson",
+        "open_thesis",
+        "update_thesis",
+        "close_thesis",
+    }:
+        return "memory"
+    return None
+
+
+def _normalize_exclude_tool_groups(value: Any) -> frozenset[str]:
+    if not value:
+        return frozenset()
+    if isinstance(value, str):
+        items = [part.strip().lower() for part in value.split(",") if part.strip()]
+    else:
+        items = [str(item).strip().lower() for item in value if str(item).strip()]
+    unknown = sorted(set(items) - BUILTIN_TOOL_GROUPS)
+    if unknown:
+        raise ValueError(
+            f"Unknown exclude_tool_groups: {', '.join(unknown)}. "
+            f"Valid groups: {', '.join(sorted(BUILTIN_TOOL_GROUPS))}."
+        )
+    return frozenset(items)
+
+
+def _is_browser_tool(tool: Any) -> bool:
+    return str(getattr(tool, "name", "") or "") in BROWSER_TOOL_NAMES
 
 
 def _validate_max_output_tokens(value: Any) -> int | None:
@@ -495,7 +588,14 @@ def _serialize_recent_trade_events(strategy: Any, limit: int = 10) -> list[dict[
             continue
         normalized: dict[str, Any] = {}
         for key, value in payload.items():
-            normalized[str(key)] = _iso_or_none(value) if hasattr(value, "isoformat") else value
+            key_str = str(key)
+            # Keep trade-event context compact: omit null/empty columns and internal
+            # decision-journal hash/preview columns (already stored in MemoryStore).
+            if value is None or value == "":
+                continue
+            if key_str.startswith("decision.") and key_str != "decision.decision_id":
+                continue
+            normalized[key_str] = _iso_or_none(value) if hasattr(value, "isoformat") else value
         serialized.append(normalized)
     return serialized
 
@@ -1209,6 +1309,8 @@ class AgentHandle:
         allow_communication_reads: bool = False,
         allow_communication_writes: bool = False,
         allow_network: bool | None = None,
+        allow_browser: bool | None = None,
+        exclude_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
         include_builtin_tools: bool = True,
         include_builtin_skills: bool = True,
         skill_dirs: list[str | Path] | tuple[str | Path, ...] | None = None,
@@ -1258,11 +1360,28 @@ class AgentHandle:
         self.allow_network = bool(allow_network) or (
             allow_network is None and any(_is_network_tool(tool) for tool in explicit_tools)
         )
+        # Browser tools follow allow_network by default for backwards compatibility,
+        # but allow_browser=False lets HTTP/web-search/document agents omit all 11
+        # browser_* declarations to save Turn-1 input tokens.
+        effective_builtin_browser = (
+            bool(allow_network) if allow_browser is None else (bool(allow_browser) and allow_network is not False)
+        )
+        effective_explicit_browser = allow_browser is not False and allow_network is not False
+        self.allow_browser = effective_builtin_browser or (
+            allow_browser is None and effective_explicit_browser and any(_is_browser_tool(tool) for tool in explicit_tools)
+        )
+        self.exclude_tool_groups = _normalize_exclude_tool_groups(exclude_tool_groups)
         builtin_tools = self._filter_tools_for_permissions(
-            BuiltinTools.all(), allow_network=bool(allow_network)
+            BuiltinTools.all(),
+            allow_network=bool(allow_network),
+            allow_browser=effective_builtin_browser,
+            exclude_groups=self.exclude_tool_groups,
         )
         explicit_allowed = self._filter_tools_for_permissions(
-            explicit_tools, allow_network=allow_network is not False
+            explicit_tools,
+            allow_network=allow_network is not False,
+            allow_browser=effective_explicit_browser,
+            exclude_groups=frozenset(),
         )
         if tools is None:
             self._tool_inputs = builtin_tools
@@ -1280,7 +1399,14 @@ class AgentHandle:
         self._runtime = runtime or google_runtime(mcp_servers=self._mcp_servers)
         self._bound_tools: list[BoundTool] | None = None
 
-    def _filter_tools_for_permissions(self, tools: list[Any], *, allow_network: bool) -> list[Any]:
+    def _filter_tools_for_permissions(
+        self,
+        tools: list[Any],
+        *,
+        allow_network: bool,
+        allow_browser: bool | None = None,
+        exclude_groups: frozenset[str] = frozenset(),
+    ) -> list[Any]:
         communication_write_tools = {"send_email", "send_slack_message"}
         communication_read_tools = {
             "list_sent_emails",
@@ -1295,6 +1421,7 @@ class AgentHandle:
             "get_slack_message",
             "list_slack_thread",
         }
+        browser_allowed = allow_network if allow_browser is None else bool(allow_browser)
         filtered: list[Any] = []
         for tool in tools:
             metadata = getattr(tool, "metadata", {}) or {}
@@ -1303,6 +1430,12 @@ class AgentHandle:
                 continue
             if not allow_network and _is_network_tool(tool):
                 continue
+            if not browser_allowed and _is_browser_tool(tool):
+                continue
+            if exclude_groups:
+                group = _builtin_tool_group(tool)
+                if group in exclude_groups:
+                    continue
             if not self.allow_communication_reads and (
                 bool(metadata.get("communication_read")) or name in communication_read_tools
             ):
@@ -1396,7 +1529,16 @@ class AgentHandle:
             return []
         orders = _safe_call(self.manager.strategy.get_orders, default=[]) or []
         _order_to_dict, _position_to_dict = _get_builtin_serializers()
-        return [_order_to_dict(order) for order in orders[-limit:]]
+        compact_orders: list[dict[str, Any]] = []
+        for order in orders[-limit:]:
+            payload = dict(_order_to_dict(order))
+            # Omit bulky embedded decision_journal reason essays from the repeated
+            # per-turn runtime snapshot (retain decision_id if present).
+            journal = payload.pop("decision_journal", None)
+            if isinstance(journal, dict) and journal.get("decision_id"):
+                payload["decision_id"] = journal["decision_id"]
+            compact_orders.append(payload)
+        return compact_orders
 
     def _serialize_open_orders(self, limit: int = 50) -> tuple[list[dict[str, Any]], int, bool]:
         if not hasattr(self.manager.strategy, "get_orders"):
@@ -3719,6 +3861,8 @@ class AgentManager:
         allow_communication_reads: bool = False,
         allow_communication_writes: bool = False,
         allow_network: bool | None = None,
+        allow_browser: bool | None = None,
+        exclude_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
         _runtime: Any | None = None,
         include_builtin_tools: bool = True,
         include_builtin_skills: bool = True,
@@ -3760,6 +3904,8 @@ class AgentManager:
             allow_communication_reads=allow_communication_reads,
             allow_communication_writes=allow_communication_writes,
             allow_network=allow_network,
+            allow_browser=allow_browser,
+            exclude_tool_groups=exclude_tool_groups,
             include_builtin_tools=include_builtin_tools,
             include_builtin_skills=include_builtin_skills,
             skill_dirs=skill_dirs,

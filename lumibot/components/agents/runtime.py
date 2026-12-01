@@ -294,6 +294,241 @@ def _is_not_found_error(message: str) -> bool:
     return "404" in lowered or "410" in lowered or "not found" in lowered
 
 
+DEFAULT_MAX_TOOL_RESULT_CHARS = 48_000
+
+_TOOL_RESULT_SIZE_EXEMPT_NAMES = frozenset(
+    {
+        "list_skills",
+        "load_skill",
+        "load_skill_resource",
+        "account_positions",
+        "account_portfolio",
+        "orders_open_orders",
+        "orders_get_status",
+        "orders_wait_for_terminal",
+        "orders_submit_order",
+        "orders_submit_orders",
+        "orders_submit_multileg",
+        "orders_cancel_order",
+        "orders_modify_order",
+        "prediction_submit_order",
+    }
+)
+
+
+def _truncation_hint_for_tool(tool_name: str) -> str:
+    name = str(tool_name or "").strip().lower()
+    if name == "market_historical_prices":
+        return (
+            "Response truncated to protect context budget. Pass table_name='<name>' to load all bars "
+            "into DuckDB and aggregate via duckdb_query, or request fewer symbols/bars."
+        )
+    if name == "options_get_chain":
+        return (
+            "Response truncated to protect context budget. Call options_get_chain(include_strikes=False) "
+            "first to pick an expiration, then call options_get_strikes for that single expiration."
+        )
+    if name == "duckdb_query":
+        return (
+            "Response truncated to protect context budget. Narrow the SQL query with WHERE, GROUP BY, "
+            "aggregates, selected columns, or a smaller LIMIT."
+        )
+    if name in {"read_document", "http_request", "browser_extract", "browser_observe"}:
+        return (
+            "Response truncated to protect context budget. Page with start/max_chars, filter with find "
+            "or a narrower selector, or query loaded DuckDB tables with duckdb_query."
+        )
+    if name in {"web_search", "rss_fetch", "alpaca_news", "search_documents", "query_data", "get_document"}:
+        return (
+            "Response truncated to protect context budget. Request a smaller limit, narrower date/symbol "
+            "filter, or omit full article/document bodies during initial discovery."
+        )
+    return (
+        "Response truncated to protect context budget. Query a narrower slice (fewer symbols, "
+        "shorter date range, smaller limit/offset, or SQL aggregation) if more detail is needed."
+    )
+
+
+def _compact_value_for_tool_budget(
+    value: Any,
+    *,
+    max_string_chars: int,
+    max_list_items: int,
+    max_dict_keys: int,
+    depth: int = 0,
+    label: str = "result",
+) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) <= max_string_chars:
+            return value
+        return _truncate_preserving_edges(value, max_string_chars, label=label)
+    if depth >= 5:
+        serialized = json.dumps(value, ensure_ascii=False, default=str)
+        if len(serialized) <= max_string_chars:
+            return value
+        return _truncate_preserving_edges(serialized, max_string_chars, label=label)
+    if isinstance(value, list):
+        total = len(value)
+        if total <= max_list_items:
+            return [
+                _compact_value_for_tool_budget(
+                    item,
+                    max_string_chars=max_string_chars,
+                    max_list_items=max(max_list_items // 2, 4),
+                    max_dict_keys=max_dict_keys,
+                    depth=depth + 1,
+                    label=f"{label}[{idx}]",
+                )
+                for idx, item in enumerate(value)
+            ]
+        head_n = max(max_list_items // 2, 1)
+        tail_n = max(max_list_items - head_n, 1)
+        omitted = total - head_n - tail_n
+        compacted_head = [
+            _compact_value_for_tool_budget(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max_dict_keys,
+                depth=depth + 1,
+                label=f"{label}[{idx}]",
+            )
+            for idx, item in enumerate(value[:head_n])
+        ]
+        compacted_tail = [
+            _compact_value_for_tool_budget(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max_dict_keys,
+                depth=depth + 1,
+                label=f"{label}[{total - tail_n + idx}]",
+            )
+            for idx, item in enumerate(value[-tail_n:])
+        ]
+        return [
+            *compacted_head,
+            {"_lumibot_omitted_items": omitted, "_lumibot_total_items": total},
+            *compacted_tail,
+        ]
+    if isinstance(value, dict):
+        keys = list(value.keys())
+        # Always retain compact scalar/metadata fields at top level before slicing oversized entries.
+        if depth == 0 or len(keys) <= max_dict_keys:
+            selected_keys = keys if depth > 0 else keys
+            if depth > 0 and len(keys) > max_dict_keys:
+                selected_keys = keys[:max_dict_keys]
+            compacted: dict[str, Any] = {}
+            for key in selected_keys:
+                compacted[str(key)] = _compact_value_for_tool_budget(
+                    value[key],
+                    max_string_chars=max_string_chars,
+                    max_list_items=max_list_items,
+                    max_dict_keys=max_dict_keys,
+                    depth=depth + 1,
+                    label=f"{label}.{key}",
+                )
+            return compacted
+        head_k = max(max_dict_keys // 2, 1)
+        tail_k = max(max_dict_keys - head_k, 1)
+        kept_keys = keys[:head_k] + keys[-tail_k:]
+        omitted_keys = keys[head_k : len(keys) - tail_k]
+        compacted = {}
+        for key in kept_keys:
+            compacted[str(key)] = _compact_value_for_tool_budget(
+                value[key],
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max(max_dict_keys // 2, 8),
+                depth=depth + 1,
+                label=f"{label}.{key}",
+            )
+        compacted["_lumibot_omitted_keys_count"] = len(omitted_keys)
+        compacted["_lumibot_omitted_keys_sample"] = [str(k) for k in omitted_keys[:20]]
+        return compacted
+    return value
+
+
+def _bound_tool_result_payload(
+    tool_name: str,
+    result: Any,
+    *,
+    max_chars: int = DEFAULT_MAX_TOOL_RESULT_CHARS,
+) -> Any:
+    """Bound any single oversized tool response before it enters model context.
+
+    Normal responses (<= max_chars) and exact-integrity tools (skills, account,
+    and order tools) are returned completely unchanged. Runaway payloads (such as
+    hundreds of kilobytes of raw price bars, option chains, SEC JSON, or web HTML)
+    are compacted in structure-preserving passes with explicit truncation metadata
+    and an actionable hint so one tool call cannot blow up session context.
+    """
+    normalized_name = str(tool_name or "").strip().lower()
+    if normalized_name in _TOOL_RESULT_SIZE_EXEMPT_NAMES or max_chars <= 0:
+        return result
+    try:
+        serialized = json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        return result
+    original_chars = len(serialized)
+    if original_chars <= max_chars:
+        return result
+
+    hint = _truncation_hint_for_tool(tool_name)
+    # Progressive structure-preserving passes from generous to strict.
+    passes = (
+        (min(12_000, max_chars // 3), 24, 40),
+        (min(4_000, max_chars // 6), 10, 20),
+        (min(1_500, max_chars // 12), 4, 10),
+        (min(400, max_chars // 24), 2, 6),
+    )
+    for max_str, max_items, max_keys in passes:
+        compacted = _compact_value_for_tool_budget(
+            result,
+            max_string_chars=max(max_str, 120),
+            max_list_items=max_items,
+            max_dict_keys=max_keys,
+            depth=0,
+            label=tool_name or "result",
+        )
+        if isinstance(compacted, dict):
+            candidate: Any = dict(compacted)
+            candidate["lumibot_response_truncated"] = True
+            candidate["original_chars"] = original_chars
+            candidate["truncation_hint"] = hint
+        else:
+            candidate = {
+                "lumibot_response_truncated": True,
+                "original_chars": original_chars,
+                "truncation_hint": hint,
+                "data": compacted,
+            }
+        candidate_len = len(json.dumps(candidate, ensure_ascii=False, default=str))
+        if candidate_len + 32 <= max_chars:
+            candidate["returned_chars"] = candidate_len
+            return candidate
+
+    # Final hard-bounded summary preserving top-level scalar metadata + head/tail preview.
+    summary: dict[str, Any] = {
+        "lumibot_response_truncated": True,
+        "original_chars": original_chars,
+        "truncation_hint": hint,
+    }
+    if isinstance(result, dict):
+        summary["top_level_keys"] = [str(k) for k in list(result.keys())[:40]]
+        for key, val in result.items():
+            if val is None or isinstance(val, (bool, int, float)):
+                summary[str(key)] = val
+            elif isinstance(val, str) and len(val) <= 300:
+                summary[str(key)] = val
+    preview_budget = max(max_chars - len(json.dumps(summary, ensure_ascii=False, default=str)) - 128, 256)
+    summary["preview"] = _truncate_preserving_edges(serialized, preview_budget, label=tool_name or "result")
+    summary["returned_chars"] = len(json.dumps(summary, ensure_ascii=False, default=str))
+    return summary
+
+
 def _wrap_tool_callable(
     tool: BoundTool,
     tool_context: dict[str, Any] | None = None,
@@ -405,6 +640,8 @@ def _wrap_tool_callable(
                         rows = result.get("quotes", []) if tool.name == "market_quotes" else [result]
                         call_record["market_coverage"] = [row["asset"] for row in rows
                                                           if row.get("available") is True and isinstance(row.get("asset"), dict)]
+        if _purpose is not None:
+            return _bound_tool_result_payload(tool.name, result)
         return result
 
     wrapper.__name__ = _tool_function_name(tool.name)
@@ -456,10 +693,13 @@ def _wrap_agent_tool_callable(tool: BoundTool, tool_context: dict[str, Any] | No
     wrapper.__qualname__ = ordinary.__qualname__
     wrapper.__signature__ = signature.replace(parameters=parameters)
     wrapper.__annotations__ = {**getattr(ordinary, "__annotations__", {}), purpose_name: str}
+    # The shared agent_purpose contract is declared once in _instruction_for()
+    # instead of repeating 226 characters on all 70+ tool descriptions. Only
+    # collision-renamed parameters add a short inline pointer.
     wrapper.__doc__ = (
-        f"{tool.description}\n\nAgent-only argument {purpose_name}: Provide a short explicit private purpose "
-        "before invoking this tool (one line, at most 500 UTF-8 bytes). This is private audit metadata, "
-        "not a domain argument or a public Community reason."
+        tool.description
+        if purpose_name == "agent_purpose"
+        else f"{tool.description} [Required private audit arg {purpose_name}: short one-line purpose.]"
     )
     return wrapper
 
@@ -597,6 +837,83 @@ def _normalize_tool_name_typo(name: str) -> str:
     return collapsed
 
 
+def _compact_json_schema(schema: Any) -> Any:
+    """Compact Pydantic/ADK JSON schemas without changing any tool contract.
+
+    Removes redundant ``title`` metadata, drops ``"default": null`` on optional
+    fields, and simplifies single-type nullable unions ``anyOf: [T, {type: null}]``
+    to ``T`` (optional parameters are already excluded from ``required``).
+    Preserves all property names (including a property literally named ``title``),
+    types, enums, non-null defaults, descriptions, and ``required`` lists.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    node: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "title":
+            continue
+        if key == "default" and value is None:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            node["properties"] = {
+                str(prop_name): _compact_json_schema(prop_schema)
+                for prop_name, prop_schema in value.items()
+            }
+            continue
+        if key in {"items", "additionalProperties"} and isinstance(value, dict):
+            node[key] = _compact_json_schema(value)
+            continue
+        if key in {"anyOf", "oneOf", "allOf"} and isinstance(value, list):
+            node[key] = [_compact_json_schema(item) for item in value]
+            continue
+        if key == "$defs" and isinstance(value, dict):
+            node[key] = {str(k): _compact_json_schema(v) for k, v in value.items()}
+            continue
+        node[key] = value
+
+    for union_key in ("anyOf", "oneOf"):
+        variants = node.get(union_key)
+        if isinstance(variants, list):
+            non_null = [
+                item
+                for item in variants
+                if not (isinstance(item, dict) and item.get("type") == "null" and len(item) == 1)
+            ]
+            if len(non_null) == 1 and isinstance(non_null[0], dict):
+                node.pop(union_key)
+                merged = dict(non_null[0])
+                merged.update(node)
+                node = merged
+            elif len(non_null) != len(variants) and non_null:
+                node[union_key] = non_null
+    return node
+
+
+def _build_compact_function_tool(function_tool_type: Any, wrapper: Any) -> Any:
+    """Instantiate ADK FunctionTool with a compacted parameter JSON schema."""
+    tool = function_tool_type(wrapper)
+    get_decl = getattr(tool, "_get_declaration", None)
+    if not callable(get_decl):
+        return tool
+    original_get_declaration = get_decl
+
+    def _compact_declaration():
+        decl = original_get_declaration()
+        if decl is None:
+            return None
+        schema = getattr(decl, "parameters_json_schema", None)
+        if isinstance(schema, dict):
+            decl = decl.model_copy(deep=True) if hasattr(decl, "model_copy") else decl
+            decl.parameters_json_schema = _compact_json_schema(schema)
+        return decl
+
+    try:
+        tool._get_declaration = _compact_declaration
+    except Exception:
+        pass
+    return tool
+
+
 def _function_tools_with_name_aliases(
     function_tool_type: Any, bound_tools: Sequence[BoundTool], tool_context: dict[str, Any] | None = None
 ) -> list[Any]:
@@ -614,7 +931,7 @@ def _function_tools_with_name_aliases(
         canonical = wrapper.__name__
         if canonical in seen_names or not _is_provider_safe_function_name(canonical):
             continue
-        tools.append(function_tool_type(wrapper))
+        tools.append(_build_compact_function_tool(function_tool_type, wrapper))
         seen_names.add(canonical)
     return tools
 
@@ -1890,8 +2207,10 @@ class GoogleADKRuntime:
         )
         if request.bound_tools:
             tool_names = ", ".join(sorted(tool.name for tool in request.bound_tools))
-            lines.append(f"- Available tool names for this run: {tool_names}.")
-            lines.append("- Only call tool names that appear in the available tool list for this run.")
+            lines.append(f"- Available tools: {tool_names}. Only call tools in this list.")
+            lines.append(
+                "- Every tool call requires `agent_purpose`: a short one-line private audit purpose (at most 500 UTF-8 bytes), never a domain argument or public Community reason."
+            )
         lines.append("- Use DuckDB when the decision requires time-series analysis and historical tables are available. A current-evidence execution mandate does not require an additional history-based signal unless the user or active rules require one.")
         lines.append(
             "- Return a short final summary of the requested outcome, observed state and any unresolved task exceptions. "

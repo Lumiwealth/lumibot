@@ -216,7 +216,8 @@ class _PlanResponsesClient(LiteLLMClient):
         bridge = ResponsesToCompletionBridgeHandler()
         bridge.transformation_handler = OwnedTransformation()
         optional = {key: kwargs[key] for key in (
-            "reasoning_effort", "tool_choice", "response_format", "parallel_tool_calls", "stream_options"
+            "reasoning_effort", "tool_choice", "response_format", "parallel_tool_calls", "stream_options",
+            "prompt_cache_key",
         ) if kwargs.get(key) is not None}
         optional.update(tools=tools, stream=True, extra_body={"store": False}, service_tier="default")
         logging = LiteLLMLoggingObj(model=slug, messages=messages, stream=True,

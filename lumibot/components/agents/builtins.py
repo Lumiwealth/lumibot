@@ -388,6 +388,16 @@ def _has_successful_market_last_price_for_symbol(symbol: str) -> bool:
     return False
 
 
+def _has_complete_post_wait_account_snapshot_after(after_index: int) -> bool:
+    return any(
+        index > after_index
+        and call.get("tool_name") == "orders_wait_for_terminal"
+        and _tool_call_was_successful(call)
+        and call.get("post_wait_account_complete") is True
+        for index, call in enumerate(_agent_tool_calls_for_current_run())
+    )
+
+
 def _require_agent_order_readiness(symbol: str) -> None:
     context = current_agent_tool_context()
     if not bool(context.get("enforce_order_readiness")):
@@ -395,15 +405,19 @@ def _require_agent_order_readiness(symbol: str) -> None:
     missing: list[str] = []
     last_mutation_index = _last_successful_account_mutation_index()
     initial_snapshot_is_current = last_mutation_index < 0 and _injected_account_snapshot_is_complete()
-    if not initial_snapshot_is_current and not _has_successful_tool_call_after(
+    post_wait_snapshot_is_current = (
+        last_mutation_index >= 0 and _has_complete_post_wait_account_snapshot_after(last_mutation_index)
+    )
+    account_snapshot_is_current = initial_snapshot_is_current or post_wait_snapshot_is_current
+    if not account_snapshot_is_current and not _has_successful_tool_call_after(
         "account_portfolio", last_mutation_index
     ):
         missing.append("account_portfolio")
-    if not initial_snapshot_is_current and not _has_complete_unfiltered_pagination_after(
+    if not account_snapshot_is_current and not _has_complete_unfiltered_pagination_after(
         "account_positions", last_mutation_index
     ):
         missing.append("complete account_positions pagination")
-    if not initial_snapshot_is_current and not _has_complete_unfiltered_pagination_after(
+    if not account_snapshot_is_current and not _has_complete_unfiltered_pagination_after(
         "orders_open_orders", last_mutation_index
     ):
         missing.append("complete orders_open_orders pagination")
@@ -1179,12 +1193,7 @@ def _bind_positions(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="account_positions",
-        description=(
-            "Paginated current positions (limit default 50, max 100) with exact optional filters. "
-            "Returns total, matched, returned, omitted, complete, next_offset; continue from next_offset when complete=false. "
-            "Each row gives exact asset identity, signed quantity, position_side, option closing_side (long>0 -> sell_to_close; short<0 -> buy_to_close), and available prices/value/P&L. "
-            "Use complete unfiltered pagination when full-portfolio readiness is required."
-        ),
+        description="Paginated current positions (limit 50/max 100); asset, qty, closing_side, price/P&L.",
         function=positions,
         metadata={"kind": "builtin"},
     )
@@ -1200,10 +1209,7 @@ def _bind_portfolio(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="account_portfolio",
-        description=(
-            "Return current cash (spending constraint) and portfolio_value (total account equity INCLUDING cash; never add cash again). "
-            "Reflects marked position valuation, not gross purchase cost."
-        ),
+        description="Current cash and portfolio_value (total equity INCLUDING cash).",
         function=portfolio,
         metadata={"kind": "builtin"},
     )
@@ -1241,10 +1247,7 @@ def _bind_calculate_stock_quantity(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="risk_calculate_stock_quantity",
-        description=(
-            "Compute floor(min(maximum_notional, available_cash) / price) whole shares using current buy ask/limit/quote price (never historical close). "
-            "Use the returned quantity unchanged for capped stock orders when > 0."
-        ),
+        description="floor(min(maximum_notional, available_cash) / price) whole shares.",
         function=calculate_stock_quantity,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )
@@ -1319,10 +1322,7 @@ def _bind_last_price(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_last_price",
-        description=(
-            "Get current last price for one tradable symbol (default asset_type='stock'). "
-            "Prefer market_last_prices for multi-symbol scans and macro/FRED tools for economic series IDs."
-        ),
+        description="Current last price for one symbol (prefer market_last_prices for multiple).",
         function=last_price,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_snapshot"},
     )
@@ -1414,10 +1414,7 @@ def _bind_last_prices(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_last_prices",
-        description=(
-            "Batch current last prices for up to 150 symbols (symbols or symbols_json). "
-            "Returns prices, symbols_available, and symbols_missing; never invent missing prices."
-        ),
+        description="Batch current last prices (up to 150 symbols).",
         function=last_prices,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
     )
@@ -1488,8 +1485,7 @@ def _bind_quote(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_quote", function=quote,
-        description=("Current quote for one exact asset (last, bid, ask, mid, sizes, timestamps; missing fields stay null). "
-                     "Pass expiration/strike/right for options. Prefer market_quotes for portfolios."),
+        description="Current quote for one asset (bid/ask/mid/last; prefer market_quotes for multiple).",
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_snapshot"},
     )
 
@@ -1542,8 +1538,7 @@ def _bind_quotes(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_quotes", function=quotes,
-        description=("Batch current quotes for stocks (symbols/symbols_json) or mixed exact assets (assets_json). "
-                     "Preserves exact asset identity, bid/ask/last, per-asset availability/errors, and null missing values."),
+        description="Batch current quotes for symbols/symbols_json or mixed assets_json (bid/ask/last, null if missing).",
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_snapshot"},
     )
 
@@ -1648,11 +1643,11 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
                     bars_by_symbol[symbol] = []
                     missing.append(symbol)
         else:
-            for symbol in symbol_list:
+            def _fetch_one(sym: str) -> tuple[str, list[dict[str, Any]], str | None, bool, str | None]:
                 try:
                     asset, quote = resolve_asset_and_quote(
                         strategy,
-                        symbol=symbol,
+                        symbol=sym,
                         asset_type=asset_type,
                         quote_symbol=quote_symbol,
                     )
@@ -1664,23 +1659,36 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
                         exchange=exchange,
                         include_after_hours=include_after_hours,
                     )
+                    mismatch = False
                     if _bars_coarser_than_requested(bars, timestep):
-                        interval_mismatch.append(symbol)
+                        mismatch = True
                         bars = None
-                    records = validated_records(symbol, bars)
-                    bars_by_symbol[symbol] = records
-                    zone = _bars_timezone_name(bars)
-                    if records and zone:
-                        bar_timezones.append(zone)
-                    if not records:
-                        missing.append(symbol)
+                    records = validated_records(sym, bars)
+                    zone = _bars_timezone_name(bars) if records else None
+                    return sym, records, zone, mismatch, None
                 except IncompleteResearchHistoryError as exc:
-                    bars_by_symbol[symbol] = []
-                    missing.append(symbol)
-                    data_errors[symbol] = str(exc)
+                    return sym, [], None, False, str(exc)
                 except Exception:
-                    bars_by_symbol[symbol] = []
-                    missing.append(symbol)
+                    return sym, [], None, False, None
+
+            if len(symbol_list) > 1:
+                from .tool_executor import ParallelToolExecutor
+
+                fetched_rows = ParallelToolExecutor(max_workers=min(max_workers, 8)).map_readonly(
+                    _fetch_one, symbol_list
+                )
+            else:
+                fetched_rows = [_fetch_one(sym) for sym in symbol_list]
+            for sym, records, zone, mismatch, err_msg in fetched_rows:
+                if mismatch:
+                    interval_mismatch.append(sym)
+                bars_by_symbol[sym] = records
+                if zone:
+                    bar_timezones.append(zone)
+                if not records:
+                    missing.append(sym)
+                if err_msg:
+                    data_errors[sym] = err_msg
 
         available = [symbol for symbol, records in bars_by_symbol.items() if records]
         interval_fields: dict[str, Any] = {
@@ -1749,10 +1757,9 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
     return BoundTool(
         name="market_historical_prices",
         description=(
-            "Batch historical OHLCV bars for up to 150 symbols (symbols/symbols_json, length, timestep='day'/'5minute'/etc.). "
-            "For an indicator value such as an SMA, EMA or RSI, call get_indicator or get_indicators instead of hand math. "
-            "Pass table_name to load all bars into one DuckDB table (symbol, datetime, open, high, low, close, volume) and return a compact summary instead of raw bars; always use table_name for large multi-symbol scans, then query via duckdb_query. "
-            "Reports symbols_available, symbols_missing, symbols_incomplete, bar_counts_by_symbol, and symbols_data_errors."
+            "Batch OHLCV bars (up to 150 symbols; timestep='day'/'5minute'/etc.). "
+            "For an indicator value such as an SMA, EMA or RSI, call get_indicator or get_indicators. "
+            "Pass table_name to load into DuckDB (datetime, close, volume) and return a compact summary."
         ),
         function=historical_prices,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
@@ -2433,10 +2440,7 @@ def _bind_orders_get_status(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="orders_get_status",
-        description=(
-            "Check status for one or more tracked order IDs (identifier or identifiers_json). "
-            "Never claim a full fill unless is_filled is true; missing IDs return available=false and missing quantities stay unknown, not zero."
-        ),
+        description="Status/avg_fill_price for tracked order IDs (is_filled=true confirms full fill).",
         function=get_status,
         metadata={"kind": "builtin"},
     )
@@ -2543,7 +2547,7 @@ def _bind_orders_wait_for_terminal(strategy: Any, manager: Any) -> BoundTool:
                 apply_fills()
 
         elapsed_total = _time.monotonic() - started
-        return {
+        response_payload: dict[str, Any] = {
             **latest,
             "timed_out": not bool(latest.get("all_terminal")),
             "timeout_seconds": timeout_value,
@@ -2552,14 +2556,52 @@ def _bind_orders_wait_for_terminal(strategy: Any, manager: Any) -> BoundTool:
             "elapsed_seconds": elapsed_total,
             "datetime": strategy.get_datetime().isoformat(),
         }
+        if is_backtesting:
+            # In backtesting the simulated clock is frozen once fills settle, so
+            # embedding the complete post-wait account snapshot eliminates 1-2
+            # extra LLM round trips calling orders_get_status and account_* tools.
+            try:
+                raw_positions = list(strategy.get_positions(include_cash_positions=True) or [])
+                pos_payloads = _sorted_position_payloads(raw_positions)
+                tracked_orders = list(strategy.get_orders() or [])
+                active_statuses = {"unprocessed", "submitted", "open", "new", "cancelling", "partial_fill"}
+                active_open = []
+                for tracked_order in tracked_orders:
+                    is_active_fn = getattr(tracked_order, "is_active", None)
+                    if callable(is_active_fn):
+                        try:
+                            if not is_active_fn():
+                                continue
+                        except Exception:
+                            pass
+                    elif str(getattr(tracked_order, "status", "") or "").lower() not in active_statuses:
+                        continue
+                    active_open.append(tracked_order)
+                open_payloads = _sorted_order_payloads(active_open)
+                cash_val = strategy.get_cash() if hasattr(strategy, "get_cash") else None
+                pv_val = strategy.get_portfolio_value() if hasattr(strategy, "get_portfolio_value") else None
+                pos_complete = len(pos_payloads) <= 50
+                open_complete = len(open_payloads) <= 50
+                acct_complete = cash_val is not None and pv_val is not None
+                response_payload["account_snapshot"] = {
+                    "as_of": response_payload["datetime"],
+                    "cash": cash_val,
+                    "portfolio_value": pv_val,
+                    "positions": pos_payloads[:50],
+                    "positions_total": len(pos_payloads),
+                    "positions_complete": pos_complete,
+                    "open_orders": open_payloads[:50],
+                    "open_orders_total": len(open_payloads),
+                    "open_orders_complete": open_complete,
+                    "complete": bool(acct_complete and pos_complete and open_complete),
+                }
+            except Exception:
+                pass
+        return response_payload
 
     return BoundTool(
         name="orders_wait_for_terminal",
-        description=(
-            "Poll tracked order IDs (identifier or identifiers_json) until terminal or timeout_seconds (default 30, max 120). "
-            "In backtests, use one short bounded wait right after submitting market orders so fills process (sub-minute waits round up to 1 minute bar). "
-            "Never claim a full fill unless is_filled is true."
-        ),
+        description="Poll order IDs until terminal/timeout; returns fills + post-fill account_snapshot in backtests.",
         function=wait_for_terminal,
         metadata={"kind": "builtin"},
     )
@@ -2602,10 +2644,7 @@ def _bind_load_history(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_load_history_table",
-        description=(
-            "Load visible historical bars for one tradable symbol into DuckDB (columns typically datetime, open, high, low, close, volume). "
-            "For 2+ symbols prefer market_historical_prices(..., table_name=...). Never pass FRED series IDs; use macro/FRED tools instead."
-        ),
+        description="Load one symbol's OHLCV bars (datetime, close) into DuckDB; use market_historical_prices for 2+ symbols.",
         function=load_history_table,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
     )
@@ -2619,10 +2658,7 @@ def _bind_duckdb_query(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="duckdb_query",
-        description=(
-            "Run read-only SQL against loaded DuckDB tables (default limit 200; aware timestamps return UTC; price tables use datetime/close). "
-            "Also your calculator: compute sums, ratios, or weights with SELECT/VALUES instead of mental math."
-        ),
+        description="Read-only SQL on DuckDB tables (columns: datetime, close; limit 200) and calculator via SELECT/VALUES.",
         function=duckdb_query,
         metadata={"kind": "builtin"},
     )
@@ -2638,12 +2674,7 @@ def _bind_docs_search(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="lumibot_docs_search",
-        description=(
-            "Search LumiBot's local documentation and return the best matching snippets. "
-            "Arguments: query, optional max_results or limit. "
-            "Use this when you are unsure how a LumiBot tool, asset type, benchmark, or backtesting feature works. "
-            "Example: lumibot_docs_search(query='run_backtest benchmark_asset SPY')."
-        ),
+        description="Search LumiBot local docs for tool/backtesting usage.",
         function=docs_search,
         metadata={"kind": "builtin"},
     )
@@ -2792,15 +2823,50 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
         cache_key = (url, credential_profile or "")
         cached_entry = cache.get(cache_key) if cache is not None else None
         cache_hit = cached_entry is not None
+        fetched_content_type = ""
+        pit_cache = None
+        pit_bucket = None
+        if historical_as_of is not None and not credential_profile:
+            from .pit_tool_cache import is_pit_tool_cache_enabled, sim_date_bucket_for_tool
+
+            if is_pit_tool_cache_enabled() and manager is not None:
+                pit_cache = getattr(manager, "pit_tool_cache", None)
+                pit_bucket = sim_date_bucket_for_tool("read_document", clock)
         if cached_entry is not None:
             cache.move_to_end(cache_key)
             fetched_meta, content, content_sha256, document = cached_entry
             result = dict(fetched_meta)
+        elif pit_cache is not None and pit_bucket is not None:
+            disk_entry = pit_cache.get_document_bytes(url=url, sim_date_bucket=pit_bucket)
+            if disk_entry is not None:
+                fetched_meta, content, content_sha256, fetched_content_type = disk_entry
+                result = dict(fetched_meta)
+                document = None
+                cache_hit = True
+            else:
+                fetched = _web_client_for_strategy(strategy).request(
+                    "GET", url, credential_profile=credential_profile, max_response_bytes=25_000_000, return_content=True
+                )
+                content = fetched.pop("content", b"") or b""
+                fetched_content_type = str(fetched.get("content_type") or "")
+                result = {key: fetched[key] for key in ("ok", "status_code", "url", "error") if key in fetched}
+                content_sha256 = hashlib.sha256(content).hexdigest() if fetched.get("ok") else None
+                document = None
+                if result.get("ok") and content_sha256:
+                    pit_cache.put_document_bytes(
+                        url=url,
+                        sim_date_bucket=pit_bucket,
+                        fetched_meta=result,
+                        content=content,
+                        content_sha256=content_sha256,
+                        content_type=fetched_content_type,
+                    )
         else:
             fetched = _web_client_for_strategy(strategy).request(
                 "GET", url, credential_profile=credential_profile, max_response_bytes=25_000_000, return_content=True
             )
             content = fetched.pop("content", b"") or b""
+            fetched_content_type = str(fetched.get("content_type") or "")
             # No download time here: a page or file read now shows its current version,
             # and agents mistook the download time for the document's date.
             result = {key: fetched[key] for key in ("ok", "status_code", "url", "error") if key in fetched}
@@ -2865,7 +2931,7 @@ def _bind_read_document(strategy: Any, manager: Any) -> BoundTool:
             document = read_document_bytes(
                 content,
                 name=str(result.get("url") or url).rsplit("/", 1)[-1],
-                content_type=str(fetched.get("content_type") or ""),
+                content_type=fetched_content_type,
                 url=str(result.get("url") or url),
             )
             if cache is not None:
@@ -3577,10 +3643,7 @@ def _bind_open_orders(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="orders_open_orders",
-        description=(
-            "Paginated active tracked orders (limit default 50, max 100) with optional exact asset filters. "
-            "Returns total, matched, returned, omitted, complete, next_offset; continue from next_offset when complete=false."
-        ),
+        description="Paginated active orders (limit 50/max 100).",
         function=open_orders,
         metadata={"kind": "builtin"},
     )
@@ -3612,10 +3675,7 @@ def _bind_cancel_order(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="orders_cancel_order",
-        description=(
-            "Cancel a tracked order by identifier from orders_open_orders; required private reason (>=200 trimmed chars explaining cancellation, evidence, risks)."
-        )
-        + _PUBLIC_ORDER_REASON_DESCRIPTION,
+        description="Cancel a tracked order by identifier; requires private reason (>=200 chars).",
         function=cancel_order,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )
@@ -3657,10 +3717,7 @@ def _bind_modify_order(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="orders_modify_order",
-        description=(
-            "Modify a tracked order's limit_price, stop_price, or total quantity (incl. existing fills); required private reason (>=200 trimmed chars)."
-        )
-        + _PUBLIC_ORDER_REASON_DESCRIPTION,
+        description="Modify order limit/stop/quantity (reason >=200 chars).",
         function=modify_order,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )
@@ -3706,7 +3763,7 @@ def _bind_list_indicators(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="list_indicators",
-        description="List common pandas-ta-classic indicator names available through Lumibot's current-bar indicator system.",
+        description="List common indicator names.",
         function=list_indicators,
         source="builtin",
         metadata={"kind": "indicator"},
@@ -3799,11 +3856,7 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="get_indicator",
-        description=(
-            "Compute one point-in-time technical indicator (e.g. rsi, macd, sma, fibonacci with parameters_json='{\"length\":14}'). "
-            "Include full instrument identity (e.g. asset_type='crypto', quote_symbol='USD' for BTC/USD). "
-            "Optional inclusive zoned ISO start and end must both be set together and use no bars outside that window."
-        ),
+        description="One point-in-time indicator (e.g. rsi/sma, parameters_json='{\"length\":14}').",
         function=get_indicator,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},
@@ -3879,9 +3932,9 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
                 if not all(isinstance(item.get(field), str) and len(item[field]) <= 128 for field in ("start", "end")):
                     raise ValueError("Indicator window requires bounded start and end strings.")
                 strategy.indicators.validate_window(item["start"], item["end"])
-        results = []
         single = _bind_get_indicator(strategy, manager).function
-        for item in requests:
+
+        def _compute_one(item: dict[str, Any]) -> dict[str, Any]:
             try:
                 result = single(
                     symbol=item.get("symbol", symbol),
@@ -3896,7 +3949,14 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
                 )
             except Exception as exc:
                 result = {"ok": False, "indicator": item["indicator"], "tool_error": True, "error": str(exc)}
-            results.append({"id": item["id"], **result})
+            return {"id": item["id"], **result}
+
+        if len(requests) > 1:
+            from .tool_executor import ParallelToolExecutor
+
+            results = ParallelToolExecutor().map_readonly(_compute_one, requests)
+        else:
+            results = [_compute_one(item) for item in requests]
         return {
             "ok": True,
             "symbol": symbol.upper(),
@@ -3909,10 +3969,7 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="get_indicators",
-        description=(
-            "Batch up to 50 indicators: pass EITHER indicators=['rsi','macd'] OR requests_json (JSON array of {id, symbol, indicator, parameters, timestep, asset_type, quote_symbol, exchange, start, end}), never both. "
-            "Preserves full instrument identity and per-request ids/errors."
-        ),
+        description="Batch up to 50 indicators via indicators list or requests_json.",
         function=get_indicators,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},
@@ -4276,10 +4333,7 @@ def _bind_notify_user(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="notify_user",
-        description=(
-            "Send a user notification through configured Lumibot notification providers. "
-            "Backtests keep notifications disabled by default unless enabled=True is passed or notifications are configured as enabled."
-        ),
+        description="Send user notification (no-op in backtests unless enabled=True).",
         function=notify_user,
         source="builtin",
         metadata={"kind": "notification"},
@@ -4507,7 +4561,7 @@ def _bind_memory_remember(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="remember",
-        description="Store a local Lumibot agent memory or note.",
+        description="Store local agent memory.",
         function=remember,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4533,10 +4587,7 @@ def _bind_memory_search(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="search_memory",
-        description=(
-            "Search local Lumibot agent memories, lessons, decisions, and theses. "
-            "Use symbol/status filters when checking an open thesis for a held position."
-        ),
+        description="Search memories/theses (filter by symbol/status for open theses).",
         function=search_memory,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4549,10 +4600,7 @@ def _bind_remember_decision(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="remember_decision",
-        description=(
-            "Record an actual AI trading decision in the local decision journal. "
-            "Use this for the final trading agent's executed or intentional decision, not for research proposals."
-        ),
+        description="Record an executed/final trading decision.",
         function=remember_decision,
         source="builtin",
         metadata={"kind": "memory", "mutates_trading": True},
@@ -4576,7 +4624,7 @@ def _bind_remember_proposal(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="remember_proposal",
-        description="Record a research proposal or non-final trade idea without marking it as an executed trading decision.",
+        description="Record a non-final trade proposal.",
         function=remember_proposal,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4598,7 +4646,7 @@ def _bind_remember_risk_note(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="remember_risk_note",
-        description="Record a compact risk note or bear-case memory without marking it as an executed trading decision.",
+        description="Record a risk note.",
         function=remember_risk_note,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4611,7 +4659,7 @@ def _bind_remember_lesson(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="remember_lesson",
-        description="Record a compact trading lesson for future agent runs.",
+        description="Record a trading lesson.",
         function=remember_lesson,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4624,7 +4672,7 @@ def _bind_open_thesis(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="open_thesis",
-        description="Open a hedge-fund-style investment thesis in local Lumibot memory.",
+        description="Open an investment thesis.",
         function=open_thesis,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4637,7 +4685,7 @@ def _bind_update_thesis(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="update_thesis",
-        description="Append an update to an open investment thesis.",
+        description="Update an open thesis.",
         function=update_thesis,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4650,7 +4698,7 @@ def _bind_close_thesis(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="close_thesis",
-        description="Close an investment thesis and record its outcome/reflection.",
+        description="Close an investment thesis.",
         function=close_thesis,
         source="builtin",
         metadata={"kind": "memory"},
@@ -4846,15 +4894,9 @@ def _bind_submit_order(strategy: Any, manager: Any) -> BoundTool:
     return BoundTool(
         name="orders_submit_order",
         description=(
-            "Submit a LumiBot order. Required private reason (>=200 trimmed chars: evidence, sizing, risks, invalidation; no secrets). "
-            "asset_type: stock|option|future|cont_future|forex|crypto|index|multileg|us_equity. "
-            "side: buy|sell|buy_to_open|buy_to_close|sell_to_open|sell_to_close|sell_short|buy_to_cover (option close: long>0 -> sell_to_close, short<0 -> buy_to_close, abs qty). "
-            "order_type: market|limit|stop|stop_limit|trailing_stop|smart_limit; time_in_force: day|gtc|gtd. "
-            "Readiness: complete account_snapshot (refresh account_portfolio, account_positions, orders_open_orders after any order mutation) + current market_quote/last_price in this run (+ options_get_chain to open options), else ORDER_READINESS_REQUIRED. "
-            "A limit exactly at the last price fills only if the next price reaches it. At the session open the last price can still be the prior close. "
-            "When the order must fill this session, use order_type='market' or a buy limit slightly above (sell limit slightly below) the current price."
-        )
-        + _PUBLIC_ORDER_REASON_DESCRIPTION,
+            "Submit an order (reason >=200 chars). A limit exactly at the last price fills only if the next price reaches it. "
+            "At the session open the last price can still be the prior close; to fill this session, use order_type='market' or a buy limit slightly above (sell limit slightly below) current price."
+        ),
         function=submit_order,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )
@@ -4896,21 +4938,23 @@ def _bind_submit_orders(strategy: Any, manager: Any) -> BoundTool:
         # Preserve the native return objects, including None/rejections. A short
         # return is incomplete evidence, never authority to retry the batch.
         complete = len(returned) == len(created) and all(_submission_certainty(order) == "confirmed_submitted" for order in returned)
+        def _compact_batch_order(order: Any) -> dict[str, Any]:
+            payload = _order_to_dict(order)
+            journal = payload.get("decision_journal")
+            if isinstance(journal, dict) and "reason_preview" in journal:
+                payload["decision_journal"] = {k: v for k, v in journal.items() if k != "reason_preview" and v is not None}
+            return payload
+
         return {
             "ok": complete,
-            "orders": [_order_to_dict(order) for order in created],
-            "returned_orders": [_order_to_dict(order) if order is not None else None for order in returned],
+            "orders": [_compact_batch_order(order) for order in created],
+            "returned_orders": [_compact_batch_order(order) if order is not None else None for order in returned],
             "execution_outcome": _returned_submission_outcome("confirmed_submitted" if complete else "unknown"),
         }
 
     return BoundTool(
         name="orders_submit_orders",
-        description=(
-            "Submit a non-atomic basket of independent orders (prefer for planned rebalances; use orders_submit_multileg for atomic spreads). "
-            "orders_json: nonempty JSON array of orders_submit_order objects; required private reason (>=200 trimmed chars). "
-            "Verify account, quotes, and caps for EVERY item first; run funding sells and verify fills before dependent buys; "
-            "reconcile all returned IDs via orders_wait_for_terminal/orders_get_status and refresh account before any retry."
-        ) + _PUBLIC_ORDER_REASON_DESCRIPTION,
+        description="Submit basket via orders_json=[{symbol,quantity,side,order_type,time_in_force,...}]; top-level reason (>=200 chars) applies to all orders (omit per-item reason).",
         function=submit_orders,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )
@@ -4986,13 +5030,10 @@ def _bind_submit_multileg_order(strategy: Any, manager: Any) -> BoundTool:
     return BoundTool(
         name="orders_submit_multileg",
         description=(
-            "Submit one atomic multi-leg option order (2+ legs in legs_json; required private reason >=200 trimmed chars assessing thesis, signed net Greeks, quote quality, sizing, and risks). "
-            "Opening: legs need symbol, expiration, strike, right, quantity, side (buy_to_open/sell_to_open); verify account_snapshot (refresh after mutations), underlying quote, options_get_chain, options_get_greeks, options_evaluate_market on EVERY final leg (incl. wings), and package pricing first. "
-            "Closing: pass action='close' with symbol, expiration, strike, right and optional quantity (LumiBot derives closing sides; never invent duplicate closes while a close is pending). "
-            "Signed net_limit_price: + debit, - credit (or omit to calculate from price_style='best'|'mid'|'fastest'; use 'market' only if policy allows). "
-            "Submission does not prove flat/filled; verify with orders_get_status and account_positions."
-        )
-        + _PUBLIC_ORDER_REASON_DESCRIPTION,
+            "Submit one atomic multi-leg option order (2+ legs in legs_json; private reason >=200 chars). "
+            "Open: {symbol, expiration, strike, right, quantity, side}; Close: action='close' (LumiBot derives closing sides). "
+            "Signed net_limit_price (+debit/-credit) or price_style='best'|'mid'|'fastest'|'market'."
+        ),
         function=submit_multileg,
         metadata={"kind": "builtin", "replay_on_cache": True},
     )

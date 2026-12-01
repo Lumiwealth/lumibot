@@ -1297,3 +1297,45 @@ so an eight-hour interval does not produce a false missing-funding warning as
 though it were eight seconds. Payment timestamps, rates and cashflows are
 unchanged; genuine missing history remains unavailable. See the public
 [perpetual backtesting guide](https://lumibot.lumiwealth.com/backtesting.perpetuals.html).
+
+---
+
+## High-frequency 1-minute option & high-trade-count hot-loop optimizations (Wave 1A)
+
+To measure and prevent regressions on 2-year `sleeptime="1M"` multi-underlying options strategies
+(for example SPY + SPX Iron Condors checking deltas, quotes, VIX, and VIX1D every minute) and
+high-trade-count minute strategies (16,000+ trades), the repo includes an offline deterministic
+harness:
+
+- Harness: `scripts/benchmark_boss_1m_iron_condor.py` (`--mode boss-quick`, `--mode boss-full`, `--mode high-trades`)
+- Parity & regression suite: `tests/test_boss_backtest_speed_and_parity.py`, `tests/test_dst_transition_safety.py`, `tests/test_ibkr_forex_conid_lookup.py`
+
+### Summary of generic hot-loop improvements (exact trade & equity parity preserved)
+
+1. **Monotonic cursor & array lookups (`AlpacaBacktesting`, `BacktestingBroker`, `ThetaDataBacktestingPandas`, `VixHelper`, `YahooHelper`)**:
+   - `AlpacaBacktesting._option_mark_arrays` + `_search_stamps_cursor`: O(1) monotonic cursor with binary-search fallback on jumps, empty-frame short-circuit, pointer-identity key cache (`_fast_option_store_key`), and fast float return without redundant `Decimal(str(x)).quantize(...)` for normal finite floats.
+   - `BacktestingBroker._leg_bar_open_now` & `get_quote`: read cached numpy bar arrays directly (sharing the `length=3` per-bar cache with `option_marks_for_valuation`), hoist `Quote` import, and skip redundant `data_source.get_quote()` calls on trade-only option feeds when a bar open or estimated mark already exists.
+   - `BacktestingBroker.get_time_to_close`: session-bounds cache (`market_open <= now < market_close`) avoids per-minute `pd.Timestamp.asm8` + `searchsorted`.
+   - `BacktestingBroker.process_pending_orders`: O(log N) `np.searchsorted` bar lookup and direct column array / `.iat` OHLCV extraction without 1-row DataFrame slices.
+   - `ThetaDataBacktestingPandas._has_loaded_intraday_series` & `_resolve_last_trade_close`: O(1) canonical key probe, cached int64 nanosecond index search, direct `Data.datalines` reads, and `DEBUG`-guarded parity logging.
+   - `VixHelper` & `YahooHelper`: in-memory pickle + formatted DataFrame cache, O(log N) `np.searchsorted` scalar/window lookups, and half-day `Strategy.risk_free_rate` cache in backtesting.
+2. **Single-pass Black-Scholes Greeks (`lumibot/tools/black_scholes.py`, `DataSource.calculate_greeks`)**:
+   - `bs_iv_and_greeks` solves implied volatility and single-side Greeks (call or put) in one scalar pass with bit-identical results to double `BS(...)` instantiation.
+3. **Portfolio valuation & OptionsHelper fast-paths (`_strategy.py`, `options_helper.py`)**:
+   - `_update_portfolio_value` exits immediately when flat (quote-only) and queries `option_marks_for_valuation` before `_get_price_from_source` so estimated option legs avoid duplicate lookups.
+   - `OptionsHelper._get_option_mark_from_quote` reads trade-only option marks directly without allocating transient `Quote` objects during strike walks.
+4. **High-trade-count scalability (`SafeList`, `Broker.get_tracked_orders`, `MarketInputEvidence`)**:
+   - `SafeList` tracks `trimmed_count` and `non_fifo_revision`; `Broker._sync_bucket_filter_index` maintains FIFO deques per `(strategy, asset)` in O(delta) across both appends and `trim_to_last` cleanups.
+   - `MarketInputEvidence.record_last_price` buffers monotonically-timestamped scalar observations inside `deferred_commits()` and flushes via `executemany()` in 4,096-row batches (flushing before any read, frame record, limit check, or close).
+5. **DST transition safety & IBKR forex conid resolution**:
+   - `safe_tz_localize` and `safe_tz_floor` (`lumibot/tools/helpers.py`) prevent `AmbiguousTimeError` and `NonExistentTimeError` across 24/7 fall-back and spring-forward transitions in `BacktestingBroker`, `AlpacaBacktesting`, `RoutedBacktestingPandas`, `InteractiveBrokersRESTBacktesting`, `Data`, and `VixHelper`.
+   - `ibkr_helper._lookup_conid_remote` enforces `CASH` (and `CMDTY`/`CASH` for spot metals `XAU`/`XAG`/`XPT`/`XPD`) plus base/quote currency verification for `asset_type="forex"`.
+
+### Measured local benchmark results (offline `$0.00` harness, exact SHA-256 fill & equity parity)
+
+| Benchmark | Window | Baseline (cProfile) | Optimized (cProfile) | Optimized (Unprofiled) | Function Calls (Baseline -> Optimized) | Parity (`fills_sha256` + `equity_sha256`) |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Boss 1M SPY+SPX Iron Condor (`boss-quick`) | 21 trading days (`8,190` bars) | `92.02s` | `17.05s` (`5.40x`) | `5.32s` (`1,538.5 bars/s`) | `227,138,079 -> 44,427,483` (`5.11x`) | Exact match (9/9 fields) |
+| Boss 1M SPY+SPX Iron Condor (`boss-full`) | 504 trading days (`195,480` bars, 2 years) | `2,208.4s` (`36.8m`, proj.) | N/A | `117.74s` (`1m 58s`, `1,660.3 bars/s`) | N/A | Deterministic (`5,466` fills) |
+| High-Trade-Count 1M Scalper (`high-trades`) | 45 trading days (`17,550` bars, `17,325` fills) | `28.16s` | `21.78s` (`1.29x`) | `7.87s` (`2,231.1 bars/s`) | `71,951,601 -> 49,046,225` (`1.47x`) | Exact match (9/9 fields) |
+| High-Trade-Count 1M Scalper (`--days 90`) | 90 trading days (`35,100` bars, `34,650` fills) | N/A | N/A | `20.28s` (`1,731.1 bars/s`) | N/A | Deterministic |

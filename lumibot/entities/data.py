@@ -80,12 +80,22 @@ def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
     if i < 0 or i >= n:
         return None
     try:
-        ts = pd.Timestamp(dt)
-        if ts.tzinfo is None and index_tz is not None:
-            ts = safe_tz_localize(ts, index_tz)
-        elif ts.tzinfo is not None and index_tz is None:
-            ts = ts.tz_localize(None)
-        dt_ns = int(ts.value)
+        if isinstance(dt, pd.Timestamp):
+            if dt.tzinfo is None and index_tz is not None:
+                dt_ns = int(safe_tz_localize(dt, index_tz).value)
+            elif dt.tzinfo is not None and index_tz is None:
+                dt_ns = int(dt.tz_localize(None).value)
+            else:
+                dt_ns = int(dt.value)
+        elif isinstance(dt, datetime.datetime) and dt.tzinfo is not None and index_tz is not None:
+            dt_ns = int(round(dt.timestamp() * 1_000_000_000))
+        else:
+            ts = pd.Timestamp(dt)
+            if ts.tzinfo is None and index_tz is not None:
+                ts = safe_tz_localize(ts, index_tz)
+            elif ts.tzinfo is not None and index_tz is None:
+                ts = ts.tz_localize(None)
+            dt_ns = int(ts.value)
     except Exception:
         return None
     bar_start = int(index_ns[i])

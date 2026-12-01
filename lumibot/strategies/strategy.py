@@ -556,13 +556,20 @@ class Strategy(_Strategy):
             return self._risk_free_rate
         else:
             # Use the yahoo data to get the risk free rate, or 0 if None is returned.
-            # PERF: a delta pick prices a dozen strikes at the same time; ask once per time.
+            # PERF: ^IRX is daily midnight data; nearest-date tie-breaking only changes across
+            # the midday (12:00) or calendar-day boundary in backtesting. Caching per half-day
+            # eliminates thousands of redundant minute-level stat/lookup calls while returning
+            # identical values.
             now = self.get_datetime()
+            if self.is_backtesting and hasattr(now, "year") and hasattr(now, "hour"):
+                cache_key = (now.year, now.month, now.day, now.hour >= 12)
+            else:
+                cache_key = now
             cached = self.__dict__.get("_risk_free_rate_at")
-            if cached is not None and cached[0] == now:
+            if cached is not None and cached[0] == cache_key:
                 return cached[1]
             rate = get_risk_free_rate(now) or 0.0
-            self.__dict__["_risk_free_rate_at"] = (now, rate)
+            self.__dict__["_risk_free_rate_at"] = (cache_key, rate)
             return rate
 
     # ======= Helper Methods =======================

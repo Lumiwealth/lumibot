@@ -85,6 +85,12 @@ def safe_tz_localize(obj, tz, *, ambiguous_scalar: bool = True, nonexistent: str
 
     if isinstance(obj, pd.Timestamp):
         if obj.tzinfo is not None:
+            if obj.tzinfo is tz:
+                return obj
+            obj_zone = getattr(obj.tzinfo, "zone", None)
+            tz_zone = getattr(tz, "zone", tz if isinstance(tz, str) else None)
+            if obj_zone is not None and obj_zone == tz_zone:
+                return obj
             return obj.tz_convert(tz)
         return obj.tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
 

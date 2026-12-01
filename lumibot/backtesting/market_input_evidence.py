@@ -249,6 +249,7 @@ class _Observations(Sequence):
         if index < 0 or index >= len(self):
             raise IndexError(index)
         with self.recorder.lock:
+            self.recorder._flush_pending_last_price_locked()
             row = self.recorder._connection.execute(
                 "SELECT payload FROM observations WHERE sequence = ?", (index,)
             ).fetchone()
@@ -300,6 +301,11 @@ class MarketInputEvidence:
         self._batch_depth = 0
         self._deferred_commit_depth = 0
         self._deferred_pending_writes = 0
+        self._pending_last_price_rows = []
+        self._pending_last_price_fps = set()
+        self._last_price_max_ts = None
+        self._last_price_fps_at_max_ts = set()
+        self._last_when_cache = (None, None)
         self._directory = tempfile.TemporaryDirectory(prefix="lumibot-market-input-")
         self.spool_directory = Path(self._directory.name)
         try:
@@ -322,16 +328,35 @@ class MarketInputEvidence:
         self.rows = _InputRows(self)
         self.observations = _Observations(self)
 
+    def _flush_pending_last_price_locked(self):
+        rows = self._pending_last_price_rows
+        if not rows:
+            return
+        if not self._connection.in_transaction:
+            self._connection.execute("BEGIN")
+        self._connection.executemany(
+            "INSERT OR IGNORE INTO observations (fingerprint, sequence, payload) VALUES (?, ?, ?)",
+            rows,
+        )
+        self._deferred_pending_writes += len(rows)
+        rows.clear()
+        self._pending_last_price_fps.clear()
+
     def _flush_deferred_locked(self):
-        if self._deferred_pending_writes or self._connection.in_transaction:
+        if self._pending_last_price_rows or self._deferred_pending_writes or self._connection.in_transaction:
             try:
+                self._flush_pending_last_price_locked()
                 self._connection.commit()
             except Exception:
                 self._connection.rollback()
+                self._pending_last_price_rows.clear()
+                self._pending_last_price_fps.clear()
                 self._serialized_rows.clear()
                 self._prefix_states.clear()
                 self._last_frame_obs.clear()
                 self._last_scalar_observation = None
+                self._last_price_max_ts = None
+                self._last_price_fps_at_max_ts.clear()
                 self.incomplete.add("capture_error")
             finally:
                 self._deferred_pending_writes = 0
@@ -393,6 +418,7 @@ class MarketInputEvidence:
         most of a 500-stock scan's time; the records and their order are unchanged.
         """
         with self.lock:
+            self._flush_pending_last_price_locked()
             initial_counts = self._row_count, self._observation_count, self._last_price_payload_bytes
             if not self._batch_depth and not self._connection.in_transaction:
                 self._connection.execute("BEGIN")
@@ -418,6 +444,7 @@ class MarketInputEvidence:
         if table not in {"input_rows", "observations"}:
             raise ValueError("Unknown capture table")
         with self.lock:
+            self._flush_pending_last_price_locked()
             cursor = self._connection.execute(f"SELECT payload FROM {table} ORDER BY rowid")
             try:
                 while records := cursor.fetchmany(256):
@@ -462,6 +489,7 @@ class MarketInputEvidence:
 
     def record(self, *, asset, timestep, when, frame, purpose, quote=None):
         with self.lock:
+            self._flush_pending_last_price_locked()
             if self.max_observations is not None and self._observation_count >= self.max_observations:
                 self.incomplete.add("observation_limit")
                 return
@@ -637,14 +665,21 @@ class MarketInputEvidence:
         else:
             literal, reason = None, reason or "unsupported_scalar"
         with self.lock:
+            cached_when, when_iso = self._last_when_cache
+            if cached_when != when:
+                when_iso = when.isoformat()
+                self._last_when_cache = (when, when_iso)
             observation = {"asset": self._encoded_identity(asset, quote),
                            "timestep": "", "columns": "[]", "purpose": "last_price",
-                           "method": "get_last_price", "observedAt": when.isoformat(),
+                           "method": "get_last_price", "observedAt": when_iso,
                            "exchange": exchange, "value": literal, "valueType": value_type,
                            "unavailableReason": reason}
             fingerprint = _encoded(observation)
             # A cached same-clock read adds no new observation or disk write.
             if fingerprint == self._last_scalar_observation:
+                return
+            if self._last_price_max_ts == when_iso and fingerprint in self._last_price_fps_at_max_ts:
+                self._last_scalar_observation = fingerprint
                 return
             sequence = self._observation_count
             payload = _encoded({**observation, "sequence": sequence})
@@ -655,6 +690,7 @@ class MarketInputEvidence:
             elif self._last_price_payload_bytes + payload_bytes > self.max_last_price_bytes:
                 limit_reason = "last_price_byte_limit"
             if limit_reason:
+                self._flush_pending_last_price_locked()
                 # An already-recorded same-time return is not omitted evidence.
                 if self._connection.execute(
                     "SELECT 1 FROM observations WHERE fingerprint = ?", (fingerprint,)
@@ -663,6 +699,28 @@ class MarketInputEvidence:
                     return
                 self.incomplete.add(limit_reason)
                 return
+            # PERF: inside deferred_commits(), buffer monotonically-timestamped scalar
+            # observations and insert via executemany() in chunks of 4,096 instead of running
+            # SAVEPOINT + INSERT + RELEASE (3 SQLite executions) on every single get_last_price().
+            if (
+                self._deferred_commit_depth
+                and not self._batch_depth
+                and (self._last_price_max_ts is None or when_iso >= self._last_price_max_ts)
+            ):
+                if self._last_price_max_ts != when_iso:
+                    self._last_price_max_ts = when_iso
+                    self._last_price_fps_at_max_ts = {fingerprint}
+                else:
+                    self._last_price_fps_at_max_ts.add(fingerprint)
+                self._pending_last_price_rows.append((fingerprint, sequence, payload))
+                self._pending_last_price_fps.add(fingerprint)
+                self._observation_count += 1
+                self._last_price_payload_bytes += payload_bytes
+                self._last_scalar_observation = fingerprint
+                if len(self._pending_last_price_rows) >= 4096:
+                    self._flush_deferred_locked()
+                return
+            self._flush_pending_last_price_locked()
             with self._transaction():
                 inserted = self._connection.execute(
                     "INSERT OR IGNORE INTO observations (fingerprint, sequence, payload) VALUES (?, ?, ?)",
@@ -671,6 +729,12 @@ class MarketInputEvidence:
             self._observation_count += inserted
             self._last_price_payload_bytes += payload_bytes * inserted
             self._last_scalar_observation = fingerprint
+            if inserted:
+                if self._last_price_max_ts is None or when_iso > self._last_price_max_ts:
+                    self._last_price_max_ts = when_iso
+                    self._last_price_fps_at_max_ts = {fingerprint}
+                elif when_iso == self._last_price_max_ts:
+                    self._last_price_fps_at_max_ts.add(fingerprint)
 
     def _remember_rows(self, stream, frame, arrays, reused, new_encoded, open_digest, *, first_iso=None, last_iso=None):
         candidates = self._prefix_states.pop(stream, [])

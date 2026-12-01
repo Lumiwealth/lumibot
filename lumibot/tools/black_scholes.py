@@ -78,16 +78,28 @@ def _implied_volatility_bs(args, callPrice=None, putPrice=None, high=500.0, low=
     """The bisection below for the BS model, without an object per step.
 
     Returns exactly what the generic loop returns. Two differences in cost only: prices come
-    from ``_bs_call_put``, and the loop stops once a step leaves ``mid`` unchanged. From that
-    point ``high`` and ``low`` can no longer move, so every later step of the original
-    10,000 would produce the same ``mid``.
+    from the hoisted Black-Scholes expression (same arithmetic in the same order), and the loop
+    stops once a step leaves ``mid`` unchanged. From that point ``high`` and ``low`` can no
+    longer move, so every later step of the original 10,000 would produce the same ``mid``.
     """
+    underlying = float(args[0])
+    strike = float(args[1])
+    if strike == 0:
+        raise ZeroDivisionError("The strike price cannot be zero")
+    rate = float(args[2]) / 100
+    years = float(args[3]) / 365
+    sqrt_years = years**0.5
+    log_s_k = log(underlying / strike)
+    discount_strike = strike * (e ** (-rate * years))
+
+    is_put = bool(putPrice)
     if callPrice:
         target = callPrice
-        if _bs_call_put(args, high)[0] < target:
-            return high
-        if args[0] > args[1] + callPrice:
-            return 0.001
+        if not is_put:
+            if _bs_call_put(args, high)[0] < target:
+                return high
+            if args[0] > args[1] + callPrice:
+                return 0.001
     if putPrice:
         target = putPrice
         if _bs_call_put(args, high)[1] < target:
@@ -96,25 +108,105 @@ def _implied_volatility_bs(args, callPrice=None, putPrice=None, high=500.0, low=
             return 0.001
     decimals = len(str(target).split(".")[1])  # Count decimals
     previous = None
-    for i in range(10000):  # To avoid infinite loops
+    _ndtr = ndtr
+    for _ in range(10000):  # To avoid infinite loops
         mid = (high + low) / 2
         if mid < 0.00001:
             mid = 0.00001
         if mid == previous:
             break
         previous = mid
-        call, put = _bs_call_put(args, mid)
-        if callPrice:
-            estimate = call
-        if putPrice:
-            estimate = put
-        if np.round(estimate, decimals) == target:
+        vol = mid / 100
+        a = vol * sqrt_years
+        try:
+            d1 = (log_s_k + (rate + (vol**2) / 2) * years) / a
+        except ZeroDivisionError:
+            d1 = 0
+        d2 = d1 - a
+        if is_put:
+            estimate = discount_strike * _ndtr(-d2) - underlying * _ndtr(-d1)
+        else:
+            estimate = underlying * _ndtr(d1) - discount_strike * _ndtr(d2)
+        if round(float(estimate), decimals) == target:
             break
         elif estimate > target:
             high = mid
         elif estimate < target:
             low = mid
     return mid
+
+
+def bs_iv_and_greeks(
+    underlying_price: float,
+    strike_price: float,
+    interest_rate_pct: float,
+    days_to_expiration: float,
+    option_price: float,
+    is_call: bool,
+):
+    """Compute implied volatility and single-side Black-Scholes Greeks in one scalar pass.
+
+    Bit-identical to calling ``BS(args, callPrice/putPrice=...)`` followed by
+    ``BS(args, volatility=iv.impliedVolatility)`` for normal positive inputs, while avoiding
+    two object allocations, unused side calculations, and redundant ``pdf``/``cdf`` calls.
+    Returns ``None`` on edge cases so the caller can fall back to ``BS(...)``.
+    """
+    if ndtr is None:
+        return None
+    S = float(underlying_price)
+    K = float(strike_price)
+    if K == 0.0 or S <= 0.0:
+        return None
+    days = float(days_to_expiration)
+    if days <= 0.0:
+        return None
+    opt_rounded = round(float(option_price), 6)
+    if not opt_rounded:
+        return None
+    r_pct = float(interest_rate_pct)
+    args = [S, K, r_pct, days]
+    if is_call:
+        iv = _implied_volatility_bs(args, callPrice=opt_rounded)
+    else:
+        iv = _implied_volatility_bs(args, putPrice=opt_rounded)
+    if not iv:
+        return None
+    rate = r_pct / 100.0
+    years = days / 365.0
+    vol = float(iv) / 100.0
+    sqrt_years = years**0.5
+    a = vol * sqrt_years
+    try:
+        d1 = (log(S / K) + (rate + (vol**2) / 2.0) * years) / a
+    except ZeroDivisionError:
+        d1 = 0.0
+    d2 = d1 - a
+    b = e ** (-rate * years)
+    pdf_d1 = _norm.pdf(d1)
+    if is_call:
+        cdf_d1 = ndtr(d1)
+        cdf_d2 = ndtr(d2)
+        price_out = S * cdf_d1 - K * b * cdf_d2
+        delta = cdf_d1
+        theta = (-S * pdf_d1 * vol / (2.0 * sqrt_years) - rate * K * b * cdf_d2) / 365.0
+    else:
+        cdf_neg_d1 = ndtr(-d1)
+        cdf_neg_d2 = ndtr(-d2)
+        price_out = K * b * cdf_neg_d2 - S * cdf_neg_d1
+        delta = -cdf_neg_d1
+        theta = (-S * pdf_d1 * vol / (2.0 * sqrt_years) + rate * K * b * cdf_neg_d2) / 365.0
+    vega = 0.0 if (vol == 0.0 or years == 0.0) else S * pdf_d1 * sqrt_years / 100.0
+    gamma = pdf_d1 / (S * a)
+    return dict(
+        implied_volatility=iv,
+        delta=delta,
+        option_price=price_out,
+        pv_dividend=None,
+        gamma=gamma,
+        vega=vega,
+        theta=theta,
+        underlying_price=S,
+    )
 
 
 def implied_volatility_bs_many(underlying, strike, rate_pct, days, price, is_call, high=500.0, low=0.0):

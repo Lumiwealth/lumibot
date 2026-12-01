@@ -13,6 +13,7 @@ from lumibot.entities.chains import Chains
 from lumibot.tools.helpers import get_multileg_quantity_units
 
 logger = logging.getLogger(__name__)
+_STANDARD_NORMAL = NormalDist()
 
 
 @dataclass
@@ -297,21 +298,78 @@ class OptionsHelper:
             return None
         return numeric
 
+    def _quote_already_checked_last_price(self) -> bool:
+        """True when snapshot option quotes directly delegate to AlpacaBacktesting.get_last_price
+        and the strategy uses the standard Strategy.get_last_price without overrides/mocks."""
+        cached = self.__dict__.get("_quote_delegates_to_last_price")
+        if cached is not None:
+            return cached
+        result = False
+        try:
+            from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
+            from lumibot.strategies.strategy import Strategy
+
+            broker = getattr(self.strategy, "broker", None)
+            if broker is not None and getattr(broker, "IS_BACKTESTING_BROKER", False) is True:
+                source = getattr(broker, "option_source", None) or getattr(broker, "data_source", None)
+                if (
+                    isinstance(source, AlpacaBacktesting)
+                    and getattr(type(self.strategy), "get_last_price", None) is Strategy.get_last_price
+                    and "get_last_price" not in getattr(self.strategy, "__dict__", {})
+                ):
+                    result = True
+        except Exception:
+            result = False
+        self.__dict__["_quote_delegates_to_last_price"] = result
+        return result
+
     def _get_option_mark_from_quote(
         self,
         option_asset: Asset,
         *,
         snapshot: bool = False,
+        _skip_reset: bool = False,
     ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
         """Return (mark_price, bid, ask) derived from quotes; never calls get_last_price()."""
-        self._reset_per_bar_caches_if_needed()
+        if not _skip_reset:
+            self._reset_per_bar_caches_if_needed()
 
         cache_key = (option_asset, bool(snapshot))
         cached = self._per_bar_option_mark_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        batch = getattr(self, "_quote_batch", None)
+        batch = self.__dict__.get("_quote_batch")
+        # PERF: for trade-bar-only option sources (e.g. AlpacaBacktesting), get_quote() only
+        # wraps get_last_price() in a Quote(bid=None, ask=None, price=last_price). Reading the
+        # mark directly avoids allocating hundreds of thousands of transient Quote objects during
+        # delta strike walks while honoring any instance-level mock of get_quote().
+        if snapshot and batch is None and self._quote_already_checked_last_price():
+            source = self.__dict__.get("_direct_option_mark_source")
+            if source is None:
+                broker = getattr(self.strategy, "broker", None)
+                source = getattr(broker, "option_source", None) or getattr(broker, "data_source", None)
+                self.__dict__["_direct_option_mark_source"] = source
+            if (
+                source is not None
+                and "get_quote" not in source.__dict__
+                and "get_quote" not in self.strategy.__dict__
+            ):
+                try:
+                    raw_price = source.get_last_price(option_asset, quote=None, exchange=None)
+                except Exception:
+                    return None, None, None
+                if raw_price is None:
+                    price = None
+                else:
+                    try:
+                        numeric = float(raw_price)
+                        price = numeric if (math.isfinite(numeric) and numeric > 0.0) else None
+                    except (TypeError, ValueError):
+                        price = None
+                result = (price, None, None)
+                self._per_bar_option_mark_cache[cache_key] = result
+                return result
         try:
             if batch is not None and option_asset in batch:
                 quote = batch[option_asset]
@@ -1088,8 +1146,7 @@ class OptionsHelper:
                             is_index_like = False
                         sigma = 0.25 if is_index_like else 0.35
 
-                        nd = NormalDist()
-                        d1 = nd.inv_cdf(call_delta)
+                        d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
                         sig_sqrt_t = sigma * math.sqrt(t_years)
                         if sig_sqrt_t > 0:
                             ln_s_over_k = (d1 * sig_sqrt_t) - (0.5 * sigma * sigma * t_years)
@@ -1320,8 +1377,8 @@ class OptionsHelper:
                 return None
             return numeric
 
-        option_price, _, _ = self._get_option_mark_from_quote(option, snapshot=True)
-        if option_price is None:
+        option_price, _, _ = self._get_option_mark_from_quote(option, snapshot=True, _skip_reset=True)
+        if option_price is None and not self._quote_already_checked_last_price():
             try:
                 option_price = _coerce_price(self.strategy.get_last_price(option))
             except Exception:
@@ -1455,7 +1512,7 @@ class OptionsHelper:
             if sig_sqrt_t <= 0:
                 return None
             d1 = (math.log(underlying_price / strike) + 0.5 * sigma * sigma * t_years) / sig_sqrt_t
-            call_delta = NormalDist().cdf(d1)
+            call_delta = _STANDARD_NORMAL.cdf(d1)
             return call_delta if is_call else (call_delta - 1.0)
         except Exception:
             return None
@@ -1541,7 +1598,7 @@ class OptionsHelper:
                 except Exception:
                     index_like = False
                 sigma = 0.25 if index_like else 0.35
-                d1 = NormalDist().inv_cdf(call_delta)
+                d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
                 sig_sqrt_t = sigma * math.sqrt(t_years)
                 if sig_sqrt_t > 0:
                     estimate = underlying_price / math.exp(d1 * sig_sqrt_t - 0.5 * sigma * sigma * t_years)

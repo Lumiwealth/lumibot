@@ -846,7 +846,9 @@ def test_two_years_of_option_chains_list_and_share_each_expiration_month_once(tm
     # months that can still change.
     requests_b, chains_b = _run_two_years_of_chains(monkeypatch, tmp_path / "container-b", objects, pages)
     assert chains_b == chains_a
-    current_month = today.replace(day=1)
+    # _option_month_is_final requires month_end < today - 1 day, so on the 1st of a month
+    # the prior month is still open and must be listed fresh (adding 2 active/inactive requests).
+    earliest_open_month = (today - pd.Timedelta(days=1).to_pytimedelta()).replace(day=1)
     assert requests_b, "open months are listed fresh"
-    assert all(r.expiration_date_gte >= current_month - pd.Timedelta(days=1).to_pytimedelta() for r in requests_b)
-    assert len(requests_b) <= 4, len(requests_b)
+    assert all(r.expiration_date_gte >= earliest_open_month - pd.Timedelta(days=1).to_pytimedelta() for r in requests_b)
+    assert len(requests_b) <= (6 if today.day == 1 else 4), len(requests_b)

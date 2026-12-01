@@ -18,8 +18,8 @@ This AI team is inspired by the "pod" setup used by big multi-manager hedge fund
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/4fb6cf2f-272c-4a73-96e7-edd7383b1a33?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_citadel_sector_pods_top_regular">View Regular on BotSpot Marketplace</a>
-        <a class="course-button course-button-secondary" href="https://botspot.trade/marketplace/strategy/da83818b-f994-4163-8ef3-99ea346325b4?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_citadel_sector_pods_top_leveraged">View Leveraged on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_citadel_sector_pods_top_regular">View Regular on BotSpot Marketplace</a>
+        <a class="course-button course-button-secondary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_citadel_sector_pods_top_leveraged">View Leveraged on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -45,18 +45,18 @@ This strategy ships in two runnable variants that share the exact same 7-agent p
      - Live BotSpot Marketplace
    * - **Regular (1x)**
      - 11 SPDR S&P 500 sector ETFs (``XLK``, ``XLF``, ``XLV``, ``XLE``, ``XLY``, ``XLI``, ``XLP``, ``XLU``, ``XLB``, ``XLRE``, ``XLC``) plus ``SHV``. Lower volatility, no daily leverage reset, no inverse ETFs; recommended starting point.
-     - `Citadel Regular <https://botspot.trade/marketplace/strategy/4fb6cf2f-272c-4a73-96e7-edd7383b1a33?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_table_regular>`_ (``ai_trading_team_citadel_sector_pods.py``)
+     - `Citadel Regular <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_table_regular>`_ (``ai_trading_team_citadel_sector_pods.py``)
    * - **Leveraged (2x/3x)**
      - 2x and 3x leveraged sector and broad ETFs (``TECL``, ``SOXL``, ``FAS``, ``CURE``, ``ERX``, ``WANT``, ``NAIL``, ``UTSL``, ``UPRO``, ``SSO``, and inverse hedges) plus ``SHV``. High volatility, daily-reset decay, and whipsaw risk in choppy markets.
-     - `Citadel Leveraged <https://botspot.trade/marketplace/strategy/da83818b-f994-4163-8ef3-99ea346325b4?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_table_leveraged>`_ (``ai_trading_team_citadel_sector_pods_leveraged.py``)
+     - `Citadel Leveraged <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_table_leveraged>`_ (``ai_trading_team_citadel_sector_pods_leveraged.py``)
 
 Run it on BotSpot
 -----------------
 
 View or run either variant in the cloud on BotSpot Marketplace without local setup:
 
-* `Citadel Sector Pods Regular on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/4fb6cf2f-272c-4a73-96e7-edd7383b1a33?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods>`_
-* `Citadel Sector Pods Leveraged on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/da83818b-f994-4163-8ef3-99ea346325b4?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_leveraged>`_
+* `Citadel Sector Pods Regular on BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods>`_
+* `Citadel Sector Pods Leveraged on BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_leveraged>`_
 
 Want guided training on building and tuning multi-agent AI trading teams? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_citadel_sector_pods_challenge>`_.
 

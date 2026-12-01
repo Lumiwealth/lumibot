@@ -18,9 +18,9 @@ This AI team is inspired by Ray Dalio's public writing about "idea meritocracy":
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/b00c5f9c-beea-46fe-bdba-fc65c1315d5f?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_ray_dalio_top_regular">View Regular on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_ray_dalio_top_regular">View Regular on BotSpot Marketplace</a>
         <a class="course-button course-button-secondary" href="https://botspot.trade/marketplace/strategy/6a51fe9f-aabe-4e60-95a1-886f45fdc49e?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_ray_dalio_top_leveraged_live">View Leveraged (Real Money)</a>
-        <a class="course-button course-button-secondary" href="https://botspot.trade/marketplace/strategy/362a50a1-d501-4b08-8d42-c7701a363731?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_ray_dalio_top_leveraged_paper">View Leveraged (Paper)</a>
+        <a class="course-button course-button-secondary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_ray_dalio_top_leveraged_paper">View Leveraged (Paper)</a>
       </div>
 
 How it works
@@ -48,19 +48,19 @@ This strategy ships in two runnable variants that share the same 5-agent idea-me
      - Live BotSpot Marketplace
    * - **Regular (1x)**
      - 13 unleveraged macro ETFs: equities (``SPY``, ``QQQ``, ``IWM``, ``FXI``, ``EEM``), bonds (``TLT``, ``IEF``, ``TIP``), gold/commodities (``GLD``, ``DBC``), real estate (``VNQ``), dollar (``UUP``), and ``SHV``. Lower volatility, cross-asset diversification.
-     - `Ray Dalio Regular (Paper) <https://botspot.trade/marketplace/strategy/b00c5f9c-beea-46fe-bdba-fc65c1315d5f?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_regular>`_ (``ai_trading_team_ray_dalio_idea_meritocracy.py``)
+     - `Ray Dalio Regular (Paper) <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_regular>`_ (``ai_trading_team_ray_dalio_idea_meritocracy.py``)
    * - **Leveraged (2x/3x)**
      - 54 2x and 3x leveraged equity, sector, Treasury, commodity, and currency ETFs (``UPRO``, ``SSO``, ``UDOW``, ``DDM``, ``TQQQ``, ``TMF``, ``UGL``, and inverse hedges) plus ``SHV``. Amplified swings and daily-reset compounding.
-     - `Leveraged (Real Money) <https://botspot.trade/marketplace/strategy/6a51fe9f-aabe-4e60-95a1-886f45fdc49e?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_lev_live>`_ & `Leveraged (Paper) <https://botspot.trade/marketplace/strategy/362a50a1-d501-4b08-8d42-c7701a363731?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_lev_paper>`_ (``ai_trading_team_ray_dalio_idea_meritocracy_leveraged.py``)
+     - `Leveraged (Real Money) <https://botspot.trade/marketplace/strategy/6a51fe9f-aabe-4e60-95a1-886f45fdc49e?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_lev_live>`_ & `Leveraged (Paper) <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_table_lev_paper>`_ (``ai_trading_team_ray_dalio_idea_meritocracy_leveraged.py``)
 
 Run it on BotSpot
 -----------------
 
 View or run either variant in the cloud on BotSpot Marketplace without installing anything:
 
-* `Ray Dalio Idea Meritocracy Regular on BotSpot Marketplace (Paper) <https://botspot.trade/marketplace/strategy/b00c5f9c-beea-46fe-bdba-fc65c1315d5f?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_idea_meritocracy>`_
+* `Ray Dalio Idea Meritocracy Regular on BotSpot Marketplace (Paper) <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_idea_meritocracy>`_
 * `Ray Dalio Idea Meritocracy Leveraged on BotSpot Marketplace (Real Money) <https://botspot.trade/marketplace/strategy/6a51fe9f-aabe-4e60-95a1-886f45fdc49e?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_leveraged_live>`_
-* `Ray Dalio Idea Meritocracy Leveraged on BotSpot Marketplace (Paper) <https://botspot.trade/marketplace/strategy/362a50a1-d501-4b08-8d42-c7701a363731?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_leveraged_paper>`_
+* `Ray Dalio Idea Meritocracy Leveraged on BotSpot Marketplace (Paper) <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_leveraged_paper>`_
 
 Want guided training on building macro AI trading teams? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_ray_dalio_challenge>`_.
 

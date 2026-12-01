@@ -6070,14 +6070,48 @@ def _lookup_conid_remote(
     if asset_type == "option":
         return _lookup_conid_option(asset=asset, quote=quote, exchange=exchange)
 
+    base_symbol_upper = str(getattr(asset, "symbol", "") or "").strip().upper()
+    spot_metal_symbols = {"XAU", "XAG", "XPT", "XPD"}
+
     preferred_sec_types: tuple[str, ...] = ()
     if asset_type == "stock":
         preferred_sec_types = ("STK",)
     elif asset_type == "index":
         preferred_sec_types = ("IND",)
+    elif asset_type == "forex":
+        preferred_sec_types = ("CMDTY", "CASH") if base_symbol_upper in spot_metal_symbols else ("CASH",)
 
-    requested_currency = str(getattr(quote, "symbol", "") or "").strip().upper() if asset_type == "stock" else ""
-    contract_currencies: Dict[int, str] = {}
+    requested_currency = (
+        str(getattr(quote, "symbol", "") or "").strip().upper()
+        if asset_type in {"stock", "forex"}
+        else ""
+    )
+    if asset_type == "forex" and requested_currency and base_symbol_upper == requested_currency:
+        message = (
+            f"Unable to resolve IBKR conid for {asset.symbol} "
+            f"(type={asset_type}, currency={requested_currency}): identical base and quote currency"
+        )
+        _record_negative_conid(
+            key=_conid_key(asset=asset, quote=quote, exchange=exchange).to_key(),
+            reason="no_conid",
+            message=message,
+        )
+        raise RuntimeError(message)
+
+    contract_infos: Dict[int, Dict[str, Any]] = {}
+
+    def _forex_symbol_tokens(raw_sym: str) -> tuple[str, Optional[str]]:
+        token = str(raw_sym or "").strip().upper()
+        if not token:
+            return "", None
+        for sep in (".", "/", "-", " "):
+            if sep in token:
+                parts = [p for p in token.split(sep) if p]
+                if len(parts) >= 2:
+                    return parts[0], parts[1]
+        if len(token) == 6 and token.isalpha():
+            return token[:3], token[3:]
+        return token, None
 
     def _payload_item_matches_sec_type(item: dict, allowed: tuple[str, ...]) -> bool:
         if not allowed:
@@ -6092,6 +6126,12 @@ def _lookup_conid_remote(
                     return True
         return False
 
+    def _get_contract_info_cached(conid: int) -> Dict[str, Any]:
+        if conid not in contract_infos:
+            info = _fetch_contract_info(conid)
+            contract_infos[conid] = info if isinstance(info, dict) else {}
+        return contract_infos[conid]
+
     def _extract_conid(payload: Any, allowed: tuple[str, ...]) -> Optional[int]:
         if not isinstance(payload, list):
             return None
@@ -6101,17 +6141,48 @@ def _lookup_conid_remote(
             if not _payload_item_matches_sec_type(item, allowed):
                 continue
             conid = item.get("conid")
-            if conid is not None:
-                conid = int(conid)
+            if conid is None:
+                continue
+            conid = int(conid)
+            if asset_type == "forex":
+                item_sym = str(item.get("symbol") or "").strip().upper()
+                item_local = str(item.get("localSymbol") or item.get("local_symbol") or "").strip().upper()
+                item_curr = str(item.get("currency") or "").strip().upper()
+                sym_base, sym_quote = _forex_symbol_tokens(item_local or item_sym)
+                if sym_base and sym_base != base_symbol_upper:
+                    continue
                 if requested_currency:
-                    # A stock symbol can identify listings priced in different currencies.
-                    # Search results omit currency; inspect each distinct contract once.
-                    if conid not in contract_currencies:
-                        info = _fetch_contract_info(conid)
-                        contract_currencies[conid] = str(info.get("currency") or "").strip().upper()
-                    if contract_currencies[conid] != requested_currency:
+                    if item_curr and item_curr != requested_currency:
                         continue
+                    if sym_quote and sym_quote != requested_currency:
+                        continue
+                    pair_confirmed_inline = (
+                        (sym_base == base_symbol_upper and sym_quote == requested_currency)
+                        or (sym_base == base_symbol_upper and item_curr == requested_currency)
+                    )
+                    if not pair_confirmed_inline:
+                        info = _get_contract_info_cached(conid)
+                        info_sec = str(info.get("instrument_type") or info.get("secType") or "").strip().upper()
+                        if allowed and info_sec and info_sec not in allowed:
+                            continue
+                        info_curr = str(info.get("currency") or "").strip().upper()
+                        if info_curr != requested_currency:
+                            continue
+                        info_sym = str(info.get("local_symbol") or info.get("symbol") or "").strip().upper()
+                        if info_sym:
+                            info_base, info_quote = _forex_symbol_tokens(info_sym)
+                            if info_base and info_base != base_symbol_upper:
+                                continue
+                            if info_quote and info_quote != requested_currency:
+                                continue
                 return conid
+            if requested_currency:
+                # A stock symbol can identify listings priced in different currencies.
+                # Search results omit currency; inspect each distinct contract once.
+                info = _get_contract_info_cached(conid)
+                if str(info.get("currency") or "").strip().upper() != requested_currency:
+                    continue
+            return conid
         return None
 
     base_url = _downloader_base_url()
@@ -6119,8 +6190,22 @@ def _lookup_conid_remote(
 
     # The symbol as written first. A stock share class written with a dot or a dash ("ABC.B",
     # "ABC-B") is listed by IBKR with a space ("ABC B"), so that form is asked next when the
-    # written one finds nothing.
-    search_symbols = [asset.symbol]
+    # written one finds nothing. For forex/spot metals with an explicit quote currency, query
+    # the pair notation first (e.g. "USD.JPY" or "XAUUSD") before falling back to base symbol.
+    if asset_type == "forex" and requested_currency:
+        if base_symbol_upper in spot_metal_symbols:
+            search_symbols = [
+                f"{base_symbol_upper}{requested_currency}",
+                f"{base_symbol_upper}.{requested_currency}",
+                base_symbol_upper,
+            ]
+        else:
+            search_symbols = [
+                f"{base_symbol_upper}.{requested_currency}",
+                base_symbol_upper,
+            ]
+    else:
+        search_symbols = [asset.symbol]
     # Only a short class suffix counts ("ABC.B", "ABC-A"); other dashed or dotted symbols are
     # asked as written, so an unknown symbol still costs the same two lookups.
     if asset_type == "stock" and re.fullmatch(r"[A-Za-z]+[.-][A-Za-z]{1,2}", str(asset.symbol)):

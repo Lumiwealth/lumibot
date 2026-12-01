@@ -2561,7 +2561,7 @@ def _bind_orders_wait_for_terminal(strategy: Any, manager: Any) -> BoundTool:
             "Never claim a full fill unless is_filled is true."
         ),
         function=wait_for_terminal,
-        metadata={"kind": "builtin"},
+        metadata={"kind": "builtin", "replay_on_cache": True},
     )
 
 

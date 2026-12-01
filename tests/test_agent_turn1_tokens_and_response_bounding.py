@@ -424,3 +424,17 @@ def test_replay_cache_key_ignores_ephemeral_decision_uuids_across_replayed_runs(
     assert cache.compute_key(p1) != cache.compute_key(p3)
 
 
+def test_orders_wait_for_terminal_replays_on_cache_so_sell_then_buy_fills_stay_deterministic():
+    strategy = _Strategy()
+    manager = AgentManager(strategy)
+    handle = manager.create(
+        name="rebalance_trader",
+        system_prompt="Rebalance portfolio.",
+        default_model="chatgpt/gpt-6-luna",
+    )
+    bound_tools = {tool.name: tool for tool in handle._ensure_bound_tools()}
+    assert "orders_wait_for_terminal" in bound_tools
+    assert bound_tools["orders_wait_for_terminal"].metadata.get("replay_on_cache") is True
+
+
+

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Forex Trading"
+  short_description: "Size currency pairs with pip math, lot units and leverage limits"
+  default_prompt: "Use $forex-trading before opening, sizing, or closing a forex or spot metal position."

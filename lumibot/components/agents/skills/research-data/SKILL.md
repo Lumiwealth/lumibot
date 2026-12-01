@@ -30,3 +30,9 @@ Use the BotSpot Research connection as an evidence source for public research an
 ## Missing Market Indexes (FRED)
 
 Broker feeds often omit indexes (e.g., Alpaca has no VIX). Check FRED tools (`VIXCLS`, `list_fred_series`) before calling a rule unverifiable. FRED/ALFRED vintages have date resolution, not intraday times; backtests use the previous completed FRED day (never treat today's close as available in the morning). Preserve the returned effective vintage and temporal note verbatim.
+
+## References
+
+Load only the smallest relevant reference:
+- `references/macro-fred-and-sec.md`: catalog-to-query flow, FRED indexes, SEC sections, and compact evidence packets.
+- `references/historical-vintages-and-handoffs.md`: live vs. historical replay bounds, undated sources, and blocked evidence handoffs.

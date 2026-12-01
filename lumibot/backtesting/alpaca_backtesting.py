@@ -1751,9 +1751,19 @@ class AlpacaBacktesting(DataSourceBacktesting):
             by_symbol = self._rows_by_symbol(bars.df)
             for key, (asset, asset_quote) in chunk:
                 rows = by_symbol.get(self._occ_symbol(asset))
-                self._store_option_rows(key, asset, rows, covered_until=covered_until, loaded_from=loaded_from)
+                self._store_option_rows(
+                    key, asset, rows, covered_until=covered_until, loaded_from=loaded_from,
+                    quiet_empty=len(items) > 1,
+                )
                 if self._refresh_cache:
                     refreshed[key] = True
+        if len(items) > 1:
+            groups = self._state("_option_prefetch_groups", dict)
+            if len(groups) > 8192:
+                groups.clear()
+            members = [(k, a, q) for k, (a, q) in items]
+            for k, _pair in items:
+                groups[k] = members
         if items:
             through = f" up to {covered_until.date()}" if covered_until is not None else ""
             logger.info("Loaded %d option contracts in %d request(s)%s", len(items),
@@ -1827,7 +1837,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
     def _store_option_rows(self, key: str, asset: Asset, rows: pd.DataFrame | None,
                            covered_until: pd.Timestamp | None = None,
-                           loaded_from: pd.Timestamp | None = None) -> None:
+                           loaded_from: pd.Timestamp | None = None,
+                           quiet_empty: bool = False) -> None:
         """Store one contract's prefetched rows the way a single download stores them.
 
         ``loaded_from`` marks rows loaded only from that time on: earlier prints are loaded
@@ -1853,21 +1864,58 @@ class AlpacaBacktesting(DataSourceBacktesting):
             store[key] = frame
             return
         if rows is None or rows.empty:
-            logger.error(
-                "%s",
-                AlpacaOptionHistoryUnavailable(
-                    f"Alpaca returned no option bars for {self._occ_symbol(asset)} between "
-                    f"{self._data_datetime_start.date()} and {self._data_datetime_end.date()}. "
-                    f"{self.OPTION_HISTORY_START_HINT}, and a contract that never traded in the window "
-                    "has no bars. Its price is None for this backtest."
-                ),
+            msg = AlpacaOptionHistoryUnavailable(
+                f"Alpaca returned no option bars for {self._occ_symbol(asset)} between "
+                f"{self._data_datetime_start.date()} and {self._data_datetime_end.date()}. "
+                f"{self.OPTION_HISTORY_START_HINT}, and a contract that never traded in the window "
+                "has no bars. Its price is None for this backtest."
             )
+            if quiet_empty:
+                logger.debug("%s", msg)
+            else:
+                logger.error("%s", msg)
             empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
             store[key] = empty
             self._state("_refreshed_keys", dict)[key] = True
             return
         store[key] = self._finish_option_frame(key, rows, self.tzinfo, self._data_datetime_start, self._data_datetime_end)
+
+    def _listed_sibling_options(self, asset: Asset, quote: Asset, timestep: str) -> list:
+        """Listed sibling contracts for ``(symbol, expiration, right)`` already in memory."""
+        expiration = getattr(asset, "expiration", None)
+        right = str(getattr(asset, "right", "") or "").upper()
+        if expiration is None or not right:
+            return []
+        root = self._option_root(asset.symbol)
+        month = self._month_start(expiration)
+        rows = self._state("_option_contract_months", dict).get((root, month))
+        if not rows:
+            return []
+        store = self._state("_data_store", dict)
+        siblings = []
+        seen_strikes = set()
+        asset_strike = float(asset.strike) if getattr(asset, "strike", None) is not None else None
+        for row in rows:
+            if row[0] != expiration or str(row[1]).upper() != right:
+                continue
+            strike = float(row[2])
+            if strike in seen_strikes:
+                continue
+            seen_strikes.add(strike)
+            cand = asset if asset_strike is not None and abs(strike - asset_strike) < 1e-9 else Asset(
+                asset.symbol,
+                asset_type=Asset.AssetType.OPTION,
+                expiration=expiration,
+                strike=strike,
+                right=right,
+            )
+            cand_key = self._get_asset_key(base_asset=cand, quote_asset=quote, timestep=timestep)
+            if cand_key not in store:
+                siblings.append(cand)
+        if asset_strike is not None and asset_strike not in seen_strikes:
+            siblings.append(asset)
+        return siblings
 
     def _get_option_bars_frame(self, asset: Asset, quote: Asset, timestep: str) -> pd.DataFrame:
         """Real option trade bars for the whole backtest window, or an empty frame.
@@ -1880,18 +1928,38 @@ class AlpacaBacktesting(DataSourceBacktesting):
         key = self._get_asset_key(base_asset=asset, quote_asset=quote, timestep=timestep)
         store = self._state("_data_store", dict)
         if key not in store and self._first_load_from_lookup_month(asset):
-            # First read of a single contract: load it from the month a week before now (as a
-            # pick does) through its expiry, not the whole window from the backtest start. In a
-            # long backtest that whole-window read planned one shared-cache partition per
-            # elapsed month, nearly all from before the contract was listed. Earlier prints are
-            # still loaded the first time a lookup needs them, so every answer is the same.
-            self.prefetch_option_bars([asset], quote, timestep, until=self._datetime, through_window_end=True)
+            # Detect a strategy scanning strikes 1-by-1 on an expiry already loaded by
+            # get_chains(): miss #1 loads just this contract (zero overhead for 1-leg reads),
+            # and miss #2 on the same (symbol, expiry, right, day) batches the remaining listed
+            # strikes in 1-2 requests instead of 150+ single-contract calls.
+            scan_misses = self._state("_option_scan_misses", dict)
+            if len(scan_misses) > 4096:
+                scan_misses.clear()
+            scan_key = (
+                self._option_root(asset.symbol),
+                asset.expiration,
+                str(getattr(asset, "right", "") or "").upper(),
+                timestep,
+                self._datetime.date(),
+            )
+            misses = scan_misses.get(scan_key, 0) + 1
+            scan_misses[scan_key] = misses
+            siblings = self._listed_sibling_options(asset, quote, timestep) if misses == 2 else []
+            if len(siblings) >= 2:
+                self.prefetch_option_bars(siblings, quote, timestep, until=self._datetime)
+            else:
+                self.prefetch_option_bars([asset], quote, timestep, until=self._datetime, through_window_end=True)
         covered = self._state("_option_covered_until", dict)
         if key in store and key in covered and pd.Timestamp(self._datetime) > covered[key]:
             self._extend_option_frame(key, asset, quote, timestep)
         partial_ok = self.__dict__.get("_partial_frame_ok", False)
-        if not partial_ok and key in store and key in self._state("_option_loaded_from", dict):
-            self._backfill_option_frame(key, asset, quote, timestep)
+        loaded_from_map = self._state("_option_loaded_from", dict)
+        if not partial_ok and key in store and key in loaded_from_map:
+            batch = self._batched_backfill_candidates(key, asset, quote, loaded_from_map, store)
+            if len(batch) >= 2:
+                self._backfill_option_frames(batch, timestep)
+            else:
+                self._backfill_option_frame(key, asset, quote, timestep)
         if key in store:
             return store[key]
         try:
@@ -1965,6 +2033,86 @@ class AlpacaBacktesting(DataSourceBacktesting):
         # Keep any prints from before the window that a history reach-back already added.
         start = min(pd.Timestamp(self._data_datetime_start), merged['timestamp'].min().tz_convert(self.tzinfo))
         self._finish_option_frame(key, merged, self.tzinfo, start, self._data_datetime_end, write_csv=not partial)
+
+    def _batched_backfill_candidates(self, key: str, asset: Asset, quote: Asset,
+                                     loaded_from_map: dict, store: dict) -> dict:
+        """Empty sibling contracts from the same prefetch batch sharing ``loaded_from``."""
+        members = self._state("_option_prefetch_groups", dict).get(key)
+        if not members:
+            return {}
+        target_from = loaded_from_map.get(key)
+        if target_from is None:
+            return {}
+        batch = {key: (asset, quote)}
+        for m_key, m_asset, m_quote in members:
+            if m_key == key or m_key not in loaded_from_map:
+                continue
+            if loaded_from_map.get(m_key) != target_from:
+                continue
+            frame = store.get(m_key)
+            if frame is None or frame.empty:
+                batch[m_key] = (m_asset, m_quote)
+        return batch
+
+    def _backfill_option_frames(self, contracts: dict, timestep: str) -> None:
+        """``_backfill_option_frame`` for many empty prefetched contracts in batched requests."""
+        loaded_from_map = self._state("_option_loaded_from", dict)
+        store = self._state("_data_store", dict)
+        covered = self._state("_option_covered_until", dict)
+        groups = {}
+        for key, (asset, quote) in contracts.items():
+            loaded_from = loaded_from_map.pop(key, None)
+            if loaded_from is not None:
+                groups.setdefault(loaded_from, []).append((key, asset, quote))
+        size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
+        for loaded_from, members in sorted(groups.items(), key=lambda kv: kv[0]):
+            for offset in range(0, len(members), size):
+                chunk = members[offset:offset + size]
+                _key, first_asset, first_quote = chunk[0]
+                client, request = self._history_request(
+                    base_asset=first_asset, quote_asset=first_quote, timestep=timestep,
+                    data_datetime_start=self._data_datetime_start, data_datetime_end=self._data_datetime_end,
+                    auto_adjust=self._auto_adjust, request_end=loaded_from.to_pydatetime(),
+                )
+                symbols = sorted(self._occ_symbol(a) for _k, a, _q in chunk)
+                request = request.model_copy(update={
+                    "symbol_or_symbols": symbols[0] if len(symbols) == 1 else symbols,
+                })
+                what = f"{len(chunk)} option contracts before {loaded_from.date()}"
+                listed = self._listed_occ_symbols([a for _k, a, _q in chunk])
+                try:
+                    bars = fetch_alpaca_bars(
+                        client, request,
+                        lambda query: self._alpaca_request(client.get_option_bars, query, what=what),
+                        refresh=getattr(self, "_refresh_cache", False), empty_ok=listed.__contains__,
+                    )
+                except Exception as e:
+                    for key, _a, _q in chunk:
+                        loaded_from_map[key] = loaded_from
+                    if isinstance(e, AlpacaOptionsDataPlanError):
+                        raise
+                    raise RuntimeError(f"Failed to fetch data for {what}: {e}")
+                by_symbol = self._rows_by_symbol(bars.df)
+                for key, asset, _quote in chunk:
+                    earlier = by_symbol.get(self._occ_symbol(asset))
+                    loaded = store.get(key)
+                    pieces = []
+                    if earlier is not None and not earlier.empty:
+                        pieces.append(earlier)
+                    if loaded is not None and not loaded.empty:
+                        pieces.append(loaded.reset_index())
+                    if not pieces:
+                        if key in covered:
+                            self._store_option_rows(key, asset, None, covered_until=covered[key], quiet_empty=True)
+                        else:
+                            self._store_option_rows(key, asset, None, quiet_empty=True)
+                        continue
+                    merged = pd.concat(pieces, ignore_index=True)
+                    merged["timestamp"] = pd.to_datetime(merged["timestamp"], utc=True)
+                    merged = merged.drop_duplicates(subset="timestamp", keep="last")
+                    start = min(pd.Timestamp(self._data_datetime_start), merged["timestamp"].min().tz_convert(self.tzinfo))
+                    end = covered.get(key, self._data_datetime_end)
+                    self._finish_option_frame(key, merged, self.tzinfo, start, end, write_csv=key not in covered)
 
     def _backfill_option_frame(self, key: str, asset: Asset, quote: Asset, timestep: str) -> None:
         """Load the prints before the pick month for a contract a pick loaded from that month."""
@@ -3051,11 +3199,26 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if needed_start >= loaded_start:
             return None
 
+        if self._is_option(asset):
+            batched = self._reach_back_option_frames(
+                key=key,
+                asset=asset,
+                quote=quote,
+                source_timestep=source_timestep,
+                needed_start=needed_start,
+                loaded_start=loaded_start,
+                length=length,
+                timestep=timestep,
+                search_datetime=search_datetime,
+            )
+            if batched is not None:
+                return batched
+
         segment = self._history_segment(asset, quote, source_timestep, needed_start, loaded_start)
         loaded_from[key] = needed_start
         if segment.empty:
             return None
-        merged = pd.concat([segment, frame])
+        merged = segment.copy() if frame is None or frame.empty else pd.concat([segment, frame])
         merged = merged[~merged.index.duplicated(keep="last")].sort_index()
         self._state("_data_store", dict)[key] = merged
         logger.info(
@@ -3066,6 +3229,118 @@ class AlpacaBacktesting(DataSourceBacktesting):
             needed_start.date(),
         )
         return merged
+
+    def _reach_back_option_frames(
+            self,
+            *,
+            key: str,
+            asset: Asset,
+            quote: Asset,
+            source_timestep: str,
+            needed_start: datetime,
+            loaded_start: datetime,
+            length: int,
+            timestep: str,
+            search_datetime: datetime,
+    ) -> pd.DataFrame | None:
+        """Batch pre-window reach-back across empty sibling contracts from the same prefetch batch."""
+        members = self._state("_option_prefetch_groups", dict).get(key)
+        if not members:
+            return None
+        store = self._state("_data_store", dict)
+        attempts = self._state("_history_reach_attempts", set)
+        loaded_from = self._state("_history_loaded_from", dict)
+        batch = [(key, asset, quote)]
+        seen = {key}
+        for m_key, m_asset, m_quote in members:
+            if m_key in seen:
+                continue
+            m_marker = (m_key, int(length), str(timestep), search_datetime.date())
+            if m_marker in attempts:
+                continue
+            if loaded_from.get(m_key, self._data_datetime_start) != loaded_start:
+                continue
+            m_frame = store.get(m_key)
+            if m_frame is None or m_frame.empty:
+                seen.add(m_key)
+                batch.append((m_key, m_asset, m_quote))
+        if len(batch) < 2:
+            return None
+
+        last_included = loaded_start - timedelta(seconds=1)
+        refreshed = self._state("_refreshed_keys", dict)
+        to_fetch = []
+        segment_keys = {}
+        for m_key, m_asset, m_quote in batch:
+            seg_key = self._get_asset_key(
+                base_asset=m_asset,
+                quote_asset=m_quote,
+                timestep=source_timestep,
+                data_datetime_start=needed_start,
+                data_datetime_end=last_included,
+            ) + "_HISTORY"
+            segment_keys[m_key] = seg_key
+            refresh = bool(getattr(self, "_refresh_cache", False)) and seg_key not in refreshed
+            if not refresh and (seg_key in store or self._load_ohlcv_into_data_store(seg_key)):
+                continue
+            to_fetch.append((m_key, m_asset, m_quote, seg_key))
+
+        size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
+        for offset in range(0, len(to_fetch), size):
+            chunk = to_fetch[offset:offset + size]
+            _mk, first_asset, first_quote, _sk = chunk[0]
+            client, request = self._history_request(
+                base_asset=first_asset,
+                quote_asset=first_quote,
+                timestep=source_timestep,
+                data_datetime_start=needed_start,
+                data_datetime_end=last_included,
+                auto_adjust=self._auto_adjust,
+                request_end=last_included,
+            )
+            symbols = sorted(self._occ_symbol(a) for _k, a, _q, _s in chunk)
+            request = request.model_copy(update={
+                "symbol_or_symbols": symbols[0] if len(symbols) == 1 else symbols,
+            })
+            what = f"{len(chunk)} option contracts history before {loaded_start.date()}"
+            listed = self._listed_occ_symbols([a for _k, a, _q, _s in chunk])
+            try:
+                bars = fetch_alpaca_bars(
+                    client, request,
+                    lambda query: self._alpaca_request(client.get_option_bars, query, what=what),
+                    refresh=getattr(self, "_refresh_cache", False), empty_ok=listed.__contains__,
+                )
+            except AlpacaOptionsDataPlanError:
+                raise
+            except Exception as exc:
+                logger.warning("Failed to fetch option history batch before %s: %s", loaded_start.date(), exc)
+                bars = None
+            by_symbol = self._rows_by_symbol(bars.df) if bars is not None else {}
+            for _mk, m_asset, _mq, seg_key in chunk:
+                rows = by_symbol.get(self._occ_symbol(m_asset))
+                if rows is None or rows.empty:
+                    empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
+                    empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
+                    store[seg_key] = empty
+                else:
+                    self._finish_option_frame(seg_key, rows, self.tzinfo, needed_start, last_included)
+                if getattr(self, "_refresh_cache", False):
+                    refreshed[seg_key] = True
+
+        result = None
+        for m_key, _ma, _mq in batch:
+            attempts.add((m_key, int(length), str(timestep), search_datetime.date()))
+            loaded_from[m_key] = needed_start
+            segment = store.get(segment_keys[m_key])
+            if segment is None or segment.empty:
+                continue
+            existing = store.get(m_key)
+            merged = segment.copy() if existing is None or existing.empty else pd.concat([segment, existing])
+            merged = merged[~merged.index.duplicated(keep="last")].sort_index()
+            store[m_key] = merged
+            if m_key == key:
+                result = merged
+        return result
 
     def _history_segment(
             self,

@@ -2777,14 +2777,10 @@ class OptionsHelper:
                 except Exception:
                     candidates_to_check = candidates
 
-            for exp_str, exp_date in candidates_to_check:
-                strikes = specific_chain.get(exp_str)
+            def _probe_strikes_for_expiry(exp_str_arg):
+                strikes = specific_chain.get(exp_str_arg)
                 if not strikes:
-                    continue
-
-                # Prefer a strike near the underlying's current price for validation.
-                # Middle-of-chain can be far OTM when chains include very wide strike ranges,
-                # leading to false "no data" results during backtests.
+                    return []
                 strike_candidates: List[float] = []
                 try:
                     iterable = strikes if isinstance(strikes, (list, tuple, set)) else list(strikes)
@@ -2796,7 +2792,7 @@ class OptionsHelper:
                     except (TypeError, ValueError):
                         continue
                 if not strike_candidates:
-                    continue
+                    return []
                 strike_candidates.sort()
                 if underlying_price is not None:
                     near_strikes = [
@@ -2805,30 +2801,80 @@ class OptionsHelper:
                         if (underlying_price * 0.5) <= s <= (underlying_price * 1.5)
                     ]
                     if not near_strikes:
-                        continue
-                    # Validate the expiration using a small set of strikes likely to be traded.
-                    #
-                    # Why: Some providers have sparse historical quote/trade coverage per strike,
-                    # especially for long-dated options. Validating only the nearest-to-underlying
-                    # strike can produce false negatives (expiry rejected even though an OTM strike
-                    # has data). Probe a small ATM+OTM set to reduce churn.
+                        return []
                     atm_strike = min(near_strikes, key=lambda s: abs(s - underlying_price))
-                    strike_probe_candidates: List[float] = []
-
+                    probes: List[float] = []
                     target_mult = 1.2 if call_or_put_caps == "CALL" else 0.8
                     target_strike = underlying_price * target_mult
                     try:
                         otm_strike = min(near_strikes, key=lambda s: abs(s - target_strike))
                     except Exception:
                         otm_strike = None
-                    # Prefer the OTM probe first so we validate the kind of strikes many strategies
-                    # actually trade (e.g., deep-drawdown call buys at ~1.2x underlying).
-                    if otm_strike is not None and otm_strike not in strike_probe_candidates:
-                        strike_probe_candidates.append(otm_strike)
-                    if atm_strike not in strike_probe_candidates:
-                        strike_probe_candidates.append(atm_strike)
-                else:
-                    strike_probe_candidates = [strike_candidates[len(strike_candidates) // 2]]
+                    if otm_strike is not None and otm_strike not in probes:
+                        probes.append(otm_strike)
+                    if atm_strike not in probes:
+                        probes.append(atm_strike)
+                    return probes
+                return [strike_candidates[len(strike_candidates) // 2]]
+
+            # Batch-prefetch candidate expiry probe contracts on backtesting sources that
+            # support prefetch_option_bars (e.g., AlpacaBacktesting) so validating multiple
+            # expiries makes 1 batched request instead of dozens of 1-contract requests.
+            prefetched_probe_map: Dict[str, List[float]] = {}
+            if is_backtesting and validate_quotes and underlying_symbol:
+                broker = getattr(self.strategy, "broker", None)
+                prefetch = getattr(getattr(broker, "data_source", None), "prefetch_option_bars", None)
+                if callable(prefetch):
+                    probe_assets = []
+                    planned_checks = 0
+                    for exp_str, exp_date in candidates_to_check:
+                        if planned_checks >= max_checks:
+                            break
+                        if (
+                            quote_validation_cache is not None
+                            and as_of_date_for_cache is not None
+                            and underlying_symbol
+                        ):
+                            cached = quote_validation_cache.get((underlying_symbol, exp_date, call_or_put_caps))
+                            if isinstance(cached, dict):
+                                cached_available_from = cached.get("available_from")
+                                if isinstance(cached_available_from, date) and as_of_date_for_cache >= cached_available_from:
+                                    break
+                                cached_disabled_until = cached.get("disabled_until")
+                                if isinstance(cached_disabled_until, date) and as_of_date_for_cache < cached_disabled_until:
+                                    continue
+                        probes = _probe_strikes_for_expiry(exp_str)
+                        if not probes:
+                            continue
+                        prefetched_probe_map[exp_str] = probes
+                        planned_checks += 1
+                        for test_strike in probes[:max_strike_probes]:
+                            probe_assets.append(
+                                Asset(
+                                    underlying_symbol,
+                                    asset_type="option",
+                                    expiration=exp_date,
+                                    strike=float(test_strike),
+                                    right=call_or_put,
+                                )
+                            )
+                    if probe_assets:
+                        until = None
+                        try:
+                            until = self.strategy.get_datetime()
+                        except Exception:
+                            until = None
+                        try:
+                            prefetch(probe_assets, until=until) if until is not None else prefetch(probe_assets)
+                        except Exception as exc:
+                            logger.warning("Batched expiry validation prefetch failed: %s", exc)
+
+            for exp_str, exp_date in candidates_to_check:
+                strike_probe_candidates = prefetched_probe_map.get(exp_str)
+                if strike_probe_candidates is None:
+                    strike_probe_candidates = _probe_strikes_for_expiry(exp_str)
+                if not strike_probe_candidates:
+                    continue
 
                 if underlying_symbol:
                     if not validate_quotes:

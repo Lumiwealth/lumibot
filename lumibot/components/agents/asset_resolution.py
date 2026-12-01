@@ -86,7 +86,7 @@ def _iter_data_store_assets(strategy: Any):
         return
     for key in data_store.keys():
         if isinstance(key, tuple) and len(key) == 2:
-            yield key[0], key[1]
+            yield key[0], key[1] if isinstance(key[1], Asset) else None
         else:
             yield key, None
 

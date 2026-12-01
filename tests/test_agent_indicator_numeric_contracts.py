@@ -312,3 +312,19 @@ def test_fibonacci_rejects_corrupt_ohlc(high, low):
     frame = pd.DataFrame({"high": [high], "low": [low]}, index=pd.date_range("2024-01-01", periods=1))
     with pytest.raises(ValueError, match="finite"):
         Indicators._fibonacci_range(frame)
+
+
+def test_resolve_asset_and_quote_ignores_non_asset_timestep_tuple_key():
+    from lumibot.components.agents.asset_resolution import resolve_asset_and_quote
+
+    spy = Asset("SPY")
+    strategy = SimpleNamespace(
+        broker=SimpleNamespace(
+            data_source=SimpleNamespace(
+                _data_store={(spy, "day"): SimpleNamespace(df=pd.DataFrame({"close": [10.0]}), timestep="day")}
+            )
+        )
+    )
+    resolved_asset, resolved_quote = resolve_asset_and_quote(strategy, symbol="SPY", asset_type="stock")
+    assert resolved_asset == spy
+    assert resolved_quote is None

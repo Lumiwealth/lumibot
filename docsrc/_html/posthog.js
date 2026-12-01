@@ -91,9 +91,10 @@
   }
 
   function rewriteBotspotDestinationUrl(href, pagePathname, arm) {
-    if (arm !== "test" || !href) {
+    if (!href) {
       return href;
     }
+    var normalizedArm = arm === "test" ? "test" : "control";
     try {
       var parsed = new URL(href);
       if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
@@ -105,9 +106,11 @@
       if (!isSales && !isColdBootcamp) {
         return href;
       }
-      parsed.pathname = isAiExamplePage(pagePathname) ? "/marketplace" : "/agents";
+      if (normalizedArm === "test") {
+        parsed.pathname = isAiExamplePage(pagePathname) ? "/marketplace" : "/agents";
+      }
       parsed.searchParams.set("utm_exp_flag", DESTINATION_AB_FLAG);
-      parsed.searchParams.set("utm_exp_arm", "test");
+      parsed.searchParams.set("utm_exp_arm", normalizedArm);
       return parsed.toString();
     } catch (error) {
       return href;

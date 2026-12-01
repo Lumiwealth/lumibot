@@ -78,7 +78,10 @@ console.log(JSON.stringify(results));
 """
     out = subprocess.check_output(["node", "-e", node_script], text=True)
     res = json.loads(out)
-    assert res["controlSales"] == "https://botspot.trade/sales?utm_campaign=lumibot_ccxt"
+    assert res["controlSales"].startswith("https://botspot.trade/sales?")
+    assert "utm_campaign=lumibot_ccxt" in res["controlSales"]
+    assert "utm_exp_flag=lumibot_docs_destination_ab_v1" in res["controlSales"]
+    assert "utm_exp_arm=control" in res["controlSales"]
     assert res["testSalesCcxt"].startswith("https://botspot.trade/agents?")
     assert "utm_campaign=lumibot_ccxt" in res["testSalesCcxt"]
     assert "utm_exp_arm=test" in res["testSalesCcxt"]

@@ -63,6 +63,11 @@ LumiBot routes ``self.agents.decide(model=...)`` automatically from the model ID
   ``https://generativelanguage.googleapis.com``, overridable via ``base_url``).
   Authenticate with ``GOOGLE_API_KEY``, ``GEMINI_API_KEY``, or explicit
   ``api_key=...``.
+- **Nace Drex** (``model="nace/drex-max-finance"``): calls Nace's
+  OpenAI-compatible ``POST /v1/decisions`` (default base
+  ``https://console.nace.ai``, overridable via ``base_url``). Authenticate
+  with ``NACE_API_KEY`` or explicit ``api_key=...``. Never routed through the
+  managed gateway.
 - **Managed BotSpot AI Gateway**: when no personal BYOK key or custom
   ``base_url`` is supplied and ``BOTSPOT_AI_GATEWAY_URL`` and
   ``BOTSPOT_AI_GATEWAY_TOKEN`` are set, LumiBot automatically routes both OpenAI

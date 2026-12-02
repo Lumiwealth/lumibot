@@ -42,6 +42,8 @@ class _HistoricalFakeKalshiClient:
                 "settlement_ts": "2026-10-28T18:06:30Z",
                 "result": "yes",
                 "settlement_value_dollars": "1.0000",
+                "updated_time": "2026-10-28T18:06:30Z",
+                "occurrence_datetime": "2026-10-28T17:50:40Z",
                 "last_price_dollars": "0.99",
                 "yes_bid_dollars": "0.98",
                 "yes_ask_dollars": "0.99",
@@ -262,6 +264,8 @@ def test_get_market_metadata_fetches_uncached_ticker_and_blocks_future_or_missin
     assert meta["status"] == "active"
     assert "result" not in meta
     assert "settlement_value_dollars" not in meta
+    assert "updated_time" not in meta
+    assert "occurrence_datetime" not in meta
 
     # Future market opened after simulated now returns empty dict {} (no leak)
     future_meta = ds.get_market_metadata("KXFEDDECISION-26DEC-FUTURE")

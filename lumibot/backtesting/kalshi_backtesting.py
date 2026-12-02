@@ -439,7 +439,14 @@ class KalshiBacktesting(PandasData):
             ):
                 row.pop(key)
         if not settled:
-            for key in ("result", "settlement_value_dollars", "settlement_ts", "expiration_value"):
+            for key in (
+                "result",
+                "settlement_value_dollars",
+                "settlement_ts",
+                "expiration_value",
+                "updated_time",
+                "occurrence_datetime",
+            ):
                 row.pop(key, None)
         row["status"] = (
             "settled"

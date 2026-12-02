@@ -321,7 +321,9 @@ class HyperliquidVenue:
     def normalize_price(price: Decimal, market: Market) -> Decimal:
         if price == price.to_integral_value():
             return price
-        places = min(6 - market.size_decimals, 4 - price.adjusted())
+        # Five significant figures, but never coarser than a whole number: integer prices are
+        # always valid on Hyperliquid, whatever their number of significant figures.
+        places = max(0, min(6 - market.size_decimals, 4 - price.adjusted()))
         with localcontext(Context(prec=160)):
             return price.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_EVEN)
 
@@ -332,7 +334,7 @@ class HyperliquidVenue:
             intended = base * (1 + Decimal(slippage_bps if side == "buy" else -slippage_bps) / 10_000)
             price = self.normalize_price(intended, market)
             if (side == "buy" and price > intended) or (side == "sell" and price < intended):
-                tick = Decimal(1).scaleb(-min(6 - market.size_decimals, 4 - intended.adjusted()))
+                tick = Decimal(1).scaleb(-max(0, min(6 - market.size_decimals, 4 - intended.adjusted())))
                 price += -tick if side == "buy" else tick
             if price <= 0:
                 raise MetaMaskError("PRICE_PRECISION", "Price is below this market's supported precision")

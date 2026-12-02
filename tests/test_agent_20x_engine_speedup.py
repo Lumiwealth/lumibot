@@ -449,7 +449,24 @@ def test_scoped_stock_trader_turn1_input_tokens_at_or_below_4500():
     )
 
 
-def test_chatgpt_plan_llm_receives_prompt_cache_key_for_multiturn_prefix_caching():
+def test_chatgpt_plan_llm_receives_prompt_cache_key_for_multiturn_prefix_caching(tmp_path, monkeypatch):
+    from lumibot.components.agents import chatgpt_auth as auth
+
+    profile = tmp_path / "run.json"
+    monkeypatch.setenv("LUMIBOT_CHATGPT_PROFILE_PATH", str(profile))
+    auth.save_private(
+        profile,
+        {
+            "credential_kind": "run",
+            "run_id": "synthetic-prompt-cache-test",
+            "status": "connected",
+            "scopes": [auth.PLAN_SCOPE],
+            "access_token": "synthetic-run-token",
+            "expires_at": time.time() + 600,
+            "model": "gpt-6-luna",
+            "limits": {"calls": 2, "input_tokens": 3_000_000, "output_tokens": 300_000},
+        },
+    )
     model = _resolve_model_for_adk(
         "chatgpt/gpt-6-luna",
         prompt_cache_key="lumibot:trader:abc123",

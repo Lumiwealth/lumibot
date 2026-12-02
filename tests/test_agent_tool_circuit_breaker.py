@@ -7,6 +7,8 @@ while NEVER blocking order or account mutation tools.
 
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 import pytest
 
 from lumibot.components.agents.runtime import _wrap_tool_callable
@@ -50,7 +52,7 @@ def test_url_tool_404_trips_only_that_broken_url_and_preserves_other_hosts():
 
     def fetch_doc(url: str) -> dict:
         attempts.append(url)
-        if "broken.example.com" in url:
+        if urlparse(url).hostname == "broken.example.com":
             raise RuntimeError("HTTP 404 Not Found")
         return {"ok": True, "url": url, "text": "healthy content"}
 

@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "7e80256eb42e539813440a8c012afab4e9d433a9ada1560c3ccd2a7b9efbb033",
+    "candidate_runtime_fingerprint": "9fa9defa4ee9dd8f078dd03b68d12cc51b67e102226ef033b4eb3e1060db08e0",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",
@@ -16,6 +16,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for 4.6.115 (Dec 2 2026): consolidates PR #1373 and adds point-in-time Alpaca option chain active-date filtering (AlpacaBacktesting._get_option_month_first_dates / _expiration_active_on_date, 1 daily-bars probe per month with non-Friday expiries, cached in .first_dates.json) plus OptionsHelper._walk_strikes() empty-expiry bailout (probes target-delta band, ATM band, and one bounded 40-strike liquid batch before returning None instead of crawling 126+ strikes). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with complete real bid/ask quotes and never construct AlpacaBacktesting or invoke empty-expiry _walk_strikes, so their prices, quotes, fills, and tool results are unchanged; zero new model runs."
+    "reason": "Author review for PR #1373 (Dec 2 2026): point-in-time Alpaca option chain active-date filtering (AlpacaBacktesting._get_option_month_first_dates / _expiration_active_on_date, 1 daily-bars probe per month on multi-weekly/daily chains with >= 6 expirations, cached in .first_dates.json with full month-end coverage validation, retryable backoff on probe errors, non-fatal 403 data-plan handling in get_chains, direct DataFrame reads from _data_store, and serial get_last_prices fallback on batch prefetch error) plus OptionsHelper._walk_strikes() full-expiry batched prefetch on empty/sparse expiries (bounding empty expiries to <= 4 batches while preserving sparse far-OTM strikes) and OptionsHelper.get_expiration_on_or_after_date() horizon_cache fix (never returning a stale non-fallback cached expiry < dt). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with complete real bid/ask quotes and never construct AlpacaBacktesting or invoke empty-expiry _walk_strikes or horizon expiry advancement, so their prices, quotes, fills, and tool results are unchanged; zero new model runs."
   }
 }

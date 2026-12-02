@@ -642,7 +642,16 @@ class AlpacaBacktesting(DataSourceBacktesting):
         until = getattr(self, "_datetime", None)
         for (item_quote, _expiration), option_assets in option_groups.items():
             if len(option_assets) >= 2:
-                self.prefetch_option_bars(option_assets, quote=item_quote, until=until, speculative=True)
+                try:
+                    self.prefetch_option_bars(option_assets, quote=item_quote, until=until, speculative=True)
+                except AlpacaOptionsDataPlanError:
+                    raise
+                except Exception as exc:
+                    logger.debug(
+                        "Batch option prefetch in get_last_prices failed for %d contracts; falling back to serial reads: %s",
+                        len(option_assets),
+                        exc,
+                    )
         return super().get_last_prices(asset_list, quote=quote, exchange=exchange)
 
     def _session_bounds(self, session_date):
@@ -1481,7 +1490,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 continue
             if "-option_" in key:
                 continue
-            df = getattr(data, "df", None)
+            df = data if isinstance(data, pd.DataFrame) else getattr(data, "df", None)
             if df is None or df.empty or "close" not in df.columns:
                 continue
             try:
@@ -1529,12 +1538,28 @@ class AlpacaBacktesting(DataSourceBacktesting):
             remote_cache = None
 
         today_utc = datetime.now(pytz.UTC).date()
+        today_iso = today_utc.isoformat()
+        now_mono = time.monotonic()
         out = {}
         for month in months:
             key = (symbol, month)
             is_final = self._option_month_is_final(month)
+            month_end_date = self._month_end(month)
+            month_end_iso = month_end_date.isoformat()
+
+            def _meta_is_fresh(entry: dict) -> bool:
+                if not isinstance(entry, dict) or entry.get("v") != 1:
+                    return False
+                if entry.get("probed") is not True:
+                    retry_after = entry.get("retry_after")
+                    return isinstance(retry_after, (int, float)) and now_mono < float(retry_after)
+                probe_end_val = str(entry.get("probe_end") or "")
+                if is_final:
+                    return probe_end_val >= month_end_iso
+                return probe_end_val == today_iso
+
             cached = memory.get(key)
-            if cached is not None and (is_final or cached.get("probe_end") == today_utc.isoformat()):
+            if cached is not None and _meta_is_fresh(cached):
                 out[month] = cached
                 continue
 
@@ -1548,9 +1573,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 try:
                     with open(path, "r", encoding="utf-8") as handle:
                         loaded = json.load(handle)
-                    if isinstance(loaded, dict) and loaded.get("v") == 1 and (
-                        is_final or loaded.get("probe_end") == today_utc.isoformat()
-                    ):
+                    if isinstance(loaded, dict) and loaded.get("probed") is True and _meta_is_fresh(loaded):
                         memory[key] = loaded
                         out[month] = loaded
                         continue
@@ -1565,14 +1588,22 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 strike = float(row[2])
                 root = str(row[3]) if len(row) > 3 else symbol
                 by_exp.setdefault(exp, []).append((right, strike, root))
-            if len(by_exp) < 2 or not any(exp.weekday() != 4 for exp in by_exp):
-                meta = {"v": 1, "probed": False, "has_any_bars": False, "first_dates": {}}
+            # Only probe multi-weekly / daily-expiration chains (>= 6 expirations in a month,
+            # e.g. SPY/QQQ/IWM/GLD/TLT). Normal weekly stocks have <= 5 expiries/month even in
+            # Good Friday holiday weeks and never need a chain active-date probe.
+            if len(by_exp) < 6 or not any(exp.weekday() != 4 for exp in by_exp):
+                meta = {
+                    "v": 1,
+                    "probed": True,
+                    "has_any_bars": False,
+                    "probe_end": (month_end_iso if is_final else today_iso),
+                    "first_dates": {},
+                }
                 memory[key] = meta
                 out[month] = meta
                 continue
 
             probe_start_date = month - timedelta(days=int(self.OPTION_CHAIN_MAX_DAYS))
-            month_end_date = self._month_end(month)
             latest_allowed_dt = datetime.now(pytz.UTC) - timedelta(minutes=16)
             probe_end_dt = min(
                 datetime(month_end_date.year, month_end_date.month, month_end_date.day, 23, 59, tzinfo=pytz.UTC),
@@ -1582,7 +1613,13 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 probe_start_date.year, probe_start_date.month, probe_start_date.day, 0, 0, tzinfo=pytz.UTC
             )
             if probe_end_dt <= probe_start_dt:
-                meta = {"v": 1, "probed": False, "has_any_bars": False, "first_dates": {}}
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 60.0,
+                }
                 memory[key] = meta
                 out[month] = meta
                 continue
@@ -1661,11 +1698,30 @@ class AlpacaBacktesting(DataSourceBacktesting):
                             prev = first_by_exp.get(exp_d)
                             if prev is None or bar_d < prev:
                                 first_by_exp[exp_d] = bar_d
-            except AlpacaOptionsDataPlanError:
-                raise
+            except AlpacaOptionsDataPlanError as exc:
+                # Listing contracts does not require historical option-bar access; treat a
+                # data-plan 403 as unavailable active-date metadata so get_chains still works
+                # while actual price/bar reads continue to raise AlpacaOptionsDataPlanError.
+                logger.debug("Skipping Alpaca option chain active-date probe for %s %s (plan restriction): %s", symbol, month, exc)
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 300.0,
+                }
+                memory[key] = meta
+                out[month] = meta
+                continue
             except Exception as exc:
                 logger.debug("Skipping Alpaca option chain active-date probe for %s %s: %s", symbol, month, exc)
-                meta = {"v": 1, "probed": False, "has_any_bars": False, "first_dates": {}}
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 60.0,
+                }
                 memory[key] = meta
                 out[month] = meta
                 continue
@@ -1704,8 +1760,9 @@ class AlpacaBacktesting(DataSourceBacktesting):
             except ValueError:
                 return True
         # Other expirations in the same month traded, while all 4 near-ATM probes for this
-        # expiration had zero daily bars. Drop unlisted future expirations in open months and
-        # untraded non-Friday daily expirations, while keeping past Friday/monthly expiries safe.
+        # expiration had zero daily bars. Drop unlisted future expirations in open months, and
+        # drop untraded non-Friday daily expirations only when >= 6 other expirations in the
+        # same month have corroborating bar history.
         probe_end_str = month_meta.get("probe_end")
         if probe_end_str:
             try:
@@ -1714,7 +1771,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     return False
             except ValueError:
                 pass
-        if expiration.weekday() != 4 and current_date < expiration:
+        if expiration.weekday() != 4 and len(first_dates) >= 6 and current_date < expiration:
             return False
         return True
 

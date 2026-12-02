@@ -2067,9 +2067,11 @@ class OptionsHelper:
             center = jump_idx
             jumped = True
 
-        # Empty-expiry guard: if both the target-delta band and the hop toward ATM had zero
-        # priced strikes, probe the ATM band plus one bounded liquid-zone batch before giving up
-        # instead of crawling 100+ deep-OTM/deep-ITM strikes 6 at a time on an unborn expiration.
+        # Fast empty/sparse-expiry resolution: if both the target-delta band and hop had zero
+        # priced strikes, probe ATM first, then batch-prefetch all remaining unloaded strikes
+        # in one call (chunked at provider batch limits instead of 20+ serial 6-strike calls).
+        # Every listed strike can still win (preserving sparse far-OTM expiries), while truly
+        # empty/unborn expiries exit cleanly in <= 4 provider requests instead of 21+.
         if best_key is None:
             atm_lo, atm_hi = load_band(atm_idx, half_width=band)
             for p_idx in range(atm_lo, atm_hi + 1):
@@ -2079,17 +2081,18 @@ class OptionsHelper:
                         center = p_idx
                         break
         if best_key is None:
-            wide_unloaded = [
+            remaining_unloaded = [
                 i for i in sorted(range(len(strikes)), key=lambda idx: abs(idx - atm_idx))
                 if i not in loaded
-            ][:40]
-            if wide_unloaded:
-                load_indices(wide_unloaded)
-                for p_idx in wide_unloaded:
-                    d_probe = visit(p_idx)
-                    if d_probe is not None:
-                        center = p_idx
-                        break
+            ]
+            if remaining_unloaded:
+                load_indices(remaining_unloaded)
+                for p_idx in remaining_unloaded:
+                    if p_idx not in visited:
+                        d_probe = visit(p_idx)
+                        if d_probe is not None:
+                            center = p_idx
+                            break
         if best_key is None:
             return best
 
@@ -3223,7 +3226,8 @@ class OptionsHelper:
                             is_fallback_expiry = cached_expiry < dt
 
                             if cached.get("chain_fingerprint") == chain_fingerprint:
-                                return cached_expiry
+                                if not is_fallback_expiry or cached.get("is_fallback"):
+                                    return cached_expiry
 
                             # If the fingerprint changed, only reuse "good" expirations (>= dt). For fallback
                             # expirations (< dt), allow the cache to short-circuit repeated work only when the
@@ -3710,6 +3714,7 @@ class OptionsHelper:
                         "expiry": resolved,
                         "valid_until": as_of_date + timedelta(days=ttl_days),
                         "chain_fingerprint": chain_fingerprint,
+                        "is_fallback": resolved < dt,
                     }
                 except Exception:
                     pass
@@ -3743,6 +3748,7 @@ class OptionsHelper:
                             "expiry": resolved,
                             "valid_until": as_of_date + timedelta(days=ttl_days),
                             "chain_fingerprint": chain_fingerprint,
+                            "is_fallback": resolved < dt,
                         }
                     except Exception:
                         pass

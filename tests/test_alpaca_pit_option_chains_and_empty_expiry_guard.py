@@ -159,50 +159,153 @@ def test_get_chains_excludes_unborn_daily_expirations_using_first_active_dates(m
 
 
 def test_get_chains_excludes_unlisted_future_daily_expiry_in_open_month(monkeypatch, tmp_path):
-    # Simulates Dec 2026 open month where Dec 16 Wed has 0 bars while Dec 18 Fri & Dec 31 EOM traded.
+    # Simulates Dec 2026 open daily-expiry month where a future Wed has 0 bars while Fri/EOM traded.
     today = datetime.now(timezone.utc).date()
     next_month_start = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
-    # Pick a Wednesday and a Friday in the open/next month
-    wed = next_month_start
-    while wed.weekday() != 2:
-        wed += timedelta(days=1)
-    fri = wed + timedelta(days=2)
+    # Build 8 realistic weekday expiries in that month (>= 6 triggers daily-chain PIT probe)
+    expiries = []
+    cursor = next_month_start
+    while len(expiries) < 8:
+        if cursor.weekday() < 5:
+            expiries.append(cursor)
+        cursor += timedelta(days=1)
+    wed = next(d for d in expiries if d.weekday() == 2)
+    fri = next(d for d in expiries if d.weekday() == 4)
     contracts = []
-    for exp in (wed, fri):
+    for exp in expiries:
         for strike in (695.0, 700.0, 705.0):
             contracts.append((exp, "PUT", strike))
             contracts.append((exp, "CALL", strike))
 
-    first_dates = {
-        wed: None,  # Not listed yet -> zero bars through today
-        fri: today - timedelta(days=20),
-    }
+    first_dates = {exp: (None if exp == wed else today - timedelta(days=20)) for exp in expiries}
     sim_dt = datetime(today.year, today.month, today.day, 10, 0) - timedelta(days=10)
     source = _make_pit_source(monkeypatch, tmp_path / "cache", contracts, first_dates, sim_dt)
 
     chains = source.get_chains(Asset("SPY"))
-    expiries = sorted(chains["Chains"]["PUT"].keys())
-    assert wed.isoformat() not in expiries
-    assert fri.isoformat() in expiries
+    returned_expiries = sorted(chains["Chains"]["PUT"].keys())
+    assert wed.isoformat() not in returned_expiries
+    assert fri.isoformat() in returned_expiries
 
 
 def test_get_chains_preserves_sparse_stock_when_probe_returns_no_bars_for_month(monkeypatch, tmp_path):
     first_dates = {
+        date(2024, 3, 1): None,
         date(2024, 3, 6): None,
+        date(2024, 3, 7): None,
         date(2024, 3, 8): None,
         date(2024, 3, 15): None,
+        date(2024, 3, 28): None,
     }
-    contracts = [
-        (date(2024, 3, 6), "PUT", 50.0),
-        (date(2024, 3, 6), "CALL", 50.0),
-        (date(2024, 3, 8), "PUT", 50.0),
-        (date(2024, 3, 8), "CALL", 50.0),
-        (date(2024, 3, 15), "PUT", 50.0),
-        (date(2024, 3, 15), "CALL", 50.0),
-    ]
-    source = _make_pit_source(monkeypatch, tmp_path / "cache", contracts, first_dates, datetime(2024, 2, 5, 10, 0))
+    source = _make_pit_source(
+        monkeypatch, tmp_path / "cache", _march_2024_contracts(), first_dates, datetime(2024, 2, 5, 10, 0)
+    )
     chains = source.get_chains(Asset("ILLIQ"))
-    assert sorted(chains["Chains"]["PUT"].keys()) == ["2024-03-06", "2024-03-08", "2024-03-15"]
+    assert sorted(chains["Chains"]["PUT"].keys()) == [
+        "2024-03-01",
+        "2024-03-06",
+        "2024-03-07",
+        "2024-03-08",
+        "2024-03-15",
+        "2024-03-28",
+    ]
+
+
+def test_get_chains_skips_probe_for_good_friday_weekly_stock_under_six_expirations(monkeypatch, tmp_path):
+    # Regular weekly stocks have <= 5 expiries in a month even with a Good Friday Thursday expiry.
+    contracts = [
+        (date(2024, 3, 1), "PUT", 50.0),
+        (date(2024, 3, 8), "PUT", 50.0),
+        (date(2024, 3, 15), "PUT", 50.0),
+        (date(2024, 3, 22), "PUT", 50.0),
+        (date(2024, 3, 28), "PUT", 50.0),  # Good Friday moved to Thursday
+    ]
+    source = _make_pit_source(monkeypatch, tmp_path / "cache", contracts, {}, datetime(2024, 2, 5, 10, 0))
+    chains = source.get_chains(Asset("WKLY"))
+    assert sorted(chains["Chains"]["PUT"].keys()) == [
+        "2024-03-01",
+        "2024-03-08",
+        "2024-03-15",
+        "2024-03-22",
+        "2024-03-28",
+    ]
+    assert len(source._option_client.requests) == 0
+
+
+def test_get_chains_rebuilds_partial_open_month_first_dates_cache_once_month_is_final(monkeypatch, tmp_path):
+    import json
+    import os
+
+    first_dates = {
+        date(2024, 3, 1): date(2024, 1, 18),
+        date(2024, 3, 6): date(2024, 2, 23),
+        date(2024, 3, 7): date(2024, 2, 23),
+        date(2024, 3, 8): date(2024, 1, 25),
+        date(2024, 3, 15): date(2024, 1, 18),
+        date(2024, 3, 28): date(2024, 1, 18),
+    }
+    source = _make_pit_source(
+        monkeypatch, tmp_path / "cache", _march_2024_contracts(), first_dates, datetime(2024, 2, 26, 10, 0)
+    )
+    # Seed a stale mid-month partial cache (probe_end < 2024-03-31) that missed 2024-03-06.
+    cache_path = source._option_month_first_dates_file("SPY", date(2024, 3, 1))
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    with open(cache_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "v": 1,
+                "probed": True,
+                "has_any_bars": True,
+                "probe_start": "2023-12-01",
+                "probe_end": "2024-02-15",
+                "first_dates": {"2024-03-01": "2024-01-18"},
+            },
+            handle,
+        )
+
+    chains = source.get_chains(Asset("SPY"))
+    assert "2024-03-06" in chains["Chains"]["PUT"]
+    assert len(source._option_client.requests) == 1
+
+
+def test_get_chains_returns_contract_list_when_option_bars_plan_forbidden(monkeypatch, tmp_path):
+    from lumibot.backtesting.alpaca_backtesting import AlpacaOptionsDataPlanError
+
+    source = _make_pit_source(
+        monkeypatch, tmp_path / "cache", _march_2024_contracts(), {}, datetime(2024, 2, 5, 10, 0)
+    )
+
+    def raise_plan_error(_req):
+        raise AlpacaOptionsDataPlanError("403 forbidden")
+
+    monkeypatch.setattr(source._option_client, "get_option_bars", raise_plan_error)
+    chains = source.get_chains(Asset("SPY"))
+    assert len(chains["Chains"]["PUT"]) == 6
+
+
+def test_get_underlying_price_for_chain_probe_reads_direct_dataframe_from_data_store(monkeypatch, tmp_path):
+    source = _make_pit_source(
+        monkeypatch, tmp_path / "cache", _march_2024_contracts(), {}, datetime(2024, 2, 5, 10, 0)
+    )
+    idx = pd.DatetimeIndex([pd.Timestamp("2024-02-02 21:00:00+00:00"), pd.Timestamp("2024-02-05 21:00:00+00:00")])
+    source._data_store = {"SPY-day": pd.DataFrame({"close": [494.35, 492.55]}, index=idx)}
+    assert source._get_underlying_price_for_chain_probe("SPY", date(2024, 2, 5)) == 492.55
+
+
+def test_get_last_prices_falls_back_to_serial_reads_when_batch_prefetch_fails(monkeypatch, tmp_path):
+    source = _make_pit_source(
+        monkeypatch, tmp_path / "cache", _march_2024_contracts(), {}, datetime(2024, 2, 5, 10, 0)
+    )
+    opt1 = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2024, 3, 8), strike=490.0, right="PUT")
+    opt2 = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2024, 3, 8), strike=485.0, right="PUT")
+    monkeypatch.setattr(source, "_other_source_for", lambda _item: None)
+    monkeypatch.setattr(source, "prefetch_option_bars", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("batch rejected")))
+    monkeypatch.setattr(
+        AlpacaBacktesting.__mro__[1],
+        "get_last_prices",
+        lambda self, assets, quote=None, exchange=None: {opt1: 3.1, opt2: 1.9},
+    )
+    result = source.get_last_prices([opt1, opt2])
+    assert result == {opt1: 3.1, opt2: 1.9}
 
 
 def test_get_chains_first_dates_shared_across_containers_via_remote_cache(monkeypatch, tmp_path):
@@ -294,10 +397,26 @@ def test_walk_strikes_bails_early_on_unborn_empty_expiry_instead_of_scanning_all
         chains=strat.get_chains(Asset("SPY")),
     )
     assert res is None
-    # Must NOT crawl all 138 strikes in 20+ batches; bounded to target band + ATM band + 1 wide probe (<= 4 batches)
+    # Must NOT crawl all 138 strikes in 20+ 6-strike batches; bounded to seed + ATM + 1 batch (<= 4 calls).
     assert len(strat.prefetch_batches) <= 4, f"Expected <=4 prefetch batches on empty expiry, got {len(strat.prefetch_batches)}"
-    total_prefetched = sum(len(b) for b in strat.prefetch_batches)
-    assert total_prefetched < len(strikes), f"Should bail early instead of fetching all {len(strikes)} strikes (fetched {total_prefetched})"
+
+
+def test_walk_strikes_preserves_sparse_far_otm_strike_while_bounding_batches():
+    strikes = [float(k) for k in range(325, 600, 2)]  # 138 strikes
+    # Sparse expiry where ONLY far-OTM strike 399 has a price/delta
+    strat = _DummyEmptyExpiryStrategy(strikes=strikes, priced_deltas={399.0: -0.10})
+    helper = OptionsHelper(strat)
+
+    res = helper.find_strike_for_delta(
+        underlying_asset=Asset("SPY"),
+        underlying_price=495.0,
+        target_delta=-0.30,
+        expiry=date(2024, 3, 6),
+        right="put",
+        chains=strat.get_chains(Asset("SPY")),
+    )
+    assert res == 399.0
+    assert len(strat.prefetch_batches) <= 4
 
 
 def test_walk_strikes_still_finds_target_strike_on_partially_priced_expiry():
@@ -316,3 +435,38 @@ def test_walk_strikes_still_finds_target_strike_on_partially_priced_expiry():
         chains=strat.get_chains(Asset("SPY")),
     )
     assert res == 485.0
+
+
+def test_horizon_cache_never_returns_earlier_non_fallback_expiry_when_target_advances():
+    """Fixed-horizon lookups (today + 30d) must advance when the cached expiry falls behind dt."""
+    expiries = ["2025-02-07", "2025-02-14", "2025-02-21", "2025-02-28"]
+    chain = {
+        "Multiplier": 100,
+        "Exchange": "SMART",
+        "UnderlyingSymbol": "SPY",
+        "Chains": {
+            "PUT": {exp: [480.0, 490.0, 495.0, 500.0] for exp in expiries},
+            "CALL": {exp: [480.0, 490.0, 495.0, 500.0] for exp in expiries},
+        },
+    }
+
+    class _StaticChainStrat(_DummyEmptyExpiryStrategy):
+        def get_chains(self, _asset):
+            return chain
+
+    strat = _StaticChainStrat(strikes=[480.0, 490.0, 495.0, 500.0], priced_deltas={490.0: -0.30, 495.0: -0.50})
+    helper = OptionsHelper(strat)
+
+    # Monday Jan 6 -> target Feb 5 -> resolves Feb 7 (>= Feb 5)
+    strat._dt = NY.localize(datetime(2025, 1, 6, 10, 0))
+    exp1 = helper.get_expiration_on_or_after_date(
+        date(2025, 2, 5), chain, "put", underlying_asset=Asset("SPY")
+    )
+    assert exp1 == date(2025, 2, 7)
+
+    # Next Monday Jan 13 -> same 30d horizon, same static chain, target Feb 12 -> MUST advance to Feb 14
+    strat._dt = NY.localize(datetime(2025, 1, 13, 10, 0))
+    exp2 = helper.get_expiration_on_or_after_date(
+        date(2025, 2, 12), chain, "put", underlying_asset=Asset("SPY")
+    )
+    assert exp2 == date(2025, 2, 14)

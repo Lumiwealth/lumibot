@@ -1451,17 +1451,14 @@ _BILLING_BODY_KEYWORDS = (
 )
 
 
-# Failures that will not fix themselves on the next run. Typed managed-gateway
-# codes first (model not available, credits or provider quota exhausted, provider
-# key rejected or missing); then own-key provider SDK error types. Everything
-# else (gateway blips, cut-off streams, usage windows, request shape errors,
-# per-run capability renewal) is not permanent.
-_PERMANENT_GATEWAY_CODES = frozenset({
-    "insufficient_credits",
-    "provider_quota_exhausted",
-    "provider_auth_failed",
-    "provider_not_configured",
-})
+# Failures the bot's OWNER must fix, which repeat on every run until they do:
+# on the managed gateway, the owner's monthly AI usage is used up or the model
+# they chose is not available (400); with the owner's own key, the key, model
+# or quota is rejected. Problems on the platform's side (pooled provider keys
+# cooling down or rejected, provider setup missing, billing lookups, capability
+# renewal) and every temporary error are not permanent.
+_PERMANENT_GATEWAY_CODES = frozenset({"insufficient_credits"})
+_PERMANENT_OWN_KEY_CODES = frozenset({"invalid_api_key", "model_not_found", "insufficient_quota"})
 _PERMANENT_ERROR_CLASSES = frozenset({
     "AuthenticationError",
     "PermissionDeniedError",
@@ -1475,13 +1472,14 @@ _PERMANENT_ERROR_CLASSES = frozenset({
 def _agent_failure_is_permanent(exc: BaseException) -> bool:
     """True only for agent failures that will repeat on every run until someone fixes them."""
 
+    from .managed_gateway import ManagedAiGatewayError
+
     typed_code = str(getattr(exc, "code", "") or "").strip().lower()
-    status_code = getattr(exc, "status_code", None)
-    if typed_code:
+    if isinstance(exc, ManagedAiGatewayError):
         if typed_code == "not_found":
-            return status_code in (400, 404)
+            return getattr(exc, "status_code", None) == 400
         return typed_code in _PERMANENT_GATEWAY_CODES
-    return exc.__class__.__name__ in _PERMANENT_ERROR_CLASSES
+    return typed_code in _PERMANENT_OWN_KEY_CODES or exc.__class__.__name__ in _PERMANENT_ERROR_CLASSES
 
 
 def _classify_agent_error(exc: BaseException) -> str:
@@ -1515,11 +1513,8 @@ def _classify_agent_error(exc: BaseException) -> str:
         "subscription_call_id_missing",
     }:
         return "config"
-    if typed_code in {"provider_auth_failed", "unauthorized"}:
+    if typed_code in {"provider_auth_failed", "unauthorized", "renewal_failed"}:
         return "auth"
-    if typed_code == "renewal_failed":
-        # Renewal is refused only on 401/403; a 5xx or no answer is a gateway blip.
-        return "auth" if getattr(exc, "status_code", None) in (401, 403) else "transient"
     if typed_code in {"provider_not_configured", "invalid_request"}:
         return "config"
 

@@ -131,9 +131,13 @@ def test_error_message_is_bounded(monkeypatch, tmp_path):
     [
         (_gateway_error("The requested AI model is not available.", 400, "not_found"), True),
         (_gateway_error("Monthly AI usage is exhausted.", 402, "insufficient_credits"), True),
-        (_gateway_error("Provider quota exhausted.", 402, "provider_quota_exhausted"), True),
-        (_gateway_error("Provider rejected the credentials.", 401, "provider_auth_failed"), True),
-        (_gateway_error("Provider is not configured.", 400, "provider_not_configured"), True),
+        # BotSpot's own provider side (pooled keys cooling down, our key rejected,
+        # our setup missing): an outage on our side, not the owner's to fix.
+        (_gateway_error("Provider quota exhausted.", 402, "provider_quota_exhausted"), False),
+        (_gateway_error("Provider rejected the credentials.", 401, "provider_auth_failed"), False),
+        (_gateway_error("Provider is not configured.", 400, "provider_not_configured"), False),
+        # "AI reservation not found" is an internal billing lookup race (404).
+        (_gateway_error("AI reservation not found.", 404, "not_found"), False),
         (_gateway_error("AI billing policy is unavailable.", 503, "not_found"), False),
         (_gateway_error("Managed AI authorization could not be renewed.", 503, "renewal_failed"), False),
         (_gateway_error("Managed AI authorization could not be renewed.", 401, "renewal_failed"), False),
@@ -182,11 +186,35 @@ def test_successful_decision_is_not_marked_permanent_failure(monkeypatch, tmp_pa
     assert outcome.get("permanent") is not True
 
 
-@pytest.mark.parametrize(
-    "status,category", [(401, "auth"), (403, "auth"), (502, "transient"), (503, "transient"), (None, "transient")]
-)
-def test_renewal_failure_is_auth_only_for_401_or_403(status, category):
+def test_live_renewal_5xx_does_not_mark_the_run_failed(monkeypatch, tmp_path):
+    exc = _gateway_error("Managed AI authorization could not be renewed.", 503, "renewal_failed")
+    outcome = _run(monkeypatch, exc).payload["execution_outcome"]
+    assert outcome["decision_completed"] is False
+    assert outcome["permanent"] is False
+
+
+def test_backtest_renewal_5xx_behavior_is_unchanged(monkeypatch, tmp_path):
     from lumibot.components.agents.runtime import _classify_agent_error
 
-    exc = _gateway_error("Managed AI authorization could not be renewed.", status, "renewal_failed")
-    assert _classify_agent_error(exc) == category
+    exc = _gateway_error("Managed AI authorization could not be renewed.", 503, "renewal_failed")
+    assert _classify_agent_error(exc) == "auth"
+    with pytest.raises(ManagedAiGatewayError):
+        _run(monkeypatch, exc, is_backtesting=True)
+
+
+@pytest.mark.parametrize(
+    "class_name,code,permanent",
+    [
+        ("AuthenticationError", "invalid_api_key", True),
+        ("NotFoundError", "model_not_found", True),
+        ("RateLimitError", "insufficient_quota", True),
+        ("RateLimitError", "rate_limit_exceeded", False),
+        ("BadRequestError", "invalid_request_error", False),
+        ("InternalServerError", "server_error", False),
+    ],
+)
+def test_own_key_sdk_errors_with_code_are_judged_by_owner(monkeypatch, tmp_path, class_name, code, permanent):
+    exc = type(class_name, (Exception,), {})("provider said no")
+    exc.code = code
+    outcome = _run(monkeypatch, exc).payload["execution_outcome"]
+    assert outcome["permanent"] is permanent

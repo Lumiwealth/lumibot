@@ -1614,6 +1614,18 @@ class _Strategy:
             if not hasattr(self, '_last_known_prices'):
                 self._last_known_prices = {}
 
+            # Used for traditional brokers, for crypto this could be 0
+            portfolio_value = self.cash
+            quote_asset = self._quote_asset
+            positions = self.broker.get_tracked_positions(self._name)
+            if not positions or all(p.asset == quote_asset for p in positions):
+                # Fast-path when flat (cash/quote-only): avoid per-minute timezone conversion
+                # and option valuation setup when there are no non-quote positions to value.
+                self._portfolio_value = portfolio_value
+                self._portfolio_value_cache_key = cache_key
+                self._portfolio_value_cache_value = portfolio_value
+                return portfolio_value
+
             # Option quotes are frequently sparse/unreliable outside regular session hours.
             # For backtests, avoid ingesting off-session option marks into portfolio valuation,
             # which can otherwise poison forward-fill with stale placeholder values.
@@ -1651,12 +1663,8 @@ class _Strategy:
                 raw_asset_type = getattr(raw_asset_type, "value", raw_asset_type)
                 return str(raw_asset_type).lower()
 
-            # Used for traditional brokers, for crypto this could be 0
-            portfolio_value = self.cash
-            quote_asset = self._quote_asset
             data_source = self.broker.data_source
             option_source = self.broker.option_source
-            positions = self.broker.get_tracked_positions(self._name)
 
             # Set the base currency for crypto valuations.
 
@@ -1665,6 +1673,32 @@ class _Strategy:
                 # Sessions already reported for last-known valuation marks (one line each).
                 self._forward_fill_warning_cache = set()
             carried_marks = []
+
+            # Every option leg is valued for the same moment: a leg with no real price on this
+            # bar gets an estimate for now instead of a trade from an earlier bar. See
+            # BacktestingBroker.option_marks_for_valuation. Compute estimated marks first so
+            # legs that get an estimated mark skip a redundant _get_price_from_source() read.
+            estimated_marks = {}
+            option_marker = getattr(self.broker, "option_marks_for_valuation", None)
+            if callable(option_marker) and option_marking_allowed:
+                held_options = []
+                seen_opts = set()
+                for position in positions:
+                    pos_asset = position.asset
+                    if pos_asset != quote_asset and isinstance(pos_asset, Asset) and _asset_type_key(pos_asset) == "option":
+                        if pos_asset not in seen_opts:
+                            seen_opts.add(pos_asset)
+                            held_options.append(pos_asset)
+                if held_options:
+                    try:
+                        est = option_marker(held_options, quote_asset)
+                    except Exception:
+                        self.logger.debug("Option valuation estimates unavailable", exc_info=True)
+                        est = None
+                    if isinstance(est, dict):
+                        estimated_marks = est
+                        prices.update(estimated_marks)
+
             for position in positions:
                 asset = position.asset
                 if asset != quote_asset:
@@ -1674,30 +1708,14 @@ class _Strategy:
                         asset = (asset, quote_asset)
                     elif asset_type_key == "option":
                         asset_is_option = True
+                        if asset in estimated_marks:
+                            continue
 
                     if option_source is not None and asset_is_option:
                         source = option_source
                     else:
                         source = data_source
                     prices[asset] = self._get_price_from_source(source, asset)
-
-            # Every option leg is valued for the same moment: a leg with no real price on this
-            # bar gets an estimate for now instead of a trade from an earlier bar. See
-            # BacktestingBroker.option_marks_for_valuation.
-            option_marker = getattr(self.broker, "option_marks_for_valuation", None)
-            if callable(option_marker) and option_marking_allowed:
-                held_options = [
-                    asset for asset in prices
-                    if isinstance(asset, Asset) and _asset_type_key(asset) == "option"
-                ]
-                if held_options:
-                    try:
-                        estimated_marks = option_marker(held_options, quote_asset)
-                    except Exception:
-                        self.logger.debug("Option valuation estimates unavailable", exc_info=True)
-                        estimated_marks = None
-                    if isinstance(estimated_marks, dict):
-                        prices.update(estimated_marks)
 
             for position in positions:
                 position_asset = position.asset

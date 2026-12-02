@@ -13,6 +13,7 @@ from lumibot.entities.chains import Chains
 from lumibot.tools.helpers import get_multileg_quantity_units
 
 logger = logging.getLogger(__name__)
+_STANDARD_NORMAL = NormalDist()
 
 
 @dataclass
@@ -72,6 +73,7 @@ class OptionsHelper:
         # current strategy datetime to avoid repeated get_quote()/get_greeks() work.
         self._per_bar_cache_dt: Optional[datetime] = None
         self._per_bar_option_mark_cache: Dict[Asset, Tuple[Optional[float], Optional[float], Optional[float]]] = {}
+        self._per_bar_option_mark_checked_last_price: set = set()
         self._per_bar_delta_cache: Dict[Tuple[Asset, Optional[float]], Optional[float]] = {}
         self._per_bar_greeks_cache: Dict[Tuple[Asset, Optional[float], Optional[float]], Optional[Dict[str, Any]]] = {}
 
@@ -221,9 +223,19 @@ class OptionsHelper:
         except Exception:
             return
 
-        if self._per_bar_cache_dt != current_dt:
+        prev_dt = self._per_bar_cache_dt
+        if prev_dt is not current_dt and (
+            prev_dt != current_dt
+            or getattr(prev_dt, "fold", 0) != getattr(current_dt, "fold", 0)
+            or (
+                getattr(prev_dt, "tzinfo", None) is not None
+                and getattr(current_dt, "tzinfo", None) is not None
+                and prev_dt.utcoffset() != current_dt.utcoffset()
+            )
+        ):
             self._per_bar_cache_dt = current_dt
             self._per_bar_option_mark_cache = {}
+            self._per_bar_option_mark_checked_last_price = set()
             self._per_bar_delta_cache = {}
             self._per_bar_greeks_cache = {}
 
@@ -297,21 +309,108 @@ class OptionsHelper:
             return None
         return numeric
 
+    def _direct_alpaca_last_price_source(self):
+        """Return the AlpacaBacktesting option source iff snapshot ``get_quote`` is the
+        un-overridden ``AlpacaBacktesting.get_quote`` (which delegates directly to ``get_last_price``)
+        and the strategy does not override ``get_quote`` or ``get_last_price``.
+
+        Class-level checks are cached per (broker, source) identity; instance-level ``__dict__``
+        overrides are checked dynamically so test monkeypatches are always honored.
+        """
+        strat = self.strategy
+        strat_dict = getattr(strat, "__dict__", None)
+        broker = strat_dict.get("broker") if strat_dict is not None else getattr(strat, "broker", None)
+        if broker is None:
+            return None
+        cached = self.__dict__.get("_direct_alpaca_source_check")
+        broker_dict = getattr(broker, "__dict__", None)
+        source = (
+            (broker_dict.get("option_source") or broker_dict.get("data_source"))
+            if broker_dict is not None
+            else (getattr(broker, "option_source", None) or getattr(broker, "data_source", None))
+        )
+        if source is None:
+            return None
+        if cached is None or cached[0] is not broker or cached[1] is not source:
+            eligible = False
+            try:
+                if getattr(broker, "IS_BACKTESTING_BROKER", False) is True:
+                    from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
+                    from lumibot.strategies.strategy import Strategy
+
+                    if (
+                        isinstance(source, AlpacaBacktesting)
+                        and getattr(type(source), "get_quote", None) is AlpacaBacktesting.get_quote
+                        and getattr(type(strat), "get_quote", None) is Strategy.get_quote
+                        and getattr(type(strat), "get_last_price", None) is Strategy.get_last_price
+                    ):
+                        eligible = True
+            except Exception:
+                eligible = False
+            cached = (broker, source, eligible)
+            self.__dict__["_direct_alpaca_source_check"] = cached
+        if not cached[2]:
+            return None
+        src_dict = getattr(source, "__dict__", None)
+        if (src_dict is not None and "get_quote" in src_dict) or (
+            strat_dict is not None and ("get_quote" in strat_dict or "get_last_price" in strat_dict)
+        ):
+            return None
+        return source
+
+    def _quote_already_checked_last_price(self, cache_key=None) -> bool:
+        """True only when the selected snapshot mark path actually attempted the equivalent
+        ``get_last_price`` read (and ``Strategy.get_last_price`` is not overridden)."""
+        if cache_key is None:
+            return self._direct_alpaca_last_price_source() is not None
+        checked = self.__dict__.get("_per_bar_option_mark_checked_last_price")
+        if not checked or cache_key not in checked:
+            return False
+        return self._direct_alpaca_last_price_source() is not None
+
     def _get_option_mark_from_quote(
         self,
         option_asset: Asset,
         *,
         snapshot: bool = False,
+        _skip_reset: bool = False,
     ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
         """Return (mark_price, bid, ask) derived from quotes; never calls get_last_price()."""
-        self._reset_per_bar_caches_if_needed()
+        if not _skip_reset:
+            self._reset_per_bar_caches_if_needed()
 
         cache_key = (option_asset, bool(snapshot))
         cached = self._per_bar_option_mark_cache.get(cache_key)
         if cached is not None:
             return cached
 
-        batch = getattr(self, "_quote_batch", None)
+        batch = self.__dict__.get("_quote_batch")
+        # PERF: for trade-bar-only option sources (e.g. AlpacaBacktesting) whose bound get_quote
+        # is the un-overridden AlpacaBacktesting.get_quote delegating to get_last_price(), read the
+        # mark directly to avoid allocating transient Quote objects during delta strike walks.
+        if snapshot and batch is None:
+            source = self._direct_alpaca_last_price_source()
+            if source is not None:
+                try:
+                    raw_price = source.get_last_price(option_asset, quote=None, exchange=None)
+                except Exception:
+                    return None, None, None
+                if raw_price is None:
+                    price = None
+                else:
+                    try:
+                        numeric = float(raw_price)
+                        price = numeric if (math.isfinite(numeric) and numeric > 0.0) else None
+                    except (TypeError, ValueError):
+                        price = None
+                result = (price, None, None)
+                self._per_bar_option_mark_cache[cache_key] = result
+                checked = self.__dict__.get("_per_bar_option_mark_checked_last_price")
+                if checked is None:
+                    checked = set()
+                    self.__dict__["_per_bar_option_mark_checked_last_price"] = checked
+                checked.add(cache_key)
+                return result
         try:
             if batch is not None and option_asset in batch:
                 quote = batch[option_asset]
@@ -1088,8 +1187,7 @@ class OptionsHelper:
                             is_index_like = False
                         sigma = 0.25 if is_index_like else 0.35
 
-                        nd = NormalDist()
-                        d1 = nd.inv_cdf(call_delta)
+                        d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
                         sig_sqrt_t = sigma * math.sqrt(t_years)
                         if sig_sqrt_t > 0:
                             ln_s_over_k = (d1 * sig_sqrt_t) - (0.5 * sigma * sigma * t_years)
@@ -1320,8 +1418,8 @@ class OptionsHelper:
                 return None
             return numeric
 
-        option_price, _, _ = self._get_option_mark_from_quote(option, snapshot=True)
-        if option_price is None:
+        option_price, _, _ = self._get_option_mark_from_quote(option, snapshot=True, _skip_reset=True)
+        if option_price is None and not self._quote_already_checked_last_price((option, True)):
             try:
                 option_price = _coerce_price(self.strategy.get_last_price(option))
             except Exception:
@@ -1455,7 +1553,7 @@ class OptionsHelper:
             if sig_sqrt_t <= 0:
                 return None
             d1 = (math.log(underlying_price / strike) + 0.5 * sigma * sigma * t_years) / sig_sqrt_t
-            call_delta = NormalDist().cdf(d1)
+            call_delta = _STANDARD_NORMAL.cdf(d1)
             return call_delta if is_call else (call_delta - 1.0)
         except Exception:
             return None
@@ -1541,7 +1639,7 @@ class OptionsHelper:
                 except Exception:
                     index_like = False
                 sigma = 0.25 if index_like else 0.35
-                d1 = NormalDist().inv_cdf(call_delta)
+                d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
                 sig_sqrt_t = sigma * math.sqrt(t_years)
                 if sig_sqrt_t > 0:
                     estimate = underlying_price / math.exp(d1 * sig_sqrt_t - 0.5 * sigma * sigma * t_years)
@@ -2777,14 +2875,10 @@ class OptionsHelper:
                 except Exception:
                     candidates_to_check = candidates
 
-            for exp_str, exp_date in candidates_to_check:
-                strikes = specific_chain.get(exp_str)
+            def _probe_strikes_for_expiry(exp_str_arg):
+                strikes = specific_chain.get(exp_str_arg)
                 if not strikes:
-                    continue
-
-                # Prefer a strike near the underlying's current price for validation.
-                # Middle-of-chain can be far OTM when chains include very wide strike ranges,
-                # leading to false "no data" results during backtests.
+                    return []
                 strike_candidates: List[float] = []
                 try:
                     iterable = strikes if isinstance(strikes, (list, tuple, set)) else list(strikes)
@@ -2796,7 +2890,7 @@ class OptionsHelper:
                     except (TypeError, ValueError):
                         continue
                 if not strike_candidates:
-                    continue
+                    return []
                 strike_candidates.sort()
                 if underlying_price is not None:
                     near_strikes = [
@@ -2805,30 +2899,80 @@ class OptionsHelper:
                         if (underlying_price * 0.5) <= s <= (underlying_price * 1.5)
                     ]
                     if not near_strikes:
-                        continue
-                    # Validate the expiration using a small set of strikes likely to be traded.
-                    #
-                    # Why: Some providers have sparse historical quote/trade coverage per strike,
-                    # especially for long-dated options. Validating only the nearest-to-underlying
-                    # strike can produce false negatives (expiry rejected even though an OTM strike
-                    # has data). Probe a small ATM+OTM set to reduce churn.
+                        return []
                     atm_strike = min(near_strikes, key=lambda s: abs(s - underlying_price))
-                    strike_probe_candidates: List[float] = []
-
+                    probes: List[float] = []
                     target_mult = 1.2 if call_or_put_caps == "CALL" else 0.8
                     target_strike = underlying_price * target_mult
                     try:
                         otm_strike = min(near_strikes, key=lambda s: abs(s - target_strike))
                     except Exception:
                         otm_strike = None
-                    # Prefer the OTM probe first so we validate the kind of strikes many strategies
-                    # actually trade (e.g., deep-drawdown call buys at ~1.2x underlying).
-                    if otm_strike is not None and otm_strike not in strike_probe_candidates:
-                        strike_probe_candidates.append(otm_strike)
-                    if atm_strike not in strike_probe_candidates:
-                        strike_probe_candidates.append(atm_strike)
-                else:
-                    strike_probe_candidates = [strike_candidates[len(strike_candidates) // 2]]
+                    if otm_strike is not None and otm_strike not in probes:
+                        probes.append(otm_strike)
+                    if atm_strike not in probes:
+                        probes.append(atm_strike)
+                    return probes
+                return [strike_candidates[len(strike_candidates) // 2]]
+
+            # Batch-prefetch candidate expiry probe contracts on backtesting sources that
+            # support prefetch_option_bars (e.g., AlpacaBacktesting) so validating multiple
+            # expiries makes 1 batched request instead of dozens of 1-contract requests.
+            prefetched_probe_map: Dict[str, List[float]] = {}
+            if is_backtesting and validate_quotes and underlying_symbol:
+                broker = getattr(self.strategy, "broker", None)
+                prefetch = getattr(getattr(broker, "data_source", None), "prefetch_option_bars", None)
+                if callable(prefetch):
+                    probe_assets = []
+                    planned_checks = 0
+                    for exp_str, exp_date in candidates_to_check:
+                        if planned_checks >= max_checks:
+                            break
+                        if (
+                            quote_validation_cache is not None
+                            and as_of_date_for_cache is not None
+                            and underlying_symbol
+                        ):
+                            cached = quote_validation_cache.get((underlying_symbol, exp_date, call_or_put_caps))
+                            if isinstance(cached, dict):
+                                cached_available_from = cached.get("available_from")
+                                if isinstance(cached_available_from, date) and as_of_date_for_cache >= cached_available_from:
+                                    break
+                                cached_disabled_until = cached.get("disabled_until")
+                                if isinstance(cached_disabled_until, date) and as_of_date_for_cache < cached_disabled_until:
+                                    continue
+                        probes = _probe_strikes_for_expiry(exp_str)
+                        if not probes:
+                            continue
+                        prefetched_probe_map[exp_str] = probes
+                        planned_checks += 1
+                        for test_strike in probes[:max_strike_probes]:
+                            probe_assets.append(
+                                Asset(
+                                    underlying_symbol,
+                                    asset_type="option",
+                                    expiration=exp_date,
+                                    strike=float(test_strike),
+                                    right=call_or_put,
+                                )
+                            )
+                    if probe_assets:
+                        until = None
+                        try:
+                            until = self.strategy.get_datetime()
+                        except Exception:
+                            until = None
+                        try:
+                            prefetch(probe_assets, until=until) if until is not None else prefetch(probe_assets)
+                        except Exception as exc:
+                            logger.warning("Batched expiry validation prefetch failed: %s", exc)
+
+            for exp_str, exp_date in candidates_to_check:
+                strike_probe_candidates = prefetched_probe_map.get(exp_str)
+                if strike_probe_candidates is None:
+                    strike_probe_candidates = _probe_strikes_for_expiry(exp_str)
+                if not strike_probe_candidates:
+                    continue
 
                 if underlying_symbol:
                     if not validate_quotes:

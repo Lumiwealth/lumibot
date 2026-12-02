@@ -63,14 +63,160 @@ _PROGRESS_LAST_PRINT: "weakref.WeakKeyDictionary[object, dict[str, tuple[float, 
 _PROGRESS_LAST_PRINT_FALLBACK: dict[tuple[int, str], tuple[float, str]] = {}
 
 
+def safe_tz_localize(obj, tz, *, ambiguous_scalar: bool = True, nonexistent: str = "shift_forward"):
+    """Localize or convert a Timestamp, DatetimeIndex, Series, or datetime safely across DST transitions.
+
+    - Fall-back repeated hour (AmbiguousTimeError):
+      - DatetimeIndex/Series try ``ambiguous="infer"`` first so monotonic 24/7 series keep
+        both EDT and EST instants in order, falling back to ``ambiguous_scalar`` (default
+        ``True``, the earlier instant, matching ``DataSource.localize_datetime`` so backtests
+        never read ahead by an hour).
+      - Scalar Timestamp/datetime use ``ambiguous_scalar`` (default ``True``).
+    - Spring-forward skipped hour (NonExistentTimeError): shifts forward via ``nonexistent``.
+    """
+    if tz is None:
+        if isinstance(obj, pd.Series):
+            return obj.dt.tz_localize(None) if obj.dt.tz is not None else obj
+        if isinstance(obj, (pd.Timestamp, pd.DatetimeIndex)):
+            return obj.tz_localize(None) if obj.tz is not None else obj
+        if isinstance(obj, dt.datetime):
+            return obj.replace(tzinfo=None)
+        return obj
+
+    if isinstance(obj, pd.Timestamp):
+        if obj.tzinfo is not None:
+            if obj.tzinfo is tz:
+                return obj
+            obj_zone = getattr(obj.tzinfo, "zone", None)
+            tz_zone = getattr(tz, "zone", tz if isinstance(tz, str) else None)
+            if obj_zone is not None and obj_zone == tz_zone:
+                return obj
+            return obj.tz_convert(tz)
+        return obj.tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
+
+    if isinstance(obj, pd.DatetimeIndex):
+        if obj.tz is not None:
+            return obj.tz_convert(tz)
+        try:
+            return obj.tz_localize(tz, ambiguous="infer", nonexistent=nonexistent)
+        except (pytz.AmbiguousTimeError, ValueError):
+            return obj.tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
+
+    if isinstance(obj, pd.Series):
+        if obj.dt.tz is not None:
+            return obj.dt.tz_convert(tz)
+        try:
+            return obj.dt.tz_localize(tz, ambiguous="infer", nonexistent=nonexistent)
+        except (pytz.AmbiguousTimeError, ValueError):
+            return obj.dt.tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
+
+    if isinstance(obj, dt.datetime):
+        if obj.tzinfo is not None and obj.tzinfo.utcoffset(obj) is not None:
+            return obj.astimezone(tz)
+        # Apply the exact same DST policy (ambiguous_scalar + nonexistent, including "raise"
+        # and ZoneInfo targets) as pandas Timestamps, then return a Python datetime.
+        ts = pd.Timestamp(obj).tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
+        if pd.isna(ts):
+            return ts
+        return ts.to_pydatetime()
+
+    ts = pd.Timestamp(obj)
+    return safe_tz_localize(ts, tz, ambiguous_scalar=ambiguous_scalar, nonexistent=nonexistent)
+
+
+_UTC_FLOOR_OFFSET_ALIGNED_CACHE: dict[tuple[str, int], bool] = {}
+
+
+def _parse_utc_floor_step_seconds(freq: str) -> int | None:
+    """Return step size in seconds when ``freq`` is a fixed-duration sub-day step, else None."""
+    freq_norm = str(freq or "").strip().lower()
+    if freq_norm in {"s", "1s"}:
+        return 1
+    if freq_norm in {"min", "1min", "t", "1t"}:
+        return 60
+    if freq_norm in {"h", "1h"}:
+        return 3600
+    if freq_norm.endswith("min") and freq_norm[:-3].isdigit():
+        n = int(freq_norm[:-3])
+        return n * 60 if n > 0 and n <= 60 else None
+    if freq_norm.endswith("s") and freq_norm[:-1].isdigit():
+        n = int(freq_norm[:-1])
+        return n if n > 0 and n <= 3600 else None
+    return None
+
+
+def _tz_offsets_align_with_step(obj: pd.DatetimeIndex, step_seconds: int) -> bool:
+    """True only when every timestamp's UTC offset in ``obj`` is a multiple of ``step_seconds``."""
+    if step_seconds <= 0 or (3600 % step_seconds) != 0:
+        return False
+    tz = obj.tz
+    if tz is None:
+        return False
+    tz_key = getattr(tz, "zone", None) or getattr(tz, "key", None) or str(tz)
+    cache_key = (tz_key, step_seconds)
+    zone_aligned = _UTC_FLOOR_OFFSET_ALIGNED_CACHE.get(cache_key)
+    if zone_aligned is None:
+        zone_aligned = True
+        for probe_month in (1, 7):
+            try:
+                probe = pd.Timestamp(year=2026, month=probe_month, day=15, hour=12, tz=tz)
+                off = probe.utcoffset()
+                if off is None or int(off.total_seconds()) % step_seconds != 0:
+                    zone_aligned = False
+                    break
+            except Exception:
+                zone_aligned = False
+                break
+        if len(_UTC_FLOOR_OFFSET_ALIGNED_CACHE) > 512:
+            _UTC_FLOOR_OFFSET_ALIGNED_CACHE.clear()
+        _UTC_FLOOR_OFFSET_ALIGNED_CACHE[cache_key] = zone_aligned
+    if not zone_aligned:
+        return False
+    # Also verify the actual boundary timestamps of ``obj`` (guards historical LMT/custom offsets).
+    for sample in (obj[0], obj[-1]):
+        off = sample.utcoffset()
+        if off is None or int(off.total_seconds()) % step_seconds != 0:
+            return False
+    return True
+
+
+def safe_tz_floor(obj, freq: str):
+    """Floor a Timestamp or DatetimeIndex without raising DST AmbiguousTimeError/NonExistentTimeError.
+
+    Preserves each aware timestamp's exact DST fold (EDT vs EST) during fall-back hours.
+    """
+    if isinstance(obj, pd.Timestamp):
+        if obj.tzinfo is None:
+            return obj.floor(freq)
+        return obj.floor(freq, ambiguous=bool(obj.dst()), nonexistent="shift_forward")
+
+    if isinstance(obj, pd.DatetimeIndex):
+        if obj.tz is None or len(obj) == 0:
+            return obj.floor(freq)
+        # Only floor in UTC when every UTC offset aligns with the step (e.g. whole-hour offsets
+        # with 1min/15min/1h steps); otherwise preserve local wall-clock bucket boundaries.
+        step_seconds = _parse_utc_floor_step_seconds(freq)
+        if step_seconds is not None and _tz_offsets_align_with_step(obj, step_seconds):
+            try:
+                return obj.tz_convert("UTC").floor(freq).tz_convert(obj.tz)
+            except Exception:
+                pass
+        try:
+            return obj.floor(freq)
+        except (pytz.AmbiguousTimeError, pytz.NonExistentTimeError, ValueError):
+            try:
+                return obj.floor(freq, ambiguous="infer", nonexistent="shift_forward")
+            except (pytz.AmbiguousTimeError, ValueError):
+                dst_flags = [bool(t.dst()) for t in obj]
+                return obj.floor(freq, ambiguous=dst_flags, nonexistent="shift_forward")
+
+    return pd.Timestamp(obj).floor(freq)
+
+
 def _format_datetime_to_tz(dtm, tzinfo: pytz.BaseTzInfo):
     if pd.isna(dtm):
         return dtm
-    ts = pd.Timestamp(dtm)
-    if ts.tz is None:
-        ts = ts.tz_localize(tzinfo)
-    else:
-        ts = ts.tz_convert(tzinfo)
+    ts = safe_tz_localize(pd.Timestamp(dtm), tzinfo)
     return ts.to_pydatetime()
 
 
@@ -107,11 +253,11 @@ def _get_trading_days_disk_cache_path(market: str, start_day, end_day, tz_name: 
 def _normalize_schedule_index(schedule: pd.DataFrame, tzinfo: pytz.BaseTzInfo) -> pd.DataFrame:
     idx = schedule.index
     if isinstance(idx, pd.DatetimeIndex):
-        schedule.index = idx.tz_localize(tzinfo) if idx.tz is None else idx.tz_convert(tzinfo)
+        schedule.index = safe_tz_localize(idx, tzinfo)
     else:
         try:
             tmp = pd.to_datetime(idx, errors="raise")
-            schedule.index = pd.DatetimeIndex(tmp).tz_localize(tzinfo)
+            schedule.index = safe_tz_localize(pd.DatetimeIndex(tmp), tzinfo)
         except ValueError:
             tmp = pd.to_datetime(idx, utc=True)
             schedule.index = tmp.tz_convert(tzinfo)

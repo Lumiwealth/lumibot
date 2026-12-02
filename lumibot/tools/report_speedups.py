@@ -163,8 +163,12 @@ def prefetch_risk_free_rate(last_needed_datetime) -> threading.Thread | None:
 
 def wait_for_risk_free_prefetch() -> None:
     """Wait for any started risk-free download so a lookup never downloads it twice."""
+    if not _risk_free_threads:
+        return
     with _risk_free_lock:
-        threads = list(_risk_free_threads.values())
+        threads = [t for t in _risk_free_threads.values() if t.is_alive()]
+    if not threads:
+        return
     current = threading.current_thread()
     for thread in threads:
         if thread is not current:

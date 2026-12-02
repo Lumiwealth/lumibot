@@ -1450,6 +1450,7 @@ class Broker(ABC):
         self._tracked_orders_cache_key = None
         self._tracked_orders_filter_cache.clear()
         self._active_tracked_orders_filter_cache.clear()
+        self.__dict__.pop("_bucket_filter_indexes", None)
 
     @staticmethod
     def _iter_order_tree(orders):
@@ -1561,7 +1562,9 @@ class Broker(ABC):
                 return
             if order is not incoming:
                 if incoming.order_class == Order.OrderClass.MULTILEG and incoming.asset.asset_type == "multileg":
-                    order.asset = incoming.asset
+                    if order.asset != incoming.asset:
+                        order.asset = incoming.asset
+                        self._invalidate_order_caches()
                 order.quantity = incoming.quantity
                 order.avg_fill_price = incoming.avg_fill_price
                 order.error_message = incoming.error_message
@@ -1757,6 +1760,7 @@ class Broker(ABC):
         if (matched_order.order_class == Order.OrderClass.MULTILEG
                 and matched_order.asset.asset_type == "multileg" and order_lumi.asset != matched_order.asset):
             order_lumi.asset = matched_order.asset
+            self._invalidate_order_caches()
             changed = True
         if matched_order.child_orders:
             order_lumi.child_orders = [
@@ -3325,25 +3329,185 @@ class Broker(ABC):
                     return found
         return None
 
+    def _sync_bucket_filter_index(self, bucket):
+        """Incrementally maintain per-strategy and per-(strategy, asset) queues for one order bucket.
+
+        In high-trade-count backtests (16,000+ fills), ``_filled_orders`` receives monotonic
+        appends and periodic ``trim_to_last`` front-trims. Tracking ``trimmed_count`` and
+        ``non_fifo_revision`` lets us pop only trimmed entries from the front and append only
+        newly added entries to the back in O(delta) time, avoiding O(N^2) rebuilds. Any non-FIFO
+        mutation (remove/replace) triggers a single clean rebuild for that bucket.
+        """
+        indexes = self.__dict__.get("_bucket_filter_indexes")
+        if indexes is None:
+            indexes = {}
+            self.__dict__["_bucket_filter_indexes"] = indexes
+        bucket_id = id(bucket)
+        items = bucket.get_list()
+        cur_len = len(items)
+        cur_rev = getattr(bucket, "revision", None)
+        cur_trimmed = getattr(bucket, "trimmed_count", None)
+        cur_non_fifo = getattr(bucket, "non_fifo_revision", None)
+        cur_total_seq = (cur_trimmed + cur_len) if cur_trimmed is not None else None
+        state = indexes.get(bucket_id)
+        if state is not None and state[0] is bucket:
+            prev_rev, prev_trimmed, prev_non_fifo, prev_total_seq, by_strat, by_asset, by_strat_asset = state[1:]
+            if cur_rev is not None and prev_rev == cur_rev and prev_total_seq == cur_total_seq:
+                return by_strat, by_asset, by_strat_asset
+            if (
+                cur_trimmed is not None
+                and prev_trimmed is not None
+                and cur_non_fifo is not None
+                and cur_non_fifo == prev_non_fifo
+                and cur_trimmed >= prev_trimmed
+                and cur_total_seq >= prev_total_seq
+            ):
+                if cur_trimmed > prev_trimmed:
+                    for mapping in (by_strat, by_asset, by_strat_asset):
+                        empty_keys = []
+                        for k, (seqs, orders) in mapping.items():
+                            while seqs and seqs[0] < cur_trimmed:
+                                seqs.popleft()
+                                orders.popleft()
+                            if not seqs:
+                                empty_keys.append(k)
+                        for k in empty_keys:
+                            del mapping[k]
+                appended = cur_total_seq - prev_total_seq
+                if appended > 0:
+                    start_idx = max(0, cur_len - appended)
+                    seq = cur_trimmed + start_idx
+                    for order in items[start_idx:]:
+                        s_name = order.strategy
+                        a_obj = order.asset
+                        entry = by_strat.get(s_name)
+                        if entry is None:
+                            entry = (deque(), deque())
+                            by_strat[s_name] = entry
+                        entry[0].append(seq)
+                        entry[1].append(order)
+
+                        entry = by_asset.get(a_obj)
+                        if entry is None:
+                            entry = (deque(), deque())
+                            by_asset[a_obj] = entry
+                        entry[0].append(seq)
+                        entry[1].append(order)
+
+                        sa_key = (s_name, a_obj)
+                        entry = by_strat_asset.get(sa_key)
+                        if entry is None:
+                            entry = (deque(), deque())
+                            by_strat_asset[sa_key] = entry
+                        entry[0].append(seq)
+                        entry[1].append(order)
+                        seq += 1
+                indexes[bucket_id] = (
+                    bucket,
+                    cur_rev,
+                    cur_trimmed,
+                    cur_non_fifo,
+                    cur_total_seq,
+                    by_strat,
+                    by_asset,
+                    by_strat_asset,
+                )
+                return by_strat, by_asset, by_strat_asset
+
+        by_strat = {}
+        by_asset = {}
+        by_strat_asset = {}
+        base_seq = cur_trimmed if cur_trimmed is not None else 0
+        for offset, order in enumerate(items):
+            seq = base_seq + offset
+            s_name = order.strategy
+            a_obj = order.asset
+            entry = by_strat.get(s_name)
+            if entry is None:
+                entry = (deque(), deque())
+                by_strat[s_name] = entry
+            entry[0].append(seq)
+            entry[1].append(order)
+
+            entry = by_asset.get(a_obj)
+            if entry is None:
+                entry = (deque(), deque())
+                by_asset[a_obj] = entry
+            entry[0].append(seq)
+            entry[1].append(order)
+
+            sa_key = (s_name, a_obj)
+            entry = by_strat_asset.get(sa_key)
+            if entry is None:
+                entry = (deque(), deque())
+                by_strat_asset[sa_key] = entry
+            entry[0].append(seq)
+            entry[1].append(order)
+        indexes[bucket_id] = (
+            bucket,
+            cur_rev,
+            cur_trimmed,
+            cur_non_fifo,
+            cur_total_seq,
+            by_strat,
+            by_asset,
+            by_strat_asset,
+        )
+        return by_strat, by_asset, by_strat_asset
+
     def get_tracked_orders(self, strategy=None, asset=None) -> list[Order]:
         """get all tracked orders for a given strategy"""
         strategy_name = self._strategy_name_from_input(strategy)
-        tracked_orders = self._tracked_orders
-        cache_key = (self._tracked_orders_cache_key, strategy_name, asset)
-        cached = self._tracked_orders_filter_cache.get(cache_key)
-        if cached is not None or cache_key in self._tracked_orders_filter_cache:
-            return list(cached)
-
         if strategy_name is None and asset is None:
-            result = list(tracked_orders)
-        else:
-            result = []
-            for order in tracked_orders:
-                if (strategy_name is None or order.strategy == strategy_name) and (asset is None or order.asset == asset):
-                    result.append(order)
+            return list(self._tracked_orders)
 
-        self._cache_result(self._tracked_orders_filter_cache, cache_key, result)
-        return list(result)
+        with self._lock:
+            cache_key = (
+                getattr(self._unprocessed_orders, "revision", 0),
+                getattr(self._new_orders, "revision", 0),
+                getattr(self._partially_filled_orders, "revision", 0),
+                getattr(self._filled_orders, "revision", 0),
+                getattr(self._error_orders, "revision", 0),
+                getattr(self._canceled_orders, "revision", 0),
+                getattr(self._placeholder_orders, "revision", 0),
+            )
+            filter_key = (cache_key, strategy_name, asset)
+            cached = self._tracked_orders_filter_cache.get(filter_key)
+            if cached is not None or filter_key in self._tracked_orders_filter_cache:
+                return list(cached)
+
+            result: list[Order] = []
+            for bucket in (
+                self._unprocessed_orders,
+                self._new_orders,
+                self._partially_filled_orders,
+                self._filled_orders,
+                self._error_orders,
+                self._canceled_orders,
+                self._placeholder_orders,
+            ):
+                items = bucket.get_list()
+                if not items:
+                    continue
+                if len(items) >= 32:
+                    by_strat, by_asset, by_strat_asset = self._sync_bucket_filter_index(bucket)
+                    if strategy_name is not None and asset is not None:
+                        matched = by_strat_asset.get((strategy_name, asset))
+                    elif strategy_name is not None:
+                        matched = by_strat.get(strategy_name)
+                    else:
+                        matched = by_asset.get(asset)
+                    if matched:
+                        result.extend(matched[1])
+                else:
+                    for order in items:
+                        if (strategy_name is None or order.strategy == strategy_name) and (
+                            asset is None or order.asset == asset
+                        ):
+                            result.append(order)
+
+            self._cache_result(self._tracked_orders_filter_cache, filter_key, result)
+            return list(result)
 
     def _order_checkpoint_account_identity(self):
         return getattr(self, "account_number", None)

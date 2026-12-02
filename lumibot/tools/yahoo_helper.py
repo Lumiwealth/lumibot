@@ -1,18 +1,21 @@
+import copy
 import os
 import pickle
 import re
 import time
 import random
+from collections import OrderedDict
 from pathlib import Path
 from datetime import datetime, timedelta
 
+import numpy as np
 import pandas as pd
 import yfinance as yf
 from fp.fp import FreeProxy
 
 from ..constants import LUMIBOT_CACHE_FOLDER, LUMIBOT_DEFAULT_PYTZ
 from .lumibot_logger import get_logger
-from .helpers import get_lumibot_datetime
+from .helpers import get_lumibot_datetime, safe_tz_localize
 
 logger = get_logger(__name__)
 
@@ -81,8 +84,39 @@ class YahooHelper:
 
     # ====================Caching methods=================================
 
+    # In-memory cache of loaded pickle files keyed by pickle_file_path -> (mtime_ns, size, _YahooData)
+    # Prevents thousands of repeated disk pickle.load() calls per minute in backtests (e.g. ^IRX).
+    # Canonical cached objects stay private; public callers always receive isolated copies so
+    # mutating consumers (e.g. YahooData._append_data deleting Adj Close) cannot corrupt cached frames.
+    _PICKLE_MEM_CACHE = OrderedDict()
+    _PICKLE_MEM_CACHE_MAX = 256
+    _FORMATTED_DF_CACHE = OrderedDict()
+    _FORMATTED_DF_CACHE_MAX = 256
+    _RISK_FREE_INDEX_CACHE = None
+
     @staticmethod
-    def check_pickle_file(symbol, type):
+    def _clone_yahoo_data(yahoo_data):
+        if yahoo_data is None:
+            return None
+        data = yahoo_data.data
+        if isinstance(data, pd.DataFrame):
+            cloned_data = data.copy(deep=True)
+        elif isinstance(data, (dict, list, set)):
+            cloned_data = copy.deepcopy(data)
+        else:
+            cloned_data = data
+        return _YahooData(yahoo_data.symbol, yahoo_data.type, cloned_data)
+
+    @staticmethod
+    def _put_pickle_mem_cache(pickle_file_path, mtime_ns, size, yahoo_data):
+        cache = YahooHelper._PICKLE_MEM_CACHE
+        cache[pickle_file_path] = (mtime_ns, size, yahoo_data)
+        cache.move_to_end(pickle_file_path)
+        while len(cache) > YahooHelper._PICKLE_MEM_CACHE_MAX:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _check_pickle_file_cached(symbol, type):
         if YahooHelper.CACHING_ENABLED:
             file_name = f"{symbol}_{type.lower()}.pickle"
             pickle_file_path = os.path.join(YahooHelper.LUMIBOT_YAHOO_CACHE_FOLDER, file_name)
@@ -90,6 +124,16 @@ class YahooHelper:
             # CI/prod-like backtests start with empty disks. If the remote S3 cache is enabled,
             # hydrate the Yahoo pickle before deciding it's a cache miss (keeps runs deterministic
             # and avoids unnecessary Yahoo throttling sleeps).
+            cached_mem = YahooHelper._PICKLE_MEM_CACHE.get(pickle_file_path)
+            if cached_mem is not None:
+                try:
+                    st = os.stat(pickle_file_path)
+                    if st.st_mtime_ns == cached_mem[0] and st.st_size == cached_mem[1]:
+                        YahooHelper._PICKLE_MEM_CACHE.move_to_end(pickle_file_path)
+                        return cached_mem[2]
+                except OSError:
+                    YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
+
             try:
                 from lumibot.tools.backtest_cache import get_backtest_cache
 
@@ -101,15 +145,24 @@ class YahooHelper:
 
             if os.path.exists(pickle_file_path):
                 try:
+                    st = os.stat(pickle_file_path)
                     with open(pickle_file_path, "rb") as f:
-                        return pickle.load(f)
+                        loaded = pickle.load(f)
+                    YahooHelper._put_pickle_mem_cache(pickle_file_path, st.st_mtime_ns, st.st_size, loaded)
+                    return loaded
                 except Exception as e:
                     logger.error("Error while loading pickle file %s: %s" % (pickle_file_path, e))
                     # Remove the file because it is corrupted.  This will enable re-download.
+                    YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
                     os.remove(pickle_file_path)
                     return None
 
         return None
+
+    @staticmethod
+    def check_pickle_file(symbol, type):
+        loaded = YahooHelper._check_pickle_file_cached(symbol, type)
+        return YahooHelper._clone_yahoo_data(loaded)
 
     @staticmethod
     def dump_pickle_file(symbol, type, data):
@@ -119,6 +172,17 @@ class YahooHelper:
             pickle_file_path = os.path.join(YahooHelper.LUMIBOT_YAHOO_CACHE_FOLDER, file_name)
             with open(pickle_file_path, "wb") as f:
                 pickle.dump(yahoo_data, f)
+            try:
+                st = os.stat(pickle_file_path)
+                # Store an isolated copy under the same bounded LRU policy as disk loads.
+                YahooHelper._put_pickle_mem_cache(
+                    pickle_file_path,
+                    st.st_mtime_ns,
+                    st.st_size,
+                    YahooHelper._clone_yahoo_data(yahoo_data),
+                )
+            except OSError:
+                YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
             try:
                 from lumibot.tools.backtest_cache import get_backtest_cache
 
@@ -131,17 +195,18 @@ class YahooHelper:
     # ====================Formatters methods===============================
 
     @staticmethod
-    def format_df(df, auto_adjust):
+    def _format_df_uncached(df, auto_adjust):
         # Check if df is empty
         if df is None or df.empty:
             return df
 
         if auto_adjust:
-            del df["Close"]
-            del df["Open"]
-            del df["High"]
-            del df["Low"]
-            df.rename(
+            formatted = df.copy()
+            del formatted["Close"]
+            del formatted["Open"]
+            del formatted["High"]
+            del formatted["Low"]
+            formatted.rename(
                 columns={
                     "Adj Close": "Close",
                     "Adj Open": "Open",
@@ -150,12 +215,35 @@ class YahooHelper:
                 },
                 inplace=True,
             )
-        else:
-            for col in ["Adj Open", "Adj High", "Adj Low"]:
-                if col in df.columns:
-                    del df[col]
+            return formatted
+        drop_cols = [col for col in ("Adj Open", "Adj High", "Adj Low") if col in df.columns]
+        if drop_cols:
+            return df.drop(columns=drop_cols)
+        return df.copy()
 
-        return df
+    @staticmethod
+    def _format_df_cached(df, auto_adjust):
+        """Memoized formatter strictly for privately owned read-only cached frames."""
+        if df is None or df.empty:
+            return df
+
+        cache_key = (id(df), bool(auto_adjust))
+        cached = YahooHelper._FORMATTED_DF_CACHE.get(cache_key)
+        if cached is not None and cached[0] is df and cached[1] == len(df):
+            YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
+            return cached[2]
+
+        formatted = YahooHelper._format_df_uncached(df, auto_adjust)
+        YahooHelper._FORMATTED_DF_CACHE[cache_key] = (df, len(df), formatted)
+        YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
+        while len(YahooHelper._FORMATTED_DF_CACHE) > YahooHelper._FORMATTED_DF_CACHE_MAX:
+            YahooHelper._FORMATTED_DF_CACHE.popitem(last=False)
+        return formatted
+
+    @staticmethod
+    def format_df(df, auto_adjust):
+        # Never memoize public inputs by object identity: callers may mutate df in place.
+        return YahooHelper._format_df_uncached(df, auto_adjust)
 
     @staticmethod
     def process_df(df, asset_info=None):
@@ -497,37 +585,97 @@ class YahooHelper:
         return result
 
     @staticmethod
+    def _get_symbol_data_readonly(
+        symbol,
+        interval="1d",
+        caching=True,
+        auto_adjust=False,
+        last_needed_datetime=None,
+    ):
+        """Internal read-only helper that reuses private cached frames without copying."""
+        if isinstance(symbol, str) and re.fullmatch(r"[A-Za-z]+\.[A-Za-z]{1,2}", symbol):
+            symbol = symbol.replace(".", "-").upper()
+        if interval not in ["1m", "15m", "1d"]:
+            raise ValueError("Unknown interval %s" % interval)
+        raw_df = None
+        if caching:
+            cached_data = YahooHelper._check_pickle_file_cached(symbol, interval)
+            if cached_data and cached_data.is_up_to_date(last_needed_datetime=last_needed_datetime):
+                raw_df = cached_data.data
+        if raw_df is None:
+            raw_df = YahooHelper.fetch_symbol_data(
+                symbol,
+                interval=interval,
+                caching=caching,
+                last_needed_datetime=last_needed_datetime,
+            )
+        return YahooHelper._format_df_cached(raw_df, auto_adjust)
+
+    @staticmethod
     def get_risk_free_rate(with_logging: bool = False, caching: bool = True, dt: datetime = None):
         # 13 Week Treasury Rate (^IRX)
         if dt is None:
             # If we don't have a datetime, we will get the latest value
             irx_price = YahooHelper.get_symbol_last_price("^IRX")
         else:
-            # If we do have a datetime, we will get the value at that datetime
-            irx_df = YahooHelper.get_symbol_data("^IRX", last_needed_datetime=dt)
+            # If we do have a datetime, we will get the value at that datetime.
+            # Reuse the private read-only cached frame when get_symbol_data has not been patched.
+            if YahooHelper.get_symbol_data is _DEFAULT_YAHOO_GET_SYMBOL_DATA:
+                irx_df = YahooHelper._get_symbol_data_readonly(
+                    "^IRX",
+                    caching=caching,
+                    last_needed_datetime=dt,
+                )
+            else:
+                irx_df = YahooHelper.get_symbol_data("^IRX", last_needed_datetime=dt)
 
             if irx_df is None or irx_df.empty:
                 return None
 
-            # Ensure the DataFrame index is in datetime format and sort it
-            # PERF: get_greeks asks on every call. Converting an index that already holds
-            # datetimes, and sorting one that is already sorted, cost about 9 ms each time.
-            if not isinstance(irx_df.index, pd.DatetimeIndex):
-                irx_df.index = pd.to_datetime(irx_df.index)
-            if not irx_df.index.is_monotonic_increasing:
-                irx_df.sort_index(inplace=True)
+            # PERF: cache the sorted int64 nanosecond index and Close array for this DataFrame so
+            # minute-cadence option backtests resolve the exact closest ^IRX date via O(log N)
+            # searchsorted instead of O(N) pandas TimedeltaIndex subtraction + argmin every minute.
+            cached = YahooHelper._RISK_FREE_INDEX_CACHE
+            if cached is not None and cached[0] is irx_df and cached[1] == len(irx_df):
+                index_ns, closes_arr, idx_tz = cached[2], cached[3], cached[4]
+            else:
+                work_df = irx_df
+                if not isinstance(work_df.index, pd.DatetimeIndex):
+                    work_df = work_df.copy()
+                    work_df.index = pd.to_datetime(work_df.index)
+                if not work_df.index.is_monotonic_increasing:
+                    work_df = work_df.sort_index()
+                idx = work_df.index
+                try:
+                    idx = idx.as_unit("ns")
+                except (AttributeError, TypeError):
+                    pass
+                index_ns = idx.asi8
+                closes_arr = work_df["Close"].to_numpy()
+                idx_tz = work_df.index.tz
+                YahooHelper._RISK_FREE_INDEX_CACHE = (irx_df, len(irx_df), index_ns, closes_arr, idx_tz)
 
-            # Calculate the absolute difference between the given datetime and all dates in the index
-            delta = abs(irx_df.index - dt)
-
-            # Find the index of the minimum difference
-            closest_date_index = delta.argmin()
-
-            # Extract the row for the closest date
-            irx_row = irx_df.iloc[closest_date_index]
-
-            # Get the close price
-            irx_price = irx_row["Close"]
+            dt_ts = pd.Timestamp(dt)
+            if idx_tz is not None and dt_ts.tzinfo is None:
+                dt_ts = safe_tz_localize(dt_ts, idx_tz)
+            elif idx_tz is None and dt_ts.tzinfo is not None:
+                dt_ts = dt_ts.tz_localize(None)
+            elif idx_tz is not None:
+                dt_ts = dt_ts.tz_convert(idx_tz)
+            dt_ns = int(dt_ts.value)
+            pos = int(np.searchsorted(index_ns, dt_ns, side="left"))
+            n = len(index_ns)
+            if pos <= 0:
+                closest_date_index = 0
+            elif pos >= n:
+                closest_date_index = n - 1
+            else:
+                # Match abs(irx_df.index - dt).argmin() exact tie-breaking (earlier index wins ties)
+                if abs(int(index_ns[pos - 1]) - dt_ns) <= abs(int(index_ns[pos]) - dt_ns):
+                    closest_date_index = pos - 1
+                else:
+                    closest_date_index = pos
+            irx_price = closes_arr[closest_date_index]
 
         risk_free_rate = irx_price / 100
         if with_logging:
@@ -561,3 +709,6 @@ class YahooHelper:
                 df.loc[target_day, "stock_splits"] = stock_splits
 
         return df
+
+
+_DEFAULT_YAHOO_GET_SYMBOL_DATA = YahooHelper.get_symbol_data

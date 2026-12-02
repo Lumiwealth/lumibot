@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.113",
+  "package_version": "4.6.114",
   "cases": [],
-  "no_cases_reason": "Author review for 4.6.113 (Dec 1 2026): options_unequal_call_ratio_atomic_open is freshly qualified under the primary v4.6.113 release-scope.json and qualification.json receipt on google-adk 2.15.1 (10/10 release-scope cases passing at $0 via ChatGPT subscription pool), and the full 84-case catalog including options_single_leg_chain_and_quote passed 84/84 during v4.6.113 consolidation. No additional cases are required in the separate legacy single-option-guidance scope."
+  "no_cases_reason": "Author review for 4.6.114 (Dec 1 2026): zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; changes are strictly Alpaca option scan/expiry/backfill batching, 1M/VIX/high-trade-count backtest hot-loop speedups (proven bit-identical fill & equity parity), DST transition safety, IBKR Forex CASH/CMDTY forex:v2 conid resolution, and cache/rollback integrity fixes. All 10 primary release-scope cases remain verified via source-compatibility.json with zero new model runs."
 }

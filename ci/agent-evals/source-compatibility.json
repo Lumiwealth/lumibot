@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "78ee321fe1a41935abfd70f373817fac8daae6ad49938988d6f1d75d187c1468",
+    "candidate_runtime_fingerprint": "177f1f68e3685783e024db0f77bcf5fa69c772cee4d91a000c3c86de96884b98",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",
@@ -16,6 +16,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for PR #1369 (Alpaca options scan batching & expiry prefetch, Dec 1 2026): lumibot/backtesting/alpaca_backtesting.py auto-batches sibling-strike scans (100 contracts/req) and empty deep-OTM backfills/reach-backs while isolating speculative prefetches from loaded smile frames; lumibot/components/options_helper.py prefetches candidate expiry probes before validation. Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; zero new model runs. Author review for 4.6.113 (Nov 30 2026): (1) single-word capitalization fix in lumibot/components/agents/skills/web-documents/SKILL.md to satisfy tests/test_agent_skills.py:805; (2) 1-line guard in lumibot/components/agents/asset_resolution.py (_iter_data_store_assets) yielding key[1] as quote only when isinstance(key[1], Asset), preventing 2-tuple timestep keys like (Asset('SPY'), 'day') from leaking a string timestep as a quote asset and breaking indicator resolution (covered by test_resolve_asset_and_quote_ignores_non_asset_timestep_tuple_key). None of the 10 qualified release-scope cases depend on string quote leakage or load web-documents/SKILL.md; retention of the qualified evidence is preserved without claiming new model runs."
+    "reason": "Author review for 4.6.114 (Dec 1 2026): consolidates PR #1369 (Alpaca option sibling-strike scan batching, expiry probe batching, empty deep-OTM backfill/reach-back batching, speculative smile isolation), PR #1371 (Wave 1A 1M option/VIX/high-trade-count backtest hot-loop speedups proven bit-identical in fill & equity parity, DST safe_tz_localize/safe_tz_floor crash safety, and IBKR Forex CASH/CMDTY forex:v2 conid resolution), plus 4 CodeRabbit hardening fixes (safe candidate /info error continuation in ibkr_helper, unmemoized public YahooHelper.format_df against in-place mutation while keeping private read-only cache, tracked-order filter cache invalidation on in-place multileg order.asset updates in Broker, and rollback-safe MarketInputEvidence.record_last_price deduplication). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with identical prices, quotes, fills, and tool results; zero new model runs."
   }
 }

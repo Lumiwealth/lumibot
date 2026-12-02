@@ -1,6 +1,30 @@
 # Changelog
 
-## 4.6.114 - Unreleased
+## 4.6.114 - 2026-12-01
+
+### Performance & Changed
+
+- **Alpaca Option Scan, Expiry Validation & Empty-Backfill Batching (`alpaca_backtesting.py`, `options_helper.py`):**
+  - Auto-batch sibling-strike scans on repeated same-expiry misses (`100` contracts per request instead of per-strike single-contract calls) while isolating speculative prefetches from loaded smile frames.
+  - Prefetch candidate expiry validation probes in a single batched `prefetch_option_bars` call in `OptionsHelper` before running per-expiry validation checks.
+  - Batch empty deep-OTM option backfills (`_backfill_option_frames`) and history reach-backs across sibling contracts sharing `loaded_from`.
+- **1-Minute Option, VIX & High-Trade-Count Hot-Loop Optimizations (`alpaca_backtesting.py`, `backtesting_broker.py`, `thetadata_backtesting_pandas.py`, `broker.py`, `options_helper.py`, `vix_helper.py`, `data_source.py`, `data.py`, `black_scholes.py`, `yahoo_helper.py`, `strategy.py`, `_strategy.py`, `safe_list.py`, `market_input_evidence.py`):**
+  - Added O(1) monotonic cursor lookup (`_search_stamps_cursor`), empty-frame short-circuit, pointer-identity option store key cache (`_fast_option_store_key`), and fast finite-float path in `AlpacaBacktesting`.
+  - Added array-backed `_leg_bar_open_now` sharing the `length=3` per-bar cache with `option_marks_for_valuation`, trade-only option `get_quote` fast path, session-bounds caching in `get_time_to_close`, and `np.searchsorted` / direct array OHLCV reads in `BacktestingBroker.process_pending_orders`.
+  - Added single-pass scalar `bs_iv_and_greeks`, private read-only formatted-frame & `searchsorted` caches in `YahooHelper`, half-day midpoint `Strategy.risk_free_rate` caching in backtesting, `VixHelper` NumPy `searchsorted` lookups, FIFO-aware `SafeList` with O(delta) `Broker._sync_bucket_filter_index`, and deferred batched `executemany()` flushes for `MarketInputEvidence.record_last_price`.
+  - Verified bit-for-bit identical fill and equity parity on offline 1M SPY+SPX Iron Condor (`92.02s -> 17.05s` profiled / `5.32s` unprofiled on 21 trading days; `117.74s` on 2-year 504-day 1M run) and `8.16x` speedup on 16,000+ trade backtests (`scripts/benchmark_boss_1m_iron_condor.py`).
+
+### Fixed
+
+- **IBKR Forex & Spot-Metal Conid Resolution (`lumibot/tools/ibkr_helper.py`):**
+  - Prefer `CASH` (and `CMDTY`, `CASH` for spot metals `XAU`, `XAG`, `XPT`, `XPD`), query pair notation first (`USD.JPY`, `XAUUSD`), verify base and quote currencies via inline symbols or `/info`, reject mismatched `STK`/`IND` contracts and identical base/quote pairs (`USD/USD`), and advance the persisted cache namespace to `forex:v2` (and negative-lookup version `v3`) so legacy poisoned `USD` stock conids never break Forex pairs.
+  - Treat candidate `/info` lookup errors as non-definitive and continue checking later valid candidates and search symbols without negative-caching transient failures.
+- **DST Transition Crash Safety (`lumibot/tools/helpers.py`, backtesting data sources, `data.py`, `vix_helper.py`):**
+  - Added `safe_tz_localize()` and `safe_tz_floor()` handling fall-back repeated hours (`AmbiguousTimeError`, preserving exact fold and never reading ahead) and spring-forward skipped hours (`NonExistentTimeError`), replacing unguarded `tz_localize` and `.floor(...)` calls across backtesting sources and helpers.
+- **Cache & Rollback Integrity (`lumibot/tools/yahoo_helper.py`, `lumibot/brokers/broker.py`, `lumibot/backtesting/market_input_evidence.py`):**
+  - Kept public `YahooHelper.format_df()` unmemoized so in-place caller DataFrame mutations never return stale cached values (retaining private read-only memoization strictly inside `_get_symbol_data_readonly`).
+  - Cleared tracked-order filter caches (`_invalidate_order_caches()`) whenever `_process_broker_synced_order` or `_apply_direct_order_observation` updates a multileg order's `asset` in place.
+  - Guarded `MarketInputEvidence.record_last_price()` against replayed already-committed observations after a failed `batch()` / deferred-commit rollback so `_observation_count` and sequence indexes remain exact.
 
 ## 4.6.113 - 2026-11-30
 

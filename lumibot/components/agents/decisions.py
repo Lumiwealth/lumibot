@@ -1004,8 +1004,15 @@ def execute_decision(
                 replay_cache.save(cache_key, serialized)
         return result
 
-    managed_gateway_url = str(os.environ.get("BOTSPOT_AI_GATEWAY_URL") or "").strip().rstrip("/")
-    managed_gateway_token = str(os.environ.get("BOTSPOT_AI_GATEWAY_TOKEN") or "").strip()
+    # Hosted runtimes receive LUMIBOT_AI_GATEWAY_* (the same names agents[...].run
+    # reads in managed_gateway.py). BOTSPOT_AI_GATEWAY_* stays as a legacy alias.
+    managed_gateway_url = str(
+        os.environ.get("LUMIBOT_AI_GATEWAY_URL") or os.environ.get("BOTSPOT_AI_GATEWAY_URL") or ""
+    ).strip().rstrip("/")
+    managed_gateway_token = str(
+        os.environ.get("LUMIBOT_AI_GATEWAY_TOKEN") or os.environ.get("BOTSPOT_AI_GATEWAY_TOKEN") or ""
+    ).strip()
+    use_managed_gateway = False
     has_byok_key = bool(api_key) or (
         bool(os.environ.get("OPENAI_API_KEY"))
         if provider == "openai"
@@ -1013,6 +1020,7 @@ def execute_decision(
     )
 
     if not has_byok_key and not base_url and managed_gateway_url and managed_gateway_token:
+        use_managed_gateway = True
         import uuid as _uuid
 
         url = (
@@ -1072,12 +1080,27 @@ def execute_decision(
         }
         body = _build_gemini_request(clean_model, normalized_evidence, normalized_questions)
 
-    if http_transport is not None:
-        with httpx.Client(timeout=timeout_seconds, transport=http_transport) as client:
-            response = client.post(url, headers=headers, json=body)
-    else:
-        client = _get_shared_http_client()
-        response = client.post(url, headers=headers, json=body, timeout=timeout_seconds)
+    def _send(target_url: str, send_headers: dict[str, str], send_body: dict[str, Any]) -> httpx.Response:
+        if http_transport is not None:
+            with httpx.Client(timeout=timeout_seconds, transport=http_transport) as transport_client:
+                return transport_client.post(target_url, headers=send_headers, json=send_body)
+        return _get_shared_http_client().post(target_url, headers=send_headers, json=send_body, timeout=timeout_seconds)
+
+    response = _send(url, headers, body)
+    if use_managed_gateway and response.status_code == 401:
+        # Managed tokens are short-lived; renew once, exactly like the agent run path.
+        gateway_root = url[: -len("/v1/decisions")]
+        renew = _send(f"{gateway_root}/v1/grants/renew", headers, {})
+        fresh_token = ""
+        if renew.status_code == 200:
+            try:
+                fresh_token = str((renew.json() or {}).get("accessToken") or "").strip()
+            except ValueError:
+                fresh_token = ""
+        if fresh_token:
+            os.environ["LUMIBOT_AI_GATEWAY_TOKEN"] = fresh_token
+            headers = {**headers, "Authorization": f"Bearer {fresh_token}"}
+            response = _send(url, headers, body)
 
     if response.status_code >= 400:
         detail = response.text[:500]

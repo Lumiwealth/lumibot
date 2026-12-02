@@ -515,3 +515,48 @@ def test_chatgpt_decision_handles_trailing_extra_json_text(monkeypatch, tmp_path
     assert res["action"].confidence == pytest.approx(0.77)
 
 
+
+
+def test_decide_uses_hosted_runtime_gateway_names_and_renews_expired_token(monkeypatch):
+    """Hosted runtimes receive LUMIBOT_AI_GATEWAY_* (the names agents[...].run uses).
+
+    decide() must route through that same gateway with no customer key, and renew
+    the short-lived token once on HTTP 401 exactly like the agent run path.
+    """
+    import json
+    import httpx
+    from lumibot.components.agents.decisions import execute_decision
+
+    for name in ("OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "BOTSPOT_AI_GATEWAY_URL", "BOTSPOT_AI_GATEWAY_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LUMIBOT_AI_GATEWAY_URL", "https://gateway.example.test/ai-gateway")
+    monkeypatch.setenv("LUMIBOT_AI_GATEWAY_TOKEN", "expired-token")
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), request.headers.get("authorization")))
+        if request.url.path.endswith("/v1/grants/renew"):
+            return httpx.Response(200, json={"accessToken": "fresh-token"})
+        if request.headers.get("authorization") == "Bearer expired-token":
+            return httpx.Response(401, json={"error": "token_expired"})
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-6-luna",
+                "answers": [{"name": "action", "type": "choice", "choice": "HOLD", "probabilities": {"BUY": 0.2, "HOLD": 0.8}}],
+            },
+        )
+
+    res = execute_decision(
+        model="openai/gpt-6-luna",
+        evidence={"symbol": "MES", "ret_5m_pct": -0.4},
+        questions=[{"name": "action", "type": "choice", "prompt": "Buy or hold?", "choices": ["BUY", "HOLD"]}],
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert res.choice("action") == "HOLD"
+    assert calls[0] == ("https://gateway.example.test/ai-gateway/v1/decisions", "Bearer expired-token")
+    assert calls[1][0] == "https://gateway.example.test/ai-gateway/v1/grants/renew"
+    assert calls[2] == ("https://gateway.example.test/ai-gateway/v1/decisions", "Bearer fresh-token")
+    import os
+    assert os.environ["LUMIBOT_AI_GATEWAY_TOKEN"] == "fresh-token"

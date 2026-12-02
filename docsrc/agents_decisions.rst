@@ -51,6 +51,12 @@ LumiBot routes ``self.agents.decide(model=...)`` automatically from the model ID
   calls ``POST /v1/decisions`` (default base ``https://api.openai.com``,
   overridable via ``OPENAI_BASE_URL`` or ``base_url``). Authenticate with
   ``OPENAI_API_KEY`` or explicit ``api_key=...``.
+- **ChatGPT Subscription Decisions** (``model="chatgpt/gpt-6-luna"``):
+  uses your local ChatGPT OAuth profile (``LUMIBOT_CHATGPT_HOME``) with strict
+  JSON-schema structured responses (``reasoning.effort="none"``) on
+  ``POST /v1/responses`` for zero-API-spend local backtesting and testing,
+  returning the exact same typed ``DecisionResult`` with automatic
+  ``AgentReplayCache`` support.
 - **Google Gemini Decisions API** (``model="gemini-decision-1"`` or
   ``"google/gemini-decision-1"`` or ``"models/gemini-decision-1"``): calls
   ``POST /v1beta/decisions`` (default base

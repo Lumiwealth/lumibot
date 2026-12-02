@@ -6197,18 +6197,123 @@ class BacktestingBroker(Broker):
                     return ts, float(price)
         return None
 
+    def _read_underlying_reference_bars(self, underlying, quote, lookback: int, timestep: str):
+        """Read underlying bars for option-IV lookup, allowing pre-window reach-back and short windows.
+
+        Uses the same no-lookahead <= now filtering as ``_read_recent_real_bars``, but drops
+        ``_extend_history=False`` when the data source supports ``history_before_start`` (so a
+        day-1 option trade from just before ``datetime_start`` can resolve its matching underlying
+        close) and clamps ``length`` cleanly when a short explicit-config window holds fewer than
+        ``lookback`` bars.
+        """
+        now_key = self.datetime
+        memo = getattr(self, "_recent_real_bars_memo", None)
+        if memo is None or memo[0] != now_key:
+            memo = (now_key, {})
+            self._recent_real_bars_memo = memo
+        try:
+            cache_key = (underlying, quote, int(lookback), timestep, "ref")
+            hit = memo[1].get(cache_key)
+        except TypeError:
+            cache_key, hit = None, None
+        if hit is not None:
+            return None if hit is _NO_RECENT_BARS else hit
+
+        lookup_asset = underlying if getattr(underlying, "asset_type", None) != "crypto" else (underlying, quote)
+        source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
+        allow_extend = bool(getattr(self.data_source, "_history_before_start", False))
+
+        def _fetch(req_len: int):
+            if source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
+                timeshift, kwargs = self._execution_bar_request(source_name)
+                if allow_extend:
+                    kwargs.pop("_extend_history", None)
+                return self.data_source.get_historical_prices(
+                    asset=lookup_asset, length=max(1, int(req_len)), quote=quote, timeshift=timeshift, **kwargs
+                )
+            return self.data_source.get_historical_prices(
+                asset=lookup_asset, length=max(3, int(req_len) + 1), quote=quote, timeshift=-1, timestep=timestep
+            )
+
+        bars = None
+        req_len = max(1, int(lookback))
+        for _ in range(8):
+            try:
+                bars = _fetch(req_len)
+                break
+            except ValueError as exc:
+                # Short explicit-config windows can hold fewer bars than the full IV lookback.
+                # Clamp to the reported available bar count (or halve) so we still use the
+                # real bars that exist in the window instead of dropping synthetic pricing.
+                msg = str(exc)
+                next_len = None
+                if "only " in msg and " available" in msg:
+                    try:
+                        avail = int(msg.split("only ", 1)[1].split(" ", 1)[0])
+                        if 0 < avail < req_len:
+                            next_len = avail
+                    except (TypeError, ValueError):
+                        next_len = None
+                if next_len is None and req_len > 1:
+                    next_len = max(1, req_len // 2)
+                if next_len is None or next_len >= req_len:
+                    break
+                req_len = next_len
+            except Exception:
+                return None
+
+        df = getattr(bars, "df", None)
+        if df is None or df.empty:
+            if cache_key is not None:
+                memo[1][cache_key] = _NO_RECENT_BARS
+            return None
+        now = pd.Timestamp(self.datetime)
+        index = pd.DatetimeIndex(df.index)
+        if index.tz is None:
+            index = safe_tz_localize(index, now.tz or "America/New_York")
+        if now.tz is None:
+            now = safe_tz_localize(now, index.tz)
+        frame = df.copy()
+        frame.index = index.tz_convert(now.tz)
+        if "bar_is_observed" in frame.columns:
+            observed = frame["bar_is_observed"].map(lambda v: True if v != v else bool(v))
+            frame = frame[observed.astype(bool)]
+        if timestep == "day":
+            frame = frame[[t.date() <= now.date() for t in frame.index]]
+        else:
+            frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
+        result = frame if not frame.empty else None
+        if cache_key is not None:
+            memo[1][cache_key] = _NO_RECENT_BARS if result is None else result
+        return result
+
     def _underlying_price_at(self, underlying, quote, ts) -> Optional[float]:
-        frame = self._recent_real_bars(underlying, quote, self.OPTION_IV_LOOKBACK_MINUTE_BARS)
-        if frame is None:
-            return None
-        ts = pd.Timestamp(ts)
-        if ts.tz is not None and frame.index.tz is not None:
-            ts = ts.tz_convert(frame.index.tz)
-        prior = frame[frame.index <= ts]
-        if prior.empty:
-            return None
-        price = self._coerce_price(prior["close"].iloc[-1])
-        return None if price is None or self._is_invalid_price(price) else float(price)
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
+        lookback = (
+            self.OPTION_IV_LOOKBACK_DAY_BARS
+            if timestep == "day"
+            else self.OPTION_IV_LOOKBACK_MINUTE_BARS
+        )
+        frame = self._recent_real_bars(underlying, quote, lookback)
+        ts_val = pd.Timestamp(ts)
+
+        def _extract_prior(bars_frame):
+            if bars_frame is None or bars_frame.empty:
+                return None
+            target = ts_val
+            if target.tz is not None and bars_frame.index.tz is not None:
+                target = target.tz_convert(bars_frame.index.tz)
+            prior = bars_frame[bars_frame.index <= target]
+            if prior.empty:
+                return None
+            price = self._coerce_price(prior["close"].iloc[-1])
+            return None if price is None or self._is_invalid_price(price) else float(price)
+
+        price = _extract_prior(frame)
+        if price is not None:
+            return price
+        ref_frame = self._read_underlying_reference_bars(underlying, quote, lookback, timestep)
+        return _extract_prior(ref_frame)
 
     def _neighbor_option_strikes(self, asset) -> list:
         underlying = self._option_underlying_asset(asset)
@@ -6430,8 +6535,9 @@ class BacktestingBroker(Broker):
         reference = self._last_real_trade(asset, order.quote)
         reference_strike = float(asset.strike)
         if reference is None:
-            for strike in self._neighbor_option_strikes(asset):
-                neighbor = Asset(
+            neighbor_strikes = self._neighbor_option_strikes(asset)
+            neighbor_assets = [
+                Asset(
                     symbol=asset.symbol,
                     asset_type=Asset.AssetType.OPTION,
                     expiration=asset.expiration,
@@ -6439,6 +6545,17 @@ class BacktestingBroker(Broker):
                     right=asset.right,
                     underlying_asset=getattr(asset, "underlying_asset", None),
                 )
+                for strike in neighbor_strikes
+            ]
+            if len(neighbor_assets) >= 2:
+                prefetch = getattr(self.data_source, "prefetch_option_bars", None)
+                if callable(prefetch):
+                    try:
+                        now_dt = getattr(self, "datetime", None)
+                        prefetch(neighbor_assets, until=now_dt) if now_dt is not None else prefetch(neighbor_assets)
+                    except Exception:
+                        pass
+            for strike, neighbor in zip(neighbor_strikes, neighbor_assets):
                 reference = self._last_real_trade(neighbor, order.quote)
                 if reference is not None:
                     reference_strike = strike

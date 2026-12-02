@@ -1339,3 +1339,26 @@ harness:
 | Boss 1M SPY+SPX Iron Condor (`boss-full`) | 504 trading days (`195,480` bars, 2 years) | `2,208.4s` (`36.8m`, proj.) | N/A | `117.74s` (`1m 58s`, `1,660.3 bars/s`) | N/A | Deterministic (`5,466` fills) |
 | High-Trade-Count 1M Scalper (`high-trades`) | 45 trading days (`17,550` bars, `17,325` fills) | `28.16s` | `21.78s` (`1.29x`) | `7.87s` (`2,231.1 bars/s`) | `71,951,601 -> 49,046,225` (`1.47x`) | Exact match (9/9 fields) |
 | High-Trade-Count 1M Scalper (`--days 90`) | 90 trading days (`35,100` bars, `34,650` fills) | N/A | N/A | `20.28s` (`1,731.1 bars/s`) | N/A | Deterministic |
+
+---
+
+## Option expiry validation, IV-seeded delta walk, and daily synthetic wing pricing
+
+Three generic platform bottlenecks and edge cases in `OptionsHelper` and `BacktestingBroker` were fixed with exact strike/expiry parity:
+
+1. **ATM-first expiry validation without Alpaca neighbor-scan storms (`OptionsHelper.get_expiration_on_or_after_date`)**:
+   - Probe the ATM strike nearest spot first, followed by a liquid ~5% OTM fallback for near/medium expiries (`<= 90` DTE) and 20% OTM only for LEAPS (`> 90` DTE).
+   - Skip the redundant `snapshot=False` fallback when `_quote_already_checked_last_price` is true (trade-bar-only Alpaca backtests), preventing unlisted daily expiries from falling into `BacktestingBroker.get_quote()` synthetic neighbor scans (120+ sibling contracts per unlisted expiry).
+2. **Rolling observed-IV seeding and adaptive jump in delta strike walks (`OptionsHelper._delta_walk_start`, `_walk_strikes`)**:
+   - Cache clean observed implied volatilities per `(symbol, right)` and `(symbol, None)` in `[0.08, 2.0]` (using the exact risk-free-rate Black-Scholes inversion) so subsequent legs and rolls land within 1 to 2 strikes on the first batched prefetch.
+   - When a cold-start or volatility-regime shift lands far from `target_delta` (or in an unpriced deep-OTM band), jump directly to the IV-implied / secant / ATM-ward strike (max 2 hops) before running the unchanged two-sided `_DELTA_WALK_CONFIRM = 3` confirmation walk, preserving 100% exact winning-strike parity.
+3. **Daily backtest synthetic option pricing & `None`-order resilience (`BacktestingBroker._underlying_price_at`, `OptionsHelper`)**:
+   - `_underlying_price_at` uses `OPTION_IV_LOOKBACK_DAY_BARS` (30) instead of `OPTION_IV_LOOKBACK_MINUTE_BARS` (1,950) on daily backtests, supports `history_before_start` reach-back and short explicit windows, and batch-prefetches neighbor strikes before iterating them so untraded option wings receive calibrated synthetic Black-Scholes quotes cleanly.
+   - `execute_orders`, `calculate_multileg_limit_price`, and `check_spread_profit` validate order lists against empty/`None`/malformed elements and return `False`/`None` cleanly instead of raising `AttributeError`.
+
+### Measured 2-year daily SPY 16-Delta Iron Condor benchmark (cold cache, `2024-12-02` to `2026-12-01`)
+
+| Benchmark | Baseline (`v4.6.114`) | Optimized | Improvement |
+| --- | ---: | ---: | ---: |
+| 2-Year Fixed-Date Selection Parity Audit (26 rolls) | `369.35s`, `1,105` Alpaca reqs (`1,068` option bars, `620` expiry) | `87.24s`, `280` Alpaca reqs (`243` option bars, `51` expiry) | **4.23x faster**, **-74.7% reqs**, **26/26 expiries & 52/52 strikes 100% identical** |
+| 2-Year End-to-End Iron Condor Backtest | `362.86s`, `1,087` reqs, `148` rate-limit waits (`167.34s`), `6` failed wing-build days | `93.16s`, `341` reqs, `9` rate-limit waits (`35.86s`), `0` failed wing-build days | **3.90x faster**, **-68.6% reqs**, **0 failed wing days** |

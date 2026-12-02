@@ -80,6 +80,10 @@ class OptionsHelper:
         # PERF: When quote-based expiration validation fails repeatedly in long-window backtests,
         # temporarily disable that validation per underlying to avoid day-after-day probe storms.
         self._expiration_validation_disabled_until: Dict[str, date] = {}
+        # PERF: Rolling implied-volatility seed per (SYMBOL, RIGHT|None) in decimal form
+        # (bounded to [0.08, 2.0]) so delta strike searches start near the true market IV
+        # instead of a stale fixed cold-start sigma.
+        self._last_observed_iv: Dict[Tuple[str, Optional[str]], float] = {}
         self.strategy.log_message("OptionsHelper initialized.", color="blue")
 
     def _first_time(self, kind: str, key: Any, value: Any = None) -> bool:
@@ -1456,6 +1460,16 @@ class OptionsHelper:
             return None
         delta = greeks.get("delta")
         self._per_bar_delta_cache[delta_cache_key] = delta
+        if isinstance(greeks, dict):
+            self._record_observed_iv(
+                underlying_asset,
+                right,
+                greeks,
+                underlying_price=cache_underlying,
+                strike=strike,
+                expiry=expiry,
+                observed_delta=delta,
+            )
 
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
@@ -1618,39 +1632,229 @@ class OptionsHelper:
     _DELTA_WALK_CONFIRM = 3
     # Strikes loaded on each side of the walk's start, and per extension when it steps past them.
     _DELTA_WALK_BAND = 6
+    _OBSERVED_IV_MIN = 0.08
+    _OBSERVED_IV_MAX = 2.0
+
+    def _as_of_date(self) -> date:
+        as_of = None
+        try:
+            now = self.strategy.get_datetime()
+            as_of = now.date() if isinstance(now, datetime) else now if isinstance(now, date) else None
+        except Exception:
+            as_of = None
+        return as_of or date.today()
+
+    def _years_to_expiry(self, expiry: date) -> float:
+        as_of = self._as_of_date()
+        return max(1.0 / 365.0, float((expiry - as_of).days) / 365.0)
+
+    def _normalize_observed_iv(
+        self,
+        raw_iv: Any,
+        *,
+        underlying_price: Optional[float] = None,
+        strike: Optional[float] = None,
+        t_years: Optional[float] = None,
+        is_call: Optional[bool] = None,
+        observed_delta: Optional[float] = None,
+    ) -> Optional[float]:
+        """Normalize an implied volatility from percent (16.0) or decimal (0.16) to decimal sigma."""
+        try:
+            iv = float(raw_iv)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(iv) or iv <= 0:
+            return None
+        # Reject Black-Scholes solver boundary artifacts (e.g. 0.001% or 500%).
+        if iv > 3.0:
+            if iv >= 300.0:
+                return None
+            sigma = iv / 100.0
+        else:
+            sigma = iv
+            # Disambiguate rare low-percent values (e.g. 2.5%) vs very high decimal IV (250%)
+            # when we have an observed delta to check against.
+            if (
+                iv >= 1.0
+                and underlying_price is not None
+                and strike is not None
+                and t_years is not None
+                and is_call is not None
+                and observed_delta is not None
+            ):
+                try:
+                    obs_d = float(observed_delta)
+                    d_dec = self._model_delta_for_strike(
+                        underlying_price=float(underlying_price),
+                        strike=float(strike),
+                        t_years=float(t_years),
+                        sigma=iv,
+                        is_call=bool(is_call),
+                    )
+                    d_pct = self._model_delta_for_strike(
+                        underlying_price=float(underlying_price),
+                        strike=float(strike),
+                        t_years=float(t_years),
+                        sigma=iv / 100.0,
+                        is_call=bool(is_call),
+                    )
+                    if d_dec is not None and d_pct is not None and abs(d_pct - obs_d) < abs(d_dec - obs_d):
+                        sigma = iv / 100.0
+                except Exception:
+                    pass
+        if sigma < 0.05 or sigma > 2.5:
+            return None
+        return min(max(sigma, self._OBSERVED_IV_MIN), self._OBSERVED_IV_MAX)
+
+    def _record_observed_iv(
+        self,
+        underlying_asset: Asset,
+        right: str,
+        greeks: Dict[str, Any],
+        *,
+        underlying_price: Optional[float] = None,
+        strike: Optional[float] = None,
+        expiry: Optional[date] = None,
+        observed_delta: Optional[float] = None,
+    ) -> Optional[float]:
+        """Remember a clean observed IV per (symbol, right) and per (symbol, None) for walk seeding."""
+        raw_iv = greeks.get("implied_volatility")
+        if raw_iv is None:
+            return None
+        try:
+            obs_d = float(observed_delta) if observed_delta is not None else None
+        except (TypeError, ValueError):
+            obs_d = None
+        if obs_d is not None and (not math.isfinite(obs_d) or abs(obs_d) < 0.05 or abs(obs_d) > 0.95):
+            return None
+        right_upper = "CALL" if str(right).upper().startswith("C") else "PUT"
+        t_years = self._years_to_expiry(expiry) if expiry is not None else None
+        sigma = self._normalize_observed_iv(
+            raw_iv,
+            underlying_price=underlying_price,
+            strike=strike,
+            t_years=t_years,
+            is_call=(right_upper == "CALL"),
+            observed_delta=obs_d,
+        )
+        if sigma is None:
+            return None
+        sym = str(getattr(underlying_asset, "symbol", underlying_asset) or "").upper()
+        if sym:
+            cache = self.__dict__.setdefault("_last_observed_iv", {})
+            cache[(sym, right_upper)] = sigma
+            cache[(sym, None)] = sigma
+        return sigma
+
+    def _observed_iv_for_option(
+        self,
+        underlying_asset: Asset,
+        underlying_price: float,
+        expiry: date,
+        strike: float,
+        right: str,
+        observed_delta: Optional[float] = None,
+    ) -> Optional[float]:
+        """Extract normalized decimal IV for a strike already priced on the current bar, if available."""
+        option = self._option_contract(underlying_asset, expiry, strike, right)
+        mark_entry = self._per_bar_option_mark_cache.get((option, True))
+        price = mark_entry[0] if mark_entry is not None else None
+        greeks = None
+        if price is not None:
+            greeks = self._per_bar_greeks_cache.get((option, float(underlying_price), price))
+        if greeks is None:
+            # Scan current bar cache for this option if price came from get_last_price fallback
+            target_u = float(underlying_price)
+            for (g_opt, g_u, _g_p), g_val in self._per_bar_greeks_cache.items():
+                if g_opt == option and g_u == target_u and isinstance(g_val, dict):
+                    greeks = g_val
+                    break
+        if not isinstance(greeks, dict):
+            return None
+        right_upper = "CALL" if str(right).upper().startswith("C") else "PUT"
+        return self._normalize_observed_iv(
+            greeks.get("implied_volatility"),
+            underlying_price=underlying_price,
+            strike=strike,
+            t_years=self._years_to_expiry(expiry),
+            is_call=(right_upper == "CALL"),
+            observed_delta=observed_delta,
+        )
+
+    def _risk_free_rate_decimal(self) -> float:
+        try:
+            raw = getattr(self.strategy, "risk_free_rate", 0.0)
+            rate = float(raw) if raw is not None else 0.0
+            if not math.isfinite(rate) or rate < -0.1 or rate > 1.0:
+                return 0.0
+            return rate
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _bs_strike_for_delta(
+        underlying_price: float,
+        t_years: float,
+        sigma: float,
+        is_call: bool,
+        target_delta: float,
+        risk_free_rate: float = 0.0,
+    ) -> Optional[float]:
+        """Closed-form Black-Scholes strike estimate matching ``target_delta`` at volatility ``sigma``."""
+        try:
+            call_delta = float(target_delta) if is_call else float(target_delta) + 1.0
+            if not (0.01 < call_delta < 0.99) or underlying_price <= 0 or t_years <= 0 or sigma <= 0:
+                return None
+            d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
+            sig_sqrt_t = sigma * math.sqrt(t_years)
+            if sig_sqrt_t <= 0:
+                return None
+            # Exact BS inversion: d1 = (ln(S/K) + (r + 0.5*sigma^2)*T) / (sigma*sqrt(T))
+            exponent = d1 * sig_sqrt_t - (float(risk_free_rate) + 0.5 * sigma * sigma) * t_years
+            estimate = float(underlying_price) / math.exp(exponent)
+            return estimate if math.isfinite(estimate) and estimate > 0 else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _nearest_strike_index(strikes: List[float], target_strike: float) -> int:
+        at = min(max(bisect_left(strikes, target_strike), 0), len(strikes) - 1)
+        if at > 0 and abs(strikes[at - 1] - target_strike) <= abs(strikes[at] - target_strike):
+            at -= 1
+        return at
+
+    def _seed_sigma_for_delta_walk(self, underlying_asset: Asset, is_call: bool) -> float:
+        """Return rolling observed decimal IV for ``(symbol, right)`` or a realistic cold-start default."""
+        sym = str(getattr(underlying_asset, "symbol", underlying_asset) or "").upper()
+        right_upper = "CALL" if is_call else "PUT"
+        observed = self.__dict__.get("_last_observed_iv")
+        if isinstance(observed, dict) and sym:
+            seeded = observed.get((sym, right_upper))
+            if seeded is None:
+                seeded = observed.get((sym, None))
+            if seeded is not None and math.isfinite(seeded) and self._OBSERVED_IV_MIN <= seeded <= self._OBSERVED_IV_MAX:
+                return float(seeded)
+        try:
+            index_like = self._is_index_like_underlying(underlying_asset, sym)
+        except Exception:
+            index_like = False
+        return 0.18 if index_like else 0.35
 
     def _delta_walk_start(self, underlying_asset: Asset, underlying_price: float, expiry: date,
                           is_call: bool, target_delta: float, strikes: List[float]) -> int:
         """Index of the listed strike nearest a Black-Scholes estimate for the target delta."""
-        estimate: Optional[float] = None
-        try:
-            call_delta = target_delta if is_call else target_delta + 1.0
-            if 0.01 < call_delta < 0.99:
-                as_of = None
-                try:
-                    now = self.strategy.get_datetime()
-                    as_of = now.date() if isinstance(now, datetime) else now if isinstance(now, date) else None
-                except Exception:
-                    as_of = None
-                as_of = as_of or date.today()
-                t_years = max(1.0 / 365.0, float((expiry - as_of).days) / 365.0)
-                try:
-                    index_like = self._is_index_like_underlying(underlying_asset, getattr(underlying_asset, "symbol", None))
-                except Exception:
-                    index_like = False
-                sigma = 0.25 if index_like else 0.35
-                d1 = _STANDARD_NORMAL.inv_cdf(call_delta)
-                sig_sqrt_t = sigma * math.sqrt(t_years)
-                if sig_sqrt_t > 0:
-                    estimate = underlying_price / math.exp(d1 * sig_sqrt_t - 0.5 * sigma * sigma * t_years)
-        except Exception:
-            estimate = None
+        sigma = self._seed_sigma_for_delta_walk(underlying_asset, is_call)
+        estimate = self._bs_strike_for_delta(
+            underlying_price=float(underlying_price),
+            t_years=self._years_to_expiry(expiry),
+            sigma=sigma,
+            is_call=is_call,
+            target_delta=float(target_delta),
+            risk_free_rate=self._risk_free_rate_decimal(),
+        )
         if estimate is None:
-            estimate = underlying_price
-        at = min(max(bisect_left(strikes, estimate), 0), len(strikes) - 1)
-        if at > 0 and abs(strikes[at - 1] - estimate) <= abs(strikes[at] - estimate):
-            at -= 1
-        return at
+            estimate = float(underlying_price)
+        return self._nearest_strike_index(strikes, estimate)
 
     def _closest_delta_strike(self, underlying_asset: Asset, underlying_price: float, expiry: date,
                               right: str, strikes: List[float], target_delta: float,
@@ -1677,37 +1881,56 @@ class OptionsHelper:
 
     def _walk_strikes(self, underlying_asset, underlying_price, expiry, right, strikes, target_delta,
                       loud, is_call) -> Tuple[Optional[float], Optional[float]]:
-        start = self._delta_walk_start(underlying_asset, underlying_price, expiry, is_call, target_delta, strikes)
+        center = self._delta_walk_start(underlying_asset, underlying_price, expiry, is_call, target_delta, strikes)
         # Load stored prices only for strikes the walk can reach: a band around the start, then
-        # the next band before the walk steps past it. Loading every candidate decoded about four
-        # times the stored data a pick reads. Same prices either way, so the same strike.
+        # either jump directly near the true strike when observed IV/delta reveals a large offset
+        # or load the next band before the walk steps past it. Same stored prices and the same
+        # two-sided confirmation rule, so the winning strike is identical.
         band = max(1, int(self._DELTA_WALK_BAND))
         last = len(strikes) - 1
-        lo, hi = max(0, start - band), min(last, start + band)
-        self._prefetch_option_contracts(underlying_asset, expiry, right, strikes[lo:hi + 1])
+        t_years = self._years_to_expiry(expiry)
+        rate = self._risk_free_rate_decimal()
+        loaded: set[int] = set()
+        visited: Dict[int, Optional[float]] = {}
 
-        def ensure_loaded(idx: int) -> None:
-            nonlocal lo, hi
-            if idx < lo:
-                new_lo = max(0, idx - band + 1)
-                self._prefetch_option_contracts(underlying_asset, expiry, right, strikes[new_lo:lo])
-                lo = new_lo
-            elif idx > hi:
-                new_hi = min(last, idx + band - 1)
-                self._prefetch_option_contracts(underlying_asset, expiry, right, strikes[hi + 1:new_hi + 1])
-                hi = new_hi
+        def load_indices(indices: List[int]) -> None:
+            missing = [i for i in indices if 0 <= i <= last and i not in loaded]
+            if not missing:
+                return
+            self._prefetch_option_contracts(underlying_asset, expiry, right, [strikes[i] for i in missing])
+            loaded.update(missing)
+
+        def load_band(c_idx: int, half_width: Optional[int] = None) -> Tuple[int, int]:
+            w = band if half_width is None else max(band, int(half_width))
+            b_lo = max(0, c_idx - w)
+            b_hi = min(last, c_idx + w)
+            load_indices(list(range(b_lo, b_hi + 1)))
+            return b_lo, b_hi
+
+        def ensure_loaded(idx: int, step: int = 0) -> None:
+            if idx in loaded:
+                return
+            if step < 0:
+                rng = list(range(max(0, idx - band + 1), idx + 1))
+            elif step > 0:
+                rng = list(range(idx, min(last, idx + band - 1) + 1))
+            else:
+                rng = list(range(max(0, idx - band), min(last, idx + band) + 1))
+            load_indices(rng)
 
         self._detail(loud,
-            f"🔍 Trying strikes from {strikes[start]:g} outward ({len(strikes)} listed "
+            f"🔍 Trying strikes from {strikes[center]:g} outward ({len(strikes)} listed "
             f"{strikes[0]:g}-{strikes[-1]:g}; the closest delta wins)",
             color="blue",
         )
         best_key = None
         best: Tuple[Optional[float], Optional[float]] = (None, None)
 
-        def visit(idx: int) -> Optional[float]:
+        def visit(idx: int, step: int = 0) -> Optional[float]:
             nonlocal best_key, best
-            ensure_loaded(idx)
+            if idx in visited:
+                return visited[idx]
+            ensure_loaded(idx, step=step)
             strike = strikes[idx]
             delta = self.get_delta_for_strike(underlying_asset, underlying_price, strike, expiry, right)
             try:
@@ -1715,20 +1938,127 @@ class OptionsHelper:
             except (TypeError, ValueError):
                 delta = None
             if delta is None or not math.isfinite(delta):
+                visited[idx] = None
                 return None
+            visited[idx] = delta
             key = (abs(delta - target_delta), abs(delta), float(strike))
             if best_key is None or key < best_key:
                 best_key = key
                 best = (float(strike), delta)
             return delta
 
-        visit(start)
+        # Adaptive refinement (at most 2 hops): if the cold-start or regime-shifted seed lands
+        # far from target_delta (or in an unpriced deep-OTM zone), jump directly to the
+        # IV-implied / secant-estimated strike before running the outward confirmation walk.
+        atm_idx = self._nearest_strike_index(strikes, float(underlying_price))
+        jumped = False
+        for hop in range(2):
+            b_lo, b_hi = load_band(center, half_width=(band + 3 if jumped else band))
+            ref_idx = center
+            ref_delta = visit(center)
+
+            if ref_delta is None:
+                # Scan already-loaded strikes in this band moving toward ATM (zero extra fetches).
+                atm_step = 1 if atm_idx >= center else -1
+                probe_order = (
+                    list(range(center + atm_step, (b_hi + 1 if atm_step > 0 else b_lo - 1), atm_step))
+                    + list(range(center - atm_step, (b_lo - 1 if atm_step > 0 else b_hi + 1), -atm_step))
+                )
+                for p_idx in probe_order:
+                    d_probe = visit(p_idx)
+                    if d_probe is not None:
+                        ref_idx, ref_delta = p_idx, d_probe
+                        break
+                if ref_delta is None:
+                    # Entire loaded band is unpriced (usually deep-OTM overshoot where real IV is
+                    # far below the cold-start sigma): jump two-thirds of the way toward ATM so
+                    # the next band lands in the liquid OTM zone instead of crawling 6 strikes at a time.
+                    if atm_idx > b_hi:
+                        next_center = min(atm_idx, max(b_hi + band + 1, atm_idx - (atm_idx - center) // 3))
+                    elif atm_idx < b_lo:
+                        next_center = max(atm_idx, min(b_lo - band - 1, atm_idx + (center - atm_idx) // 3))
+                    else:
+                        break
+                    if next_center == center or next_center in loaded:
+                        break
+                    center = next_center
+                    jumped = True
+                    continue
+
+            if abs(ref_delta - target_delta) <= 0.05:
+                break
+
+            # Delta decreases as strike increases for both calls and puts.
+            dir_step = 1 if ref_delta > target_delta else -1
+            jump_idx: Optional[int] = None
+
+            # 1. Observed-IV Black-Scholes jump (zero extra quotes needed).
+            # Even in the far tail (e.g. |delta| ~ 0.005 when cold-start sigma was 2-3x market IV),
+            # a real option's BS implied volatility jumps directly onto the target strike.
+            if 0.0005 <= abs(ref_delta) <= 0.9995:
+                sigma_obs = self._observed_iv_for_option(
+                    underlying_asset, float(underlying_price), expiry, strikes[ref_idx], right, ref_delta
+                )
+                if sigma_obs is not None:
+                    k_iv = self._bs_strike_for_delta(
+                        float(underlying_price), t_years, sigma_obs, is_call, float(target_delta),
+                        risk_free_rate=rate,
+                    )
+                    if k_iv is not None:
+                        cand_idx = self._nearest_strike_index(strikes, k_iv)
+                        if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
+                            jump_idx = cand_idx
+
+            # 2. Secant / band-edge jump (also covers synthetic/mock greeks without IV).
+            if jump_idx is None:
+                edge_idx = b_hi if dir_step > 0 else b_lo
+                if edge_idx != ref_idx:
+                    d_edge = visit(edge_idx)
+                    if d_edge is not None:
+                        # Target is already bracketed inside [b_lo, b_hi]: walk locally without jumping.
+                        if (d_edge - target_delta) * (ref_delta - target_delta) <= 0:
+                            break
+                        if 0.0005 <= abs(d_edge) <= 0.9995:
+                            sigma_edge = self._observed_iv_for_option(
+                                underlying_asset, float(underlying_price), expiry, strikes[edge_idx], right, d_edge
+                            )
+                            if sigma_edge is not None:
+                                k_iv = self._bs_strike_for_delta(
+                                    float(underlying_price), t_years, sigma_edge, is_call, float(target_delta),
+                                    risk_free_rate=rate,
+                                )
+                                if k_iv is not None:
+                                    cand_idx = self._nearest_strike_index(strikes, k_iv)
+                                    if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
+                                        jump_idx = cand_idx
+                        if jump_idx is None:
+                            denom = strikes[edge_idx] - strikes[ref_idx]
+                            slope = (d_edge - ref_delta) / denom if denom != 0 else 0.0
+                            if slope < -1e-9:
+                                # Linear extrapolation in raw delta overshoots wildly from the flat
+                                # tail; keep it bounded to the target's moneyness side (ATM clamp).
+                                k_sec = strikes[ref_idx] + (target_delta - ref_delta) / slope
+                                if is_call and target_delta < 0.5 and k_sec < float(underlying_price):
+                                    k_sec = float(underlying_price)
+                                elif not is_call and target_delta > -0.5 and k_sec > float(underlying_price):
+                                    k_sec = float(underlying_price)
+                                cand_idx = self._nearest_strike_index(strikes, k_sec)
+                                if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
+                                    jump_idx = cand_idx
+
+            if jump_idx is None or jump_idx == center:
+                break
+            center = jump_idx
+            jumped = True
+
+        load_band(center, half_width=(band + 3 if jumped else band))
+        visit(center)
         # Lower strikes have higher deltas: that side is past the target once delta > target.
         for step, beyond in ((-1, lambda d: d > target_delta), (1, lambda d: d < target_delta)):
             confirmed = 0
-            idx = start + step
+            idx = center + step
             while 0 <= idx < len(strikes) and confirmed < self._DELTA_WALK_CONFIRM:
-                delta = visit(idx)
+                delta = visit(idx, step=step)
                 if delta is not None:
                     if beyond(delta) and best_key is not None and abs(delta - target_delta) > best_key[0]:
                         confirmed += 1
@@ -1924,6 +2254,18 @@ class OptionsHelper:
             self.strategy.log_message(f"❌ No valid strike found for target delta {normalized_target_delta}", color="red")
             return None
 
+        # Anchor the rolling IV seed to the winning strike (closest to target delta) so the
+        # next leg or roll starts at the market IV where the strategy actually trades.
+        winning_sigma = self._observed_iv_for_option(
+            underlying_asset, float(underlying_price), expiry, float(best_strike), right, best_delta
+        )
+        if winning_sigma is not None:
+            sym_upper = str(getattr(underlying_asset, "symbol", underlying_asset) or "").upper()
+            if sym_upper:
+                obs_cache = self.__dict__.setdefault("_last_observed_iv", {})
+                obs_cache[(sym_upper, option_type)] = winning_sigma
+                obs_cache[(sym_upper, None)] = winning_sigma
+
         self._detail(
             self._first_time("delta_strike_result", delta_log_key, best_strike),
             f"✅ RESULT: Closest strike {best_strike:g} with delta {best_delta:.4f} (target was {normalized_target_delta})",
@@ -1939,6 +2281,47 @@ class OptionsHelper:
             )
 
         return best_strike
+
+    def _validate_order_list(
+        self,
+        orders: Any,
+        *,
+        context: str,
+        require_pricing_attrs: bool = False,
+    ) -> Optional[List[Order]]:
+        """Validate a sequence of orders before pricing, submitting, or marking them.
+
+        Returns a concrete list of valid Order objects, or ``None`` after logging a clear error
+        if ``orders`` is empty, ``None``, not iterable, or contains any ``None``/malformed element.
+        """
+        if orders is None or isinstance(orders, (str, bytes)):
+            self.strategy.log_message(f"{context}: orders list is empty or invalid ({orders!r}).", color="red")
+            return None
+        try:
+            order_list = list(orders)
+        except TypeError:
+            self.strategy.log_message(f"{context}: orders must be a list of Order objects, got {type(orders).__name__}.", color="red")
+            return None
+        if not order_list:
+            self.strategy.log_message(f"{context}: orders list is empty.", color="red")
+            return None
+        for idx, order in enumerate(order_list):
+            if order is None or getattr(order, "asset", None) is None:
+                self.strategy.log_message(
+                    f"{context}: orders list contains invalid or None order at index {idx} ({order!r}). "
+                    "Verify every leg built successfully before pricing or executing.",
+                    color="red",
+                )
+                return None
+            if require_pricing_attrs and (
+                getattr(order, "quantity", None) is None or not callable(getattr(order, "is_buy_order", None))
+            ):
+                self.strategy.log_message(
+                    f"{context}: order at index {idx} is missing required quantity or side attributes ({order!r}).",
+                    color="red",
+                )
+                return None
+        return order_list
 
     def calculate_multileg_limit_price(
         self, orders: List[Order], limit_type: str, *, price_details: Optional[List[Dict[str, Any]]] = None
@@ -1970,10 +2353,13 @@ class OptionsHelper:
         self.strategy.log_message("Calculating multi-leg limit price.", color="blue")
         quotes: List[float] = []
         details = []
-        if not orders:
+        validated_orders = self._validate_order_list(
+            orders, context="Cannot calculate multi-leg limit price", require_pricing_attrs=True
+        )
+        if validated_orders is None:
             return None
-        _, ratios = get_multileg_quantity_units(order.quantity for order in orders)
-        for order, ratio in zip(orders, ratios):
+        _, ratios = get_multileg_quantity_units(order.quantity for order in validated_orders)
+        for order, ratio in zip(validated_orders, ratios):
             asset = order.asset
             if asset.asset_type != Asset.AssetType.OPTION:
                 # A partial package price can reverse debit/credit economics.
@@ -2875,7 +3261,7 @@ class OptionsHelper:
                 except Exception:
                     candidates_to_check = candidates
 
-            def _probe_strikes_for_expiry(exp_str_arg):
+            def _probe_strikes_for_expiry(exp_str_arg, exp_date_arg: Optional[date] = None):
                 strikes = specific_chain.get(exp_str_arg)
                 if not strikes:
                     return []
@@ -2900,18 +3286,32 @@ class OptionsHelper:
                     ]
                     if not near_strikes:
                         return []
+                    # Probe the ATM strike nearest spot first: it is the most liquid contract on
+                    # every expiry and avoids deep-OTM misses triggering unnecessary fallbacks.
                     atm_strike = min(near_strikes, key=lambda s: abs(s - underlying_price))
-                    probes: List[float] = []
-                    target_mult = 1.2 if call_or_put_caps == "CALL" else 0.8
-                    target_strike = underlying_price * target_mult
-                    try:
-                        otm_strike = min(near_strikes, key=lambda s: abs(s - target_strike))
-                    except Exception:
-                        otm_strike = None
-                    if otm_strike is not None and otm_strike not in probes:
-                        probes.append(otm_strike)
-                    if atm_strike not in probes:
-                        probes.append(atm_strike)
+                    probes: List[float] = [atm_strike]
+                    other_strikes = [s for s in near_strikes if s != atm_strike]
+                    if other_strikes:
+                        # Use a 20% OTM secondary probe for long-dated LEAPS (>90 DTE) where
+                        # deep-drawdown contracts may trade when ATM is sparse, and a liquid
+                        # ~5% OTM secondary probe for shorter-dated expirations.
+                        dte_days = None
+                        if as_of_date is not None and exp_date_arg is not None:
+                            try:
+                                dte_days = (exp_date_arg - as_of_date).days
+                            except Exception:
+                                dte_days = None
+                        if dte_days is not None and dte_days <= 90:
+                            target_mult = 1.05 if call_or_put_caps == "CALL" else 0.95
+                        else:
+                            target_mult = 1.2 if call_or_put_caps == "CALL" else 0.8
+                        target_strike = underlying_price * target_mult
+                        try:
+                            otm_strike = min(other_strikes, key=lambda s: abs(s - target_strike))
+                        except Exception:
+                            otm_strike = None
+                        if otm_strike is not None and otm_strike not in probes:
+                            probes.append(otm_strike)
                     return probes
                 return [strike_candidates[len(strike_candidates) // 2]]
 
@@ -2941,7 +3341,7 @@ class OptionsHelper:
                                 cached_disabled_until = cached.get("disabled_until")
                                 if isinstance(cached_disabled_until, date) and as_of_date_for_cache < cached_disabled_until:
                                     continue
-                        probes = _probe_strikes_for_expiry(exp_str)
+                        probes = _probe_strikes_for_expiry(exp_str, exp_date)
                         if not probes:
                             continue
                         prefetched_probe_map[exp_str] = probes
@@ -2970,7 +3370,7 @@ class OptionsHelper:
             for exp_str, exp_date in candidates_to_check:
                 strike_probe_candidates = prefetched_probe_map.get(exp_str)
                 if strike_probe_candidates is None:
-                    strike_probe_candidates = _probe_strikes_for_expiry(exp_str)
+                    strike_probe_candidates = _probe_strikes_for_expiry(exp_str, exp_date)
                 if not strike_probe_candidates:
                     continue
 
@@ -3045,7 +3445,11 @@ class OptionsHelper:
                                 # quotes: it can turn "no intraday NBBO" into a false-positive validity
                                 # signal and cause downstream cache churn (e.g., selecting far-dated
                                 # expirations with no usable intraday pricing).
-                                if not is_theta_backtest:
+                                # Similarly, on trade-bar-only Alpaca backtests where snapshot=True
+                                # already checked real trade bars via get_last_price(), falling back to
+                                # snapshot=False triggers BacktestingBroker.get_quote() synthetic
+                                # neighbor scanning across unlisted expiries (dozens of wasted requests).
+                                if not is_theta_backtest and not self._quote_already_checked_last_price((test_option, True)):
                                     mark_price, bid, ask = self._get_option_mark_from_quote(
                                         test_option,
                                         snapshot=False,
@@ -3208,6 +3612,7 @@ class OptionsHelper:
             (call_sell_order, call_buy_order) or (None, None) if prices are unavailable.
         """
         self.strategy.log_message(f"Building call orders for strike {call_strike} with wing size {wing_size}", color="blue")
+        self._prefetch_option_contracts(underlying_asset, expiry, "call", [call_strike, call_strike + wing_size])
         call_sell_asset = Asset(
             underlying_asset.symbol, asset_type="option", expiration=expiry,
             strike=call_strike, right="call", underlying_asset=underlying_asset
@@ -3254,6 +3659,7 @@ class OptionsHelper:
             (put_sell_order, put_buy_order) or (None, None) if prices are unavailable.
         """
         self.strategy.log_message(f"Building put orders for strike {put_strike} with wing size {wing_size}", color="blue")
+        self._prefetch_option_contracts(underlying_asset, expiry, "put", [put_strike, put_strike - wing_size])
         put_sell_asset = Asset(
             underlying_asset.symbol, asset_type="option", expiration=expiry,
             strike=put_strike, right="put", underlying_asset=underlying_asset
@@ -3599,8 +4005,11 @@ class OptionsHelper:
             True if orders are submitted successfully.
         """
         self.strategy.log_message("Executing orders...", color="blue")
+        validated_orders = self._validate_order_list(orders, context="Cannot execute orders")
+        if validated_orders is None:
+            return False
         if limit_type:
-            limit_price = self.calculate_multileg_limit_price(orders, limit_type)
+            limit_price = self.calculate_multileg_limit_price(validated_orders, limit_type)
             if limit_price is None:
                 self.strategy.log_message("Failed to calculate limit price - cannot execute orders", color="red")
                 return False
@@ -3609,14 +4018,14 @@ class OptionsHelper:
                 f"Submitting multileg order at price {limit_price} as {order_type}", color="blue"
             )
             self.strategy.submit_orders(
-                orders,
+                validated_orders,
                 is_multileg=True,
                 order_type=order_type,
                 price=abs(limit_price)
             )
         else:
             self.strategy.log_message("Submitting orders without a limit price.", color="blue")
-            self.strategy.submit_orders(orders, is_multileg=True)
+            self.strategy.submit_orders(validated_orders, is_multileg=True)
         return True
 
     def execute_call_vertical_spread(self, underlying_asset: Asset, expiry: date,
@@ -3973,8 +4382,13 @@ class OptionsHelper:
         self.strategy.log_message("Calculating spread profit percentage.", color="blue")
         if initial_cost == 0:
             return None
+        validated_orders = self._validate_order_list(
+            orders, context="Cannot calculate spread profit", require_pricing_attrs=True
+        )
+        if validated_orders is None:
+            return None
         current_value = 0.0
-        for order in orders:
+        for order in validated_orders:
             price = None
             if getattr(order.asset, "asset_type", None) == Asset.AssetType.OPTION:
                 price, _, _ = self._get_option_mark_from_quote(order.asset)

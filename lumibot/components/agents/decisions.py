@@ -9,8 +9,10 @@ backtest replay.
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +24,21 @@ from .replay_cache import AgentReplayCache, _normalize_json
 
 DEFAULT_OPENAI_DECISIONS_BASE_URL = "https://api.openai.com"
 DEFAULT_GEMINI_DECISIONS_BASE_URL = "https://generativelanguage.googleapis.com"
+DEFAULT_CHATGPT_RESPONSES_URL = "https://api.openai.com/v1/responses"
+
+_SHARED_HTTP_CLIENT: httpx.Client | None = None
+_SHARED_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _get_shared_http_client() -> httpx.Client:
+    """Return a thread-safe persistent keep-alive HTTP client to avoid repeated TLS handshakes."""
+    global _SHARED_HTTP_CLIENT
+    with _SHARED_HTTP_CLIENT_LOCK:
+        if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+            _SHARED_HTTP_CLIENT = httpx.Client(
+                limits=httpx.Limits(max_keepalive_connections=16, max_connections=32),
+            )
+        return _SHARED_HTTP_CLIENT
 
 
 @dataclass(frozen=True)
@@ -147,8 +164,12 @@ class DecisionResult:
 def _detect_decision_provider(model: str) -> tuple[str, str]:
     raw = str(model or "").strip()
     if not raw:
-        raise ValueError("Decision model name must be non-empty (e.g. 'gpt-6-luna' or 'gemini-decision-1').")
+        raise ValueError(
+            "Decision model name must be non-empty (e.g. 'gpt-6-luna', 'chatgpt/gpt-6-luna', or 'gemini-decision-1')."
+        )
     lower = raw.lower()
+    if lower.startswith("chatgpt/"):
+        return "chatgpt", raw.split("/", 1)[1]
     if lower.startswith("openai/"):
         return "openai", raw.split("/", 1)[1]
     if lower.startswith("google/"):
@@ -160,7 +181,8 @@ def _detect_decision_provider(model: str) -> tuple[str, str]:
     if lower.startswith("gpt-"):
         return "openai", raw
     raise ValueError(
-        f"Unsupported decision model {model!r}. Expected an OpenAI decision model (e.g. 'gpt-6-luna') "
+        f"Unsupported decision model {model!r}. Expected an OpenAI decision model (e.g. 'gpt-6-luna'), "
+        "a ChatGPT subscription model (e.g. 'chatgpt/gpt-6-luna'), "
         "or a Google Gemini decision model (e.g. 'gemini-decision-1')."
     )
 
@@ -604,6 +626,304 @@ def _parse_gemini_response(model: str, payload: dict[str, Any]) -> DecisionResul
     )
 
 
+def _build_chatgpt_decision_request(
+    model: str,
+    normalized_evidence: dict[str, Any],
+    normalized_questions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    kind = normalized_evidence["kind"]
+    if kind == "text":
+        wire_input: list[dict[str, Any]] = [{"role": "user", "content": normalized_evidence["text"]}]
+    elif kind == "json":
+        wire_input = [
+            {
+                "role": "user",
+                "content": json.dumps(normalized_evidence["data"], sort_keys=True, separators=(",", ":")),
+            }
+        ]
+    elif kind == "messages":
+        wire_input = list(normalized_evidence["messages"])
+    else:
+        content: list[dict[str, Any]] = []
+        for part in normalized_evidence["parts"]:
+            ptype = part["type"]
+            if ptype == "input_text":
+                content.append({"type": "input_text", "text": part["text"]})
+            elif ptype == "input_json":
+                content.append(
+                    {
+                        "type": "input_text",
+                        "text": json.dumps(part["data"], sort_keys=True, separators=(",", ":")),
+                    }
+                )
+            elif ptype == "input_image":
+                content.append({"type": "input_image", "image_url": part["image_url"]})
+        wire_input = [{"role": "user", "content": content}]
+
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    q_lines: list[str] = [
+        "Evaluate the user evidence and answer every typed decision question strictly matching the JSON schema.",
+        "Return calibrated probabilities/confidences in [0.0, 1.0]. Do not include extra commentary.",
+    ]
+    for q in normalized_questions:
+        name = q["name"]
+        required.append(name)
+        qtype = q["type"]
+        instr = q["instructions"]
+        if isinstance(instr, list):
+            instr = " ".join(str(p.get("text", "")) for p in instr if isinstance(p, dict) and p.get("text")).strip()
+        if qtype == "predicate":
+            properties[name] = {
+                "type": "object",
+                "properties": {"probability": {"type": "number"}},
+                "required": ["probability"],
+                "additionalProperties": False,
+            }
+            q_lines.append(f"- {name} (predicate, probability in [0,1]): {instr}")
+        elif qtype == "choice":
+            choice_vals = [str(c["value"]) for c in q["choices"]]
+            choice_desc = ", ".join(
+                f"{c['value']} ({c['description']})" if c.get("description") and c["description"] != c["value"] else str(c["value"])
+                for c in q["choices"]
+            )
+            properties[name] = {
+                "type": "object",
+                "properties": {
+                    "choice": {"type": "string", "enum": choice_vals},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["choice", "confidence"],
+                "additionalProperties": False,
+            }
+            q_lines.append(f"- {name} (choice in [{choice_desc}], confidence in [0,1]): {instr}")
+        elif qtype == "score":
+            levels = q["levels"]
+            max_idx = max(len(levels) - 1, 1)
+            level_desc = ", ".join(f"{idx}={lvl.get('label', idx)}" for idx, lvl in enumerate(levels))
+            properties[name] = {
+                "type": "object",
+                "properties": {
+                    "score": {"type": "number"},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["score", "confidence"],
+                "additionalProperties": False,
+            }
+            q_lines.append(f"- {name} (score in [0,{max_idx}] where {level_desc}, confidence in [0,1]): {instr}")
+
+    schema = {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+    return {
+        "model": model,
+        "stream": True,
+        "store": False,
+        "reasoning": {"effort": "none"},
+        "instructions": "\n".join(q_lines),
+        "input": wire_input,
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "lumibot_decision",
+                "strict": True,
+                "schema": schema,
+            }
+        },
+    }
+
+
+def _parse_chatgpt_decision_response(
+    model: str,
+    normalized_questions: list[dict[str, Any]],
+    answer_obj: dict[str, Any],
+    usage: dict[str, Any] | None,
+    raw_payload: dict[str, Any],
+) -> DecisionResult:
+    answers: dict[str, DecisionAnswer] = {}
+    for q in normalized_questions:
+        name = q["name"]
+        qtype = q["type"]
+        item = answer_obj.get(name)
+        if not isinstance(item, dict):
+            continue
+        if qtype == "predicate":
+            prob = min(max(float(item.get("probability", 0.5)), 0.0), 1.0)
+            answers[name] = DecisionAnswer(
+                name=name,
+                type="predicate",
+                value=prob >= 0.5,
+                probability=prob,
+                confidence=max(prob, 1.0 - prob),
+                raw=dict(item),
+            )
+        elif qtype == "choice":
+            selected = item.get("choice")
+            conf = min(max(float(item.get("confidence", 0.5)), 0.0), 1.0)
+            choice_vals = [str(c["value"]) for c in q["choices"]]
+            rem = max(0.0, 1.0 - conf)
+            other_count = max(len(choice_vals) - 1, 1)
+            probs = {
+                val: (conf if str(selected) == val else round(rem / other_count, 6))
+                for val in choice_vals
+            }
+            answers[name] = DecisionAnswer(
+                name=name,
+                type="choice",
+                value=selected,
+                choice=selected,
+                probabilities=probs,
+                confidence=conf,
+                raw=dict(item),
+            )
+        elif qtype == "score":
+            max_score = float(max(len(q["levels"]) - 1, 1))
+            score_val = min(max(float(item.get("score", 0.0)), 0.0), max_score)
+            conf = min(max(float(item.get("confidence", 0.5)), 0.0), 1.0)
+            answers[name] = DecisionAnswer(
+                name=name,
+                type="score",
+                value=score_val,
+                score=score_val,
+                confidence=conf,
+                raw=dict(item),
+            )
+    return DecisionResult(
+        model=model,
+        provider="chatgpt",
+        answers=answers,
+        usage=usage if isinstance(usage, dict) else None,
+        raw=raw_payload,
+    )
+
+
+def _execute_chatgpt_decision(
+    *,
+    clean_model: str,
+    normalized_evidence: dict[str, Any],
+    normalized_questions: list[dict[str, Any]],
+    base_url: str | None,
+    timeout_seconds: float,
+    http_transport: httpx.BaseTransport | None,
+) -> DecisionResult:
+    from . import chatgpt_auth
+
+    body = _build_chatgpt_decision_request(clean_model, normalized_evidence, normalized_questions)
+    resolved_url = (base_url or DEFAULT_CHATGPT_RESPONSES_URL).rstrip("/")
+    if not resolved_url.endswith("/responses"):
+        resolved_url = f"{resolved_url}/responses"
+
+    profile = chatgpt_auth.profile_path()
+    tried_profiles: set[str] = set()
+    if chatgpt_auth.is_cooling(profile):
+        alt = chatgpt_auth.next_connected_profile(profile)
+        if alt is not None:
+            profile = alt
+
+    retry_transport_errors = 0
+    while True:
+        tried_profiles.add(str(profile))
+        token = chatgpt_auth.access_token(profile)
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        req_timeout = httpx.Timeout(connect=10.0, read=timeout_seconds, write=10.0, pool=10.0)
+        owned_client = httpx.Client(transport=http_transport, timeout=req_timeout) if http_transport is not None else None
+        client = owned_client if owned_client is not None else _get_shared_http_client()
+        try:
+            with client.stream("POST", resolved_url, headers=headers, json=body, timeout=req_timeout) as response:
+                if response.status_code >= 400:
+                    raw_err = response.read().decode("utf-8", errors="replace")
+                    err_code = ""
+                    try:
+                        parsed_err = json.loads(raw_err)
+                        err_code = str((parsed_err.get("error") or {}).get("code") or parsed_err.get("code") or "")
+                    except ValueError:
+                        pass
+                    if response.status_code == 429 or err_code in chatgpt_auth.USAGE_LIMIT_CODES:
+                        chatgpt_auth.mark_exhausted(profile)
+                        alt = chatgpt_auth.next_connected_profile(profile)
+                        if alt is not None and str(alt) not in tried_profiles:
+                            profile = alt
+                            continue
+                    raise RuntimeError(
+                        f"chatgpt Decisions request failed with HTTP {response.status_code}: {raw_err[:500]}"
+                    )
+
+                final_text_parts: list[str] = []
+                completed_response: dict[str, Any] = {}
+                content_type = str(response.headers.get("content-type") or "").lower()
+                if "application/json" in content_type:
+                    raw_body = response.read().decode("utf-8")
+                    completed_response = json.loads(raw_body)
+                    for item in completed_response.get("output") or []:
+                        if isinstance(item, dict) and item.get("type") == "message":
+                            for part in item.get("content") or []:
+                                if isinstance(part, dict) and part.get("text"):
+                                    final_text_parts.append(str(part["text"]))
+                else:
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        event = json.loads(data_str)
+                        etype = event.get("type")
+                        if etype in {"error", "response.failed", "response.incomplete"}:
+                            err_obj = event.get("error") or (event.get("response") or {}).get("error") or {}
+                            code = str(err_obj.get("code") or event.get("code") or "unknown")
+                            if code in chatgpt_auth.USAGE_LIMIT_CODES:
+                                chatgpt_auth.mark_exhausted(profile)
+                                alt = chatgpt_auth.next_connected_profile(profile)
+                                if alt is not None and str(alt) not in tried_profiles:
+                                    profile = alt
+                                    completed_response = {"_retry": True}
+                                    break
+                            raise RuntimeError(f"chatgpt Decisions stream failed ({code}): {str(err_obj)[:300]}")
+                        elif etype == "response.output_text.delta":
+                            delta = event.get("delta")
+                            if isinstance(delta, str):
+                                final_text_parts.append(delta)
+                        elif etype == "response.completed":
+                            completed_response = event.get("response") or {}
+                            if not final_text_parts:
+                                for item in completed_response.get("output") or []:
+                                    if isinstance(item, dict) and item.get("type") == "message":
+                                        for part in item.get("content") or []:
+                                            if isinstance(part, dict) and part.get("text"):
+                                                final_text_parts.append(str(part["text"]))
+                if completed_response.get("_retry"):
+                    continue
+        except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
+            if retry_transport_errors < 1:
+                retry_transport_errors += 1
+                continue
+            raise
+        finally:
+            if owned_client is not None:
+                owned_client.close()
+
+        text_out = "".join(final_text_parts).strip()
+        if not text_out:
+            raise RuntimeError("chatgpt Decisions request completed with empty output text.")
+        answer_obj = json.loads(text_out)
+        if not isinstance(answer_obj, dict):
+            raise RuntimeError(f"chatgpt Decisions expected JSON object output, got {type(answer_obj).__name__}.")
+        usage = completed_response.get("usage") if isinstance(completed_response, dict) else None
+        return _parse_chatgpt_decision_response(
+            clean_model,
+            normalized_questions,
+            answer_obj,
+            usage,
+            completed_response if isinstance(completed_response, dict) else {"text": text_out},
+        )
+
+
 def execute_decision(
     *,
     model: str,
@@ -646,6 +966,27 @@ def execute_decision(
             return DecisionResult.from_dict(cached, cache_hit=True, cache_key=cache_key, latency_ms=0)
 
     t0 = time.perf_counter()
+    if provider == "chatgpt":
+        result = _execute_chatgpt_decision(
+            clean_model=clean_model,
+            normalized_evidence=normalized_evidence,
+            normalized_questions=normalized_questions,
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+            http_transport=http_transport,
+        )
+        result.latency_ms = max(int((time.perf_counter() - t0) * 1000), 0)
+        result.cache_hit = False
+        result.cache_key = cache_key
+        if use_cache and replay_cache is not None and cache_key is not None:
+            serialized = result.to_dict()
+            if cache_lock is not None:
+                with cache_lock:
+                    replay_cache.save(cache_key, serialized)
+            else:
+                replay_cache.save(cache_key, serialized)
+        return result
+
     managed_gateway_url = str(os.environ.get("BOTSPOT_AI_GATEWAY_URL") or "").strip().rstrip("/")
     managed_gateway_token = str(os.environ.get("BOTSPOT_AI_GATEWAY_TOKEN") or "").strip()
     has_byok_key = bool(api_key) or (
@@ -714,11 +1055,12 @@ def execute_decision(
         }
         body = _build_gemini_request(clean_model, normalized_evidence, normalized_questions)
 
-    client_kwargs: dict[str, Any] = {"timeout": timeout_seconds}
     if http_transport is not None:
-        client_kwargs["transport"] = http_transport
-    with httpx.Client(**client_kwargs) as client:
-        response = client.post(url, headers=headers, json=body)
+        with httpx.Client(timeout=timeout_seconds, transport=http_transport) as client:
+            response = client.post(url, headers=headers, json=body)
+    else:
+        client = _get_shared_http_client()
+        response = client.post(url, headers=headers, json=body, timeout=timeout_seconds)
 
     if response.status_code >= 400:
         detail = response.text[:500]

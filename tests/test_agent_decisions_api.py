@@ -350,3 +350,121 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
     assert seen["body"]["provider"] == "openai"
     assert seen["body"]["model"] == "gpt-6-luna"
     assert res.choice("action") == "BUY"
+
+
+def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BOTSPOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("BOTSPOT_AI_GATEWAY_TOKEN", raising=False)
+
+    fake_profile = tmp_path / "profile.json"
+    fake_profile.write_text("{}", encoding="utf-8")
+
+    from lumibot.components.agents import chatgpt_auth
+
+    monkeypatch.setattr(chatgpt_auth, "profile_path", lambda: fake_profile)
+    monkeypatch.setattr(chatgpt_auth, "is_cooling", lambda _p: False)
+    monkeypatch.setattr(chatgpt_auth, "access_token", lambda _p: "chatgpt-oauth-test-token")
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), dict(request.headers), body))
+        answer_payload = json.dumps(
+            {
+                "action": {"choice": "BUY", "confidence": 0.84},
+                "high_conviction": {"probability": 0.81},
+                "trend_strength": {"score": 1.72, "confidence": 0.78},
+            }
+        )
+        sse_lines = [
+            f"data: {json.dumps({'type': 'response.output_text.delta', 'delta': answer_payload})}\n\n",
+            f"data: {json.dumps({'type': 'response.completed', 'response': {'status': 'completed', 'usage': {'input_tokens': 110, 'output_tokens': 28}}})}\n\n",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(sse_lines).encode("utf-8"),
+        )
+
+    transport = httpx.MockTransport(handler)
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+
+    res = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"symbol": "MNQ", "price": 21250.5, "sma20": 21200.0},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["BUY", "SHORT", "HOLD", "EXIT"],
+            },
+            {
+                "type": "predicate",
+                "name": "high_conviction",
+                "instructions": "Is the breakout clean?",
+            },
+            {
+                "type": "score",
+                "name": "trend_strength",
+                "instructions": "Rate trend clarity.",
+                "levels": ["choppy", "moderate", "strong"],
+            },
+        ],
+        http_transport=transport,
+    )
+
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == "https://api.openai.com/v1/responses"
+    assert headers["authorization"] == "Bearer chatgpt-oauth-test-token"
+    assert body["model"] == "gpt-6-luna"
+    assert body["stream"] is True
+    assert body["store"] is False
+    assert body["reasoning"] == {"effort": "none"}
+    assert body["text"]["format"]["type"] == "json_schema"
+    assert body["text"]["format"]["strict"] is True
+
+    assert res.provider == "chatgpt"
+    assert res.model == "gpt-6-luna"
+    assert res.cache_hit is False
+    assert res.choice("action") == "BUY"
+    assert res["action"].confidence == pytest.approx(0.84)
+    assert res.probability("high_conviction") == pytest.approx(0.81)
+    assert res["high_conviction"].value is True
+    assert res.score("trend_strength") == pytest.approx(1.72)
+
+    # Repeat call hits replay cache with zero extra HTTP requests
+    res_cached = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"sma20": 21200.0, "price": 21250.5, "symbol": "MNQ"},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["BUY", "SHORT", "HOLD", "EXIT"],
+            },
+            {
+                "type": "predicate",
+                "name": "high_conviction",
+                "instructions": "Is the breakout clean?",
+            },
+            {
+                "type": "score",
+                "name": "trend_strength",
+                "instructions": "Rate trend clarity.",
+                "levels": ["choppy", "moderate", "strong"],
+            },
+        ],
+        http_transport=transport,
+    )
+    assert len(captured) == 1
+    assert res_cached.cache_hit is True
+    assert res_cached.choice("action") == "BUY"
+    assert res_cached.probability("high_conviction") == pytest.approx(0.81)
+    assert res_cached.score("trend_strength") == pytest.approx(1.72)
+

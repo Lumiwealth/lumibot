@@ -468,3 +468,50 @@ def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_p
     assert res_cached.probability("high_conviction") == pytest.approx(0.81)
     assert res_cached.score("trend_strength") == pytest.approx(1.72)
 
+
+def test_chatgpt_decision_handles_trailing_extra_json_text(monkeypatch, tmp_path):
+    """Streaming ChatGPT responses occasionally emit a valid JSON object followed by trailing data."""
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    monkeypatch.setenv("LUMIBOT_AGENT_REPLAY_CACHE", "0")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    from lumibot.components.agents import chatgpt_auth
+
+    fake_profile = tmp_path / "profile.json"
+    fake_profile.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(chatgpt_auth, "profile_path", lambda: fake_profile)
+    monkeypatch.setattr(chatgpt_auth, "is_cooling", lambda _p: False)
+    monkeypatch.setattr(chatgpt_auth, "access_token", lambda _p: "chatgpt-oauth-test-token")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        first_obj = json.dumps({"action": {"choice": "SELL", "confidence": 0.77}})
+        # Simulate trailing duplicate JSON on line 2 (causes json.loads Extra data error)
+        payload = first_obj + "\n" + first_obj
+        sse_lines = [
+            f"data: {json.dumps({'type': 'response.output_text.delta', 'delta': payload})}\n\n",
+            f"data: {json.dumps({'type': 'response.completed', 'response': {'status': 'completed'}})}\n\n",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(sse_lines).encode("utf-8"),
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+    res = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"symbol": "ETHUSDT", "price": 2200.0},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["SELL", "HOLD"],
+            }
+        ],
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert res.choice("action") == "SELL"
+    assert res["action"].confidence == pytest.approx(0.77)
+
+

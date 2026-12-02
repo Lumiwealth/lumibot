@@ -736,6 +736,23 @@ def _build_chatgpt_decision_request(
     }
 
 
+def _parse_first_json_object(text: str) -> Any:
+    """Parse the first JSON object from model output, tolerating code fences or trailing text."""
+    cleaned = str(text or "").strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            cleaned = "\n".join(lines[1:-1]).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        if start == -1:
+            raise
+        obj, _ = json.JSONDecoder().raw_decode(cleaned, start)
+        return obj
+
+
 def _parse_chatgpt_decision_response(
     model: str,
     normalized_questions: list[dict[str, Any]],
@@ -911,7 +928,7 @@ def _execute_chatgpt_decision(
         text_out = "".join(final_text_parts).strip()
         if not text_out:
             raise RuntimeError("chatgpt Decisions request completed with empty output text.")
-        answer_obj = json.loads(text_out)
+        answer_obj = _parse_first_json_object(text_out)
         if not isinstance(answer_obj, dict):
             raise RuntimeError(f"chatgpt Decisions expected JSON object output, got {type(answer_obj).__name__}.")
         usage = completed_response.get("usage") if isinstance(completed_response, dict) else None

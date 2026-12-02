@@ -121,3 +121,72 @@ def test_error_message_is_bounded(monkeypatch, tmp_path):
     exc = ManagedAiGatewayError("x" * 5000, status_code=400, code="invalid_request")
     outcome = _run(monkeypatch, exc).payload["execution_outcome"]
     assert len(outcome["error_message"]) <= 300
+
+
+# Only failures that will not fix themselves on the next run are marked
+# permanent; a host may show only those as a failed run. Everything else
+# (gateway blips, cut-off streams, usage windows, bad request shapes) is not.
+@pytest.mark.parametrize(
+    "exc,permanent",
+    [
+        (_gateway_error("The requested AI model is not available.", 400, "not_found"), True),
+        (_gateway_error("Monthly AI usage is exhausted.", 402, "insufficient_credits"), True),
+        (_gateway_error("Provider quota exhausted.", 402, "provider_quota_exhausted"), True),
+        (_gateway_error("Provider rejected the credentials.", 401, "provider_auth_failed"), True),
+        (_gateway_error("Provider is not configured.", 400, "provider_not_configured"), True),
+        (_gateway_error("AI billing policy is unavailable.", 503, "not_found"), False),
+        (_gateway_error("Managed AI authorization could not be renewed.", 503, "renewal_failed"), False),
+        (_gateway_error("Managed AI authorization could not be renewed.", 401, "renewal_failed"), False),
+        (_gateway_error("Invalid or expired managed AI capability.", 401, "unauthorized"), False),
+        (_gateway_error("Stream ended early.", None, "subscription_stream_incomplete"), False),
+        (_gateway_error("Usage window reached.", 429, "subscription_sharing_usage_limit_exceeded"), False),
+        (_gateway_error("Usage unavailable.", 503, "subscription_sharing_usage_unavailable"), False),
+        (_gateway_error("Invalid managed AI request.", 400, "invalid_request"), False),
+        (_gateway_error("Reasoning effort not supported.", 422, "invalid_reasoning_effort"), False),
+        (_gateway_error("Managed AI request failed.", 502, "gateway_error"), False),
+        (_gateway_error("Managed AI gateway is temporarily unavailable.", None, None), False),
+        (_gateway_error("Inconsistent model resolution.", None, "protocol_integrity_error"), False),
+        (InternalServerError("DNS transport failed"), False),
+    ],
+)
+def test_only_explicit_lasting_failures_are_marked_permanent(monkeypatch, tmp_path, exc, permanent):
+    outcome = _run(monkeypatch, exc).payload["execution_outcome"]
+    assert outcome["decision_completed"] is False
+    assert outcome["permanent"] is permanent
+
+
+@pytest.mark.parametrize(
+    "class_name,message,permanent",
+    [
+        ("AuthenticationError", "Incorrect API key provided", True),
+        ("PermissionDeniedError", "Key lacks access", True),
+        ("NotFoundError", "The model example-model-1 does not exist", True),
+        ("PaymentRequiredError", "Payment required", True),
+        ("BadRequestError", "Invalid schema for function", False),
+        ("RateLimitError", "Too many requests", False),
+        ("ServiceUnavailableError", "Overloaded", False),
+    ],
+)
+def test_own_key_provider_failures_marked_by_error_type(monkeypatch, tmp_path, class_name, message, permanent):
+    exc = type(class_name, (Exception,), {})(message)
+    outcome = _run(monkeypatch, exc).payload["execution_outcome"]
+    assert outcome["permanent"] is permanent
+
+
+def test_successful_decision_is_not_marked_permanent_failure(monkeypatch, tmp_path):
+    from lumibot.components.agents.manager import _managed_ai_execution_outcome
+
+    outcome = _managed_ai_execution_outcome(
+        required_for_decision=True, decision_completed=True, decision_status="completed_no_action"
+    )
+    assert outcome.get("permanent") is not True
+
+
+@pytest.mark.parametrize(
+    "status,category", [(401, "auth"), (403, "auth"), (502, "transient"), (503, "transient"), (None, "transient")]
+)
+def test_renewal_failure_is_auth_only_for_401_or_403(status, category):
+    from lumibot.components.agents.runtime import _classify_agent_error
+
+    exc = _gateway_error("Managed AI authorization could not be renewed.", status, "renewal_failed")
+    assert _classify_agent_error(exc) == category

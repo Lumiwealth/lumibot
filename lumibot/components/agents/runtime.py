@@ -1451,6 +1451,39 @@ _BILLING_BODY_KEYWORDS = (
 )
 
 
+# Failures that will not fix themselves on the next run. Typed managed-gateway
+# codes first (model not available, credits or provider quota exhausted, provider
+# key rejected or missing); then own-key provider SDK error types. Everything
+# else (gateway blips, cut-off streams, usage windows, request shape errors,
+# per-run capability renewal) is not permanent.
+_PERMANENT_GATEWAY_CODES = frozenset({
+    "insufficient_credits",
+    "provider_quota_exhausted",
+    "provider_auth_failed",
+    "provider_not_configured",
+})
+_PERMANENT_ERROR_CLASSES = frozenset({
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "NotFoundError",
+    "BillingError",
+    "InsufficientQuotaError",
+    "PaymentRequiredError",
+})
+
+
+def _agent_failure_is_permanent(exc: BaseException) -> bool:
+    """True only for agent failures that will repeat on every run until someone fixes them."""
+
+    typed_code = str(getattr(exc, "code", "") or "").strip().lower()
+    status_code = getattr(exc, "status_code", None)
+    if typed_code:
+        if typed_code == "not_found":
+            return status_code in (400, 404)
+        return typed_code in _PERMANENT_GATEWAY_CODES
+    return exc.__class__.__name__ in _PERMANENT_ERROR_CLASSES
+
+
 def _classify_agent_error(exc: BaseException) -> str:
     """Map an exception raised by the AI agent stack to a bucket.
 
@@ -1482,8 +1515,11 @@ def _classify_agent_error(exc: BaseException) -> str:
         "subscription_call_id_missing",
     }:
         return "config"
-    if typed_code in {"provider_auth_failed", "unauthorized", "renewal_failed"}:
+    if typed_code in {"provider_auth_failed", "unauthorized"}:
         return "auth"
+    if typed_code == "renewal_failed":
+        # Renewal is refused only on 401/403; a 5xx or no answer is a gateway blip.
+        return "auth" if getattr(exc, "status_code", None) in (401, 403) else "transient"
     if typed_code in {"provider_not_configured", "invalid_request"}:
         return "config"
 

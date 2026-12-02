@@ -3028,10 +3028,13 @@ class AgentHandle:
                     fallback_used=True,
                 )
                 # Structured reason a host can show without reading log text.
+                from .runtime import _agent_failure_is_permanent
+
                 execution_outcome.update(
                     model=model_name,
                     error_class=exc.__class__.__name__,
                     error_message=str(exc)[:300],
+                    permanent=_agent_failure_is_permanent(exc),
                 )
                 if requires_reconciliation:
                     execution_outcome.update(

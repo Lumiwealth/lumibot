@@ -522,6 +522,7 @@ def test_live_agent_auth_failure_emits_structured_decision_outcome():
         "model": "gemini/gemini-3.1-pro-preview",
         "error_class": "ValueError",
         "error_message": "No API key was provided",
+        "permanent": False,
     }
 
 
@@ -589,6 +590,7 @@ def test_optional_agent_auth_failure_does_not_mark_decision_blocked():
         "model": "anthropic/claude-sonnet-4-6",
         "error_class": "ValueError",
         "error_message": "No API key was provided",
+        "permanent": False,
     }
 
 

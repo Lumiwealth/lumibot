@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "46592d9b49c3516bf34a3e87f8802b13017a27aa1acd7016814927d85c598f10",
+    "candidate_runtime_fingerprint": "7e80256eb42e539813440a8c012afab4e9d433a9ada1560c3ccd2a7b9efbb033",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",
@@ -16,6 +16,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for PR #1373 (Dec 1 2026): lumibot/components/options_helper.py hardens execute_orders, calculate_multileg_limit_price, and check_spread_profit against None/empty/malformed leg fields, quantities, and missing/unrecognized directions before quote lookup or submission (valid Order objects keep identical outputs), probes ATM-first with 5%-OTM and legacy 20%-OTM fallbacks (preserving 1-probe ThetaData OTM order) with a bounded ATM broker-quote fallback only when all direct trade probes miss on sparse listed expiries, and seeds/jumps _walk_strikes with DTE-bucketed observed Black-Scholes IV (without blind raw linear secant leaps); lumibot/backtesting/backtesting_broker.py anchors daily underlying IV fallback reads to the option reference trade timestamp, separates pre-start reference lookups from current-bar fills, and isolates speculatively prefetched neighbors from the volatility-smile pool; lumibot/backtesting/alpaca_backtesting.py and lumibot/strategies/strategy.py batch-prefetch multiple option contracts by expiration in get_last_prices/get_quotes (excluding routed options via _other_source_for and deriving mixed-expiry prefetch_option_bars end from the shared window clamped to the chunk's latest expiration). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases supply complete real bid/ask quotes on Pandas fixtures and never construct AlpacaBacktesting or call prefetch_option_bars, so their prices, quotes, fills, and tool results are unchanged; zero new model runs."
+    "reason": "Author review for 4.6.115 (Dec 2 2026): consolidates PR #1373 and adds point-in-time Alpaca option chain active-date filtering (AlpacaBacktesting._get_option_month_first_dates / _expiration_active_on_date, 1 daily-bars probe per month with non-Friday expiries, cached in .first_dates.json) plus OptionsHelper._walk_strikes() empty-expiry bailout (probes target-delta band, ATM band, and one bounded 40-strike liquid batch before returning None instead of crawling 126+ strikes). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with complete real bid/ask quotes and never construct AlpacaBacktesting or invoke empty-expiry _walk_strikes, so their prices, quotes, fills, and tool results are unchanged; zero new model runs."
   }
 }

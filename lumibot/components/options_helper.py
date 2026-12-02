@@ -2067,6 +2067,32 @@ class OptionsHelper:
             center = jump_idx
             jumped = True
 
+        # Empty-expiry guard: if both the target-delta band and the hop toward ATM had zero
+        # priced strikes, probe the ATM band plus one bounded liquid-zone batch before giving up
+        # instead of crawling 100+ deep-OTM/deep-ITM strikes 6 at a time on an unborn expiration.
+        if best_key is None:
+            atm_lo, atm_hi = load_band(atm_idx, half_width=band)
+            for p_idx in range(atm_lo, atm_hi + 1):
+                if p_idx not in visited:
+                    d_probe = visit(p_idx)
+                    if d_probe is not None:
+                        center = p_idx
+                        break
+        if best_key is None:
+            wide_unloaded = [
+                i for i in sorted(range(len(strikes)), key=lambda idx: abs(idx - atm_idx))
+                if i not in loaded
+            ][:40]
+            if wide_unloaded:
+                load_indices(wide_unloaded)
+                for p_idx in wide_unloaded:
+                    d_probe = visit(p_idx)
+                    if d_probe is not None:
+                        center = p_idx
+                        break
+        if best_key is None:
+            return best
+
         load_band(center, half_width=(band + 3 if jumped else band))
         visit(center)
         # Lower strikes have higher deltas: that side is past the target once delta > target.

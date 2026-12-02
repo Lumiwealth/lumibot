@@ -13,6 +13,7 @@ import pandas as pd
 from lumibot.data_sources import PandasData
 from lumibot.data_sources.kalshi_data import KalshiData
 from lumibot.entities import Asset, Bars, Data, Order, Quote
+from lumibot.tools.kalshi_client import KalshiClient
 
 
 class KalshiBacktesting(PandasData):
@@ -37,8 +38,23 @@ class KalshiBacktesting(PandasData):
         config=None,
         **kwargs,
     ):
-        self.kalshi_data = kalshi_data if kalshi_data is not None else KalshiData(config=config)
-        self._owns_kalshi_data = kalshi_data is None
+        if kalshi_data is not None:
+            self.kalshi_data = kalshi_data
+            self._owns_kalshi_data = False
+        else:
+            backtest_config = dict(config or {})
+            has_explicit_env = any(
+                key in backtest_config
+                for key in ("IS_DEMO", "KALSHI_IS_DEMO", "BASE_URL", "KALSHI_BASE_URL")
+            )
+            if not has_explicit_env:
+                backtest_config["IS_DEMO"] = False
+                backtest_config["BASE_URL"] = KalshiClient.PRODUCTION_URL
+            backtest_config.setdefault("API_KEY_ID", None)
+            backtest_config.setdefault("PRIVATE_KEY", None)
+            backtest_config.setdefault("PRIVATE_KEY_PATH", None)
+            self.kalshi_data = KalshiData(config=backtest_config)
+            self._owns_kalshi_data = True
         self.quote_asset = quote or Asset("USD", "forex")
         self._prediction_period, _ = KalshiData._history_period(timestep)
         self.fee_rate = Decimal(str(fee_rate))
@@ -48,6 +64,7 @@ class KalshiBacktesting(PandasData):
             raise ValueError("Backtest fee rate must be nonnegative and balance precision positive")
         self._market_metadata = dict(market_metadata or {})
         self._frames = {}
+        self._discovery_cache = {}
         self._load_lock = RLock()
         loaded = list(pandas_data.values()) if isinstance(pandas_data, dict) else list(pandas_data or [])
         for asset in assets or []:
@@ -199,18 +216,219 @@ class KalshiBacktesting(PandasData):
             },
         )
 
+    @staticmethod
+    def _is_created_by(row, now):
+        """Return False when a market's public open/creation timestamp is strictly in the future."""
+        if not isinstance(row, dict):
+            return False
+        opened = row.get("open_time") or row.get("created_time")
+        if not opened:
+            return True
+        try:
+            return KalshiData._utc(opened) <= now
+        except Exception:
+            return True
+
+    @staticmethod
+    def _point_in_time_status(row, now):
+        if row.get("settlement_ts"):
+            try:
+                if KalshiData._utc(row["settlement_ts"]) <= now:
+                    return "settled"
+            except Exception:
+                pass
+        if row.get("close_time"):
+            try:
+                if now >= KalshiData._utc(row["close_time"]):
+                    return "closed"
+            except Exception:
+                pass
+        return "active"
+
+    @staticmethod
+    def _close_sort_key(row):
+        close_time = row.get("close_time")
+        ticker = str(row.get("ticker") or "")
+        if close_time:
+            try:
+                return (KalshiData._utc(close_time), ticker)
+            except Exception:
+                pass
+        return (pd.Timestamp.max.tz_localize("UTC"), ticker)
+
+    @staticmethod
+    def _matches_local_filters(row, *, query=None, category=None, tags=None, series_ticker=None, event_ticker=None):
+        if not isinstance(row, dict) or not row.get("ticker"):
+            return False
+        if series_ticker and row.get("series_ticker") != series_ticker:
+            return False
+        if event_ticker and row.get("event_ticker") != event_ticker:
+            return False
+        if category and str(row.get("category") or "").casefold() != str(category).casefold():
+            return False
+        if tags:
+            req_tags = {str(t).casefold() for t in (tags if isinstance(tags, (list, tuple, set)) else str(tags).split(","))}
+            row_tags = {str(t).casefold() for t in (row.get("tags") or [])}
+            if req_tags and not (req_tags & row_tags):
+                return False
+        terms = (query or "").casefold().split()
+        if terms:
+            text = " ".join(str(row.get(k, "")) for k in ("ticker", "title", "subtitle", "tags", "series_ticker")).casefold()
+            if not all(term in text for term in terms):
+                return False
+        return True
+
+    def _discover_point_in_time_candidates(self, query, limit, kwargs):
+        """Fetch & cache historical + open candidates for a backtest search scope (zero look-ahead)."""
+        base_kwargs = {k: v for k, v in kwargs.items() if k != "status"}
+        tags_val = base_kwargs.get("tags")
+        tags_key = tuple(tags_val) if isinstance(tags_val, (list, tuple)) else tags_val
+        cache_key = (
+            query,
+            base_kwargs.get("category"),
+            tags_key,
+            base_kwargs.get("series_ticker"),
+            base_kwargs.get("event_ticker"),
+            tuple(sorted((k, repr(v)) for k, v in base_kwargs.items() if k not in ("category", "tags", "series_ticker", "event_ticker"))),
+        )
+        with self._load_lock:
+            cached = self._discovery_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        is_scoped = bool(base_kwargs.get("series_ticker") or base_kwargs.get("event_ticker"))
+        fetch_limit = min(max(int(limit) * 10, 150), 250) if is_scoped else min(max(int(limit) * 2, 15), 30)
+        start_ts = int(KalshiData._utc(self.datetime_start).timestamp())
+        end_ts = int((KalshiData._utc(self.datetime_end) + pd.Timedelta(days=14)).timestamp())
+        merged = {}
+
+        # Include preloaded / previously cached metadata matching this scope.
+        with self._load_lock:
+            local_rows = list(self._market_metadata.values())
+        for row in local_rows:
+            if self._matches_local_filters(
+                row,
+                query=query,
+                category=base_kwargs.get("category"),
+                tags=tags_val,
+                series_ticker=base_kwargs.get("series_ticker"),
+                event_ticker=base_kwargs.get("event_ticker"),
+            ):
+                merged[row["ticker"]] = row
+
+        # Query markets that were settled inside/just after the backtest window (Kalshi returns newest-first,
+        # so bounding max_close_ts prevents post-backtest markets from crowding out daily/weekly series!)
+        # plus currently open long-dated markets.
+        settled_kwargs = dict(base_kwargs)
+        settled_kwargs.setdefault("min_close_ts", start_ts)
+        settled_kwargs.setdefault("max_close_ts", end_ts)
+        for status_arg, extra_kwargs, lim in (
+            ("settled", settled_kwargs, fetch_limit),
+            ("open", base_kwargs, min(max(int(limit), 10), 20)),
+        ):
+            try:
+                rows = self.kalshi_data.search_markets(query=query, limit=lim, status=status_arg, **extra_kwargs) or []
+            except Exception:
+                rows = []
+            for row in rows:
+                ticker = row.get("ticker") if isinstance(row, dict) else None
+                if ticker and ticker not in merged:
+                    merged[ticker] = row
+
+        # Also check archived /historical/markets for scoped series/event lookups (older backtests).
+        if base_kwargs.get("series_ticker") or base_kwargs.get("event_ticker"):
+            hist_params = {"limit": min(fetch_limit, 200)}
+            if base_kwargs.get("series_ticker"):
+                hist_params["series_ticker"] = base_kwargs["series_ticker"]
+            if base_kwargs.get("event_ticker"):
+                hist_params["event_ticker"] = base_kwargs["event_ticker"]
+            try:
+                payload = self.kalshi_data._client.request(
+                    "GET", "/historical/markets", params=hist_params, authenticated=False
+                )
+                for row in payload.get("markets") or []:
+                    if isinstance(row, dict) and row.get("ticker"):
+                        market = self.kalshi_data._discovery_market(row)
+                        if self._matches_local_filters(market, query=query):
+                            merged.setdefault(market["ticker"], market)
+            except Exception:
+                pass
+
+        result = list(merged.values())
+        with self._load_lock:
+            for row in result:
+                ticker = row.get("ticker")
+                if ticker:
+                    self._market_metadata.setdefault(ticker, row)
+            self._discovery_cache[cache_key] = result
+        return result
+
     def search_markets(self, query=None, limit=20, **kwargs):
         """Find markets through the same public call live trading uses.
 
-        Rows keep their identity, timing and rules. Prices, and any result not yet
-        settled at the simulated time, are removed so discovery cannot see the future.
+        Rows keep their identity, timing and rules. Future markets (open_time > now),
+        prices, and any result not yet settled at the simulated time are excluded/removed
+        so discovery cannot see the future.
         """
+        now = KalshiData._utc(self.get_datetime())
+        requested_status = kwargs.get("status")
+        wants_active = requested_status is None or str(requested_status).strip().lower() in ("open", "active")
+
+        if isinstance(self.kalshi_data, KalshiData) and wants_active:
+            candidates = self._discover_point_in_time_candidates(query, limit, kwargs)
+            visible = [
+                row
+                for row in candidates
+                if self._is_created_by(row, now) and self._point_in_time_status(row, now) == "active"
+            ]
+            visible.sort(key=self._close_sort_key)
+            return [self._visible_market_row(row) for row in visible[: int(limit)]]
+
         rows = self.kalshi_data.search_markets(query=query, limit=limit, **kwargs) or []
-        return [self._visible_market_row(row) for row in rows]
+        with self._load_lock:
+            for row in rows:
+                if isinstance(row, dict) and row.get("ticker"):
+                    self._market_metadata.setdefault(row["ticker"], row)
+        return [self._visible_market_row(row) for row in rows if self._is_created_by(row, now)]
+
+    def get_event(self, event_id=None, slug=None, **kwargs):
+        """Read an event point-in-time, redacting future markets and unsettled outcomes."""
+        event = self.kalshi_data.get_event(event_id=event_id, slug=slug, **kwargs)
+        if not isinstance(event, dict):
+            return {}
+        now = KalshiData._utc(self.get_datetime())
+        result = dict(event)
+        raw_markets = result.get("markets")
+        if isinstance(raw_markets, list):
+            visible = []
+            with self._load_lock:
+                for row in raw_markets:
+                    if isinstance(row, dict) and row.get("ticker"):
+                        self._market_metadata.setdefault(row["ticker"], row)
+            for row in raw_markets:
+                if self._is_created_by(row, now):
+                    visible.append(self._visible_market_row(row))
+            result["markets"] = visible
+        return result
 
     def get_market_metadata(self, market=None, **kwargs):
-        ticker = market.symbol if isinstance(market, Asset) else market
-        return self._visible_market_row(self._market_metadata.get(ticker) or {})
+        ticker = market.symbol if isinstance(market, Asset) else (market or kwargs.get("market_id") or kwargs.get("ticker"))
+        if not isinstance(ticker, str) or not ticker:
+            return {}
+        with self._load_lock:
+            if ticker not in self._market_metadata:
+                try:
+                    fetched = self.kalshi_data.get_market_metadata(ticker)
+                except Exception:
+                    fetched = {}
+                self._market_metadata[ticker] = dict(fetched) if isinstance(fetched, dict) else {}
+            raw = self._market_metadata.get(ticker) or {}
+        if not raw:
+            return {}
+        now = KalshiData._utc(self.get_datetime())
+        if not self._is_created_by(raw, now):
+            return {}
+        return self._visible_market_row(raw)
 
     def _visible_market_row(self, source_row):
         row = dict(source_row or {})
@@ -226,7 +444,14 @@ class KalshiBacktesting(PandasData):
             ):
                 row.pop(key)
         if not settled:
-            for key in ("result", "settlement_value_dollars", "settlement_ts", "expiration_value"):
+            for key in (
+                "result",
+                "settlement_value_dollars",
+                "settlement_ts",
+                "expiration_value",
+                "updated_time",
+                "occurrence_datetime",
+            ):
                 row.pop(key, None)
         row["status"] = (
             "settled"

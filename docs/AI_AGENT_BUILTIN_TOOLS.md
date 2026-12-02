@@ -109,6 +109,13 @@ self.agents.create(name="page_researcher", allow_trading=False, allow_network=Tr
 
 `http_request`, `rss_fetch`, and every `browser_*` tool are outbound network tools (`NETWORK_TOOL_NAMES` in `lumibot/components/agents/manager.py`). They are not in the default toolset. `allow_network=True` adds all of them; listing one in `tools=[...]` adds only that tool; `allow_network=False` removes them even when listed. Why: a fetched page is untrusted input and a network tool is the channel it could use to send agent context out, so only the agent that must fetch pages should hold one, never the trader. It also matters for model quality: when the 13 tools joined every default agent, the `options_iron_condor_atomic_open` release eval fell from 3/3 to 1/3 (declined a supported trade, or ordered before the account checks). `tests/test_agent_tool_permissions.py` guards the default, the opt-ins, and the shipped examples.
 
+Tool-group scoping & Turn-1 schema compaction:
+
+- Pass `allow_browser=False` with `allow_network=True` to keep `http_request`, `read_document`, `rss_fetch`, and `web_search` while omitting all 11 `browser_*` declarations.
+- Pass `exclude_tool_groups=(...)` on `AgentManager.create()` (`attention`, `browser`, `docs`, `duckdb`, `fundamentals`, `indicators`, `macro`, `memory`, `news`, `notifications`, `options`, `prediction`, `web`) to drop irrelevant optional built-in groups from Turn-1 tool declarations while keeping explicitly passed `tools=[...]`.
+- `GoogleADKRuntime` compacts Pydantic/ADK JSON schemas (`_compact_json_schema` strips auto-generated `title`, `"default": null`, and single-type `anyOf: [T, null]` wrappers while preserving all contracts) and declares the `agent_purpose` audit rule once in runtime instructions rather than repeating it on every tool.
+- Single-tool response bounding (`_bound_tool_result_payload`, default `48,000` chars) runs at the LLM-facing `_wrap_agent_tool_callable` boundary (exempting skills, `account_*`, and `orders_*` exact-integrity tools) so one runaway bars/chain/web payload cannot bloat a session into context-window overflow.
+
 Unknown tool names: when the model calls a tool that does not exist, the runtime returns `{tool_error: true, unknown_tool: true}` with the real tool names instead of letting ADK end the run. The terminal status ignores these calls, since nothing ran.
 
 Order readiness:

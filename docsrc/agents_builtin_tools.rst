@@ -152,6 +152,36 @@ the tools you list. ``allow_network=False`` removes network tools even when
 they are listed. Give network access to the research agent that fetches pages,
 not to the trading agent.
 
+Tool-Group Scoping & Response Size Bounding
+-------------------------------------------
+
+To reduce Turn-1 prompt tokens when an agent does not need every optional tool
+group, pass ``allow_browser=False`` (omits all 11 ``browser_*`` tools even when
+``allow_network=True``) and/or ``exclude_tool_groups`` on ``self.agents.create(...)``:
+
+.. code-block:: python
+
+   self.agents.create(
+       name="equity_researcher",
+       allow_trading=False,
+       allow_network=True,
+       allow_browser=False,
+       exclude_tool_groups=("options", "attention", "fundamentals"),
+       system_prompt="Read public filings and summarize equity changes.",
+   )
+
+Supported ``exclude_tool_groups`` names are ``attention``, ``browser``, ``docs``,
+``duckdb``, ``fundamentals``, ``indicators``, ``macro``, ``memory``, ``news``,
+``notifications``, ``options``, ``prediction``, and ``web``. Explicit custom
+``tools=[...]`` are preserved unless blocked by ``allow_trading=False``,
+``allow_network=False``, or ``allow_browser=False``.
+
+At runtime, individual LLM-facing tool responses larger than ``48,000`` characters
+are automatically compacted in structure-preserving passes (preserving top-level
+metadata plus head/tail slices and an actionable narrowing hint) so a single raw
+bars, chain, or document dump cannot overflow the model context window. Exact
+account, order, and skill tools are exempt from response truncation.
+
 Order Readiness
 ---------------
 

@@ -2,6 +2,7 @@
 
 from collections import deque
 from decimal import Decimal
+from time import monotonic
 
 import pandas as pd
 
@@ -27,6 +28,8 @@ class KalshiData(DataSource):
         self._owns_client = self._client is None
         if self._owns_client:
             self._client = KalshiClient(config)
+        self._series_cache = {}
+        self._series_cache_ttl = 300.0
 
     def get_market_metadata(self, market=None, **kwargs):
         if isinstance(market, dict):
@@ -92,16 +95,25 @@ class KalshiData(DataSource):
                 filters["category"] = category
             if tags:
                 filters["tags"] = ",".join(tags) if isinstance(tags, (list, tuple)) else tags
-            payload = self._client.request("GET", "/series", params=filters, authenticated=False)
-            series = payload.get("series")
-            if not isinstance(series, list) or any(
-                not isinstance(row, dict) or not isinstance(row.get("ticker"), str) or not row["ticker"]
-                for row in series
-            ):
-                raise KalshiAPIError("Kalshi response is missing the series list")
+            cache_key = tuple(sorted(filters.items()))
+            cached = self._series_cache.get(cache_key)
+            now_mono = monotonic()
+            if cached is not None and (now_mono - cached[0]) < self._series_cache_ttl:
+                series = cached[1]
+            else:
+                payload = self._client.request("GET", "/series", params=filters, authenticated=False)
+                series = payload.get("series")
+                if not isinstance(series, list) or any(
+                    not isinstance(row, dict) or not isinstance(row.get("ticker"), str) or not row["ticker"]
+                    for row in series
+                ):
+                    raise KalshiAPIError("Kalshi response is missing the series list")
+                self._series_cache[cache_key] = (now_mono, series)
             selected = [row for row in series if matches(row)]
             # Provider volume ranks active series ahead of old empty templates.
             selected.sort(key=lambda row: decimal_value(row.get("volume_fp") or 0, "series volume"), reverse=True)
+            max_series_probes = max(limit * 3, 25)
+            selected = selected[:max_series_probes]
             scopes = [(dict(params, series_ticker=row["ticker"]), row) for row in selected]
         else:
             scopes = [(params, None)]
@@ -154,6 +166,19 @@ class KalshiData(DataSource):
         rows = result.get("markets", payload.get("markets", []))
         if not isinstance(rows, list):
             raise KalshiAPIError("Kalshi response is missing the event markets list")
+        if not rows and not params.get("exclude_markets"):
+            try:
+                archived = self._client.request(
+                    "GET",
+                    "/historical/markets",
+                    params={"event_ticker": str(ticker), "limit": 200},
+                    authenticated=False,
+                )
+                archived_rows = archived.get("markets")
+                if isinstance(archived_rows, list):
+                    rows = archived_rows
+            except KalshiAPIError:
+                pass
         result["markets"] = [self._discovery_market(row) for row in rows]
         return result
 

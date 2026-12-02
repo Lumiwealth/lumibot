@@ -7,24 +7,44 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-BUILTIN_SKILL_NAMES = ("options-trading", "research-data", "stock-trading", "web-documents")
+BUILTIN_SKILL_NAMES = (
+    "options-trading",
+    "research-data",
+    "stock-trading",
+    "web-documents",
+    "futures-trading",
+    "crypto-futures-trading",
+    "spot-crypto-trading",
+    "forex-trading",
+    "prediction-markets",
+    "indicators-and-signals",
+    "fast-ai-strategies",
+)
 BUILTIN_SKILLS_ROOT = Path(__file__).with_name("skills")
 
 BUILTIN_SKILL_LOADING_INSTRUCTION = (
     "Built-in skills are available through list_skills, load_skill, and "
     "load_skill_resource. Before researching, selecting, opening, modifying, "
     "closing, or managing any stock, ETF, or option position or related pending "
-    "order, you MUST load the matching asset-class skill and follow it. If a broad "
+    "order, or any futures, crypto futures, spot crypto, forex, or prediction-market "
+    "position, you MUST load the matching asset-class skill and follow it. If a broad "
     "mandate leads you to consider an asset class later, load its skill at that "
     "point before acting on the asset. Before using managed BotSpot public macro or "
     "SEC research tools, you MUST load the research-data skill and follow it. Call "
     "load_skill with the exact name: `stock-trading` for stocks and ETFs, "
-    "`options-trading` for options, and `research-data` for managed research "
-    "tools. Before reading websites or files (PDF, Word, Excel, CSV, ZIP) with "
-    "network tools, load `web-documents` and follow it. Skill loading supplies knowledge; it does not choose a trade or "
-    "override active strategy rules. Skill tools are registered separately from domain tools. "
-    "If skill availability is uncertain, call list_skills or attempt load_skill with the exact built-in name "
-    "before claiming it is unavailable. An omitted name in a domain-tool summary is not a failed skill lookup; "
+    "`options-trading` for options, `futures-trading` for regulated futures, "
+    "`crypto-futures-trading` for crypto perpetuals and dated crypto futures, "
+    "`spot-crypto-trading` for spot crypto pairs, `forex-trading` for forex and "
+    "spot metals, `prediction-markets` for prediction-market contracts (such as Kalshi), "
+    "`research-data` for managed research tools, `web-documents` before reading websites "
+    "or files (PDF, Word, Excel, CSV, ZIP) with network tools, `indicators-and-signals` "
+    "before computing technical indicators or custom signals, and `fast-ai-strategies` "
+    "when operating tiered Python pre-filter and fast decide() workflows. Load only the "
+    "smallest reference file you need via load_skill_resource. Skill loading supplies "
+    "knowledge; it does not choose a trade or override active strategy rules. Skill tools "
+    "are registered separately from domain tools. If skill availability is uncertain, call "
+    "list_skills or attempt load_skill with the exact built-in name before claiming it is "
+    "unavailable. An omitted name in a domain-tool summary is not a failed skill lookup; "
     "report an unavailable skill only from an observed catalog or loading result."
 )
 
@@ -67,15 +87,90 @@ def load_builtin_skills() -> tuple[Any, ...]:
     return tuple(skills)
 
 
-def build_builtin_skill_toolset() -> Any:
-    """Build an isolated ADK SkillToolset for one agent run."""
+def build_builtin_skill_toolset(skill_names: "list[str] | tuple[str, ...] | set[str] | None" = None) -> Any:
+    """Build an isolated ADK SkillToolset for one agent run.
+
+    When ``skill_names`` is provided, only those packaged skills are exposed to
+    keep Turn-1 skill catalog tokens tight for scoped agents.
+    """
     try:
         from google.adk.tools.skill_toolset import SkillToolset
     except ImportError as exc:  # pragma: no cover - dependency error surfaced to users
         raise RuntimeError(
             "LumiBot agent skills require google-adk 2.1.0 or newer."
         ) from exc
-    return SkillToolset(skills=list(load_builtin_skills()))
+    skills = list(load_builtin_skills())
+    if skill_names is not None:
+        allowed = set(skill_names)
+        skills = [skill for skill in skills if skill.name in allowed]
+    return SkillToolset(skills=skills)
+
+
+_SKILL_SHORT_PURPOSE: dict[str, str] = {
+    "stock-trading": "stocks/ETFs",
+    "options-trading": "options",
+    "futures-trading": "futures",
+    "crypto-futures-trading": "crypto perpetuals/futures",
+    "spot-crypto-trading": "spot crypto",
+    "forex-trading": "forex/metals",
+    "prediction-markets": "prediction markets",
+    "research-data": "BotSpot macro/SEC research",
+    "web-documents": "websites/files",
+    "indicators-and-signals": "technical indicators",
+    "fast-ai-strategies": "tiered gate/decide workflows",
+}
+
+
+def relevant_builtin_skill_names(
+    *,
+    bound_tool_names: "set[str] | frozenset[str]",
+    allow_network: bool = False,
+    exclude_tool_groups: "set[str] | frozenset[str]" = frozenset(),
+    has_remote_research: bool = False,
+) -> tuple[str, ...]:
+    """Select the packaged skills relevant to an agent's active capabilities.
+
+    Full default agents (no ``exclude_tool_groups``) keep the complete catalog
+    for backwards compatibility. Scoped agents omit skills for excluded or
+    unavailable tool groups so Turn-1 catalog tokens stay minimal.
+    """
+    if not exclude_tool_groups:
+        return BUILTIN_SKILL_NAMES
+
+    selected: list[str] = ["stock-trading"]
+    if "options" not in exclude_tool_groups and any(n.startswith("options_") for n in bound_tool_names):
+        selected.append("options-trading")
+    if "prediction" not in exclude_tool_groups and any(n.startswith("prediction_") for n in bound_tool_names):
+        selected.append("prediction-markets")
+    if "indicators" not in exclude_tool_groups and any(
+        n in {"list_indicators", "get_indicator", "get_indicators"} for n in bound_tool_names
+    ):
+        selected.append("indicators-and-signals")
+    if allow_network and "web" not in exclude_tool_groups:
+        selected.append("web-documents")
+    if has_remote_research or (
+        "fundamentals" not in exclude_tool_groups and "macro" not in exclude_tool_groups
+    ):
+        selected.append("research-data")
+    selected.append("fast-ai-strategies")
+    # Preserve canonical BUILTIN_SKILL_NAMES order.
+    selected_set = set(selected)
+    return tuple(name for name in BUILTIN_SKILL_NAMES if name in selected_set)
+
+
+def scoped_skill_loading_instruction(skill_names: "tuple[str, ...] | list[str] | None" = None) -> str:
+    """Return full or scoped built-in skill loading guidance."""
+    if skill_names is None or tuple(skill_names) == BUILTIN_SKILL_NAMES:
+        return BUILTIN_SKILL_LOADING_INSTRUCTION
+    mapping = ", ".join(
+        f"`{name}` ({_SKILL_SHORT_PURPOSE.get(name, name)})" for name in skill_names
+    )
+    return (
+        "Skills (list_skills/load_skill/load_skill_resource): before acting on a domain, "
+        f"MUST load the matching asset-class skill via load_skill: {mapping}. "
+        "Batch load_skill with initial read-only data calls in Turn 1 to avoid extra round trips; "
+        "load references via load_skill_resource only when needed."
+    )
 
 
 def resolve_skill_directories(

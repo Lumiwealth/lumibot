@@ -287,6 +287,44 @@ def create_engine(*args, **kwargs):
     return _create_engine(*args, **kwargs)
 
 
+def _unpriced_lookup_state(strategy):
+    """Return (negative cache, simulated datetime) for backtests, else (None, None)."""
+    if not bool(getattr(strategy, "is_backtesting", False)):
+        return None, None
+    when = getattr(getattr(strategy, "broker", None), "datetime", None)
+    cache = getattr(strategy, "__dict__", {}).get("_unpriced_lookup_cache")
+    if cache is None:
+        from lumibot.tools.unpriced_lookups import UnpricedLookupCache
+
+        cache = UnpricedLookupCache()
+        try:
+            strategy._unpriced_lookup_cache = cache
+        except Exception:
+            return None, None
+    return cache, when
+
+
+def _record_unpriced_lookup(strategy, cache, when, asset, source, exc):
+    """Remember a hard price-lookup failure for this simulated day and report it once."""
+    base_asset = asset[0] if isinstance(asset, tuple) else asset
+    symbol = getattr(base_asset, "symbol", base_asset)
+    if cache.mark_unpriced(asset, when, f"{type(exc).__name__}: {exc}"):
+        logger = getattr(strategy, "logger", None)
+        if logger is None:
+            import logging
+
+            logger = logging.getLogger(__name__)
+        logger.warning(
+            "Backtest has no usable price for %s from %s at %s (%s: %s). Valuing it from its last real "
+            "mark or fill price and skipping this lookup until the next simulated day.",
+            symbol,
+            type(source).__name__,
+            when,
+            type(exc).__name__,
+            exc,
+        )
+
+
 def create_tearsheet(*args, **kwargs):
     return _get_tool_function("create_tearsheet")(*args, **kwargs)
 
@@ -1866,6 +1904,10 @@ class _Strategy:
         if source is None:
             return None
 
+        unpriced_cache, unpriced_when = _unpriced_lookup_state(self)
+        if unpriced_cache is not None and unpriced_cache.is_unpriced(asset, unpriced_when):
+            return None
+
         snapshot_price = None
         timestep_hint = None
         base_asset = asset[0] if isinstance(asset, tuple) else asset
@@ -2008,7 +2050,16 @@ class _Strategy:
 
         get_last_price = getattr(source, "get_last_price", None)
         if callable(get_last_price):
-            price = get_last_price(asset)
+            try:
+                price = get_last_price(asset)
+            except Exception as exc:
+                # Backtests only: a held symbol can stop being priceable (delisted, renamed,
+                # absent from the provider). Valuation must continue from the last real mark
+                # or fill price, and the failing lookup is not repeated until the next day.
+                if unpriced_cache is None:
+                    raise
+                _record_unpriced_lookup(self, unpriced_cache, unpriced_when, asset, source, exc)
+                return None
             if price is not None:
                 return price
 

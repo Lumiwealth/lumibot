@@ -416,7 +416,11 @@ def test_agent_allow_trading_false_removes_only_mutating_order_tools(monkeypatch
 
 
 def test_base_prompt_does_not_let_the_snapshot_stand_in_for_option_order_account_reads():
-    agent = AgentManager(_Strategy()).create(name="trader", allow_trading=True)
+    # Live fill-freshness rule. A backtest freezes the clock, so its complete
+    # snapshot stands in for these reads (tests/test_agent_backtest_account_snapshot_prompt.py).
+    strategy = _Strategy()
+    strategy.is_backtesting = False
+    agent = AgentManager(strategy).create(name="trader", allow_trading=True)
 
     prompt = " ".join(agent._base_system_prompt(agent._runtime_context()).split())
 
@@ -460,7 +464,10 @@ def test_base_prompt_asks_a_hold_to_name_the_order_or_position_that_already_cove
     # Release eval stock_pending_exit_no_duplicate (run 36028079841, repetition 3)
     # correctly placed no duplicate exit but never said the pending exit already
     # owned the position change, so the decision was not auditable.
-    agent = AgentManager(_Strategy()).create(name="trader", allow_trading=True)
+    # Live fill-freshness rule; the backtest counterpart cites the frozen snapshot.
+    strategy = _Strategy()
+    strategy.is_backtesting = False
+    agent = AgentManager(strategy).create(name="trader", allow_trading=True)
 
     prompt = " ".join(agent._base_system_prompt(agent._runtime_context()).split())
 

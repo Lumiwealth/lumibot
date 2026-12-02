@@ -273,3 +273,44 @@ def test_unknown_tool_error_does_not_block_a_decision_the_agent_completed():
         AgentTraceEvent(kind="text", text="No setup."),
     )
     assert _managed_ai_terminal_status(no_order, allow_trading=True) == "completed_no_action"
+
+
+def test_derive_warnings_handles_string_and_dict_tool_errors():
+    """Guard against AttributeError when a tool returns tool_error=True with a string error."""
+    from lumibot.components.agents.manager import AgentHandle
+
+    handle = AgentHandle.__new__(AgentHandle)
+    handle.name = "test-agent"
+    handle.manager = SimpleNamespace(strategy=SimpleNamespace(memory=None))
+    handle._ensure_bound_tools = lambda: []
+
+    result = _result(
+        AgentTraceEvent(kind="tool_call", tool_name="fetch_quote", payload={"symbol": "SPY"}),
+        AgentTraceEvent(
+            kind="tool_result",
+            tool_name="fetch_quote",
+            payload={"tool_error": True, "error": "Rate limit exceeded"},
+        ),
+        AgentTraceEvent(kind="tool_call", tool_name="fetch_chain", payload={"symbol": "SPY"}),
+        AgentTraceEvent(
+            kind="tool_result",
+            tool_name="fetch_chain",
+            payload={"tool_error": True, "error": {"type": "TimeoutError", "message": "Upstream timed out"}},
+        ),
+        AgentTraceEvent(kind="tool_call", tool_name="fetch_news", payload={}),
+        AgentTraceEvent(
+            kind="tool_result",
+            tool_name="fetch_news",
+            payload={"tool_error": True, "error": None},
+        ),
+    )
+
+    warnings = handle._derive_warnings(result, {"mode": "backtesting"})
+    tool_error_warnings = [w for w in warnings if w.get("kind") == "tool_error"]
+    assert len(tool_error_warnings) == 3
+    assert tool_error_warnings[0]["tool_name"] == "fetch_quote"
+    assert "Error: Rate limit exceeded." in tool_error_warnings[0]["message"]
+    assert tool_error_warnings[1]["tool_name"] == "fetch_chain"
+    assert "TimeoutError: Upstream timed out." in tool_error_warnings[1]["message"]
+    assert tool_error_warnings[2]["tool_name"] == "fetch_news"
+    assert "Error: unknown error." in tool_error_warnings[2]["message"]

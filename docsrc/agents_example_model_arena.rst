@@ -10,6 +10,17 @@ AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)
 
 Which frontier AI model actually makes better portfolio decisions under the exact same market conditions? This open-ended benchmark challenger gives GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 the exact same short prompt and full freedom across US stocks, ETFs, leveraged or inverse ETFs, options, and crypto on Alpaca so you can compare their research, trades, and risk control head-to-head.
 
+.. admonition:: View or Run on BotSpot Marketplace
+   :class: tip
+
+   Explore live AI trading bots, cloud backtests, and one-click broker connections on BotSpot Marketplace without local setup.
+
+   .. raw:: html
+
+      <div class="course-cta-row">
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_model_arena_top">View / Run on BotSpot Marketplace</a>
+      </div>
+
 How it works
 ------------
 
@@ -18,7 +29,7 @@ Every contestant runs the identical strategy class with only ``parameters["model
 1. **Research agent** reviews current news, macro conditions, market trends, and existing holdings using only information available by today. It identifies at least three distinct, high-conviction opportunities across stocks, ETFs, options, or crypto and challenges whether current holdings still deserve capital or should be rotated.
 2. **Trading agent** maintains at least three genuinely diversified exposures (deploying 80% to 95% of equity with at most 35% in any single position and reserving cash for option obligations). It sizes orders from current market prices, rotates when stronger setups emerge, and never exceeds available buying power.
 
-Change ``parameters["model"]`` to any of the four arena contestants (``openai/gpt-6.2-sol``, ``google/gemini-4-neon``, ``anthropic/claude-opus-5.5``, or ``xai/grok-4.7``) or keep the default ``openai/gpt-6-luna`` for fast, low-cost local smoke tests.
+Change ``parameters["model"]`` to any of the four arena contestants (``openai/gpt-6.2-sol``, ``google/gemini-4-neon``, ``anthropic/claude-opus-5-5``, or ``xai/grok-4.7``) or keep the default ``openai/gpt-6-luna`` for fast, low-cost local smoke tests.
 
 Run it on BotSpot
 -----------------
@@ -47,7 +58,7 @@ Configure the provider API key matching the model you select in your ``.env`` fi
 
 * ``OPENAI_API_KEY`` for ``openai/gpt-6-luna`` (default) or ``openai/gpt-6.2-sol``
 * ``GEMINI_API_KEY`` for ``google/gemini-4-neon``
-* ``ANTHROPIC_API_KEY`` for ``anthropic/claude-opus-5.5``
+* ``ANTHROPIC_API_KEY`` for ``anthropic/claude-opus-5-5``
 * ``XAI_API_KEY`` for ``xai/grok-4.7``
 
 Also add your Alpaca broker credentials (``ALPACA_API_KEY``, ``ALPACA_API_SECRET``, and ``ALPACA_IS_PAPER=true``). Set ``IS_BACKTESTING=true`` with ``BACKTESTING_START`` and ``BACKTESTING_END`` to run a historical Alpaca backtest, or ``IS_BACKTESTING=false`` to paper-trade or live-trade the exact same strategy class.

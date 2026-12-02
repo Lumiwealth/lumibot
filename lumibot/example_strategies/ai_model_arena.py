@@ -2,7 +2,7 @@
 
 Identical short prompt for comparing frontier AI models head-to-head on the
 same market window: GPT-6.2 Sol ("openai/gpt-6.2-sol"), Gemini 4 Neon
-("google/gemini-4-neon"), Claude Opus 5.5 ("anthropic/claude-opus-5.5"), and
+("google/gemini-4-neon"), Claude Opus 5.5 ("anthropic/claude-opus-5-5"), and
 Grok 4.7 ("xai/grok-4.7"). Defaults to "openai/gpt-6-luna" for low-cost local
 runs; swap parameters["model"] to benchmark any contestant across stocks, ETFs,
 options, and crypto on Alpaca.
@@ -13,7 +13,7 @@ from lumibot.strategies import Strategy
 ARENA_MODELS = (
     "openai/gpt-6.2-sol",
     "google/gemini-4-neon",
-    "anthropic/claude-opus-5.5",
+    "anthropic/claude-opus-5-5",
     "xai/grok-4.7",
 )
 

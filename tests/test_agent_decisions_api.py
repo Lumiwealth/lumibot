@@ -350,3 +350,213 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
     assert seen["body"]["provider"] == "openai"
     assert seen["body"]["model"] == "gpt-6-luna"
     assert res.choice("action") == "BUY"
+
+
+def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BOTSPOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("BOTSPOT_AI_GATEWAY_TOKEN", raising=False)
+
+    fake_profile = tmp_path / "profile.json"
+    fake_profile.write_text("{}", encoding="utf-8")
+
+    from lumibot.components.agents import chatgpt_auth
+
+    monkeypatch.setattr(chatgpt_auth, "profile_path", lambda: fake_profile)
+    monkeypatch.setattr(chatgpt_auth, "is_cooling", lambda _p: False)
+    monkeypatch.setattr(chatgpt_auth, "access_token", lambda _p: "chatgpt-oauth-test-token")
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), dict(request.headers), body))
+        answer_payload = json.dumps(
+            {
+                "action": {"choice": "BUY", "confidence": 0.84},
+                "high_conviction": {"probability": 0.81},
+                "trend_strength": {"score": 1.72, "confidence": 0.78},
+            }
+        )
+        sse_lines = [
+            f"data: {json.dumps({'type': 'response.output_text.delta', 'delta': answer_payload})}\n\n",
+            f"data: {json.dumps({'type': 'response.completed', 'response': {'status': 'completed', 'usage': {'input_tokens': 110, 'output_tokens': 28}}})}\n\n",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(sse_lines).encode("utf-8"),
+        )
+
+    transport = httpx.MockTransport(handler)
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+
+    res = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"symbol": "MNQ", "price": 21250.5, "sma20": 21200.0},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["BUY", "SHORT", "HOLD", "EXIT"],
+            },
+            {
+                "type": "predicate",
+                "name": "high_conviction",
+                "instructions": "Is the breakout clean?",
+            },
+            {
+                "type": "score",
+                "name": "trend_strength",
+                "instructions": "Rate trend clarity.",
+                "levels": ["choppy", "moderate", "strong"],
+            },
+        ],
+        http_transport=transport,
+    )
+
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == "https://api.openai.com/v1/responses"
+    assert headers["authorization"] == "Bearer chatgpt-oauth-test-token"
+    assert body["model"] == "gpt-6-luna"
+    assert body["stream"] is True
+    assert body["store"] is False
+    assert body["reasoning"] == {"effort": "none"}
+    assert body["text"]["format"]["type"] == "json_schema"
+    assert body["text"]["format"]["strict"] is True
+
+    assert res.provider == "chatgpt"
+    assert res.model == "gpt-6-luna"
+    assert res.cache_hit is False
+    assert res.choice("action") == "BUY"
+    assert res["action"].confidence == pytest.approx(0.84)
+    assert res.probability("high_conviction") == pytest.approx(0.81)
+    assert res["high_conviction"].value is True
+    assert res.score("trend_strength") == pytest.approx(1.72)
+
+    # Repeat call hits replay cache with zero extra HTTP requests
+    res_cached = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"sma20": 21200.0, "price": 21250.5, "symbol": "MNQ"},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["BUY", "SHORT", "HOLD", "EXIT"],
+            },
+            {
+                "type": "predicate",
+                "name": "high_conviction",
+                "instructions": "Is the breakout clean?",
+            },
+            {
+                "type": "score",
+                "name": "trend_strength",
+                "instructions": "Rate trend clarity.",
+                "levels": ["choppy", "moderate", "strong"],
+            },
+        ],
+        http_transport=transport,
+    )
+    assert len(captured) == 1
+    assert res_cached.cache_hit is True
+    assert res_cached.choice("action") == "BUY"
+    assert res_cached.probability("high_conviction") == pytest.approx(0.81)
+    assert res_cached.score("trend_strength") == pytest.approx(1.72)
+
+
+def test_chatgpt_decision_handles_trailing_extra_json_text(monkeypatch, tmp_path):
+    """Streaming ChatGPT responses occasionally emit a valid JSON object followed by trailing data."""
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    monkeypatch.setenv("LUMIBOT_AGENT_REPLAY_CACHE", "0")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    from lumibot.components.agents import chatgpt_auth
+
+    fake_profile = tmp_path / "profile.json"
+    fake_profile.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(chatgpt_auth, "profile_path", lambda: fake_profile)
+    monkeypatch.setattr(chatgpt_auth, "is_cooling", lambda _p: False)
+    monkeypatch.setattr(chatgpt_auth, "access_token", lambda _p: "chatgpt-oauth-test-token")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        first_obj = json.dumps({"action": {"choice": "SELL", "confidence": 0.77}})
+        # Simulate trailing duplicate JSON on line 2 (causes json.loads Extra data error)
+        payload = first_obj + "\n" + first_obj
+        sse_lines = [
+            f"data: {json.dumps({'type': 'response.output_text.delta', 'delta': payload})}\n\n",
+            f"data: {json.dumps({'type': 'response.completed', 'response': {'status': 'completed'}})}\n\n",
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(sse_lines).encode("utf-8"),
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=True))
+    res = mgr.decide(
+        model="chatgpt/gpt-6-luna",
+        evidence={"symbol": "ETHUSDT", "price": 2200.0},
+        questions=[
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": ["SELL", "HOLD"],
+            }
+        ],
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert res.choice("action") == "SELL"
+    assert res["action"].confidence == pytest.approx(0.77)
+
+
+
+
+def test_decide_uses_hosted_runtime_gateway_names_and_renews_expired_token(monkeypatch):
+    """Hosted runtimes receive LUMIBOT_AI_GATEWAY_* (the names agents[...].run uses).
+
+    decide() must route through that same gateway with no customer key, and renew
+    the short-lived token once on HTTP 401 exactly like the agent run path.
+    """
+    import json
+    import httpx
+    from lumibot.components.agents.decisions import execute_decision
+
+    for name in ("OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "BOTSPOT_AI_GATEWAY_URL", "BOTSPOT_AI_GATEWAY_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LUMIBOT_AI_GATEWAY_URL", "https://gateway.example.test/ai-gateway")
+    monkeypatch.setenv("LUMIBOT_AI_GATEWAY_TOKEN", "expired-token")
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), request.headers.get("authorization")))
+        if request.url.path.endswith("/v1/grants/renew"):
+            return httpx.Response(200, json={"accessToken": "fresh-token"})
+        if request.headers.get("authorization") == "Bearer expired-token":
+            return httpx.Response(401, json={"error": "token_expired"})
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-6-luna",
+                "answers": [{"name": "action", "type": "choice", "choice": "HOLD", "probabilities": {"BUY": 0.2, "HOLD": 0.8}}],
+            },
+        )
+
+    res = execute_decision(
+        model="openai/gpt-6-luna",
+        evidence={"symbol": "MES", "ret_5m_pct": -0.4},
+        questions=[{"name": "action", "type": "choice", "prompt": "Buy or hold?", "choices": ["BUY", "HOLD"]}],
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert res.choice("action") == "HOLD"
+    assert calls[0] == ("https://gateway.example.test/ai-gateway/v1/decisions", "Bearer expired-token")
+    assert calls[1][0] == "https://gateway.example.test/ai-gateway/v1/grants/renew"
+    assert calls[2] == ("https://gateway.example.test/ai-gateway/v1/decisions", "Bearer fresh-token")
+    import os
+    assert os.environ["LUMIBOT_AI_GATEWAY_TOKEN"] == "fresh-token"

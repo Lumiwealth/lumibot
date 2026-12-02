@@ -306,6 +306,7 @@ class MarketInputEvidence:
         self._pending_last_price_fps = set()
         self._last_price_max_ts = None
         self._last_price_fps_at_max_ts = set()
+        self._last_price_dedup_dirty = False
         self._last_when_cache = (None, None)
         self._directory = tempfile.TemporaryDirectory(prefix="lumibot-market-input-")
         self.spool_directory = Path(self._directory.name)
@@ -358,6 +359,7 @@ class MarketInputEvidence:
                 self._last_scalar_observation = None
                 self._last_price_max_ts = None
                 self._last_price_fps_at_max_ts.clear()
+                self._last_price_dedup_dirty = True
                 try:
                     self._row_count = self._connection.execute("SELECT COUNT(*) FROM input_rows").fetchone()[0]
                     self._observation_count = self._connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
@@ -453,6 +455,7 @@ class MarketInputEvidence:
                         self._last_scalar_observation = None
                         self._last_price_max_ts = None
                         self._last_price_fps_at_max_ts.clear()
+                        self._last_price_dedup_dirty = True
                         self._pending_last_price_rows.clear()
                         self._pending_last_price_fps.clear()
                         self.incomplete.add("capture_error")
@@ -699,6 +702,9 @@ class MarketInputEvidence:
             if self._last_price_max_ts == when_iso and fingerprint in self._last_price_fps_at_max_ts:
                 self._last_scalar_observation = fingerprint
                 return
+            if fingerprint in self._pending_last_price_fps:
+                self._last_scalar_observation = fingerprint
+                return
             sequence = self._observation_count
             payload = _encoded({**observation, "sequence": sequence})
             payload_bytes = len(payload.encode("utf-8"))
@@ -723,6 +729,7 @@ class MarketInputEvidence:
             if (
                 self._deferred_commit_depth
                 and not self._batch_depth
+                and not self._last_price_dedup_dirty
                 and (self._last_price_max_ts is None or when_iso >= self._last_price_max_ts)
             ):
                 if self._last_price_max_ts != when_iso:

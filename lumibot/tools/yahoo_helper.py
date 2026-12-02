@@ -195,18 +195,11 @@ class YahooHelper:
     # ====================Formatters methods===============================
 
     @staticmethod
-    def _format_df_cached(df, auto_adjust):
+    def _format_df_uncached(df, auto_adjust):
         # Check if df is empty
         if df is None or df.empty:
             return df
 
-        cache_key = (id(df), bool(auto_adjust))
-        cached = YahooHelper._FORMATTED_DF_CACHE.get(cache_key)
-        if cached is not None and cached[0] is df and cached[1] == len(df):
-            YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
-            return cached[2]
-
-        raw_df = df
         if auto_adjust:
             formatted = df.copy()
             del formatted["Close"]
@@ -222,14 +215,26 @@ class YahooHelper:
                 },
                 inplace=True,
             )
-        else:
-            drop_cols = [col for col in ("Adj Open", "Adj High", "Adj Low") if col in df.columns]
-            if drop_cols:
-                formatted = df.drop(columns=drop_cols)
-            else:
-                formatted = df.copy()
+            return formatted
+        drop_cols = [col for col in ("Adj Open", "Adj High", "Adj Low") if col in df.columns]
+        if drop_cols:
+            return df.drop(columns=drop_cols)
+        return df.copy()
 
-        YahooHelper._FORMATTED_DF_CACHE[cache_key] = (raw_df, len(raw_df), formatted)
+    @staticmethod
+    def _format_df_cached(df, auto_adjust):
+        """Memoized formatter strictly for privately owned read-only cached frames."""
+        if df is None or df.empty:
+            return df
+
+        cache_key = (id(df), bool(auto_adjust))
+        cached = YahooHelper._FORMATTED_DF_CACHE.get(cache_key)
+        if cached is not None and cached[0] is df and cached[1] == len(df):
+            YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
+            return cached[2]
+
+        formatted = YahooHelper._format_df_uncached(df, auto_adjust)
+        YahooHelper._FORMATTED_DF_CACHE[cache_key] = (df, len(df), formatted)
         YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
         while len(YahooHelper._FORMATTED_DF_CACHE) > YahooHelper._FORMATTED_DF_CACHE_MAX:
             YahooHelper._FORMATTED_DF_CACHE.popitem(last=False)
@@ -237,9 +242,8 @@ class YahooHelper:
 
     @staticmethod
     def format_df(df, auto_adjust):
-        if df is None or df.empty:
-            return df
-        return YahooHelper._format_df_cached(df, auto_adjust).copy(deep=True)
+        # Never memoize public inputs by object identity: callers may mutate df in place.
+        return YahooHelper._format_df_uncached(df, auto_adjust)
 
     @staticmethod
     def process_df(df, asset_info=None):

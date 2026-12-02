@@ -351,3 +351,52 @@ def test_negative_conid_version_advanced_and_empty_info_does_not_record_definite
             exchange=None,
         )
     assert recorded_neg == [], "Unavailable /info metadata must not cache a definite no_conid miss"
+
+
+def test_forex_lookup_continues_when_candidate_contract_info_errors(monkeypatch):
+    """An error payload from /info on one candidate must not abort searching later valid candidates or negative-cache."""
+    # Case 1: first CASH USD candidate's /info returns an error payload, second candidate is valid USD.JPY
+    def fake_request_with_later_valid(url, querystring=None, headers=None, timeout=None):
+        if url.endswith("/secdef/search"):
+            return [
+                {"conid": "11111111", "symbol": "USD", "sections": [{"secType": "CASH"}]},
+                {"conid": "15016059", "symbol": "USD", "sections": [{"secType": "CASH"}]},
+            ]
+        if url.endswith("/contract/11111111/info"):
+            return {"error": "Contract details temporarily unavailable"}
+        if url.endswith("/contract/15016059/info"):
+            return {
+                "con_id": 15016059,
+                "symbol": "USD",
+                "local_symbol": "USD.JPY",
+                "currency": "JPY",
+                "instrument_type": "CASH",
+            }
+        raise AssertionError(f"Unexpected url: {url}")
+
+    monkeypatch.setattr(helper, "queue_request", fake_request_with_later_valid)
+    conid = helper._lookup_conid_remote(
+        asset=Asset("USD", asset_type=Asset.AssetType.FOREX),
+        quote=Asset("JPY", asset_type=Asset.AssetType.FOREX),
+        exchange=None,
+    )
+    assert conid == 15016059
+
+    # Case 2: all candidates error on /info -> lookup fails without negative caching (non-definite)
+    def fake_request_all_info_error(url, querystring=None, headers=None, timeout=None):
+        if url.endswith("/secdef/search"):
+            return [{"conid": "11111111", "symbol": "USD", "sections": [{"secType": "CASH"}]}]
+        if url.endswith("/info"):
+            return {"error": "Gateway timeout"}
+        raise AssertionError(f"Unexpected url: {url}")
+
+    recorded_neg = []
+    monkeypatch.setattr(helper, "queue_request", fake_request_all_info_error)
+    monkeypatch.setattr(helper, "_record_negative_conid", lambda **kwargs: recorded_neg.append(kwargs))
+    with pytest.raises(RuntimeError, match="Unable to resolve IBKR conid"):
+        helper._lookup_conid_remote(
+            asset=Asset("USD", asset_type=Asset.AssetType.FOREX),
+            quote=Asset("JPY", asset_type=Asset.AssetType.FOREX),
+            exchange=None,
+        )
+    assert recorded_neg == [], "Erroring /info lookup must be treated as non-definite (no negative cache)"

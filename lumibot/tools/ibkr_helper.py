@@ -6129,7 +6129,16 @@ def _lookup_conid_remote(
     def _get_contract_info_cached(conid: int) -> Dict[str, Any]:
         nonlocal definite_answers
         if conid not in contract_infos:
-            info = _fetch_contract_info(conid)
+            try:
+                info = _fetch_contract_info(conid)
+            except Exception as exc:
+                logger.warning(
+                    "IBKR contract info lookup failed for candidate conid=%s (%s); continuing search.",
+                    conid,
+                    exc,
+                )
+                definite_answers = False
+                info = {}
             if not isinstance(info, dict) or not info:
                 definite_answers = False
             contract_infos[conid] = info if isinstance(info, dict) else {}

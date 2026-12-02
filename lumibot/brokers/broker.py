@@ -1562,7 +1562,9 @@ class Broker(ABC):
                 return
             if order is not incoming:
                 if incoming.order_class == Order.OrderClass.MULTILEG and incoming.asset.asset_type == "multileg":
-                    order.asset = incoming.asset
+                    if order.asset != incoming.asset:
+                        order.asset = incoming.asset
+                        self._invalidate_order_caches()
                 order.quantity = incoming.quantity
                 order.avg_fill_price = incoming.avg_fill_price
                 order.error_message = incoming.error_message
@@ -1758,7 +1760,7 @@ class Broker(ABC):
         if (matched_order.order_class == Order.OrderClass.MULTILEG
                 and matched_order.asset.asset_type == "multileg" and order_lumi.asset != matched_order.asset):
             order_lumi.asset = matched_order.asset
-            self.__dict__.pop("_bucket_filter_indexes", None)
+            self._invalidate_order_caches()
             changed = True
         if matched_order.child_orders:
             order_lumi.child_orders = [

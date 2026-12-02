@@ -767,3 +767,175 @@ def test_boss_benchmark_harness_hygiene_env_override_cache_isolation_and_days_va
     for bad_days in (0, -1, 1000):
         with pytest.raises(ValueError, match="num_days"):
             mod.run_boss_benchmark(bad_days)
+
+
+def test_yahoo_format_df_reflects_in_place_caller_mutation():
+    """Public YahooHelper.format_df must never return stale memoized values after in-place input mutation."""
+    from lumibot.tools.yahoo_helper import YahooHelper
+
+    YahooHelper._FORMATTED_DF_CACHE.clear()
+    df = pd.DataFrame(
+        {
+            "Open": [10.0],
+            "High": [11.0],
+            "Low": [9.0],
+            "Close": [10.5],
+            "Adj Close": [10.2],
+            "Adj Open": [9.7],
+            "Adj High": [10.7],
+            "Adj Low": [8.7],
+        },
+        index=pd.DatetimeIndex([NY_TZ.localize(datetime(2026, 8, 4))]),
+    )
+    first = YahooHelper.format_df(df, auto_adjust=False)
+    assert float(first["Close"].iloc[0]) == 10.5
+
+    df["Close"] = 20.5
+    second = YahooHelper.format_df(df, auto_adjust=False)
+    assert float(second["Close"].iloc[0]) == 20.5
+
+    first_adj = YahooHelper.format_df(df, auto_adjust=True)
+    assert float(first_adj["Close"].iloc[0]) == 10.2
+
+    df["Adj Close"] = 22.2
+    second_adj = YahooHelper.format_df(df, auto_adjust=True)
+    assert float(second_adj["Close"].iloc[0]) == 22.2
+
+
+def test_broker_sync_multileg_asset_mutation_invalidates_filter_caches():
+    """In-place multileg asset updates during order sync must invalidate all tracked-order filter caches."""
+    from lumibot.brokers.broker import Broker
+    from lumibot.entities import Order
+
+    class _DummySyncBroker(Broker):
+        def _get_balances_at_broker(self, quote_asset, strategy):
+            return (0.0, 0.0, 0.0)
+
+        def _get_stream_object(self):
+            return None
+
+        def _modify_order(self, order, limit_price=None, stop_price=None):
+            pass
+
+        def _parse_broker_order(self, response, strategy_name, strategy_object=None):
+            return None
+
+        def _pull_broker_all_orders(self):
+            return []
+
+        def _pull_broker_order(self, identifier):
+            return None
+
+        def _pull_position(self, strategy, asset):
+            return None
+
+        def _pull_positions(self, strategy):
+            return []
+
+        def _register_stream_events(self):
+            pass
+
+        def _run_stream(self):
+            pass
+
+        def _submit_order(self, order):
+            return order
+
+        def cancel_order(self, order):
+            pass
+
+        def get_historical_account_value(self):
+            return {}
+
+    broker = _DummySyncBroker(name="test_broker", connect_stream=False, data_source=type("_DS", (), {"SOURCE": "TEST"})())
+    filler_asset = Asset("SPY", asset_type="stock")
+    old_asset = Asset("MULTILEG_OLD", asset_type="multileg")
+    new_asset = Asset("MULTILEG_NEW", asset_type="multileg")
+
+    # Populate >= 32 orders so both _tracked_orders_filter_cache and _bucket_filter_indexes are exercised
+    for idx in range(35):
+        o = Order(strategy="strat", asset=filler_asset, quantity=1, side="buy")
+        o.identifier = f"filler-{idx}"
+        o.status = Order.OrderStatus.NEW
+        broker._new_orders.append(o)
+
+    tracked = Order(strategy="strat", asset=old_asset, quantity=1, side="buy", order_class=Order.OrderClass.MULTILEG)
+    tracked.identifier = "ml-1"
+    tracked.status = Order.OrderStatus.NEW
+    broker._new_orders.append(tracked)
+
+    # Prime both filter caches and the bucket index
+    assert broker.get_tracked_orders(strategy="strat", asset=old_asset) == [tracked]
+    assert broker.get_tracked_orders(strategy="strat", asset=new_asset) == []
+    assert broker.get_active_tracked_orders(strategy="strat", asset=old_asset) == [tracked]
+    assert broker.get_active_tracked_orders(strategy="strat", asset=new_asset) == []
+
+    # 1. _process_broker_synced_order mutates order.asset in place without changing bucket
+    incoming = Order(strategy="strat", asset=new_asset, quantity=1, side="buy", order_class=Order.OrderClass.MULTILEG)
+    incoming.identifier = "ml-1"
+    incoming.status = Order.OrderStatus.NEW
+    broker._process_broker_synced_order(incoming)
+
+    assert broker.get_tracked_orders(strategy="strat", asset=new_asset) == [tracked]
+    assert broker.get_tracked_orders(strategy="strat", asset=old_asset) == []
+    assert broker.get_active_tracked_orders(strategy="strat", asset=new_asset) == [tracked]
+    assert broker.get_active_tracked_orders(strategy="strat", asset=old_asset) == []
+
+    # 2. _apply_direct_order_observation mutates order_lumi.asset even if a later step raises
+    newest_asset = Asset("MULTILEG_NEWEST", asset_type="multileg")
+    matched = Order(strategy="strat", asset=newest_asset, quantity=1, side="buy", order_class=Order.OrderClass.MULTILEG)
+    matched.identifier = "ml-1"
+    matched.status = Order.OrderStatus.NEW
+    broker._apply_direct_order_observation(tracked, matched)
+
+    assert broker.get_tracked_orders(strategy="strat", asset=newest_asset) == [tracked]
+    assert broker.get_tracked_orders(strategy="strat", asset=new_asset) == []
+    assert broker.get_active_tracked_orders(strategy="strat", asset=newest_asset) == [tracked]
+    assert broker.get_active_tracked_orders(strategy="strat", asset=new_asset) == []
+
+
+def test_market_input_evidence_replay_after_batch_rollback_keeps_counts_exact():
+    """Replaying an already-committed last_price observation after a failed batch rollback must not inflate counts."""
+    import sqlite3
+
+    ev = MarketInputEvidence()
+    spy = Asset("SPY", "stock")
+    usd = Asset("USD", "forex")
+    t1 = NY_TZ.localize(datetime(2026, 8, 4, 10, 0))
+    t2 = NY_TZ.localize(datetime(2026, 8, 4, 10, 1))
+
+    # Commit observation 1 inside deferred_commits
+    with ev.deferred_commits():
+        ev.record_last_price(asset=spy, quote=usd, exchange=None, when=t1, value=500.0)
+
+    assert len(ev.observations) == 1
+
+    # Simulate a failed batch commit rollback while inside deferred_commits
+    class _FailingCommitConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def commit(self):
+            raise sqlite3.OperationalError("simulated batch commit failure")
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    real_conn = ev._connection
+    with ev.deferred_commits():
+        ev._connection = _FailingCommitConn(real_conn)
+        with ev.batch():
+            pass
+        ev._connection = real_conn
+        assert "capture_error" in ev.incomplete
+
+        # Replay already-committed observation at t1, then record a genuinely new observation at t2
+        ev.record_last_price(asset=spy, quote=usd, exchange=None, when=t1, value=500.0)
+        ev.record_last_price(asset=spy, quote=usd, exchange=None, when=t2, value=501.0)
+
+    persisted = list(ev.observations)
+    assert len(ev.observations) == len(persisted) == 2
+    assert ev.observations[0]["value"] == 500.0
+    assert ev.observations[1]["value"] == 501.0
+    assert [row["sequence"] for row in persisted] == [0, 1]
+    ev.close()

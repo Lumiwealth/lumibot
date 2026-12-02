@@ -1309,3 +1309,149 @@ def test_cached_iv_from_short_dte_does_not_pollute_leaps_delta_walk():
     assert short_seed_sigma == pytest.approx(0.53)
 
 
+def test_deferred_expiry_fallback_does_not_cache_untried_candidates_as_disabled(monkeypatch, tmp_path):
+    """When all direct probes miss across 5 expiries, only the first 3 fallback-checked expiries
+    may be cached as disabled; untried candidates beyond the 3-check limit stay uncached.
+    """
+    expiries = [date(2025, 1, 6), date(2025, 1, 7), date(2025, 1, 8), date(2025, 1, 9), date(2025, 1, 10)]
+    strikes = [100.0, 105.0, 120.0]
+    stock_rows = {
+        "TEST": [
+            ("2024-11-29T05:00:00Z", 99.5, 100.5, 99.0, 100.0, 1_000_000),
+            ("2024-12-02T05:00:00Z", 100.0, 101.0, 99.5, 100.2, 1_000_000),
+        ]
+    }
+    source = _alpaca_source(
+        monkeypatch, tmp_path / "untried_cache", start=datetime(2024, 12, 2), end=datetime(2025, 1, 15), timestep="day"
+    )
+    source._option_client = _RecordingOptionClient({})
+    source._stock_client = _RecordingStockClient(stock_rows)
+    source._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
+
+    months = source._state("_option_contract_months", dict)
+    for m in (date(2024, 12, 1), date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)):
+        months[("TEST", m)] = [(e, "CALL", s, "TEST") for e in expiries for s in strikes] if m == date(2025, 1, 1) else []
+    chains = {
+        "UnderlyingSymbol": "TEST",
+        "Chains": {"CALL": {e.isoformat(): strikes for e in expiries}, "PUT": {}},
+    }
+    source._remember_listed_contracts(chains)
+    broker = BacktestingBroker(data_source=source)
+
+    class _Strat(Strategy):
+        is_backtesting = True
+
+        def __init__(self, b):
+            self.broker = b
+            self._name = "test"
+            self.logger = None
+            self.parameters = {}
+            self.sleeptime = "1D"
+            self.quote_asset = Asset("USD", asset_type="forex")
+
+        def get_datetime(self):
+            return self.broker.data_source._datetime
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    helper = OptionsHelper(_Strat(broker))
+    chosen = helper.get_expiration_on_or_after_date(
+        date(2025, 1, 6), chains, "call", underlying_asset=Asset("TEST")
+    )
+    assert chosen is None
+    cache = helper._expiration_quote_validation_cache
+    for exp in expiries[:3]:
+        assert ("TEST", exp, "CALL") in cache and "disabled_until" in cache[("TEST", exp, "CALL")]
+    for exp in expiries[3:]:
+        assert ("TEST", exp, "CALL") not in cache, f"Untried fallback expiry {exp} must not be cached as disabled"
+
+
+def test_strategy_get_quotes_batch_matches_serial_get_quote_for_untraded_option_with_traded_siblings(
+    monkeypatch, tmp_path
+):
+    """Batch prefetch in Strategy.get_quotes() must mark prefetched contracts speculative so
+    an untraded option's synthetic quote matches serial get_quote() instead of switching to the
+    volatility smile because sibling strikes were preloaded in the same call.
+    """
+    expiry = date(2025, 1, 17)
+    spot = 600.0
+    t_now = _NY_TZ.localize(datetime(2024, 12, 2, 10, 30))
+    trade_utc = "2024-12-02T15:00:00Z"
+    now_utc = "2024-12-02T15:30:00Z"
+    stock_rows = {
+        "SPY": [
+            (trade_utc, spot, spot + 0.5, spot - 0.5, spot, 100_000),
+            (now_utc, spot, spot + 0.5, spot - 0.5, spot, 100_000),
+        ]
+    }
+    neighbor_vols = {
+        575.0: 34.0,
+        577.0: 28.0,
+        579.0: 14.0,  # nearest neighbor: low IV
+        581.0: 32.0,
+        583.0: 36.0,
+        585.0: 40.0,
+    }
+    days_then = (expiry - date(2024, 12, 2)).days + 0.25
+    option_rows = {}
+    for k, vol in neighbor_vols.items():
+        px = round(float(BS([spot, k, 0.0, days_then], volatility=vol).putPrice), 2)
+        option_rows[f"SPY250117P{int(k * 1000):08d}"] = [(trade_utc, px, px + 0.05, max(0.01, px - 0.05), px, 20)]
+
+    strikes = sorted(list(neighbor_vols.keys()) + [580.0])
+    spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
+    untraded = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=580.0, right="put", underlying_asset=spy)
+    siblings = [
+        Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=k, right="put", underlying_asset=spy)
+        for k in sorted(neighbor_vols.keys())
+    ]
+
+    class _Strat(Strategy):
+        is_backtesting = True
+
+        def __init__(self, b):
+            self.broker = b
+            self._name = "test"
+            self.logger = None
+            self.parameters = {}
+            self.sleeptime = "1M"
+            self.quote_asset = Asset("USD", asset_type="forex")
+
+        def get_datetime(self):
+            return self.broker.data_source._datetime
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    def _fresh_strat(tag):
+        src = _alpaca_source(
+            monkeypatch, tmp_path / tag, start=datetime(2024, 12, 2), end=datetime(2024, 12, 5), timestep="minute"
+        )
+        src._option_client = _RecordingOptionClient(option_rows)
+        src._stock_client = _RecordingStockClient(stock_rows)
+        src._datetime = t_now
+        months = src._state("_option_contract_months", dict)
+        for m in (date(2024, 12, 1), date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)):
+            months[("SPY", m)] = [(expiry, "PUT", s, "SPY") for s in strikes] if m == date(2025, 1, 1) else []
+        src._remember_listed_contracts({
+            "UnderlyingSymbol": "SPY",
+            "Chains": {"PUT": {expiry.isoformat(): strikes}, "CALL": {}},
+        })
+        return _Strat(BacktestingBroker(data_source=src)), src
+
+    serial_strat, _ = _fresh_strat("serial_quote")
+    serial_q = serial_strat.get_quote(untraded)
+    assert serial_q is not None and serial_q.price is not None
+
+    batch_strat, batch_src = _fresh_strat("batch_quote")
+    batch_quotes = batch_strat.get_quotes([untraded] + siblings)
+    batch_q = batch_quotes[untraded]
+    assert batch_q is not None and batch_q.price is not None
+    assert batch_q.price == pytest.approx(serial_q.price, rel=1e-12, abs=1e-12)
+    assert batch_q.bid == pytest.approx(serial_q.bid, rel=1e-12, abs=1e-12)
+    assert batch_q.ask == pytest.approx(serial_q.ask, rel=1e-12, abs=1e-12)
+    assert len(batch_src._option_client.requests) == 1, batch_src._option_client.requests
+
+
+

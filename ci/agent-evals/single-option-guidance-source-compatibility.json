@@ -3,7 +3,7 @@
   "source_commit": "b131985383a06f69e60c8b16fce0ef03ea8f60b1",
   "receipt_sha256": "348979ded0fc98f5a74972e19f478eb8c73fb37919af72e81293b4cfb882ade5",
   "author_review": {
-    "candidate_runtime_fingerprint": "f1c6d1494b45a7e9f0dc95a7e80eb4c6422752b94e3911af01baa0fa08520b81",
+    "candidate_runtime_fingerprint": "55c9daa4b9d8adf15070c442c2ae535e76ac391e09b191e5312c2804baf1bfaa",
     "case_ids": [
       "options_single_leg_chain_and_quote",
       "options_unequal_call_ratio_atomic_open"

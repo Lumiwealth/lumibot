@@ -3668,8 +3668,6 @@ class OptionsHelper:
                         _cache_available(fb_key)
                         return fb_exp
                     _cache_disabled(fb_key)
-                for _d_exp, d_key, _d_opt in deferred_broker_fallback[fallback_limit:]:
-                    _cache_disabled(d_key)
 
             return None
 

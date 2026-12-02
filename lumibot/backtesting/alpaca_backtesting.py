@@ -642,7 +642,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         until = getattr(self, "_datetime", None)
         for (item_quote, _expiration), option_assets in option_groups.items():
             if len(option_assets) >= 2:
-                self.prefetch_option_bars(option_assets, quote=item_quote, until=until)
+                self.prefetch_option_bars(option_assets, quote=item_quote, until=until, speculative=True)
         return super().get_last_prices(asset_list, quote=quote, exchange=exchange)
 
     def _session_bounds(self, session_date):

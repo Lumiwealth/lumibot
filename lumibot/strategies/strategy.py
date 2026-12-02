@@ -3581,14 +3581,20 @@ class Strategy(_Strategy):
                                 continue
                             try:
                                 if until is not None:
-                                    prefetch(option_selected, quote=quote, until=until)
+                                    prefetch(option_selected, quote=quote, until=until, speculative=True)
                                 else:
-                                    prefetch(option_selected, quote=quote)
+                                    prefetch(option_selected, quote=quote, speculative=True)
                             except TypeError:
-                                if until is not None:
-                                    prefetch(option_selected, until=until)
-                                else:
-                                    prefetch(option_selected)
+                                try:
+                                    if until is not None:
+                                        prefetch(option_selected, quote=quote, until=until)
+                                    else:
+                                        prefetch(option_selected, quote=quote)
+                                except TypeError:
+                                    if until is not None:
+                                        prefetch(option_selected, until=until)
+                                    else:
+                                        prefetch(option_selected)
                 result.update({asset: self.get_quote(asset, quote=quote, exchange=exchange) for asset in selected})
         return {asset: result[asset] for asset in assets}
 

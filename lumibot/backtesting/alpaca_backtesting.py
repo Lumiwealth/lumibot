@@ -616,6 +616,34 @@ class AlpacaBacktesting(DataSourceBacktesting):
         num_decimals = get_decimals(price)
         return quantize_to_num_decimals(price, num_decimals)
 
+    def get_last_prices(self, assets, quote=None, exchange=None):
+        """Return last known prices, batch-prefetching Alpaca option contracts first.
+
+        Without prefetching, ``DataSource.get_last_prices`` loops ``get_last_price`` one
+        contract at a time, turning a 300-contract option scan into 300 sequential
+        1-contract Alpaca requests per bar. Prefetching batches up to
+        ``ALPACA_OPTION_SYMBOLS_PER_REQUEST`` (100) contracts per request before reading
+        the exact same per-contract last prices and returning the same ``AssetsMapping``.
+        """
+        asset_list = list(assets or ())
+        option_groups = {}
+        for item in asset_list:
+            if item is None:
+                continue
+            try:
+                if self._other_source_for(item) is not None:
+                    continue
+                base_asset, item_quote = self._sanitize_base_and_quote_asset(item, quote)
+            except Exception:
+                continue
+            if self._is_option(base_asset):
+                option_groups.setdefault(item_quote, []).append(base_asset)
+        until = getattr(self, "_datetime", None)
+        for item_quote, option_assets in option_groups.items():
+            if len(option_assets) >= 2:
+                self.prefetch_option_bars(option_assets, quote=item_quote, until=until)
+        return super().get_last_prices(asset_list, quote=quote, exchange=exchange)
+
     def _session_bounds(self, session_date):
         """(market_open, market_close) of the loaded calendar's session on ``session_date``, or None.
 
@@ -815,6 +843,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 quote=quote,
                 return_polars=return_polars,
                 remove_incomplete_current_bar=remove_incomplete_current_bar,
+                extend_history=_extend_history,
             )
 
         # Determine search target datetime
@@ -1744,7 +1773,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
     OPTION_PICK_LOOKBACK_DAYS = 7
 
     def prefetch_option_bars(self, assets, quote: Asset | None = None, timestep: str | None = None,
-                             until: datetime | None = None, through_window_end: bool = False) -> int:
+                             until: datetime | None = None, through_window_end: bool = False,
+                             speculative: bool = False) -> int:
         """Load real trade bars for many option contracts with as few requests as possible.
 
         A delta or price search probes many strikes. Each probe used to download one
@@ -1761,6 +1791,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         ``through_window_end`` (with ``until``) keeps the late start but loads through the end
         of the window (each contract's expiry), so nothing needs extending later.
+
+        ``speculative`` marks newly loaded contracts in ``_option_speculative_keys`` so
+        ``loaded_option_minute_frames`` ignores them until explicitly read, preventing
+        speculative neighbor prefetches from altering volatility-smile model selection.
         """
         timestep = timestep or self.__dict__.get("_timestep") or "minute"
         source_timestep, _ = self._normalize_timestep_for_source(timestep)
@@ -1771,6 +1805,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         covered = self._state("_option_covered_until", dict)
         wanted = {}
         extend = {}
+        newly_loaded_speculative = set() if speculative else None
         for asset in assets or []:
             if not self._is_option(asset):
                 continue
@@ -1783,10 +1818,18 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 continue
             if self._refresh_cache and key not in refreshed:
                 wanted[key] = (asset, asset_quote)
+                if newly_loaded_speculative is not None:
+                    newly_loaded_speculative.add(key)
                 continue
             if self._load_ohlcv_into_data_store(key):
+                if newly_loaded_speculative is not None:
+                    newly_loaded_speculative.add(key)
                 continue
             wanted[key] = (asset, asset_quote)
+            if newly_loaded_speculative is not None:
+                newly_loaded_speculative.add(key)
+        if newly_loaded_speculative:
+            self._state("_option_speculative_keys", set).update(newly_loaded_speculative)
         if extend:
             self._extend_option_frames(extend, source_timestep)
         if not wanted:

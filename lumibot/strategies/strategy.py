@@ -3559,6 +3559,28 @@ class Strategy(_Strategy):
                     raise ValueError("Bulk quote adapter returned another asset's quote")
                 result.update({asset: quotes[asset] for asset in selected})
             else:
+                if getattr(self.broker, "IS_BACKTESTING_BROKER", False):
+                    prefetch = getattr(source, "prefetch_option_bars", None)
+                    if callable(prefetch):
+                        option_selected = [
+                            asset for asset in selected if getattr(asset, "asset_type", None) == Asset.AssetType.OPTION
+                        ]
+                        if len(option_selected) >= 2:
+                            until = None
+                            try:
+                                until = self.get_datetime()
+                            except Exception:
+                                until = None
+                            try:
+                                if until is not None:
+                                    prefetch(option_selected, quote=quote, until=until)
+                                else:
+                                    prefetch(option_selected, quote=quote)
+                            except TypeError:
+                                if until is not None:
+                                    prefetch(option_selected, until=until)
+                                else:
+                                    prefetch(option_selected)
                 result.update({asset: self.get_quote(asset, quote=quote, exchange=exchange) for asset in selected})
         return {asset: result[asset] for asset in assets}
 

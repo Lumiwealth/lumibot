@@ -1342,19 +1342,21 @@ harness:
 
 ---
 
-## Option expiry validation, IV-seeded delta walk, and daily synthetic wing pricing
+## Option expiry validation, IV-seeded delta walk, bulk option batching, and daily synthetic wing pricing
 
-Three generic platform bottlenecks and edge cases in `OptionsHelper` and `BacktestingBroker` were fixed with exact strike/expiry parity:
+Four generic platform bottlenecks and edge cases in `OptionsHelper`, `BacktestingBroker`, `AlpacaBacktesting`, and `Strategy` were addressed:
 
 1. **ATM-first expiry validation without Alpaca neighbor-scan storms (`OptionsHelper.get_expiration_on_or_after_date`)**:
-   - Probe the ATM strike nearest spot first, followed by a liquid ~5% OTM fallback for near/medium expiries (`<= 90` DTE) and 20% OTM only for LEAPS (`> 90` DTE).
+   - Probe the ATM strike nearest spot first on multi-probe paths, followed by a liquid ~5% OTM probe and the legacy 20%-OTM fallback on near/medium expiries (`<= 90` DTE) or 20%-OTM directly on LEAPS (`> 90` DTE), while preserving the legacy 20%-OTM primary strike for one-probe minute-cadence ThetaData equity backtests.
    - Skip the redundant `snapshot=False` fallback when `_quote_already_checked_last_price` is true (trade-bar-only Alpaca backtests), preventing unlisted daily expiries from falling into `BacktestingBroker.get_quote()` synthetic neighbor scans (120+ sibling contracts per unlisted expiry).
 2. **Rolling observed-IV seeding and adaptive jump in delta strike walks (`OptionsHelper._delta_walk_start`, `_walk_strikes`)**:
    - Cache clean observed implied volatilities per `(symbol, right)` and `(symbol, None)` in `[0.08, 2.0]` (using the exact risk-free-rate Black-Scholes inversion) so subsequent legs and rolls land within 1 to 2 strikes on the first batched prefetch.
-   - When a cold-start or volatility-regime shift lands far from `target_delta` (or in an unpriced deep-OTM band), jump directly to the IV-implied / secant / ATM-ward strike (max 2 hops) before running the unchanged two-sided `_DELTA_WALK_CONFIRM = 3` confirmation walk, preserving 100% exact winning-strike parity.
-3. **Daily backtest synthetic option pricing & `None`-order resilience (`BacktestingBroker._underlying_price_at`, `OptionsHelper`)**:
-   - `_underlying_price_at` uses `OPTION_IV_LOOKBACK_DAY_BARS` (30) instead of `OPTION_IV_LOOKBACK_MINUTE_BARS` (1,950) on daily backtests, supports `history_before_start` reach-back and short explicit windows, and batch-prefetches neighbor strikes before iterating them so untraded option wings receive calibrated synthetic Black-Scholes quotes cleanly.
-   - `execute_orders`, `calculate_multileg_limit_price`, and `check_spread_profit` validate order lists against empty/`None`/malformed elements and return `False`/`None` cleanly instead of raising `AttributeError`.
+   - When a cold-start or volatility-regime shift lands far from `target_delta` (or in an unpriced deep-OTM band), jump directly to the observed-IV Black-Scholes strike or ATM-ward recovery strike (max 2 hops, without blind raw linear secant jumps when IV is unavailable) before running the two-sided `_DELTA_WALK_CONFIRM = 3` confirmation walk (matching the closest strike on monotonic chains).
+3. **Bulk option price & quote prefetching (`AlpacaBacktesting.get_last_prices`, `Strategy.get_quotes`)**:
+   - `AlpacaBacktesting.get_last_prices(assets)` and backtest `Strategy.get_quotes(assets)` batch-prefetch multiple option contracts via `prefetch_option_bars()` (100 contracts/request) before reading individual prices/quotes, turning 300-contract option scans from 300 sequential single-contract HTTP calls into ~3 batched calls while preserving `AssetsMapping` return shapes and `BacktestingBroker` synthetic quotes.
+4. **Daily backtest synthetic option pricing & `None`/malformed-order resilience (`BacktestingBroker`, `OptionsHelper`)**:
+   - `_underlying_price_at` uses `OPTION_IV_LOOKBACK_DAY_BARS` (30) for the fast initial read on daily backtests, anchors the fallback read to the option reference trade timestamp (handling older prints beyond 30 sessions, `history_before_start` reach-back, and short explicit windows while keeping the cutoff against later bars), separates pre-start option reference lookups from current-bar fill reads, and keeps speculatively prefetched neighbors isolated from the volatility-smile contract pool so untraded option pricing is independent of quote-read order.
+   - `execute_orders`, `calculate_multileg_limit_price`, and `check_spread_profit` validate order lists against empty, `None`, and malformed leg fields/quantities before any quote lookup or submission and return `False`/`None` cleanly without raising `AttributeError`.
 
 ### Measured 2-year daily SPY 16-Delta Iron Condor benchmark (cold cache, `2024-12-02` to `2026-12-01`)
 

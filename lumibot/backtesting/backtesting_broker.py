@@ -5951,7 +5951,7 @@ class BacktestingBroker(Broker):
             self._option_fill_price_counts = counts
         counts[source] = counts.get(source, 0) + 1
 
-    def _recent_real_bars(self, asset, quote, length: int):
+    def _recent_real_bars(self, asset, quote, length: int, *, allow_extend_history: bool = False):
         """Recent bars up to and including the current bar, padding rows dropped.
 
         Returns a frame indexed by tz-aware bar start, or None. Nothing after the current
@@ -5970,23 +5970,33 @@ class BacktestingBroker(Broker):
             memo = (now_key, {})
             self._recent_real_bars_memo = memo
         try:
-            key = (asset, quote, int(length), timestep)
+            key = (
+                (asset, quote, int(length), timestep, "ext")
+                if allow_extend_history
+                else (asset, quote, int(length), timestep)
+            )
             hit = memo[1].get(key)
         except TypeError:  # an unhashable asset: no reuse
             key, hit = None, None
         if hit is not None:
             return None if hit is _NO_RECENT_BARS else hit
-        frame, cacheable = self._read_recent_real_bars(asset, quote, length, timestep)
+        frame, cacheable = self._read_recent_real_bars(
+            asset, quote, length, timestep, allow_extend_history=allow_extend_history
+        )
         if key is not None and cacheable:
             memo[1][key] = _NO_RECENT_BARS if frame is None else frame
         return frame
 
-    def _read_recent_real_bars(self, asset, quote, length: int, timestep: str):
+    def _read_recent_real_bars(
+        self, asset, quote, length: int, timestep: str, *, allow_extend_history: bool = False
+    ):
         lookup_asset = asset if getattr(asset, "asset_type", None) != "crypto" else (asset, quote)
         source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
         try:
             if source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
                 timeshift, kwargs = self._execution_bar_request(source_name)
+                if allow_extend_history and bool(getattr(self.data_source, "_history_before_start", False)):
+                    kwargs.pop("_extend_history", None)
                 bars = self.data_source.get_historical_prices(
                     asset=lookup_asset, length=max(1, int(length)), quote=quote, timeshift=timeshift, **kwargs
                 )
@@ -6177,14 +6187,20 @@ class BacktestingBroker(Broker):
     OPTION_IV_FIRST_LOOK_MINUTE_BARS = 60
     OPTION_IV_FIRST_LOOK_DAY_BARS = 5
 
-    def _last_real_trade(self, asset, quote, before_now: bool = True):
+    def _last_real_trade(self, asset, quote, before_now: bool = True, allow_extend_history: bool = False):
         timestep = str(getattr(self.data_source, "_timestep", "minute"))
         if timestep == "day":
             lookbacks = (self.OPTION_IV_FIRST_LOOK_DAY_BARS, self.OPTION_IV_LOOKBACK_DAY_BARS)
         else:
             lookbacks = (self.OPTION_IV_FIRST_LOOK_MINUTE_BARS, self.OPTION_IV_LOOKBACK_MINUTE_BARS)
         for lookback in sorted(set(int(n) for n in lookbacks if n)):
-            frame = self._recent_real_bars(asset, quote, lookback)
+            if allow_extend_history:
+                try:
+                    frame = self._recent_real_bars(asset, quote, lookback, allow_extend_history=True)
+                except TypeError:
+                    frame = self._recent_real_bars(asset, quote, lookback)
+            else:
+                frame = self._recent_real_bars(asset, quote, lookback)
             if frame is None:
                 if lookback == max(lookbacks):
                     return None
@@ -6197,22 +6213,35 @@ class BacktestingBroker(Broker):
                     return ts, float(price)
         return None
 
-    def _read_underlying_reference_bars(self, underlying, quote, lookback: int, timestep: str):
-        """Read underlying bars for option-IV lookup, allowing pre-window reach-back and short windows.
+    def _read_underlying_reference_bars(self, underlying, quote, lookback: int, timestep: str, target_ts=None):
+        """Read underlying bars for option-IV lookup, anchored to ``target_ts`` when older than the initial window.
 
-        Uses the same no-lookahead <= now filtering as ``_read_recent_real_bars``, but drops
+        Uses the same no-lookahead <= now filtering as ``_read_recent_real_bars``, drops
         ``_extend_history=False`` when the data source supports ``history_before_start`` (so a
         day-1 option trade from just before ``datetime_start`` can resolve its matching underlying
-        close) and clamps ``length`` cleanly when a short explicit-config window holds fewer than
-        ``lookback`` bars.
+        close), anchors Alpaca reads directly to ``target_ts`` via ``timeshift`` (or widens daily
+        lookback on other sources) when an illiquid option's last print is older than 30 underlying
+        sessions, and clamps ``length`` cleanly when a short explicit-config window holds fewer bars.
         """
         now_key = self.datetime
+        now = pd.Timestamp(self.datetime)
+        target = pd.Timestamp(target_ts) if target_ts is not None else None
+        if target is not None:
+            if now.tz is not None and target.tz is None:
+                target = safe_tz_localize(target, now.tz)
+            elif now.tz is not None and target.tz is not None:
+                target = target.tz_convert(now.tz)
+            elif now.tz is None and target.tz is not None:
+                now = safe_tz_localize(now, target.tz)
+        gap_td = max(pd.Timedelta(0), now - target) if target is not None else pd.Timedelta(0)
+
         memo = getattr(self, "_recent_real_bars_memo", None)
         if memo is None or memo[0] != now_key:
             memo = (now_key, {})
             self._recent_real_bars_memo = memo
         try:
-            cache_key = (underlying, quote, int(lookback), timestep, "ref")
+            target_key = int(target.value) if target is not None else None
+            cache_key = (underlying, quote, int(lookback), timestep, "ref", target_key)
             hit = memo[1].get(cache_key)
         except TypeError:
             cache_key, hit = None, None
@@ -6223,20 +6252,30 @@ class BacktestingBroker(Broker):
         source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
         allow_extend = bool(getattr(self.data_source, "_history_before_start", False))
 
-        def _fetch(req_len: int):
+        anchor_alpaca = source_name == "ALPACA" and target is not None and gap_td > pd.Timedelta(0)
+        if anchor_alpaca:
+            req_len = min(max(1, int(lookback)), 5)
+        elif timestep == "day" and target is not None and gap_td > pd.Timedelta(0):
+            gap_days = int(math.ceil(gap_td.total_seconds() / 86400.0)) + 5
+            req_len = max(int(lookback), min(self.OPTION_IV_LOOKBACK_MINUTE_BARS, gap_days))
+        else:
+            req_len = max(1, int(lookback))
+
+        def _fetch(fetch_len: int):
             if source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
                 timeshift, kwargs = self._execution_bar_request(source_name)
                 if allow_extend:
                     kwargs.pop("_extend_history", None)
+                if anchor_alpaca:
+                    timeshift = gap_td.to_pytimedelta()
                 return self.data_source.get_historical_prices(
-                    asset=lookup_asset, length=max(1, int(req_len)), quote=quote, timeshift=timeshift, **kwargs
+                    asset=lookup_asset, length=max(1, int(fetch_len)), quote=quote, timeshift=timeshift, **kwargs
                 )
             return self.data_source.get_historical_prices(
-                asset=lookup_asset, length=max(3, int(req_len) + 1), quote=quote, timeshift=-1, timestep=timestep
+                asset=lookup_asset, length=max(3, int(fetch_len) + 1), quote=quote, timeshift=-1, timestep=timestep
             )
 
         bars = None
-        req_len = max(1, int(lookback))
         for _ in range(8):
             try:
                 bars = _fetch(req_len)
@@ -6246,6 +6285,8 @@ class BacktestingBroker(Broker):
                 # Clamp to the reported available bar count (or halve) so we still use the
                 # real bars that exist in the window instead of dropping synthetic pricing.
                 msg = str(exc)
+                if "not found in the dataset" in msg or "exceeds the dataset range" in msg:
+                    break
                 next_len = None
                 if "only " in msg and " available" in msg:
                     try:
@@ -6267,7 +6308,6 @@ class BacktestingBroker(Broker):
             if cache_key is not None:
                 memo[1][cache_key] = _NO_RECENT_BARS
             return None
-        now = pd.Timestamp(self.datetime)
         index = pd.DatetimeIndex(df.index)
         if index.tz is None:
             index = safe_tz_localize(index, now.tz or "America/New_York")
@@ -6303,6 +6343,8 @@ class BacktestingBroker(Broker):
             target = ts_val
             if target.tz is not None and bars_frame.index.tz is not None:
                 target = target.tz_convert(bars_frame.index.tz)
+            elif target.tz is None and bars_frame.index.tz is not None:
+                target = safe_tz_localize(target, bars_frame.index.tz)
             prior = bars_frame[bars_frame.index <= target]
             if prior.empty:
                 return None
@@ -6312,7 +6354,7 @@ class BacktestingBroker(Broker):
         price = _extract_prior(frame)
         if price is not None:
             return price
-        ref_frame = self._read_underlying_reference_bars(underlying, quote, lookback, timestep)
+        ref_frame = self._read_underlying_reference_bars(underlying, quote, lookback, timestep, target_ts=ts_val)
         return _extract_prior(ref_frame)
 
     def _neighbor_option_strikes(self, asset) -> list:
@@ -6371,11 +6413,14 @@ class BacktestingBroker(Broker):
         store = getattr(self.data_source, "_data_store", None)
         if not isinstance(store, dict) or not store:
             return []
+        speculative = getattr(self.data_source, "_option_speculative_keys", None) or ()
         cache = getattr(self, "_option_chain_store_cache", None)
-        stamp = (id(store), len(store))
+        stamp = (id(store), len(store), len(speculative))
         if cache is None or cache.get("stamp") != stamp:
             grouped = {}
             for key, data in list(store.items()):
+                if key in speculative:
+                    continue
                 contract = key[0] if isinstance(key, tuple) else key
                 if not self._is_option_asset(contract):
                     continue
@@ -6532,7 +6577,8 @@ class BacktestingBroker(Broker):
         if chain_estimate is not None:
             return chain_estimate
 
-        reference = self._last_real_trade(asset, order.quote)
+        allow_extend = bool(getattr(self.data_source, "_history_before_start", False))
+        reference = self._last_real_trade(asset, order.quote, allow_extend_history=allow_extend)
         reference_strike = float(asset.strike)
         if reference is None:
             neighbor_strikes = self._neighbor_option_strikes(asset)
@@ -6547,19 +6593,53 @@ class BacktestingBroker(Broker):
                 )
                 for strike in neighbor_strikes
             ]
-            if len(neighbor_assets) >= 2:
-                prefetch = getattr(self.data_source, "prefetch_option_bars", None)
-                if callable(prefetch):
-                    try:
-                        now_dt = getattr(self, "datetime", None)
-                        prefetch(neighbor_assets, until=now_dt) if now_dt is not None else prefetch(neighbor_assets)
-                    except Exception:
-                        pass
-            for strike, neighbor in zip(neighbor_strikes, neighbor_assets):
-                reference = self._last_real_trade(neighbor, order.quote)
-                if reference is not None:
-                    reference_strike = strike
-                    break
+            store = getattr(self.data_source, "_data_store", None)
+            pre_store_keys = set(store.keys()) if isinstance(store, dict) else None
+            existing_spec = set(getattr(self.data_source, "_option_speculative_keys", None) or ())
+            try:
+                if len(neighbor_assets) >= 2:
+                    prefetch = getattr(self.data_source, "prefetch_option_bars", None)
+                    if callable(prefetch):
+                        try:
+                            now_dt = getattr(self, "datetime", None)
+                            try:
+                                if now_dt is not None:
+                                    prefetch(neighbor_assets, until=now_dt, speculative=True)
+                                else:
+                                    prefetch(neighbor_assets, speculative=True)
+                            except TypeError:
+                                if now_dt is not None:
+                                    prefetch(neighbor_assets, until=now_dt)
+                                else:
+                                    prefetch(neighbor_assets)
+                        except Exception:
+                            pass
+                for strike, neighbor in zip(neighbor_strikes, neighbor_assets):
+                    reference = self._last_real_trade(neighbor, order.quote, allow_extend_history=allow_extend)
+                    if reference is not None:
+                        reference_strike = strike
+                        break
+            finally:
+                # Keep neighbor contracts loaded purely by this internal fallback isolated from
+                # the volatility-smile contract pool so pricing does not depend on whether
+                # get_quote() ran before fill estimation at the same simulated time.
+                if pre_store_keys is not None and isinstance(store, dict):
+                    newly_loaded = set(store.keys()) - pre_store_keys
+                    restore_spec = newly_loaded | (existing_spec & set(store.keys()))
+                    if restore_spec:
+                        spec_set = getattr(self.data_source, "_option_speculative_keys", None)
+                        if spec_set is None:
+                            state_fn = getattr(self.data_source, "_state", None)
+                            if callable(state_fn):
+                                spec_set = state_fn("_option_speculative_keys", set)
+                            else:
+                                spec_set = set()
+                                try:
+                                    setattr(self.data_source, "_option_speculative_keys", spec_set)
+                                except Exception:
+                                    spec_set = None
+                        if isinstance(spec_set, set):
+                            spec_set.update(restore_spec)
         if reference is None:
             return None
         reference_ts, reference_price = reference

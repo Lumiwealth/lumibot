@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "7b7f2d069e251962dadcd5aed40fa6f38bf4daa00b8ccaa8c7c56541e84d22d7",
+    "candidate_runtime_fingerprint": "f1b3489baab202f0c2b2678a56c3d066af3e16b1f3972d043182242353366060",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",
@@ -16,6 +16,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for 4.6.114 (Dec 1 2026): consolidates PR #1369 (Alpaca option sibling-strike scan batching, expiry probe batching, empty deep-OTM backfill/reach-back batching, speculative smile isolation), PR #1371 (Wave 1A 1M option/VIX/high-trade-count backtest hot-loop speedups proven bit-identical in fill & equity parity, DST safe_tz_localize/safe_tz_floor crash safety, and IBKR Forex CASH/CMDTY forex:v2 conid resolution), plus 4 CodeRabbit hardening fixes (safe candidate /info error continuation in ibkr_helper, unmemoized public YahooHelper.format_df against in-place mutation while keeping private read-only cache, tracked-order filter cache invalidation on in-place multileg order.asset updates in Broker, and rollback-safe MarketInputEvidence.record_last_price deduplication). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with identical prices, quotes, fills, and tool results; zero new model runs."
+    "reason": "Author review for PR #1373 (Dec 1 2026): lumibot/components/options_helper.py hardens execute_orders, calculate_multileg_limit_price, and check_spread_profit against None/empty/malformed leg fields before quote lookup or submission (valid Order objects keep identical outputs), probes ATM-first with 5%-OTM and legacy 20%-OTM fallbacks (preserving 1-probe ThetaData OTM order) while skipping redundant snapshot=False fallback on trade-bar-only Alpaca backtests, and seeds/jumps _walk_strikes with rolling observed Black-Scholes IV (without blind raw linear secant leaps); lumibot/backtesting/backtesting_broker.py anchors daily underlying IV fallback reads to the option reference trade timestamp, separates pre-start reference lookups from current-bar fills, and isolates speculatively prefetched neighbors from the volatility-smile pool; lumibot/backtesting/alpaca_backtesting.py and lumibot/strategies/strategy.py batch-prefetch multiple option contracts in get_last_prices/get_quotes when prefetch_option_bars is supported. Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases supply complete real bid/ask quotes on Pandas fixtures and never construct AlpacaBacktesting or call prefetch_option_bars, so their prices, quotes, fills, and tool results are unchanged; zero new model runs."
   }
 }

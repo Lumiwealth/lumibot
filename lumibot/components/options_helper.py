@@ -4,7 +4,7 @@ import warnings
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from statistics import NormalDist
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -2009,7 +2009,9 @@ class OptionsHelper:
                         if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
                             jump_idx = cand_idx
 
-            # 2. Secant / band-edge jump (also covers synthetic/mock greeks without IV).
+            # 2. Band-edge observed-IV jump (when center delta was in the extreme tail without usable IV).
+            # Avoid blind raw linear secant extrapolation when IV is unavailable so non-monotone
+            # delta-only chains never leap past a closer intermediate strike.
             if jump_idx is None:
                 edge_idx = b_hi if dir_step > 0 else b_lo
                 if edge_idx != ref_idx:
@@ -2031,20 +2033,6 @@ class OptionsHelper:
                                     cand_idx = self._nearest_strike_index(strikes, k_iv)
                                     if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
                                         jump_idx = cand_idx
-                        if jump_idx is None:
-                            denom = strikes[edge_idx] - strikes[ref_idx]
-                            slope = (d_edge - ref_delta) / denom if denom != 0 else 0.0
-                            if slope < -1e-9:
-                                # Linear extrapolation in raw delta overshoots wildly from the flat
-                                # tail; keep it bounded to the target's moneyness side (ATM clamp).
-                                k_sec = strikes[ref_idx] + (target_delta - ref_delta) / slope
-                                if is_call and target_delta < 0.5 and k_sec < float(underlying_price):
-                                    k_sec = float(underlying_price)
-                                elif not is_call and target_delta > -0.5 and k_sec > float(underlying_price):
-                                    k_sec = float(underlying_price)
-                                cand_idx = self._nearest_strike_index(strikes, k_sec)
-                                if (dir_step > 0 and cand_idx > b_hi) or (dir_step < 0 and cand_idx < b_lo):
-                                    jump_idx = cand_idx
 
             if jump_idx is None or jump_idx == center:
                 break
@@ -2288,6 +2276,9 @@ class OptionsHelper:
         *,
         context: str,
         require_pricing_attrs: bool = False,
+        require_nonzero_quantity: bool = False,
+        require_submission_attrs: bool = False,
+        require_multiplier: bool = False,
     ) -> Optional[List[Order]]:
         """Validate a sequence of orders before pricing, submitting, or marking them.
 
@@ -2305,6 +2296,8 @@ class OptionsHelper:
         if not order_list:
             self.strategy.log_message(f"{context}: orders list is empty.", color="red")
             return None
+        check_qty = require_pricing_attrs or require_nonzero_quantity or require_submission_attrs
+        parsed_quantities: List[Decimal] = []
         for idx, order in enumerate(order_list):
             if order is None or getattr(order, "asset", None) is None:
                 self.strategy.log_message(
@@ -2313,11 +2306,68 @@ class OptionsHelper:
                     color="red",
                 )
                 return None
-            if require_pricing_attrs and (
-                getattr(order, "quantity", None) is None or not callable(getattr(order, "is_buy_order", None))
-            ):
+            if check_qty:
+                if not callable(getattr(order, "is_buy_order", None)):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} is missing callable is_buy_order ({order!r}).",
+                        color="red",
+                    )
+                    return None
+                raw_qty = getattr(order, "quantity", None)
+                if raw_qty is None or isinstance(raw_qty, bool):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} has invalid quantity ({raw_qty!r}).",
+                        color="red",
+                    )
+                    return None
+                try:
+                    dec_qty = Decimal(str(raw_qty))
+                    float_qty = float(dec_qty)
+                except (InvalidOperation, ValueError, TypeError, OverflowError):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} has non-numeric quantity ({raw_qty!r}).",
+                        color="red",
+                    )
+                    return None
+                if not dec_qty.is_finite() or not math.isfinite(float_qty):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} has non-finite quantity ({raw_qty!r}).",
+                        color="red",
+                    )
+                    return None
+                if require_nonzero_quantity and dec_qty == 0:
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} has zero quantity ({raw_qty!r}).",
+                        color="red",
+                    )
+                    return None
+                parsed_quantities.append(dec_qty)
+            if require_submission_attrs:
+                raw_side = getattr(order, "side", None)
+                if raw_side is None or (isinstance(raw_side, str) and not raw_side.strip()):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} is missing required side attribute ({order!r}).",
+                        color="red",
+                    )
+                    return None
+            if require_multiplier:
+                raw_mult = getattr(order.asset, "multiplier", None)
+                try:
+                    mult_val = float(raw_mult)
+                except (TypeError, ValueError, OverflowError):
+                    mult_val = float("nan")
+                if not math.isfinite(mult_val):
+                    self.strategy.log_message(
+                        f"{context}: order at index {idx} has invalid asset multiplier ({raw_mult!r}).",
+                        color="red",
+                    )
+                    return None
+        if require_nonzero_quantity:
+            try:
+                get_multileg_quantity_units(parsed_quantities)
+            except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
                 self.strategy.log_message(
-                    f"{context}: order at index {idx} is missing required quantity or side attributes ({order!r}).",
+                    f"{context}: invalid multi-leg order quantities ({exc}).",
                     color="red",
                 )
                 return None
@@ -2354,7 +2404,10 @@ class OptionsHelper:
         quotes: List[float] = []
         details = []
         validated_orders = self._validate_order_list(
-            orders, context="Cannot calculate multi-leg limit price", require_pricing_attrs=True
+            orders,
+            context="Cannot calculate multi-leg limit price",
+            require_pricing_attrs=True,
+            require_nonzero_quantity=True,
         )
         if validated_orders is None:
             return None
@@ -3288,13 +3341,29 @@ class OptionsHelper:
                         return []
                     # Probe the ATM strike nearest spot first: it is the most liquid contract on
                     # every expiry and avoids deep-OTM misses triggering unnecessary fallbacks.
+                    # Preserve the legacy 20%-OTM primary probe for one-probe configurations
+                    # (minute-cadence ThetaData equity backtests with max_strike_probes == 1) so
+                    # expirations that only carry a 20%-OTM snapshot still validate within budget.
                     atm_strike = min(near_strikes, key=lambda s: abs(s - underlying_price))
-                    probes: List[float] = [atm_strike]
+                    otm20_target = underlying_price * (1.2 if call_or_put_caps == "CALL" else 0.8)
+                    try:
+                        otm20_strike = min(near_strikes, key=lambda s: abs(s - otm20_target))
+                    except Exception:
+                        otm20_strike = None
+                    if max_strike_probes == 1:
+                        probes: List[float] = []
+                        if otm20_strike is not None:
+                            probes.append(otm20_strike)
+                        if atm_strike not in probes:
+                            probes.append(atm_strike)
+                        return probes
+
+                    probes = [atm_strike]
                     other_strikes = [s for s in near_strikes if s != atm_strike]
                     if other_strikes:
-                        # Use a 20% OTM secondary probe for long-dated LEAPS (>90 DTE) where
-                        # deep-drawdown contracts may trade when ATM is sparse, and a liquid
-                        # ~5% OTM secondary probe for shorter-dated expirations.
+                        # On near/medium expiries (<= 90 DTE), try liquid ~5% OTM second and
+                        # retain the legacy 20%-OTM strike as a final fallback if both miss.
+                        # On LEAPS (> 90 DTE), fall back directly to 20%-OTM.
                         dte_days = None
                         if as_of_date is not None and exp_date_arg is not None:
                             try:
@@ -3302,16 +3371,15 @@ class OptionsHelper:
                             except Exception:
                                 dte_days = None
                         if dte_days is not None and dte_days <= 90:
-                            target_mult = 1.05 if call_or_put_caps == "CALL" else 0.95
-                        else:
-                            target_mult = 1.2 if call_or_put_caps == "CALL" else 0.8
-                        target_strike = underlying_price * target_mult
-                        try:
-                            otm_strike = min(other_strikes, key=lambda s: abs(s - target_strike))
-                        except Exception:
-                            otm_strike = None
-                        if otm_strike is not None and otm_strike not in probes:
-                            probes.append(otm_strike)
+                            otm5_target = underlying_price * (1.05 if call_or_put_caps == "CALL" else 0.95)
+                            try:
+                                otm5_strike = min(other_strikes, key=lambda s: abs(s - otm5_target))
+                            except Exception:
+                                otm5_strike = None
+                            if otm5_strike is not None and otm5_strike not in probes:
+                                probes.append(otm5_strike)
+                        if otm20_strike is not None and otm20_strike not in probes:
+                            probes.append(otm20_strike)
                     return probes
                 return [strike_candidates[len(strike_candidates) // 2]]
 
@@ -3346,7 +3414,8 @@ class OptionsHelper:
                             continue
                         prefetched_probe_map[exp_str] = probes
                         planned_checks += 1
-                        for test_strike in probes[:max_strike_probes]:
+                        probe_limit = max_strike_probes if max_strike_probes <= 1 else max(max_strike_probes, len(probes))
+                        for test_strike in probes[:probe_limit]:
                             probe_assets.append(
                                 Asset(
                                     underlying_symbol,
@@ -3420,7 +3489,12 @@ class OptionsHelper:
                     try:
                         nonlocal quote_validation_attempted
                         quote_validation_attempted = True
-                        for test_strike in strike_probe_candidates[:max_strike_probes]:
+                        probe_limit = (
+                            max_strike_probes
+                            if max_strike_probes <= 1
+                            else max(max_strike_probes, len(strike_probe_candidates))
+                        )
+                        for test_strike in strike_probe_candidates[:probe_limit]:
                             test_option = Asset(
                                 underlying_symbol,
                                 asset_type="option",
@@ -4005,7 +4079,13 @@ class OptionsHelper:
             True if orders are submitted successfully.
         """
         self.strategy.log_message("Executing orders...", color="blue")
-        validated_orders = self._validate_order_list(orders, context="Cannot execute orders")
+        validated_orders = self._validate_order_list(
+            orders,
+            context="Cannot execute orders",
+            require_pricing_attrs=True,
+            require_nonzero_quantity=True,
+            require_submission_attrs=True,
+        )
         if validated_orders is None:
             return False
         if limit_type:
@@ -4383,7 +4463,10 @@ class OptionsHelper:
         if initial_cost == 0:
             return None
         validated_orders = self._validate_order_list(
-            orders, context="Cannot calculate spread profit", require_pricing_attrs=True
+            orders,
+            context="Cannot calculate spread profit",
+            require_pricing_attrs=True,
+            require_multiplier=(contract_multiplier is None),
         )
         if validated_orders is None:
             return None

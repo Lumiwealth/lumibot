@@ -3,6 +3,7 @@ batched ATM-first expiry validation, and IV-seeded/jumping delta strike selectio
 """
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,7 +14,7 @@ from alpaca.data.models import BarSet
 
 from lumibot.backtesting import AlpacaBacktesting, BacktestingBroker, PandasDataBacktesting
 from lumibot.components.options_helper import OptionsHelper
-from lumibot.entities import Asset, Order, Quote
+from lumibot.entities import Asset, AssetsMapping, Order, Quote
 from lumibot.strategies.strategy import Strategy
 from lumibot.tools.black_scholes import BS
 from tests.test_alpaca_backtesting_multitimeframe_unit import _NY_TZ, _alpaca_source
@@ -305,9 +306,12 @@ def test_get_expiration_on_or_after_date_probes_atm_first_and_avoids_deep_otm_on
         date(2025, 1, 6), chains, "put", underlying_asset=Asset("SPY")
     )
     assert chosen == date(2025, 1, 10)
-    # First probe on every expiry must be ATM (607.0), never deep-OTM 485.0 / 470.0!
+    # First probe on every expiry must be ATM (607.0), then ~5% OTM (575.0), then 20% OTM fallback (485.0);
+    # never arbitrary deep-OTM 470.0!
     assert probed[0] == (date(2025, 1, 6), 607.0), probed
-    assert all(strike != 485.0 and strike != 470.0 for _, strike in probed), probed
+    jan06_probes = list(dict.fromkeys(strike for exp, strike in probed if exp == date(2025, 1, 6)))
+    assert jan06_probes == [607.0, 575.0, 485.0], jan06_probes
+    assert all(strike != 470.0 for _, strike in probed), probed
     # On the valid expiry (2025-01-10), ATM succeeded on first probe so no second strike needed
     jan10_probes = [strike for exp, strike in probed if exp == date(2025, 1, 10)]
     assert jan10_probes == [607.0], jan10_probes
@@ -407,6 +411,7 @@ class _SyntheticVolStrategy:
         self.prefetch_calls = []
         self.loaded = set()
         self.priced = []
+        self.events = []
 
         source = PandasDataBacktesting(
             datetime_start=NY.localize(datetime(2024, 12, 1)),
@@ -419,7 +424,10 @@ class _SyntheticVolStrategy:
         def _prefetch(assets, until=None):
             batch = [float(a.strike) for a in assets]
             self.prefetch_calls.append((str(assets[0].right).upper(), batch))
-            self.loaded.update((str(a.right).upper(), float(a.strike)) for a in assets)
+            contracts = [(str(a.right).upper(), float(a.strike)) for a in assets]
+            self.loaded.update(contracts)
+            for contract in contracts:
+                self.events.append(("prefetch", contract))
             return len(assets)
 
         source.prefetch_option_bars = _prefetch
@@ -439,7 +447,9 @@ class _SyntheticVolStrategy:
             return self.underlying_price
         strike = float(asset.strike)
         right = str(asset.right).upper()
-        self.priced.append((right, strike))
+        contract = (right, strike)
+        self.priced.append(contract)
+        self.events.append(("price", contract))
         if strike in self.missing:
             return None
         days = max(1.0, (self.expiry - self.get_datetime().date()).days + 0.25)
@@ -491,8 +501,13 @@ def test_find_strike_for_delta_cold_start_jump_cuts_requests_with_exact_parity(i
 
     assert picked == expected, f"Parity mismatch for iv={iv_pct} target={target} right={right}: got {picked}, expected {expected}"
     assert len(strat.prefetch_calls) <= 2, f"Expected <=2 prefetch batches on cold start, got {len(strat.prefetch_calls)}: {strat.prefetch_calls}"
-    # Every priced strike was prefetched first
-    assert set(strat.priced) <= strat.loaded
+    # Every price read must have been preceded by an earlier prefetch containing that contract
+    prefetched_so_far = set()
+    for kind, contract in strat.events:
+        if kind == "prefetch":
+            prefetched_so_far.add(contract)
+        else:
+            assert contract in prefetched_so_far, f"Contract {contract} was priced before being prefetched"
 
 
 def test_find_strike_for_delta_observed_iv_seed_hits_in_one_batch_on_subsequent_legs_and_rolls():
@@ -564,3 +579,504 @@ def test_find_strike_for_delta_recovers_when_cold_start_band_is_completely_unpri
     picked = helper.find_strike_for_delta(Asset("SPY"), strat.underlying_price, -0.16, strat.expiry, "put")
     assert picked == expected
     assert len(strat.prefetch_calls) <= 3, f"Expected <=3 prefetch calls when cold-start band is empty, got {strat.prefetch_calls}"
+
+
+# ---------------------------------------------------------------------------
+# CodeRabbit PR #1373 review regression tests & bulk option batching tests
+# ---------------------------------------------------------------------------
+
+
+def test_order_validation_rejects_malformed_quantities_and_incomplete_legs_before_quotes_or_submit():
+    """Malformed quantities ('bad', 0, NaN, inf, bool) and asset-only records must be rejected
+    before any quote lookup or Strategy.submit_orders call; valid numeric forms stay accepted.
+    """
+    strat = _make_stub_strategy()
+    opt = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2025, 1, 10), strike=580.0, right="put")
+    strat.get_quote = Mock(return_value=Quote(asset=opt, bid=2.0, ask=2.2, price=2.1))
+    strat.get_last_price = Mock(return_value=2.1)
+    helper = OptionsHelper(strat)
+
+    asset_only = SimpleNamespace(asset=opt)
+    bad_qty_str = SimpleNamespace(asset=opt, quantity="bad", side="buy", is_buy_order=lambda: True)
+    bad_qty_zero = SimpleNamespace(asset=opt, quantity=0, side="buy", is_buy_order=lambda: True)
+    bad_qty_nan = SimpleNamespace(asset=opt, quantity=float("nan"), side="buy", is_buy_order=lambda: True)
+    bad_qty_inf = SimpleNamespace(asset=opt, quantity=float("inf"), side="buy", is_buy_order=lambda: True)
+    bad_qty_bool = SimpleNamespace(asset=opt, quantity=True, side="buy", is_buy_order=lambda: True)
+    missing_side = SimpleNamespace(asset=opt, quantity=1, side=None, is_buy_order=lambda: True)
+
+    for bad_leg in (asset_only, bad_qty_str, bad_qty_zero, bad_qty_nan, bad_qty_inf, bad_qty_bool):
+        assert helper.calculate_multileg_limit_price([bad_leg], "mid") is None
+        assert helper.execute_orders([bad_leg], limit_type=None) is False
+        assert helper.execute_orders([bad_leg], limit_type="mid") is False
+
+    assert helper.execute_orders([missing_side], limit_type=None) is False
+    for bad_leg in (asset_only, bad_qty_str, bad_qty_nan, bad_qty_inf, bad_qty_bool):
+        assert helper.check_spread_profit(-200.0, [bad_leg]) is None
+
+    strat.get_quote.assert_not_called()
+    strat.get_last_price.assert_not_called()
+    strat.submit_orders.assert_not_called()
+
+    # Valid numeric quantity forms (Decimal, numeric string, float) continue to work cleanly
+    for valid_qty in (Decimal("2"), "2", 1.5):
+        leg = SimpleNamespace(asset=opt, quantity=valid_qty, side="buy", is_buy_order=lambda: True)
+        assert helper.calculate_multileg_limit_price([leg], "mid") == pytest.approx(2.1)
+        assert helper.execute_orders([leg], limit_type=None) is True
+
+
+def test_daily_underlying_lookup_anchors_to_older_option_trade_beyond_30_sessions(monkeypatch, tmp_path):
+    """If an option's latest daily print was 35 underlying trading sessions ago, the anchored
+    underlying fallback must resolve that trade's matching close without admitting later bars.
+    """
+    # Build 45 daily SPY sessions from 2024-10-01 through 2024-12-03
+    trading_days = pd.bdate_range("2024-10-01", periods=45, tz="UTC")
+    # Distinct close prices per day so we prove the exact pre-trade underlying close is picked
+    stock_rows = {
+        "SPY": [
+            (
+                (day + pd.Timedelta(hours=5)).isoformat().replace("+00:00", "Z"),
+                550.0 + idx,
+                552.0 + idx,
+                549.0 + idx,
+                550.5 + idx,
+                10_000_000,
+            )
+            for idx, day in enumerate(trading_days)
+        ]
+    }
+    trade_idx = 5  # 39 trading sessions before the final session (index 44)!
+    trade_ts = (trading_days[trade_idx] + pd.Timedelta(hours=5)).isoformat().replace("+00:00", "Z")
+    expected_ref_spot = 550.5 + trade_idx
+    now_day = trading_days[-1]
+    expiry = date(2025, 1, 17)
+
+    # Option only traded once at trade_idx (39 sessions ago); wing has no trade at all
+    option_rows = {
+        "SPY250117P00540000": [(trade_ts, 4.10, 4.30, 4.00, 4.20, 25)],
+    }
+
+    source = _alpaca_source(
+        monkeypatch,
+        tmp_path / "anchored_daily",
+        start=datetime(2024, 10, 1),
+        end=datetime(2025, 1, 17),
+        timestep="day",
+    )
+    source._history_before_start = True
+    source._option_client = _RecordingOptionClient(option_rows)
+    source._stock_client = _RecordingStockClient(stock_rows)
+    source._datetime = _NY_TZ.localize(datetime(now_day.year, now_day.month, now_day.day, 9, 30))
+
+    strikes = [535.0, 540.0, 545.0]
+    months = source._state("_option_contract_months", dict)
+    for m in (date(2024, 12, 1), date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)):
+        months[("SPY", m)] = [(expiry, "PUT", s, "SPY") for s in strikes] if m == date(2025, 1, 1) else []
+    source._remember_listed_contracts({
+        "UnderlyingSymbol": "SPY",
+        "Chains": {"PUT": {expiry.isoformat(): strikes}, "CALL": {}},
+    })
+    broker = BacktestingBroker(data_source=source)
+    spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
+    usd = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    resolved = broker._underlying_price_at(spy, usd, pd.Timestamp(trade_ts))
+    assert resolved == pytest.approx(expected_ref_spot)
+
+    # Cutoff against later bars: a timestamp BEFORE the first underlying bar must return None
+    too_early = pd.Timestamp("2024-09-01T05:00:00Z")
+    assert broker._underlying_price_at(spy, usd, too_early) is None
+
+    # End-to-end synthetic quote for untraded 545P using the 39-session-old 540P reference trade
+    wing = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=545.0, right="put", underlying_asset=spy)
+    q = broker.get_quote(wing)
+    assert q is not None and q.price is not None and q.price > 0.0
+    assert q.bid is not None and q.ask is not None and 0 < q.bid < q.ask
+
+
+def test_untraded_option_estimate_is_independent_of_prior_get_quote_call(monkeypatch, tmp_path):
+    """On a cold store with 6 completed neighbor trades at varying IVs, direct pricing and
+    pricing after get_quote at the exact same simulated time must select the same model and price.
+    """
+    expiry = date(2025, 1, 17)
+    spot = 600.0
+    t_now = _NY_TZ.localize(datetime(2024, 12, 2, 10, 30))
+    trade_utc = "2024-12-02T15:00:00Z"  # 10:00 ET (30 min before 10:30 ET)
+    now_utc = "2024-12-02T15:30:00Z"
+
+    stock_rows = {
+        "SPY": [
+            (trade_utc, spot, spot + 0.5, spot - 0.5, spot, 100_000),
+            (now_utc, spot, spot + 0.5, spot - 0.5, spot, 100_000),
+        ]
+    }
+    # 6 neighbors around 580P with deliberately distinct implied volatilities so smile != single neighbor
+    neighbor_vols = {
+        575.0: 34.0,
+        577.0: 28.0,
+        579.0: 14.0,  # nearest neighbor: low IV
+        581.0: 32.0,
+        583.0: 36.0,
+        585.0: 40.0,
+    }
+    days_then = (expiry - date(2024, 12, 2)).days + 0.25
+    option_rows = {}
+    for k, vol in neighbor_vols.items():
+        px = round(float(BS([spot, k, 0.0, days_then], volatility=vol).putPrice), 2)
+        occ = f"SPY250117P{int(k * 1000):08d}"
+        option_rows[occ] = [(trade_utc, px, px + 0.05, max(0.01, px - 0.05), px, 20)]
+
+    strikes = sorted(list(neighbor_vols.keys()) + [580.0])
+    spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
+    target_opt = Asset(
+        "SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=580.0, right="put", underlying_asset=spy
+    )
+
+    def _fresh_broker(tag):
+        src = _alpaca_source(
+            monkeypatch, tmp_path / tag, start=datetime(2024, 12, 2), end=datetime(2024, 12, 5), timestep="minute"
+        )
+        src._option_client = _RecordingOptionClient(option_rows)
+        src._stock_client = _RecordingStockClient(stock_rows)
+        src._datetime = t_now
+        months = src._state("_option_contract_months", dict)
+        for m in (date(2024, 12, 1), date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)):
+            months[("SPY", m)] = [(expiry, "PUT", s, "SPY") for s in strikes] if m == date(2025, 1, 1) else []
+        src._remember_listed_contracts({
+            "UnderlyingSymbol": "SPY",
+            "Chains": {"PUT": {expiry.isoformat(): strikes}, "CALL": {}},
+        })
+        return BacktestingBroker(data_source=src)
+
+    # Path A: direct estimate on fresh cold broker
+    broker_direct = _fresh_broker("direct")
+    order_direct = Order("test", target_opt, 1, "buy")
+    est_direct = broker_direct._estimate_option_price_now(order_direct)
+    assert est_direct is not None and est_direct > 0
+
+    # Path B: get_quote() first, then direct estimate at the exact same simulated time
+    broker_quoted = _fresh_broker("quoted")
+    q = broker_quoted.get_quote(target_opt)
+    assert q is not None and q.price is not None
+    order_quoted = Order("test", target_opt, 1, "buy")
+    est_after_quote = broker_quoted._estimate_option_price_now(order_quoted)
+    assert est_after_quote == pytest.approx(est_direct, rel=1e-12, abs=1e-12)
+
+
+def test_option_reference_trade_honors_history_before_start_separately_from_current_bar_fill(monkeypatch, tmp_path):
+    """When backtest starts 2024-12-02 and the only neighbor print is on 2024-11-29:
+    - history_before_start=True permits _last_real_trade reference lookup to find the Nov 29 print
+    - history_before_start=False does NOT reach before start
+    - _leg_bar_open_now (current-bar fill read) stays _extend_history=False and never reaches before start.
+    """
+    stock_rows = {
+        "SPY": [
+            ("2024-11-29T05:00:00Z", 601.0, 603.0, 600.0, 602.0, 10_000_000),
+            ("2024-12-02T05:00:00Z", 602.97, 604.0, 602.0, 603.5, 10_000_000),
+        ]
+    }
+    option_rows = {
+        "SPY250110P00570000": [("2024-11-29T05:00:00Z", 2.10, 2.20, 2.05, 2.14, 50)],
+    }
+    spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
+    wing = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2025, 1, 10), strike=572.0, right="put", underlying_asset=spy)
+    neighbor = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2025, 1, 10), strike=570.0, right="put", underlying_asset=spy)
+
+    # 1. With history_before_start=True: reference lookup finds Nov 29 print, current-bar fill stays None
+    src_on, broker_on = _build_daily_alpaca_broker(
+        monkeypatch, tmp_path / "hbs_on", option_rows=option_rows, stock_rows=stock_rows, history_before_start=True
+    )
+    src_on._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
+    # Direct current-bar fill read on neighbor must NOT reach before start
+    assert broker_on._leg_bar_open_now(Order("test", neighbor, 1, "buy")) is None
+    assert src_on._option_client.requests == [["SPY250110P00570000"]]  # window-only read, no pre-start reach-back!
+
+    # Reference trade lookup via get_quote DOES reach back to Nov 29 when configured
+    q_on = broker_on.get_quote(wing)
+    assert q_on is not None and q_on.price is not None and q_on.price > 0.5
+
+    # 2. With history_before_start=False: Nov 29 pre-start print is NOT fetched
+    src_off, broker_off = _build_daily_alpaca_broker(
+        monkeypatch, tmp_path / "hbs_off", option_rows=option_rows, stock_rows=stock_rows, history_before_start=False
+    )
+    src_off._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
+    q_off = broker_off.get_quote(wing)
+    assert q_off is None or (q_off.price is None and q_off.bid is None and q_off.ask is None)
+
+
+def test_find_strike_for_delta_does_not_skip_closest_strike_via_blind_secant_jump():
+    """Exact non-monotone counterexample without IV: spot=100, 1y expiry, target=0.20 call.
+    Start near 143 (delta 0.50), edge 149 (0.45), strike 160 has exact 0.20, strikes 176-179
+    have 0.24, 0.23, 0.22, 0.19. Must NOT blindly secant-leap past 160 to 179.
+    """
+    strikes = [float(k) for k in range(100, 191)]
+    expiry = date(2026, 1, 16)
+    as_of = datetime(2025, 1, 16, 10, 0)
+
+    def _delta_for(k: float) -> float:
+        if k == 160.0:
+            return 0.20
+        if k == 176.0:
+            return 0.24
+        if k == 177.0:
+            return 0.23
+        if k == 178.0:
+            return 0.22
+        if k == 179.0:
+            return 0.19
+        if k < 160.0:
+            return max(0.25, 0.50 - (k - 143.0) * (0.05 / 6.0))
+        if k < 176.0:
+            return 0.26
+        return max(0.01, 0.19 - (k - 179.0) * 0.02)
+
+    class _NoIvNonMonotoneStrategy:
+        is_backtesting = True
+        risk_free_rate = 0.0
+
+        def __init__(self):
+            src = PandasDataBacktesting(
+                datetime_start=NY.localize(datetime(2025, 1, 1)),
+                datetime_end=NY.localize(datetime(2025, 2, 1)),
+                pandas_data={},
+            )
+            src._datetime = NY.localize(as_of)
+            src.option_quote_fallback_allowed = True
+            self.broker = _StubBroker(src)
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+        def get_datetime(self):
+            return self.broker.data_source._datetime
+
+        def get_quote(self, _asset, **_kwargs):
+            return None
+
+        def get_last_price(self, asset, **_kwargs):
+            if getattr(asset, "asset_type", None) != "option":
+                return 100.0
+            return 2.0
+
+        def get_greeks(self, asset, **_kwargs):
+            # Explicitly no implied_volatility field (mock/broker delta-only response)
+            return {"delta": _delta_for(float(asset.strike))}
+
+        def get_chains(self, _asset):
+            return {"Multiplier": 100, "Exchange": "SMART", "Chains": {"CALL": {expiry.isoformat(): strikes}, "PUT": {}}}
+
+    helper = OptionsHelper(_NoIvNonMonotoneStrategy())
+    picked = helper.find_strike_for_delta(Asset("TEST"), 100.0, 0.20, expiry, "call")
+    assert picked == 160.0
+
+
+def test_get_expiration_on_or_after_date_retains_20pct_otm_fallback_on_short_dte_miss():
+    """With spot 100, 35-DTE call chain [100, 105, 120] and quote ONLY at 120,
+    ATM (100) and 5%-OTM (105) are tried first, then 20%-OTM (120) validates the expiry.
+    """
+    probed = []
+
+    class _Strat:
+        is_backtesting = True
+
+        def __init__(self):
+            self.broker = SimpleNamespace(IS_BACKTESTING_BROKER=True, data_source=None, option_source=None)
+
+        def get_datetime(self):
+            return datetime(2024, 12, 2, 10, 0)
+
+        def get_last_price(self, asset):
+            if getattr(asset, "asset_type", None) == "option":
+                return None
+            return 100.0
+
+        def get_quote(self, asset, **_kwargs):
+            probed.append(float(asset.strike))
+            if float(asset.strike) == 120.0:
+                return Quote(asset=asset, price=0.80, bid=0.75, ask=0.85)
+            return Quote(asset=asset, price=None)
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    chains = {"Chains": {"CALL": {"2025-01-06": [100.0, 105.0, 120.0]}}}
+    helper = OptionsHelper(_Strat())
+    chosen = helper.get_expiration_on_or_after_date(
+        date(2025, 1, 6), chains, "call", underlying_asset=Asset("TEST")
+    )
+    assert chosen == date(2025, 1, 6)
+    assert list(dict.fromkeys(probed)) == [100.0, 105.0, 120.0]
+
+
+def test_get_expiration_on_or_after_date_preserves_otm_probe_for_one_probe_thetadata_equity():
+    """Minute-cadence ThetaData equity backtest (max_strike_probes=1) on 120-DTE expiry with
+    spot 100 and snapshot only at 120 call must still validate the expiry in 1 probe.
+    """
+    probed = []
+
+    class ThetaDataBacktestingPandas:
+        SOURCE = "THETADATA"
+        _timestep = "minute"
+
+        def get_quote(self, asset, **_kwargs):
+            probed.append(float(asset.strike))
+            if float(asset.strike) == 120.0:
+                return Quote(asset=asset, price=2.50, bid=2.40, ask=2.60)
+            return Quote(asset=asset, price=None)
+
+    class _Strat:
+        is_backtesting = True
+        sleeptime = "1M"
+
+        def __init__(self):
+            self.broker = SimpleNamespace(
+                IS_BACKTESTING_BROKER=True, data_source=ThetaDataBacktestingPandas(), option_source=None
+            )
+
+        def get_datetime(self):
+            return datetime(2024, 12, 2, 10, 0)
+
+        def get_last_price(self, asset):
+            if getattr(asset, "asset_type", None) == "option":
+                return None
+            return 100.0
+
+        def get_quote(self, asset, **_kwargs):
+            probed.append(float(asset.strike))
+            if float(asset.strike) == 120.0:
+                return Quote(asset=asset, price=2.50, bid=2.40, ask=2.60)
+            return Quote(asset=asset, price=None)
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    chains = {"Chains": {"CALL": {"2025-04-04": [100.0, 120.0]}}}
+    helper = OptionsHelper(_Strat())
+    chosen = helper.get_expiration_on_or_after_date(
+        date(2025, 4, 1), chains, "call", underlying_asset=Asset("AAPL")
+    )
+    assert chosen == date(2025, 4, 4)
+    assert probed == [120.0]
+
+
+def test_alpaca_get_last_prices_batches_multiple_options_in_one_request_with_exact_parity(monkeypatch, tmp_path):
+    """Calling AlpacaBacktesting.get_last_prices([opt1..opt20]) must batch-prefetch all 20
+    options in 1 request BEFORE reading individual prices and return identical AssetsMapping prices.
+    """
+    expiry = date(2025, 1, 17)
+    strikes = [float(550 + 5 * i) for i in range(20)]
+    trade_utc = "2024-12-02T14:30:00Z"
+    option_rows = {
+        f"SPY250117P{int(k * 1000):08d}": [(trade_utc, round(0.5 + 0.2 * i, 2), round(0.6 + 0.2 * i, 2), round(0.4 + 0.2 * i, 2), round(0.55 + 0.2 * i, 2), 10)]
+        for i, k in enumerate(strikes)
+    }
+    options = [
+        Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=k, right="put")
+        for k in strikes
+    ]
+
+    def _make_source(tag):
+        src = _alpaca_source(
+            monkeypatch, tmp_path / tag, start=datetime(2024, 12, 2), end=datetime(2024, 12, 5), timestep="minute"
+        )
+        src._option_client = _RecordingOptionClient(option_rows)
+        src._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 10, 0))
+        src._remember_listed_contracts({
+            "UnderlyingSymbol": "SPY",
+            "Chains": {"PUT": {expiry.isoformat(): strikes}, "CALL": {}},
+        })
+        return src
+
+    # Baseline: 1-by-1 get_last_price
+    src_serial = _make_source("serial_prices")
+    expected = {opt: src_serial.get_last_price(opt) for opt in options}
+
+    # Batched: get_last_prices(options)
+    src_batch = _make_source("batch_prices")
+    events = []
+    orig_prefetch = src_batch.prefetch_option_bars
+    orig_get_one = src_batch.get_last_price
+
+    def _rec_prefetch(assets, *args, **kwargs):
+        events.append(("prefetch", len(list(assets))))
+        return orig_prefetch(assets, *args, **kwargs)
+
+    def _rec_get_one(asset, *args, **kwargs):
+        events.append(("price", float(asset.strike)))
+        return orig_get_one(asset, *args, **kwargs)
+
+    monkeypatch.setattr(src_batch, "prefetch_option_bars", _rec_prefetch)
+    monkeypatch.setattr(src_batch, "get_last_price", _rec_get_one)
+
+    got = src_batch.get_last_prices(options)
+    assert isinstance(got, AssetsMapping)
+    assert {opt: got[opt] for opt in options} == expected
+    assert len(src_batch._option_client.requests) == 1, src_batch._option_client.requests
+    assert len(src_batch._option_client.requests[0]) == 20
+    # Prefetch MUST happen before the first individual price read
+    assert events[0] == ("prefetch", 20)
+    assert events[1][0] == "price"
+
+
+def test_strategy_get_quotes_batches_option_prefetch_on_alpaca_and_preserves_synthetic_quotes(monkeypatch, tmp_path):
+    """Strategy.get_quotes([opt1..opt20]) on AlpacaBacktesting prefetches all 20 contracts
+    in 1 batch request while still routing each option through BacktestingBroker.get_quote().
+    """
+    expiry = date(2025, 1, 17)
+    strikes = [float(550 + 5 * i) for i in range(20)]
+    trade_utc = "2024-12-02T05:00:00Z"
+    stock_rows = {
+        "SPY": [
+            ("2024-11-29T05:00:00Z", 600.0, 602.0, 599.0, 601.0, 10_000_000),
+            (trade_utc, 602.0, 604.0, 601.0, 603.0, 10_000_000),
+        ]
+    }
+    option_rows = {
+        f"SPY250117P{int(k * 1000):08d}": [(trade_utc, round(0.5 + 0.2 * i, 2), round(0.6 + 0.2 * i, 2), round(0.4 + 0.2 * i, 2), round(0.55 + 0.2 * i, 2), 10)]
+        for i, k in enumerate(strikes)
+    }
+    spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
+    options = [
+        Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=k, right="put", underlying_asset=spy)
+        for k in strikes
+    ]
+
+    src = _alpaca_source(
+        monkeypatch, tmp_path / "batch_quotes", start=datetime(2024, 12, 2), end=datetime(2024, 12, 5), timestep="day"
+    )
+    src._option_client = _RecordingOptionClient(option_rows)
+    src._stock_client = _RecordingStockClient(stock_rows)
+    src._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
+    src._remember_listed_contracts({
+        "UnderlyingSymbol": "SPY",
+        "Chains": {"PUT": {expiry.isoformat(): strikes}, "CALL": {}},
+    })
+    broker = BacktestingBroker(data_source=src)
+
+    class _Strat(Strategy):
+        is_backtesting = True
+
+        def __init__(self, b):
+            self.broker = b
+            self._name = "test"
+            self.logger = None
+            self.parameters = {}
+            self.sleeptime = "1D"
+            self.quote_asset = Asset("USD", asset_type="forex")
+
+        def get_datetime(self):
+            return self.broker.data_source._datetime
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    strat = _Strat(broker)
+    quotes = strat.get_quotes(options)
+    assert len(quotes) == 20
+    assert len(src._option_client.requests) == 1, src._option_client.requests
+    assert len(src._option_client.requests[0]) == 20
+    # Synthetic calibrated bid/ask from BacktestingBroker.get_quote() is preserved
+    for opt in options:
+        q = quotes[opt]
+        assert q is not None and q.price is not None and q.price > 0
+        assert q.bid is not None and q.ask is not None and 0 < q.bid < q.ask
+

@@ -15,6 +15,8 @@ class SafeList:
         self.__lock = lock
         self.__items = list(initial)
         self.revision = 0
+        self.trimmed_count = 0
+        self.non_fifo_revision = 0
 
     def __repr__(self):
         return repr(self.__items)
@@ -59,10 +61,12 @@ class SafeList:
         if lock is None:
             self.__items[n] = val
             self.revision += 1
+            self.non_fifo_revision += 1
             return
         with lock:
             self.__items[n] = val
             self.revision += 1
+            self.non_fifo_revision += 1
 
     def __add__(self, val):
         lock = self.__lock
@@ -91,6 +95,7 @@ class SafeList:
             if key is None:
                 self.__items.remove(value)
                 self.revision += 1
+                self.non_fifo_revision += 1
                 return
             if not isinstance(key, str):
                 raise ValueError(f"key must be a string, received {key} of type {type(key)}")
@@ -104,6 +109,7 @@ class SafeList:
                     if item_identifier == value:
                         del self.__items[idx]
                         self.revision += 1
+                        self.non_fifo_revision += 1
                         break
                 return
 
@@ -111,6 +117,7 @@ class SafeList:
                 if getattr(item, key) == value:
                     del self.__items[idx]
                     self.revision += 1
+                    self.non_fifo_revision += 1
                     break
             return
 
@@ -118,6 +125,7 @@ class SafeList:
             if key is None:
                 self.__items.remove(value)
                 self.revision += 1
+                self.non_fifo_revision += 1
             else:
                 if not isinstance(key, str):
                     raise ValueError(f"key must be a string, received {key} of type {type(key)}")
@@ -131,12 +139,14 @@ class SafeList:
                         if item_identifier == value:
                             del self.__items[idx]
                             self.revision += 1
+                            self.non_fifo_revision += 1
                             break
                 else:
                     for idx, item in enumerate(self.__items):
                         if getattr(item, key) == value:
                             del self.__items[idx]
                             self.revision += 1
+                            self.non_fifo_revision += 1
                             break
 
     def extend(self, value):
@@ -184,12 +194,14 @@ class SafeList:
                 self.__items = []
                 if removed:
                     self.revision += 1
+                    self.trimmed_count += removed
                 return removed
             if len(self.__items) <= keep_last:
                 return 0
             removed = len(self.__items) - keep_last
             self.__items = self.__items[-keep_last:]
             self.revision += 1
+            self.trimmed_count += removed
             return removed
 
         with lock:
@@ -198,12 +210,14 @@ class SafeList:
                 self.__items = []
                 if removed:
                     self.revision += 1
+                    self.trimmed_count += removed
                 return removed
             if len(self.__items) <= keep_last:
                 return 0
             removed = len(self.__items) - keep_last
             self.__items = self.__items[-keep_last:]
             self.revision += 1
+            self.trimmed_count += removed
             return removed
 
 

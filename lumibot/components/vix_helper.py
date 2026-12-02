@@ -42,6 +42,7 @@ class _LazyModule:
 
 
 pd = _LazyModule("pandas")
+np = _LazyModule("numpy")
 yf = _LazyModule("yfinance")
 stats = _LazyModule("scipy.stats")
 _TA_MODULE = None
@@ -78,6 +79,87 @@ class VixHelper:
         self.last_historical_vix_update = None
         self.last_historical_vix_1d_update = None
         self.last_historical_gvz_update = None
+        self._series_index_cache = {}
+        self._today_date_cache = None
+
+    def _ensure_series_arrays(self, attr_name: str, df):
+        """Cache (id(df), len(df), index_ns, open_arr, close_arr, idx_tz) for O(log N) searchsorted lookups."""
+        cached = self._series_index_cache.get(attr_name)
+        n = len(df)
+        if cached is not None and cached[0] is df and cached[1] == n:
+            return cached[2], cached[3], cached[4], cached[5]
+        idx = df.index
+        if not isinstance(idx, pd.DatetimeIndex):
+            df.index = pd.to_datetime(idx)
+            idx = df.index
+        if not idx.is_monotonic_increasing:
+            df.sort_index(inplace=True)
+            idx = df.index
+        try:
+            ns_idx = idx.as_unit("ns")
+        except (AttributeError, TypeError):
+            ns_idx = idx
+        index_ns = ns_idx.asi8
+        open_arr = df["Open"].to_numpy() if "Open" in df.columns else None
+        close_arr = df["Close"].to_numpy() if "Close" in df.columns else None
+        idx_tz = idx.tz
+        self._series_index_cache[attr_name] = (df, n, index_ns, open_arr, close_arr, idx_tz)
+        return index_ns, open_arr, close_arr, idx_tz
+
+    _EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+    @staticmethod
+    def _datetime_to_index_ns(dt_val, idx_tz) -> int:
+        """Convert a datetime/Timestamp to int64 nanoseconds matching ``idx_tz`` safely across DST."""
+        if idx_tz is not None and isinstance(dt_val, datetime.datetime) and not isinstance(dt_val, pd.Timestamp):
+            if dt_val.tzinfo is not None:
+                # Exact integer ns epoch without float rounding or boxing pd.Timestamp
+                delta = dt_val - VixHelper._EPOCH_UTC
+                return ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
+        ts = pd.Timestamp(dt_val)
+        if idx_tz is not None:
+            if ts.tzinfo is None:
+                from lumibot.tools.helpers import safe_tz_localize
+
+                ts = safe_tz_localize(ts, idx_tz)
+            else:
+                ts = ts.tz_convert(idx_tz)
+        elif ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        return int(ts.value)
+
+    def _lookup_series_scalar(self, attr_name: str, df, current_dt, use_open: bool):
+        """Exact O(log N) equivalent of ``df.loc[df.index.asof(target)]['Open'|'Close']``."""
+        index_ns, open_arr, close_arr, idx_tz = self._ensure_series_arrays(attr_name, df)
+        if len(index_ns) == 0:
+            return None, False
+        target_dt = current_dt if use_open else (current_dt - timedelta(days=1))
+        target_ns = self._datetime_to_index_ns(target_dt, idx_tz)
+        pos = int(np.searchsorted(index_ns, target_ns, side="right")) - 1
+        if pos < 0:
+            return None, False
+        arr = open_arr if use_open else close_arr
+        if arr is None:
+            return None, False
+        return arr[pos], True
+
+    def _lookup_series_window(self, attr_name: str, df, dt_val, window: int, use_open: bool):
+        """Exact O(log N) equivalent of ``df.loc[nearest - timedelta(days=window):nearest]['Open'|'Close'].tolist()``."""
+        index_ns, open_arr, close_arr, idx_tz = self._ensure_series_arrays(attr_name, df)
+        if len(index_ns) == 0:
+            return None, False
+        target_dt = dt_val if use_open else (dt_val - timedelta(days=1))
+        target_ns = self._datetime_to_index_ns(target_dt, idx_tz)
+        end_pos = int(np.searchsorted(index_ns, target_ns, side="right")) - 1
+        if end_pos < 0:
+            return None, False
+        nearest_ns = int(index_ns[end_pos])
+        start_ns = nearest_ns - int(window) * 86_400_000_000_000
+        start_pos = int(np.searchsorted(index_ns, start_ns, side="left"))
+        arr = open_arr if use_open else close_arr
+        if arr is None:
+            return None, False
+        return arr[start_pos : end_pos + 1].tolist(), True
 
     def check_max_vix_1d(self, dt, max_vix_1d, use_open=False):
         """
@@ -490,41 +572,18 @@ class VixHelper:
 
         try:
             # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date to avoid lookahead bias
-            previous_dt = dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
-            # --- FIX: Normalize tz-awareness for index and lookup datetimes ---
-            if hasattr(self, 'historical_vix'):
-                idx = self.historical_vix.index
-                if idx.tz is not None and today_date.tzinfo is None:
-                    today_date = today_date.tz_localize(idx.tz)
-                    previous_date = previous_date.tz_localize(idx.tz)
-                elif idx.tz is None and today_date.tzinfo is not None:
-                    today_date = today_date.tz_localize(None)
-                    previous_date = previous_date.tz_localize(None)
-            # --- END FIX ---
+            actual_date = datetime.date.today()
 
             # Check if the historical VIX data is up to date
-            if self.last_historical_vix_update is not None and self.last_historical_vix_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_vix.index.asof(today_date)
-                    vix_values = self.historical_vix.loc[nearest_date - timedelta(days=window):nearest_date]['Open'].tolist()
-                    return vix_values
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_vix.index.asof(previous_date)
-                    vix_values = self.historical_vix.loc[nearest_date - timedelta(days=window):nearest_date]['Close'].tolist()
-                    return vix_values
+            if (
+                self.last_historical_vix_update is not None
+                and self.last_historical_vix_update.date() == actual_date
+                and hasattr(self, "historical_vix")
+            ):
+                values, ok = self._lookup_series_window("historical_vix", self.historical_vix, dt, window, use_open)
+                if ok:
+                    return values
+                raise KeyError("No historical VIX row at or before requested datetime")
 
             vix = yf.Ticker("^VIX")
             self.historical_vix = vix.history(period="max")
@@ -533,19 +592,12 @@ class VixHelper:
             self.historical_vix.index = pd.to_datetime(self.historical_vix.index)
 
             # Set the last historical VIX date as the current date
-            self.last_historical_vix_update = actual_dt
+            self.last_historical_vix_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_vix.index.asof(today_date)
-                vix_values = self.historical_vix.loc[nearest_date - timedelta(days=window):nearest_date]['Open'].tolist()
-                return vix_values
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_vix.index.asof(previous_date)
-                vix_values = self.historical_vix.loc[nearest_date - timedelta(days=window):nearest_date]['Close'].tolist()
-                return vix_values
+            values, ok = self._lookup_series_window("historical_vix", self.historical_vix, dt, window, use_open)
+            if ok:
+                return values
+            raise KeyError("No historical VIX row at or before requested datetime")
 
         except Exception as e:
             self.strategy.log_message(f"ERROR: Failed to fetch live VIX values: {e}", color="red", broadcast=True)
@@ -573,31 +625,17 @@ class VixHelper:
             return None
 
         try:
-            # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date
-            previous_dt = current_dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(current_dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
             # Check if the historical VIX data is up to date
-            if self.last_historical_vix_update is not None and self.last_historical_vix_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_vix.index.asof(today_date)
-                    vix_val = self.historical_vix.loc[nearest_date]['Open']
+            actual_date = datetime.date.today()
+            if (
+                self.last_historical_vix_update is not None
+                and self.last_historical_vix_update.date() == actual_date
+                and hasattr(self, "historical_vix")
+            ):
+                vix_val, ok = self._lookup_series_scalar("historical_vix", self.historical_vix, current_dt, use_open)
+                if ok:
                     return vix_val
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_vix.index.asof(previous_date)
-                    vix_val = self.historical_vix.loc[nearest_date]['Close']
-                    return vix_val
+                return None
 
             vix = yf.Ticker("^VIX")
             self.historical_vix = vix.history(period="max")
@@ -606,17 +644,11 @@ class VixHelper:
             self.historical_vix.index = pd.to_datetime(self.historical_vix.index)
 
             # Set the last historical VIX date as the current date
-            self.last_historical_vix_update = actual_dt
+            self.last_historical_vix_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_vix.index.asof(today_date)
-                vix_val = self.historical_vix.loc[nearest_date]['Open']
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_vix.index.asof(previous_date)
-                vix_val = self.historical_vix.loc[nearest_date]['Close']
+            vix_val, ok = self._lookup_series_scalar("historical_vix", self.historical_vix, current_dt, use_open)
+            if not ok:
+                return None
 
             # Add a marker to the chart to show the VIX value
             self.strategy.add_marker(
@@ -654,42 +686,16 @@ class VixHelper:
             return 1000
 
         try:
-            # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date
-            previous_dt = current_dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(current_dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
-            # --- FIX: Normalize tz-awareness for index and lookup datetimes ---
-            if hasattr(self, 'historical_vix_1d'):
-                idx = self.historical_vix_1d.index
-                if idx.tz is not None and today_date.tzinfo is None:
-                    today_date = today_date.tz_localize(idx.tz)
-                    previous_date = previous_date.tz_localize(idx.tz)
-                elif idx.tz is None and today_date.tzinfo is not None:
-                    today_date = today_date.tz_localize(None)
-                    previous_date = previous_date.tz_localize(None)
-            # --- END FIX ---
-
-            # Check if the historical VIX 1D data is up to date
-            if self.last_historical_vix_1d_update is not None and self.last_historical_vix_1d_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_vix_1d.index.asof(today_date)
-                    vix_val = self.historical_vix_1d.loc[nearest_date]['Open']
+            actual_date = datetime.date.today()
+            if (
+                self.last_historical_vix_1d_update is not None
+                and self.last_historical_vix_1d_update.date() == actual_date
+                and hasattr(self, "historical_vix_1d")
+            ):
+                vix_val, ok = self._lookup_series_scalar("historical_vix_1d", self.historical_vix_1d, current_dt, use_open)
+                if ok:
                     return vix_val
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_vix_1d.index.asof(previous_date)
-                    vix_val = self.historical_vix_1d.loc[nearest_date]['Close']
-                    return vix_val
+                return 1000
 
             vix_1d = yf.Ticker("^VIX1D")
             self.historical_vix_1d = vix_1d.history(period="max")
@@ -698,17 +704,11 @@ class VixHelper:
             self.historical_vix_1d.index = pd.to_datetime(self.historical_vix_1d.index)
 
             # Set the last historical VIX 1D date as the current date
-            self.last_historical_vix_1d_update = actual_dt
+            self.last_historical_vix_1d_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_vix_1d.index.asof(today_date)
-                vix_val = self.historical_vix_1d.loc[nearest_date]['Open']
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_vix_1d.index.asof(previous_date)
-                vix_val = self.historical_vix_1d.loc[nearest_date]['Close']
+            vix_val, ok = self._lookup_series_scalar("historical_vix_1d", self.historical_vix_1d, current_dt, use_open)
+            if not ok:
+                return 1000
 
             # Add a marker to the chart to show the VIX 1D value
             self.strategy.add_marker(
@@ -747,42 +747,18 @@ class VixHelper:
             return 1000
 
         try:
-            # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date
-            previous_dt = current_dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(current_dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
-            # --- FIX: Normalize tz-awareness for index and lookup datetimes ---
-            if hasattr(self, 'historical_gvz'):
-                idx = self.historical_gvz.index
-                if idx.tz is not None and today_date.tzinfo is None:
-                    today_date = today_date.tz_localize(idx.tz)
-                    previous_date = previous_date.tz_localize(idx.tz)
-                elif idx.tz is None and today_date.tzinfo is not None:
-                    today_date = today_date.tz_localize(None)
-                    previous_date = previous_date.tz_localize(None)
-            # --- END FIX ---
+            actual_date = datetime.date.today()
 
             # Check if the historical GVZ data is up to date
-            if self.last_historical_gvz_update is not None and self.last_historical_gvz_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_gvz.index.asof(today_date)
-                    gvz_val = self.historical_gvz.loc[nearest_date]['Open']
+            if (
+                self.last_historical_gvz_update is not None
+                and self.last_historical_gvz_update.date() == actual_date
+                and hasattr(self, "historical_gvz")
+            ):
+                gvz_val, ok = self._lookup_series_scalar("historical_gvz", self.historical_gvz, current_dt, use_open)
+                if ok:
                     return gvz_val
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_gvz.index.asof(previous_date)
-                    gvz_val = self.historical_gvz.loc[nearest_date]['Close']
-                    return gvz_val
+                return 1000
 
             gvz = yf.Ticker("^GVZ")
             self.historical_gvz = gvz.history(period="max")
@@ -791,17 +767,11 @@ class VixHelper:
             self.historical_gvz.index = pd.to_datetime(self.historical_gvz.index)
 
             # Set the last historical GVZ date as the current date
-            self.last_historical_gvz_update = actual_dt
+            self.last_historical_gvz_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_gvz.index.asof(today_date)
-                gvz_val = self.historical_gvz.loc[nearest_date]['Open']
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_gvz.index.asof(previous_date)
-                gvz_val = self.historical_gvz.loc[nearest_date]['Close']
+            gvz_val, ok = self._lookup_series_scalar("historical_gvz", self.historical_gvz, current_dt, use_open)
+            if not ok:
+                return 1000
 
             # Add a marker to the chart to show the GVZ value
             self.strategy.add_marker(
@@ -1037,42 +1007,18 @@ class VixHelper:
             return None
 
         try:
-            # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date to avoid lookahead bias
-            previous_dt = dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
-            # --- FIX: Normalize tz-awareness for index and lookup datetimes ---
-            if hasattr(self, 'historical_gvz'):
-                idx = self.historical_gvz.index
-                if idx.tz is not None and today_date.tzinfo is None:
-                    today_date = today_date.tz_localize(idx.tz)
-                    previous_date = previous_date.tz_localize(idx.tz)
-                elif idx.tz is None and today_date.tzinfo is not None:
-                    today_date = today_date.tz_localize(None)
-                    previous_date = previous_date.tz_localize(None)
-            # --- END FIX ---
+            actual_date = datetime.date.today()
 
             # Check if the historical GVZ data is up to date
-            if self.last_historical_gvz_update is not None and self.last_historical_gvz_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_gvz.index.asof(today_date)
-                    gvz_values = self.historical_gvz.loc[nearest_date - timedelta(days=window):nearest_date]['Open'].tolist()
-                    return gvz_values
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_gvz.index.asof(previous_date)
-                    gvz_values = self.historical_gvz.loc[nearest_date - timedelta(days=window):nearest_date]['Close'].tolist()
-                    return gvz_values
+            if (
+                self.last_historical_gvz_update is not None
+                and self.last_historical_gvz_update.date() == actual_date
+                and hasattr(self, "historical_gvz")
+            ):
+                values, ok = self._lookup_series_window("historical_gvz", self.historical_gvz, dt, window, use_open)
+                if ok:
+                    return values
+                raise KeyError("No historical GVZ row at or before requested datetime")
 
             gvz = yf.Ticker("^GVZ")
             self.historical_gvz = gvz.history(period="max")
@@ -1081,19 +1027,12 @@ class VixHelper:
             self.historical_gvz.index = pd.to_datetime(self.historical_gvz.index)
 
             # Set the last historical GVZ date as the current date
-            self.last_historical_gvz_update = actual_dt
+            self.last_historical_gvz_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_gvz.index.asof(today_date)
-                gvz_values = self.historical_gvz.loc[nearest_date - timedelta(days=window):nearest_date]['Open'].tolist()
-                return gvz_values
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_gvz.index.asof(previous_date)
-                gvz_values = self.historical_gvz.loc[nearest_date - timedelta(days=window):nearest_date]['Close'].tolist()
-                return gvz_values
+            values, ok = self._lookup_series_window("historical_gvz", self.historical_gvz, dt, window, use_open)
+            if ok:
+                return values
+            raise KeyError("No historical GVZ row at or before requested datetime")
 
         except Exception as e:
             self.strategy.log_message(f"ERROR: Failed to fetch live GVZ values: {e}", color="red", broadcast=True)
@@ -1542,42 +1481,18 @@ class VixHelper:
             return 1000
 
         try:
-            # Get the actual dt for the current date to speed this up for backtesting
-            actual_dt = datetime.datetime.now()
-
-            # Subtract one day to get the previous day's date
-            previous_dt = current_dt - timedelta(days=1)
-
-            # Get today as a Timestamp
-            today_date = pd.Timestamp(current_dt)
-
-            # Get previous date as a Timestamp
-            previous_date = pd.Timestamp(previous_dt)
-
-            # --- FIX: Normalize tz-awareness for index and lookup datetimes ---
-            if hasattr(self, 'historical_gvz'):
-                idx = self.historical_gvz.index
-                if idx.tz is not None and today_date.tzinfo is None:
-                    today_date = today_date.tz_localize(idx.tz)
-                    previous_date = previous_date.tz_localize(idx.tz)
-                elif idx.tz is None and today_date.tzinfo is not None:
-                    today_date = today_date.tz_localize(None)
-                    previous_date = previous_date.tz_localize(None)
-            # --- END FIX ---
+            actual_date = datetime.date.today()
 
             # Check if the historical GVZ data is up to date
-            if self.last_historical_gvz_update is not None and self.last_historical_gvz_update.date() == actual_dt.date():
-                # If we are using the open price, then return the open price for today
-                if use_open:
-                    # Get the row closest to today
-                    nearest_date = self.historical_gvz.index.asof(today_date)
-                    gvz_val = self.historical_gvz.loc[nearest_date]['Open']
+            if (
+                self.last_historical_gvz_update is not None
+                and self.last_historical_gvz_update.date() == actual_date
+                and hasattr(self, "historical_gvz")
+            ):
+                gvz_val, ok = self._lookup_series_scalar("historical_gvz", self.historical_gvz, current_dt, use_open)
+                if ok:
                     return gvz_val
-                else:
-                    # Get the row closest to the previous date
-                    nearest_date = self.historical_gvz.index.asof(previous_date)
-                    gvz_val = self.historical_gvz.loc[nearest_date]['Close']
-                    return gvz_val
+                return 1000
 
             gvz = yf.Ticker("^GVZ")
             self.historical_gvz = gvz.history(period="max")
@@ -1586,17 +1501,11 @@ class VixHelper:
             self.historical_gvz.index = pd.to_datetime(self.historical_gvz.index)
 
             # Set the last historical GVZ date as the current date
-            self.last_historical_gvz_update = actual_dt
+            self.last_historical_gvz_update = datetime.datetime.now()
 
-            # If we are using the open price, then return the open price for today
-            if use_open:
-                # Get the row closest to today
-                nearest_date = self.historical_gvz.index.asof(today_date)
-                gvz_val = self.historical_gvz.loc[nearest_date]['Open']
-            else:
-                # Get the row closest to the previous date
-                nearest_date = self.historical_gvz.index.asof(previous_date)
-                gvz_val = self.historical_gvz.loc[nearest_date]['Close']
+            gvz_val, ok = self._lookup_series_scalar("historical_gvz", self.historical_gvz, current_dt, use_open)
+            if not ok:
+                return 1000
 
             # Add a marker to the chart to show the GVZ value
             self.strategy.add_marker(

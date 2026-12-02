@@ -30,6 +30,8 @@ from lumibot.tools.helpers import (
     get_trading_days,
     get_trading_times,
     quantize_to_num_decimals,
+    safe_tz_floor,
+    safe_tz_localize,
 )
 from lumibot.tools.lumibot_logger import get_logger
 
@@ -84,6 +86,47 @@ def _alpaca_asset_class(fn) -> str | None:
         if word in name:
             return asset_class
     return None
+
+
+class _VersionedDataStore(dict):
+    """Dict subclass with an O(1) monotonic revision counter bumped on every mutation."""
+
+    __slots__ = ("revision",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.revision = 0
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.revision += 1
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.revision += 1
+
+    def clear(self):
+        super().clear()
+        self.revision += 1
+
+    def pop(self, *args):
+        val = super().pop(*args)
+        self.revision += 1
+        return val
+
+    def popitem(self):
+        item = super().popitem()
+        self.revision += 1
+        return item
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self.revision += 1
+        return super().setdefault(key, default)
+
+    def update(self, *args, **kwargs):
+        super().update(*args, **kwargs)
+        self.revision += 1
 
 
 class AlpacaBacktesting(DataSourceBacktesting):
@@ -294,7 +337,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         self._auto_adjust: bool = kwargs.get('auto_adjust', True)
         self.CACHE_SUBFOLDER = 'alpaca'
-        self._data_store: dict[str, pd.DataFrame] = {}
+        self._data_store: dict[str, pd.DataFrame] = _VersionedDataStore()
         self._refreshed_keys = {}
         self._refresh_cache: bool = kwargs.get('refresh_cache', False)
         # 5, 10, 15 and 30-minute stock bars are built from the cached 1-minute series when the
@@ -441,7 +484,39 @@ class AlpacaBacktesting(DataSourceBacktesting):
         self.datetime_start = start_dt
         self._datetime = self.datetime_start
 
+    def _current_datetime_ns(self) -> int | None:
+        dt = self.__dict__.get("_datetime")
+        if dt is None or getattr(dt, "tzinfo", None) is None:
+            return None
+        cached = self.__dict__.get("_cached_datetime_ns")
+        if cached is not None and (
+            cached[0] is dt
+            or (
+                cached[0] == dt
+                and getattr(cached[0], "fold", 0) == getattr(dt, "fold", 0)
+                and cached[0].utcoffset() == dt.utcoffset()
+            )
+        ):
+            return cached[1]
+        ns = int(pd.Timestamp(dt).value)
+        self.__dict__["_cached_datetime_ns"] = (dt, ns)
+        return ns
+
     def _sanitize_base_and_quote_asset(self, base_asset, quote_asset) -> tuple[Asset, Asset]:
+        if isinstance(base_asset, Asset) and (quote_asset is None or isinstance(quote_asset, Asset)):
+            cache = self.__dict__.get("_sanitized_asset_cache")
+            if cache is None:
+                cache = {}
+                self.__dict__["_sanitized_asset_cache"] = cache
+            cache_id = (id(base_asset), id(quote_asset))
+            hit = cache.get(cache_id)
+            if hit is not None and hit[0] is base_asset and hit[1] is quote_asset:
+                return hit[2], hit[3]
+            asset, quote = sanitize_base_and_quote_asset(base_asset, quote_asset)
+            if len(cache) > 16384:
+                cache.clear()
+            cache[cache_id] = (base_asset, quote_asset, asset, quote)
+            return asset, quote
         asset, quote = sanitize_base_and_quote_asset(base_asset, quote_asset)
         return asset, quote
 
@@ -489,6 +564,20 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 raise RuntimeError(f"Unable to fetch historical prices during backtest: {e}")
             if df is None or len(df) < 1:
                 return None
+            if timestep == "minute":
+                now_ns = self._current_datetime_ns()
+                marks = self._option_mark_arrays(df, "minute") if now_ns is not None else None
+                if marks:
+                    stamps, opens, _closes, cursor = marks
+                    position = self._search_stamps_cursor(stamps, now_ns, cursor)
+                    if position < 0:
+                        raise ValueError(f"Datetime {self._datetime} not found in the dataset.")
+                    price = opens[position]
+                    f_price = float(price)
+                    abs_p = -f_price if f_price < 0.0 else f_price
+                    if abs_p == 0.0 or (1e-4 <= abs_p < 1e16):
+                        return f_price
+                    return quantize_to_num_decimals(f_price, get_decimals(f_price))
             position = self._newest_bar_position(df.index, self._datetime, timestep, False)
             if position < 0:
                 raise ValueError(f"Datetime {self._datetime} not found in the dataset.")
@@ -1061,7 +1150,11 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if not routes:
             return None
         base = asset[0] if isinstance(asset, tuple) else asset
-        if self._routing_asset_type(getattr(base, "asset_type", "")) not in routes:
+        cached_type = getattr(base, "_cached_asset_type_key", None)
+        if cached_type is not None:
+            if cached_type not in routes:
+                return None
+        elif self._routing_asset_type(getattr(base, "asset_type", "")) not in routes:
             return None
         companion = self.__dict__.get("_routed_companion")
         if companion is None:
@@ -1853,6 +1946,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     self.tzinfo, self._data_datetime_start, self._data_datetime_end, write_csv=False,
                 )
                 store[key] = frame
+                self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
                 return
         if covered_until is not None:
             # Prints only up to covered_until: no print yet is not "never traded".
@@ -1862,6 +1956,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 self.tzinfo, self._data_datetime_start, covered_until, write_csv=False,
             )
             store[key] = frame
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             return
         if rows is None or rows.empty:
             msg = AlpacaOptionHistoryUnavailable(
@@ -1877,9 +1972,28 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
             store[key] = empty
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             self._state("_refreshed_keys", dict)[key] = True
             return
         store[key] = self._finish_option_frame(key, rows, self.tzinfo, self._data_datetime_start, self._data_datetime_end)
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
+
+    def _fast_option_store_key(self, asset: Asset, quote: Asset | None, timestep: str):
+        """Return ``(key, sanitized_asset, sanitized_quote)`` cached by pointer identity."""
+        cache = self.__dict__.get("_fast_option_key_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fast_option_key_cache"] = cache
+        cache_id = (id(asset), id(quote), timestep)
+        hit = cache.get(cache_id)
+        if hit is not None and hit[0] is asset and hit[1] is quote:
+            return hit[2], hit[3], hit[4]
+        sanitized, sanitized_quote = self._sanitize_base_and_quote_asset(asset, quote)
+        key = self._get_asset_key(base_asset=sanitized, quote_asset=sanitized_quote, timestep=timestep)
+        if len(cache) > 8192:
+            cache.clear()
+        cache[cache_id] = (asset, quote, key, sanitized, sanitized_quote)
+        return key, sanitized, sanitized_quote
 
     def _listed_sibling_options(self, asset: Asset, quote: Asset, timestep: str) -> list:
         """Listed sibling contracts for ``(symbol, expiration, right)`` already in memory."""
@@ -1924,10 +2038,30 @@ class AlpacaBacktesting(DataSourceBacktesting):
         back to this method without it when there is none, so rows loaded from the pick month
         on are enough (earlier prints are older). Everyone else gets the whole window.
         """
-        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
-        key = self._get_asset_key(base_asset=asset, quote_asset=quote, timestep=timestep)
-        self._state("_option_speculative_keys", set).discard(key)
-        store = self._state("_data_store", dict)
+        key, asset, quote = self._fast_option_store_key(asset, quote, timestep)
+        speculative = self.__dict__.get("_option_speculative_keys")
+        if speculative:
+            speculative.discard(key)
+        store = self.__dict__.get("_data_store")
+        if store is None:
+            store = self._state("_data_store", dict)
+        frame = store.get(key)
+        if frame is not None:
+            covered = self.__dict__.get("_option_covered_until")
+            if covered and key in covered and pd.Timestamp(self._datetime) > covered[key]:
+                self._extend_option_frame(key, asset, quote, timestep)
+                frame = store.get(key)
+            if not self.__dict__.get("_partial_frame_ok", False):
+                loaded_from = self.__dict__.get("_option_loaded_from")
+                if loaded_from and key in loaded_from:
+                    batch = self._batched_backfill_candidates(key, asset, quote, loaded_from, store)
+                    if len(batch) >= 2:
+                        self._backfill_option_frames(batch, timestep)
+                    else:
+                        self._backfill_option_frame(key, asset, quote, timestep)
+                    frame = store.get(key)
+            if frame is not None:
+                return frame
         if key not in store and self._first_load_from_lookup_month(asset):
             # Detect a strategy scanning strikes 1-by-1 on an expiry already loaded by
             # get_chains(): miss #1 loads just this contract (zero overhead for 1-leg reads),
@@ -1976,6 +2110,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
             store[key] = empty
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             self._state("_refreshed_keys", dict)[key] = True
             return empty
 
@@ -2268,40 +2403,83 @@ class AlpacaBacktesting(DataSourceBacktesting):
         and ``price`` is the same last real trade ``get_last_price`` returns. Option selection
         helpers read marks through this method; without it every expiration probe fails.
         """
-        from lumibot.entities import Quote
+        quote_cls = AlpacaBacktesting.__dict__.get("_QUOTE_CLS")
+        if quote_cls is None:
+            from lumibot.entities import Quote as quote_cls
+
+            AlpacaBacktesting._QUOTE_CLS = quote_cls
 
         price = self.get_last_price(asset, quote=quote, exchange=exchange)
-        return Quote(
+        return quote_cls(
             asset=asset,
             price=float(price) if price is not None else None,
             timestamp=self._datetime,
             raw_data={"source": "alpaca_trade_bars"},
         )
 
+    @staticmethod
+    def _search_stamps_cursor(stamps: np.ndarray, target_ns: int, cursor: list) -> int:
+        """Return ``searchsorted(stamps, target_ns, side='right') - 1`` with O(1) monotonic cursor."""
+        n = len(stamps)
+        if n == 0:
+            return -1
+        pos = cursor[0]
+        if 0 <= pos < n:
+            s_pos = int(stamps[pos])
+            if s_pos <= target_ns:
+                nxt = pos + 1
+                if nxt >= n or int(stamps[nxt]) > target_ns:
+                    return pos
+                if int(stamps[nxt]) <= target_ns:
+                    nxt2 = nxt + 1
+                    if nxt2 >= n or int(stamps[nxt2]) > target_ns:
+                        cursor[0] = nxt
+                        return nxt
+        elif pos == -1 and int(stamps[0]) > target_ns:
+            return -1
+        pos = int(stamps.searchsorted(target_ns, side="right")) - 1
+        cursor[0] = pos
+        return pos
+
     def _option_mark_arrays(self, frame: pd.DataFrame, timestep: str):
-        """(UTC nanosecond stamps, opens, closes) of a stored option frame, built once per frame.
+        """(UTC nanosecond stamps, opens, closes, cursor) of a stored frame, built once per frame.
 
         A minute strategy marks every held leg on every bar. Reading a pandas column and
-        searching a DatetimeIndex per call cost about 0.1 ms; these arrays give the same row
-        with one searchsorted. Rebuilt whenever the stored frame object changes (an extension
-        or backfill stores a new frame). Only for minute bars on a sorted, tz-aware index;
-        anything else returns None and the caller keeps the pandas path.
+        searching a DatetimeIndex per call cost about 0.1 ms; these arrays + monotonic cursor
+        give the same row in O(1) on steady forward steps. Rebuilt whenever the stored frame
+        object changes (an extension or backfill stores a new frame). Empty frames return an
+        empty tuple ``()`` so callers can short-circuit without calling ``frame.empty``.
         """
         if timestep != "minute":
             return None
-        cache = self._state("_option_mark_cache", dict)
-        entry = cache.get(id(frame))
+        cache = self.__dict__.get("_option_mark_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_option_mark_cache"] = cache
+        frame_id = id(frame)
+        entry = cache.get(frame_id)
         if entry is not None and entry[0] is frame:
             return entry[1]
         index = frame.index
+        if len(index) == 0:
+            if len(cache) > 8192:
+                cache.clear()
+            cache[frame_id] = (frame, ())
+            return ()
         if not isinstance(index, pd.DatetimeIndex) or index.tz is None or not index.is_monotonic_increasing:
             return None
         if "open" not in frame.columns or "close" not in frame.columns:
             return None
-        marks = (index.asi8, frame["open"].to_numpy(), frame["close"].to_numpy())
-        if len(cache) > 4096:
+        try:
+            ns_index = index.as_unit("ns")
+        except (AttributeError, TypeError):
+            ns_index = index  # pandas < 2.0 is always nanosecond resolution
+        except Exception:
+            return None
+        marks = (ns_index.asi8, frame["open"].to_numpy(), frame["close"].to_numpy(), [-1])
+        if len(cache) > 8192:
             cache.clear()
-        cache[id(frame)] = (frame, marks)
+        cache[frame_id] = (frame, marks)
         return marks
 
     def recent_bar_arrays(self, asset, length: int, quote: Asset | None = None, timeshift=None,
@@ -2338,22 +2516,27 @@ class AlpacaBacktesting(DataSourceBacktesting):
             frame = self._get_option_bars_frame(asset, quote, source_timestep)
         finally:
             self.__dict__["_partial_frame_ok"] = False
-        if frame is None or frame.empty:
+        if frame is None:
             return None
-        sanitized, sanitized_quote = self._sanitize_base_and_quote_asset(asset, quote)
-        key = self._get_asset_key(base_asset=sanitized, quote_asset=sanitized_quote, timestep=source_timestep)
-        position = self._newest_bar_position(frame.index, now, timestep, remove_incomplete_current_bar)
+        marks = self._option_mark_arrays(frame, source_timestep)
+        if not marks:
+            return None
+        stamps, opens, closes, cursor = marks
+        now_ns = self._current_datetime_ns()
+        if now_ns is not None:
+            cutoff_ns = (now_ns - 60_000_000_000) if remove_incomplete_current_bar else now_ns
+            position = self._search_stamps_cursor(stamps, cutoff_ns, cursor)
+        else:
+            position = self._newest_bar_position(frame.index, now, timestep, remove_incomplete_current_bar)
         if position < 0:
             return None
-        if position + 1 < length and (
-            key in self._state("_option_loaded_from", dict)
-            or (_extend_history and getattr(self, "_history_before_start", False))
-        ):
-            return None  # earlier prints or prints before the window decide the answer
-        marks = self._option_mark_arrays(frame, source_timestep)
-        if marks is None:
-            return None
-        stamps, opens, closes = marks
+        if position + 1 < length:
+            key, _sanitized, _sanitized_quote = self._fast_option_store_key(asset, quote, source_timestep)
+            if (
+                key in self._state("_option_loaded_from", dict)
+                or (_extend_history and getattr(self, "_history_before_start", False))
+            ):
+                return None  # earlier prints or prints before the window decide the answer
         first = max(0, position - length + 1)
         return stamps[first:position + 1], opens[first:position + 1], closes[first:position + 1]
 
@@ -2363,36 +2546,65 @@ class AlpacaBacktesting(DataSourceBacktesting):
             # PERF: a minute strategy asks this on every bar for every contract it watches.
             # When a real print exists at or before now, the answer is one row of the stored
             # frame; building a Bars object per call cost about 1 ms and dominated warm option
-            # backtests. No print yet falls through to the full path below, which may reach
-            # back before the window start.
+            # backtests. No print yet falls through to the full path below ONLY when earlier
+            # history could still be loaded (_option_loaded_from or _history_before_start).
             self.__dict__["_partial_frame_ok"] = True
             try:
                 frame = self._get_option_bars_frame(asset, quote, timestep)
             finally:
                 self.__dict__["_partial_frame_ok"] = False
-            if frame is not None and not frame.empty:
-                marks = self._option_mark_arrays(frame, timestep)
-                if marks is not None and getattr(self._datetime, "tzinfo", None) is None:
-                    marks = None  # naive clock: keep the pandas comparison
-                if marks is not None:
-                    stamps, opens, closes = marks
-                    now_ns = pd.Timestamp(self._datetime).value
-                    position = int(stamps.searchsorted(now_ns, side="right")) - 1
-                else:
+            if frame is not None:
+                now_ns = self._current_datetime_ns()
+                marks = self._option_mark_arrays(frame, timestep) if now_ns is not None else None
+                if marks == ():
+                    position = -1
+                elif marks is not None:
+                    stamps, opens, closes, cursor = marks
+                    position = self._search_stamps_cursor(stamps, now_ns, cursor)
+                elif not frame.empty:
                     position = self._newest_bar_position(frame.index, self._datetime, timestep, False)
+                else:
+                    position = -1
                 if position >= 0:
-                    if marks is not None:
+                    if marks:
                         # Same bar, same rule: the open of a bar that printed this minute,
                         # otherwise the close of the latest earlier print.
-                        printed_now = stamps[position] // 60_000_000_000 == now_ns // 60_000_000_000
+                        printed_now = int(stamps[position]) // 60_000_000_000 == now_ns // 60_000_000_000
                         price = opens[position] if printed_now else closes[position]
+                        if price is None:
+                            return None
+                        f_price = float(price)
+                        if f_price != f_price:
+                            return None
+                        # For non-scientific finite floats, quantize_to_num_decimals(p, get_decimals(p))
+                        # is bit-identical to float(p); skip Decimal(str(p)).quantize() overhead.
+                        abs_p = -f_price if f_price < 0.0 else f_price
+                        if abs_p == 0.0 or (1e-4 <= abs_p < 1e16):
+                            return f_price
+                        return quantize_to_num_decimals(f_price, get_decimals(f_price))
                     else:
                         bar_ts = pd.Timestamp(frame.index[position])
-                        printed_now = bar_ts.floor("min") == pd.Timestamp(self._datetime).floor("min")
+                        printed_now = safe_tz_floor(bar_ts, "min") == safe_tz_floor(pd.Timestamp(self._datetime), "min")
                         price = frame["open"].iat[position] if printed_now else frame["close"].iat[position]
-                    if price is None or pd.isna(price):
-                        return None
-                    return quantize_to_num_decimals(price, get_decimals(price))
+                        if price is None or pd.isna(price):
+                            return None
+                        return quantize_to_num_decimals(price, get_decimals(price))
+            # PERF: when _get_option_bars_frame returned a real frame (empty or no print yet),
+            # the full window is already loaded, and history_before_start is off, falling through
+            # to _get_option_historical_prices would inspect the exact same frame and return None.
+            # Short-circuit immediately (saves ~250k wasted calls / month).
+            if (
+                frame is not None
+                and not getattr(self, "_history_before_start", False)
+                and "_get_option_historical_prices" not in self.__dict__
+            ):
+                loaded_from = self.__dict__.get("_option_loaded_from")
+                if not loaded_from:
+                    return None
+                sanitized, sanitized_quote = self._sanitize_base_and_quote_asset(asset, quote)
+                key = self._get_asset_key(base_asset=sanitized, quote_asset=sanitized_quote, timestep=timestep)
+                if key not in loaded_from:
+                    return None
         # On the first bars of the window the latest real trade can be from before the start.
         bars = self._get_option_historical_prices(
             asset,
@@ -2413,7 +2625,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             return self._daily_bar_mark(df_local, asset, quote)
         bar_ts = pd.Timestamp(df_local.index[-1])
         now = pd.Timestamp(self._datetime)
-        printed_now = bar_ts.floor("min") == now.floor("min")
+        printed_now = safe_tz_floor(bar_ts, "min") == safe_tz_floor(now, "min")
         # A bar that printed now: its open, which is the fill price the broker uses.
         # Otherwise the close of the latest earlier print is the last real trade.
         price = df_local["open"].iloc[-1] if printed_now else df_local["close"].iloc[-1]
@@ -2458,14 +2670,38 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         # PERF: held legs ask for their key on every bar. With no overrides the key depends only
         # on the asset, quote, timestep and this source's fixed settings, so remember it.
+        # L1 cache keyed by (id(base_asset), id(quote_asset), timestep) avoids Asset.__hash__/eq
+        # and str(tzinfo) on 900k+ calls per month while verifying pointer identity and settings.
         memo = None
+        id_key = None
         if market is None and tzinfo is None and data_datetime_start is None and data_datetime_end is None \
                 and auto_adjust is None:
-            memo = (base_asset, quote_asset, timestep, self.__dict__.get("_timestep"), self.__dict__.get("market"),
-                    self.__dict__.get("_data_datetime_start"), self.__dict__.get("_data_datetime_end"),
-                    self.__dict__.get("_auto_adjust"), str(self.__dict__.get("tzinfo")))
+            d = self.__dict__
+            tz_obj = d.get("tzinfo")
+            settings_stamp = (
+                d.get("_timestep"),
+                d.get("market"),
+                d.get("_data_datetime_start"),
+                d.get("_data_datetime_end"),
+                d.get("_auto_adjust"),
+                tz_obj,
+            )
+            if d.get("_asset_key_id_stamp") != settings_stamp:
+                d["_asset_key_id_stamp"] = settings_stamp
+                d["_asset_key_id_cache"] = {}
+            id_cache = d["_asset_key_id_cache"]
+            id_key = (id(base_asset), id(quote_asset), timestep)
+            id_hit = id_cache.get(id_key)
+            if id_hit is not None and id_hit[0] is base_asset and id_hit[1] is quote_asset:
+                return id_hit[2]
+
+            memo = (base_asset, quote_asset, timestep, settings_stamp[0], settings_stamp[1],
+                    settings_stamp[2], settings_stamp[3], settings_stamp[4], str(tz_obj))
             known = self._state("_asset_key_memo", dict).get(memo)
             if known is not None:
+                if len(id_cache) > 65536:
+                    id_cache.clear()
+                id_cache[id_key] = (base_asset, quote_asset, known)
                 return known
         key = self._build_asset_key(base_asset=base_asset, quote_asset=quote_asset, timestep=timestep,
                                     market=market, tzinfo=tzinfo, data_datetime_start=data_datetime_start,
@@ -2475,6 +2711,12 @@ class AlpacaBacktesting(DataSourceBacktesting):
             if len(memos) > 100_000:
                 memos.clear()
             memos[memo] = key
+            if id_key is not None:
+                id_cache = self.__dict__.get("_asset_key_id_cache")
+                if id_cache is not None:
+                    if len(id_cache) > 65536:
+                        id_cache.clear()
+                    id_cache[id_key] = (base_asset, quote_asset, key)
         return key
 
     def _build_asset_key(self, *, base_asset, quote_asset, timestep=None, market=None, tzinfo=None,
@@ -2769,10 +3011,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if is_option:
             # Ensure 'timestamp' is a pandas timestamp object
             df['timestamp'] = pd.to_datetime(df['timestamp'])
-            if df['timestamp'].dt.tz is None:
-                df['timestamp'] = df['timestamp'].dt.tz_localize(tzinfo)
-            else:
-                df['timestamp'] = df['timestamp'].dt.tz_convert(tzinfo)
+            df['timestamp'] = safe_tz_localize(df['timestamp'], tzinfo)
             return self._finish_option_frame(key, df, tzinfo, data_datetime_start, data_datetime_end)
 
         return self._finish_window_frame(key, df, timestep, tzinfo, data_datetime_start, data_datetime_end)
@@ -2785,10 +3024,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         """
         # Ensure 'timestamp' is a pandas timestamp object
         df['timestamp'] = pd.to_datetime(df['timestamp'])
-        if df['timestamp'].dt.tz is None:
-            df['timestamp'] = df['timestamp'].dt.tz_localize(tzinfo)
-        else:
-            df['timestamp'] = df['timestamp'].dt.tz_convert(tzinfo)
+        df['timestamp'] = safe_tz_localize(df['timestamp'], tzinfo)
 
         # A real copy: the fills below then write to this frame, not to a view of the
         # provider's rows (pandas logged several SettingWithCopyWarning lines per symbol).
@@ -2819,6 +3055,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         # Store in _data_store
         df = df.set_index('timestamp')
         self._data_store[key] = df
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
         logger.info(f"Finished fetching and caching data for {key}")
         return df
 
@@ -3072,7 +3309,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if df.empty or not pd.api.types.is_datetime64_any_dtype(stamps):
             # Already datetimes (the shared cache returns them): converting again only costs time.
             stamps = pd.to_datetime(stamps, utc=df.empty)
-        stamps = stamps.dt.tz_localize(tzinfo) if stamps.dt.tz is None else stamps.dt.tz_convert(tzinfo)
+        stamps = safe_tz_localize(stamps, tzinfo)
         df = df[['timestamp', 'open', 'high', 'low', 'close', 'volume']].copy()
         df['timestamp'] = stamps
         if not (df['timestamp'].is_monotonic_increasing and df['timestamp'].is_unique):
@@ -3142,6 +3379,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
             df.set_index('timestamp', inplace=True)
             self._data_store[key] = df
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             logger.info(f"Loaded cached data for key: {key} from cache.")
             return True
         except Exception as e:
@@ -3428,6 +3666,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         df.to_csv(os.path.join(cache_dir, f"{key}.csv"), index=False)
         df = df.set_index("timestamp")
         store[key] = df
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
         if refresh:
             self._state("_refreshed_keys", dict)[key] = True
         return df
@@ -3441,10 +3680,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty.insert(0, "timestamp", pd.DatetimeIndex([], tz=self.tzinfo))
             return empty
         df["timestamp"] = pd.to_datetime(df["timestamp"])
-        if df["timestamp"].dt.tz is None:
-            df["timestamp"] = df["timestamp"].dt.tz_localize(self.tzinfo)
-        else:
-            df["timestamp"] = df["timestamp"].dt.tz_convert(self.tzinfo)
+        df["timestamp"] = safe_tz_localize(df["timestamp"], self.tzinfo)
         return df[columns]
 
     def get_historical_prices_between_dates(
@@ -3554,7 +3790,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 tz = df['timestamp'].iloc[0].tz
 
                 missing_row = pd.DataFrame({
-                    'timestamp': [pd.Timestamp(date).tz_localize(tz)],
+                    'timestamp': [safe_tz_localize(pd.Timestamp(date), tz)],
                     'open': [None],
                     'high': [None],
                     'low': [None],

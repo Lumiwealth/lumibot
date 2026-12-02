@@ -31,10 +31,16 @@ def _create_options_symbol(*args, **kwargs):
     return create_options_symbol(*args, **kwargs)
 
 
-def _black_scholes():
-    from lumibot.tools import black_scholes
+_BLACK_SCHOLES_MOD = None
 
-    return black_scholes
+
+def _black_scholes():
+    global _BLACK_SCHOLES_MOD
+    if _BLACK_SCHOLES_MOD is None:
+        from lumibot.tools import black_scholes
+
+        _BLACK_SCHOLES_MOD = black_scholes
+    return _BLACK_SCHOLES_MOD
 
 
 class MultiAssetBarsResult(dict):
@@ -1337,49 +1343,69 @@ class DataSource(ABC):
         black_scholes = _black_scholes()
 
         # If asset expiration is a datetime object, convert it to date
-        expiration = asset.expiration
-        if isinstance(expiration, datetime):
-            expiration = expiration.date()
+        expiration_key = asset.expiration
+        if isinstance(expiration_key, datetime):
+            expiration_key = expiration_key.date()
 
-        # Convert the expiration to be a datetime with 4pm New York time
-        expiration = datetime.combine(expiration, datetime.min.time())
-        expiration = self.tzinfo.localize(expiration)
-        expiration = expiration.astimezone(self.tzinfo)
-        expiration = expiration.replace(hour=16, minute=0, second=0, microsecond=0)
+        # PERF: cache 4pm localized expiration datetime per (date, tzinfo) — avoids repeating
+        # datetime.combine + tzinfo.localize + astimezone on every option greeks lookup.
+        exp_cache = self.__dict__.get("_greeks_expiry_dt_cache")
+        if exp_cache is None:
+            exp_cache = {}
+            self._greeks_expiry_dt_cache = exp_cache
+        cache_tz_key = (expiration_key, self.tzinfo)
+        expiration = exp_cache.get(cache_tz_key)
+        if expiration is None:
+            exp_dt = datetime.combine(expiration_key, datetime.min.time())
+            exp_dt = self.tzinfo.localize(exp_dt)
+            exp_dt = exp_dt.astimezone(self.tzinfo)
+            expiration = exp_dt.replace(hour=16, minute=0, second=0, microsecond=0)
+            if len(exp_cache) > 2048:
+                exp_cache.clear()
+            exp_cache[cache_tz_key] = expiration
 
         # Calculate the days to expiration, but allow for fractional days
-        days_to_expiration = (expiration - current_date).total_seconds() / (60 * 60 * 24)
+        days_to_expiration = (expiration - current_date).total_seconds() / 86400.0
 
-        if asset.right.upper() == "CALL":
+        right_upper = asset.right.upper()
+        if right_upper == "CALL":
             is_call = True
-            iv = black_scholes.BS(
-                [und_price, float(asset.strike), interest, days_to_expiration],
-                callPrice=opt_price,
-            )
-        elif asset.right.upper() == "PUT":
+        elif right_upper == "PUT":
             is_call = False
-            iv = black_scholes.BS(
-                [und_price, float(asset.strike), interest, days_to_expiration],
-                putPrice=opt_price,
-            )
         else:
             raise ValueError(f"Invalid option type {asset.right}, cannot get option greeks")
 
-        c = black_scholes.BS(
-            [und_price, float(asset.strike), interest, days_to_expiration],
-            volatility=iv.impliedVolatility,
+        fast_fn = getattr(black_scholes, "bs_iv_and_greeks", None)
+        greeks = (
+            fast_fn(und_price, float(asset.strike), interest, days_to_expiration, opt_price, is_call)
+            if fast_fn is not None
+            else None
         )
-
-        greeks = dict(
-            implied_volatility=iv.impliedVolatility,
-            delta=c.callDelta if is_call else c.putDelta,
-            option_price=c.callPrice if is_call else c.putPrice,
-            pv_dividend=None,  # (No equiv )
-            gamma=c.gamma,
-            vega=c.vega,
-            theta=c.callTheta if is_call else c.putTheta,
-            underlying_price=und_price,
-        )
+        if greeks is None:
+            if is_call:
+                iv = black_scholes.BS(
+                    [und_price, float(asset.strike), interest, days_to_expiration],
+                    callPrice=opt_price,
+                )
+            else:
+                iv = black_scholes.BS(
+                    [und_price, float(asset.strike), interest, days_to_expiration],
+                    putPrice=opt_price,
+                )
+            c = black_scholes.BS(
+                [und_price, float(asset.strike), interest, days_to_expiration],
+                volatility=iv.impliedVolatility,
+            )
+            greeks = dict(
+                implied_volatility=iv.impliedVolatility,
+                delta=c.callDelta if is_call else c.putDelta,
+                option_price=c.callPrice if is_call else c.putPrice,
+                pv_dividend=None,  # (No equiv )
+                gamma=c.gamma,
+                vega=c.vega,
+                theta=c.callTheta if is_call else c.putTheta,
+                underlying_price=und_price,
+            )
 
         # Cache the result
         self._greeks_cache[cache_key] = greeks

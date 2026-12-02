@@ -21,7 +21,12 @@ from lumibot.data_sources import DataSourceBacktesting
 from lumibot.entities import Asset, Order, Position, SmartLimitConfig, TradingFee
 from lumibot.tools.smart_limit_utils import build_price_ladder, compute_final_price, compute_mid, expected_fill_price, infer_tick_size, round_to_tick
 from lumibot.tools.lumibot_logger import get_logger
-from lumibot.tools.helpers import get_multileg_quantity_units, parse_timestep_qty_and_unit
+from lumibot.tools.helpers import (
+    get_multileg_quantity_units,
+    parse_timestep_qty_and_unit,
+    safe_tz_floor,
+    safe_tz_localize,
+)
 from lumibot.trading_builtins import CustomStream
 
 try:
@@ -186,6 +191,7 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         # Track per-strategy futures lots for accurate margin/P&L when flipping
@@ -256,6 +262,7 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         self._daily_sessions = {}
@@ -619,6 +626,18 @@ class BacktestingBroker(Broker):
         if now == getattr(self, "_time_to_close_cache_datetime", None):
             return getattr(self, "_time_to_close_cache_value", None)
 
+        # PERF: during an active session, now advances monotonically inside the same
+        # [market_open, market_close) interval for up to 390 consecutive minute bars.
+        # Avoid per-minute pd.Timestamp(now).asm8 + searchsorted when still inside it.
+        session_bounds = self.__dict__.get("_time_to_close_session_bounds")
+        if session_bounds is not None:
+            cached_open, cached_close = session_bounds
+            if cached_open <= now < cached_close:
+                result = (cached_close - now).total_seconds()
+                self._time_to_close_cache_datetime = now
+                self._time_to_close_cache_value = result
+                return result
+
         trading_close_values = getattr(self, "_trading_close_values", None)
         if trading_close_values is None:
             trading_close_values = self._trading_days.index.values
@@ -656,6 +675,8 @@ class BacktestingBroker(Broker):
             return result
 
         delta_seconds = (market_close - now).total_seconds()
+        if delta_seconds > 0:
+            self.__dict__["_time_to_close_session_bounds"] = (market_open, market_close)
         if delta_seconds <= 0:
             contiguous_seconds = self._contiguous_session_time(now, idx)
             if contiguous_seconds is not None:
@@ -3389,11 +3410,7 @@ class BacktestingBroker(Broker):
                                         last_dt = None
 
                             def _ny_date(value):
-                                ts = pd.Timestamp(value)
-                                if ts.tz is None:
-                                    ts = ts.tz_localize("America/New_York")
-                                else:
-                                    ts = ts.tz_convert("America/New_York")
+                                ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                                 return ts.date()
 
                             if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):
@@ -3588,6 +3605,8 @@ class BacktestingBroker(Broker):
                         and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"future", "cont_future"}
                         and str(getattr(self.data_source, "_timestep", "minute")) != "day"
                     )
+                    selected_row_frame = None
+                    selected_row_pos = None
                     if should_use_next_bar:
                         # IMPORTANT (no synthetic bars / no fills in gaps):
                         # IBKR historical bars can include real gaps (maintenance windows,
@@ -3602,10 +3621,7 @@ class BacktestingBroker(Broker):
                         now_ts = pd.Timestamp(self.datetime)
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if now_ts.tz is None:
-                                    now_ts = now_ts.tz_localize(df_original.index.tz)
-                                else:
-                                    now_ts = now_ts.tz_convert(df_original.index.tz)
+                                now_ts = safe_tz_localize(now_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -3631,17 +3647,10 @@ class BacktestingBroker(Broker):
                         # 3) If nothing is within a reasonable window of `self.datetime`,
                         #    refuse to fill (skip the order) rather than inventing a price.
                         sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone safely across DST fall-back transitions.
+                        # Normalize timezone safely across DST fall-back/spring-forward transitions.
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if sim_ts.tz is None:
-                                    sim_ts = sim_ts.tz_localize(
-                                        df_original.index.tz,
-                                        ambiguous=True,
-                                        nonexistent="shift_forward",
-                                    )
-                                else:
-                                    sim_ts = sim_ts.tz_convert(df_original.index.tz)
+                                sim_ts = safe_tz_localize(sim_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -3652,37 +3661,85 @@ class BacktestingBroker(Broker):
                         else:
                             future_window = timedelta(minutes=5)
 
-                        future_bars = df_original[
-                            (df_original.index >= sim_ts)
-                            & (df_original.index <= sim_ts + future_window)
-                        ]
-                        if len(future_bars) > 0:
-                            df = future_bars.iloc[:1]
+                        df_idx = df_original.index
+                        ns_idx = None
+                        if (
+                            isinstance(df_idx, pd.DatetimeIndex)
+                            and len(df_idx) > 0
+                            and df_idx.is_monotonic_increasing
+                            and (df_idx.tz is not None) == (sim_ts.tzinfo is not None)
+                        ):
+                            try:
+                                ns_idx = df_idx.as_unit("ns")
+                            except (AttributeError, TypeError):
+                                ns_idx = df_idx
+                            except Exception:
+                                ns_idx = None
+                        if ns_idx is not None:
+                            idx_ns = ns_idx.asi8
+                            sim_ns = int(sim_ts.value)
+                            max_ns = sim_ns + int(future_window.total_seconds() * 1_000_000_000)
+                            start_pos = int(np.searchsorted(idx_ns, sim_ns, side="left"))
+                            if start_pos < len(idx_ns) and int(idx_ns[start_pos]) <= max_ns:
+                                selected_row_frame = df_original
+                                selected_row_pos = start_pos
+                                used_past_fallback = False
+                            else:
+                                past_pos = int(np.searchsorted(idx_ns, sim_ns, side="right")) - 1
+                                if past_pos < 0:
+                                    if strategy is not None:
+                                        display_symbol = getattr(order.asset, "symbol", order.asset)
+                                        order_identifier = getattr(order, "identifier", None)
+                                        if order_identifier is None:
+                                            order_identifier = getattr(order, "id", "<unknown>")
+                                        strategy.log_message(
+                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                            color="yellow",
+                                        )
+                                    continue
+                                selected_row_frame = df_original
+                                selected_row_pos = past_pos
+                                used_past_fallback = True
                         else:
-                            past_bars = df_original[df_original.index <= sim_ts]
-                            if len(past_bars) == 0:
-                                # No bar at or before sim time AND no bar in the future
-                                # window. Refuse to fabricate a fill. Skip this order this
-                                # iteration; it will retry next bar.
-                                if strategy is not None:
-                                    display_symbol = getattr(order.asset, "symbol", order.asset)
-                                    order_identifier = getattr(order, "identifier", None)
-                                    if order_identifier is None:
-                                        order_identifier = getattr(order, "id", "<unknown>")
-                                    strategy.log_message(
-                                        f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
-                                        f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
-                                        color="yellow",
-                                    )
-                                continue
-                            df = past_bars.iloc[-1:]
+                            future_bars = df_original[
+                                (df_idx >= sim_ts)
+                                & (df_idx <= sim_ts + future_window)
+                            ]
+                            if len(future_bars) > 0:
+                                df = future_bars.iloc[:1]
+                                used_past_fallback = False
+                            else:
+                                past_bars = df_original[df_idx <= sim_ts]
+                                if len(past_bars) == 0:
+                                    # No bar at or before sim time AND no bar in the future
+                                    # window. Refuse to fabricate a fill. Skip this order this
+                                    # iteration; it will retry next bar.
+                                    if strategy is not None:
+                                        display_symbol = getattr(order.asset, "symbol", order.asset)
+                                        order_identifier = getattr(order, "identifier", None)
+                                        if order_identifier is None:
+                                            order_identifier = getattr(order, "id", "<unknown>")
+                                        strategy.log_message(
+                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                            color="yellow",
+                                        )
+                                    continue
+                                df = past_bars.iloc[-1:]
+                                used_past_fallback = True
+
+                        if used_past_fallback:
                             # Telemetry-only counter for past-bar execution fallbacks (no behavior change):
                             # tracks how often orders rely on the pre-4.6.107 past-bar fallback path.
                             count = int(getattr(self, "_past_bar_fallback_count", 0)) + 1
                             self._past_bar_fallback_count = count
                             if count == 1 and strategy is not None:
                                 try:
-                                    fallback_ts = df.index[0] if len(df) else None
+                                    if selected_row_frame is not None:
+                                        fallback_ts = selected_row_frame.index[selected_row_pos]
+                                    else:
+                                        fallback_ts = df.index[0] if len(df) else None
                                     strategy.log_message(
                                         f"[FILL_DIAG] Past-bar execution fallback triggered "
                                         f"(symbol={getattr(order.asset, 'symbol', order.asset)}, "
@@ -3693,16 +3750,22 @@ class BacktestingBroker(Broker):
                                 except Exception:
                                     pass
 
-                    if len(df) == 0:
-                        self._handle_unavailable_execution_data(
-                            order,
-                            f"selected {timestep} execution frame is empty at {self.datetime}",
-                            strategy=strategy,
-                        )
-                        continue
+                    if selected_row_frame is not None:
+                        row_frame = selected_row_frame
+                        row_pos = selected_row_pos
+                    else:
+                        if len(df) == 0:
+                            self._handle_unavailable_execution_data(
+                                order,
+                                f"selected {timestep} execution frame is empty at {self.datetime}",
+                                strategy=strategy,
+                            )
+                            continue
+                        row_frame = df
+                        row_pos = 0
 
-                    dt = df.index[0]
-                    if "bar_is_observed" in df and not bool(df["bar_is_observed"].iloc[0]):
+                    dt = row_frame.index[row_pos]
+                    if "bar_is_observed" in row_frame.columns and not bool(row_frame["bar_is_observed"].iat[row_pos]):
                         self._handle_unavailable_execution_data(
                             order, "selected execution row is calendar padding, not an observed bar", strategy=strategy
                         )
@@ -3733,12 +3796,10 @@ class BacktestingBroker(Broker):
                     try:
                         selected_ts = pd.Timestamp(dt)
                         sim_ts_for_check = pd.Timestamp(self.datetime)
-                        if getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is None:
-                            sim_ts_for_check = sim_ts_for_check.tz_localize(selected_ts.tz)
-                        elif getattr(selected_ts, "tz", None) is None and sim_ts_for_check.tz is not None:
+                        if getattr(selected_ts, "tz", None) is not None:
+                            sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
+                        elif sim_ts_for_check.tz is not None:
                             sim_ts_for_check = sim_ts_for_check.tz_localize(None)
-                        elif getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is not None:
-                            sim_ts_for_check = sim_ts_for_check.tz_convert(selected_ts.tz)
                         max_fill_distance = timedelta(days=7) if str(timestep) == "day" else timedelta(days=1)
                         if abs(selected_ts - sim_ts_for_check) > max_fill_distance:
                             reason = (
@@ -3764,11 +3825,66 @@ class BacktestingBroker(Broker):
                             continue
                     except Exception as _distance_err:  # noqa: F841
                         pass
-                    open = df["open"].iloc[0]
-                    high = df["high"].iloc[0]
-                    low = df["low"].iloc[0]
-                    close = df["close"].iloc[0]
-                    volume = df["volume"].iloc[0]
+                    # PERF: read OHLCV scalars via cached column numpy arrays for multi-row
+                    # shared frames, or direct single-row manager extraction for 1-row frames
+                    # (avoiding 5 DataFrame.__getitem__ + Series.iloc[0] calls per order).
+                    n_rows = len(row_frame)
+                    if n_rows > 4:
+                        ohlc_cache = getattr(self, "_exec_ohlcv_cache", None)
+                        if ohlc_cache is None:
+                            ohlc_cache = {}
+                            self._exec_ohlcv_cache = ohlc_cache
+                        frame_id = id(row_frame)
+                        cached_cols = ohlc_cache.get(frame_id)
+                        if cached_cols is not None and cached_cols[0] is row_frame and cached_cols[1] == n_rows:
+                            open_arr, high_arr, low_arr, close_arr, vol_arr = cached_cols[2]
+                            open = open_arr[row_pos]
+                            high = high_arr[row_pos]
+                            low = low_arr[row_pos]
+                            close = close_arr[row_pos]
+                            volume = vol_arr[row_pos]
+                        else:
+                            try:
+                                arrays_tuple = (
+                                    row_frame["open"].to_numpy(),
+                                    row_frame["high"].to_numpy(),
+                                    row_frame["low"].to_numpy(),
+                                    row_frame["close"].to_numpy(),
+                                    row_frame["volume"].to_numpy(),
+                                )
+                                if len(ohlc_cache) > 512:
+                                    ohlc_cache.clear()
+                                ohlc_cache[frame_id] = (row_frame, n_rows, arrays_tuple)
+                                open = arrays_tuple[0][row_pos]
+                                high = arrays_tuple[1][row_pos]
+                                low = arrays_tuple[2][row_pos]
+                                close = arrays_tuple[3][row_pos]
+                                volume = arrays_tuple[4][row_pos]
+                            except Exception:
+                                open = row_frame["open"].iat[row_pos]
+                                high = row_frame["high"].iat[row_pos]
+                                low = row_frame["low"].iat[row_pos]
+                                close = row_frame["close"].iat[row_pos]
+                                volume = row_frame["volume"].iat[row_pos]
+                    else:
+                        cols_idx = row_frame.columns
+                        try:
+                            o_loc = cols_idx.get_loc("open")
+                            h_loc = cols_idx.get_loc("high")
+                            l_loc = cols_idx.get_loc("low")
+                            c_loc = cols_idx.get_loc("close")
+                            v_loc = cols_idx.get_loc("volume")
+                            open = row_frame.iat[row_pos, o_loc]
+                            high = row_frame.iat[row_pos, h_loc]
+                            low = row_frame.iat[row_pos, l_loc]
+                            close = row_frame.iat[row_pos, c_loc]
+                            volume = row_frame.iat[row_pos, v_loc]
+                        except Exception:
+                            open = row_frame["open"].iat[row_pos]
+                            high = row_frame["high"].iat[row_pos]
+                            low = row_frame["low"].iat[row_pos]
+                            close = row_frame["close"].iat[row_pos]
+                            volume = row_frame["volume"].iat[row_pos]
 
             #############################
             # Determine transaction price.
@@ -4058,7 +4174,7 @@ class BacktestingBroker(Broker):
             elif bar_ts.tzinfo is not None and sim_ts.tzinfo is None:
                 bar_ts = bar_ts.tz_localize(None)
             elif bar_ts.tzinfo is None and sim_ts.tzinfo is not None:
-                bar_ts = bar_ts.tz_localize(sim_ts.tzinfo)
+                bar_ts = safe_tz_localize(bar_ts, sim_ts.tzinfo)
         except Exception:
             try:
                 bar_ts = bar_ts.tz_localize(None) if bar_ts.tzinfo is not None else bar_ts
@@ -4086,10 +4202,12 @@ class BacktestingBroker(Broker):
             return bar_ts.date() == sim_ts.date()
         if unit == "hour":
             freq = f"{quantity}h"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
         if unit == "minute":
+            if quantity == 1 and bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:
+                return (bar_ts.value // 60_000_000_000) == (sim_ts.value // 60_000_000_000)
             freq = f"{quantity}min"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
 
         return bar_ts == sim_ts
 
@@ -4199,10 +4317,8 @@ class BacktestingBroker(Broker):
             if ts is None or ref is None:
                 return ts
             try:
-                if ref.tzinfo is not None and ts.tzinfo is None:
-                    return ts.tz_localize(ref.tzinfo)
-                if ref.tzinfo is not None and ts.tzinfo is not None:
-                    return ts.tz_convert(ref.tzinfo)
+                if ref.tzinfo is not None:
+                    return safe_tz_localize(ts, ref.tzinfo)
                 if ref.tzinfo is None and ts.tzinfo is not None:
                     return ts.tz_localize(None)
             except Exception:
@@ -4285,12 +4401,10 @@ class BacktestingBroker(Broker):
 
     def _timestamps_same_date(self, left: pd.Timestamp, right: pd.Timestamp) -> bool:
         try:
-            if left.tzinfo is not None and right.tzinfo is not None:
-                left = left.tz_convert(right.tzinfo)
+            if right.tzinfo is not None:
+                left = safe_tz_localize(left, right.tzinfo)
             elif left.tzinfo is not None and right.tzinfo is None:
                 left = left.tz_localize(None)
-            elif left.tzinfo is None and right.tzinfo is not None:
-                left = left.tz_localize(right.tzinfo)
         except Exception:
             try:
                 left = left.tz_localize(None) if left.tzinfo is not None else left
@@ -5888,9 +6002,9 @@ class BacktestingBroker(Broker):
         now = pd.Timestamp(self.datetime)
         index = pd.DatetimeIndex(df.index)
         if index.tz is None:
-            index = index.tz_localize(now.tz or "America/New_York")
+            index = safe_tz_localize(index, now.tz or "America/New_York")
         if now.tz is None:
-            now = now.tz_localize(index.tz)
+            now = safe_tz_localize(now, index.tz)
         frame = df.copy()
         frame.index = index.tz_convert(now.tz)
         if "bar_is_observed" in frame.columns:
@@ -5899,19 +6013,21 @@ class BacktestingBroker(Broker):
         if timestep == "day":
             frame = frame[[ts.date() <= now.date() for ts in frame.index]]
         else:
-            frame = frame[frame.index.floor("min") <= now.floor("min")]
+            frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
         return (frame if not frame.empty else None), True
 
     def _bar_matches_now(self, ts) -> bool:
         now = pd.Timestamp(self.datetime)
         ts = pd.Timestamp(ts)
         if now.tz is None and ts.tz is not None:
-            now = now.tz_localize(ts.tz)
+            now = safe_tz_localize(now, ts.tz)
         elif now.tz is not None and ts.tz is not None:
             ts = ts.tz_convert(now.tz)
         if str(getattr(self.data_source, "_timestep", "minute")) == "day":
             return ts.date() == now.date()
-        return ts.floor("min") == now.floor("min")
+        if ts.tzinfo is not None and now.tzinfo is not None:
+            return (ts.value // 60_000_000_000) == (now.value // 60_000_000_000)
+        return safe_tz_floor(ts, "min") == safe_tz_floor(now, "min")
 
     def _bars_match_now(self, index) -> np.ndarray:
         """``_bar_matches_now`` for every timestamp of an index at once (same rule, one pass)."""
@@ -5921,7 +6037,7 @@ class BacktestingBroker(Broker):
         now = pd.Timestamp(self.datetime)
         if index.tz is not None:
             if now.tz is None:
-                now = now.tz_localize(index.tz)
+                now = safe_tz_localize(now, index.tz)
             else:
                 index = index.tz_convert(now.tz)
         elif now.tz is not None:
@@ -5930,13 +6046,59 @@ class BacktestingBroker(Broker):
         if str(getattr(self.data_source, "_timestep", "minute")) == "day":
             target = now.date()
             return np.array([d == target for d in index.date], dtype=bool)
-        return np.asarray(index.floor("min") == now.floor("min"), dtype=bool)
+        if index.tz is not None and now.tzinfo is not None:
+            try:
+                ns_index = index.as_unit("ns")
+            except (AttributeError, TypeError):
+                ns_index = index
+            except Exception:
+                ns_index = None
+            if ns_index is not None:
+                return np.asarray((ns_index.asi8 // 60_000_000_000) == (now.value // 60_000_000_000), dtype=bool)
+        return np.asarray(safe_tz_floor(index, "min") == safe_tz_floor(now, "min"), dtype=bool)
+
+    def _current_broker_datetime_ns(self) -> Optional[int]:
+        dt = self.datetime
+        if dt is None or getattr(dt, "tzinfo", None) is None:
+            return None
+        cached = getattr(self, "_cached_broker_dt_ns", None)
+        if cached is not None and (
+            cached[0] is dt
+            or (
+                cached[0] == dt
+                and getattr(cached[0], "fold", 0) == getattr(dt, "fold", 0)
+                and cached[0].utcoffset() == dt.utcoffset()
+            )
+        ):
+            return cached[1]
+        ns = int(pd.Timestamp(dt).value)
+        self._cached_broker_dt_ns = (dt, ns)
+        return ns
 
     def _leg_bar_open_now(self, leg) -> Optional[float]:
         """Open of a real (observed) bar starting at the current backtest time, else None.
 
         Calendar padding rows (forward-filled copies of an earlier print) are never used.
         """
+        # PERF: minute feeds that expose raw numpy arrays (e.g. AlpacaBacktesting) resolve
+        # the current-minute bar open directly without building a Bars object, copying a
+        # DataFrame, or running DatetimeIndex.floor("min") on every get_quote() call.
+        # Request length=3 so the cached tuple is shared with option_marks_for_valuation().
+        if str(getattr(self.data_source, "_timestep", "minute")) == "minute":
+            now_ns = self._current_broker_datetime_ns()
+            if now_ns is not None:
+                minute_bucket = now_ns // 60_000_000_000
+                arrays_full = self._valuation_arrays_full(leg.asset, leg.quote, 3, minute_bucket)
+                if arrays_full is not None:
+                    stamps, opens, _closes = arrays_full
+                    if len(stamps) == 0 or (int(stamps[-1]) // 60_000_000_000) != minute_bucket:
+                        return None
+                    raw_open = opens[-1].item() if hasattr(opens[-1], "item") else opens[-1]
+                    price = self._coerce_price(raw_open)
+                    if price is None or self._is_invalid_price(price):
+                        return None
+                    return float(price)
+
         frame = self._recent_real_bars(leg.asset, leg.quote, 2)
         if frame is None or not self._bar_matches_now(frame.index[-1]):
             return None
@@ -5978,13 +6140,32 @@ class BacktestingBroker(Broker):
         expiration = getattr(asset, "expiration", None)
         if expiration is None:
             return None
-        when = pd.Timestamp(when)
-        if when.tz is None:
-            when = when.tz_localize("America/New_York")
-        expiry_close = pd.Timestamp(
-            datetime(expiration.year, expiration.month, expiration.day, 16, 0)
-        ).tz_localize("America/New_York")
-        seconds = (expiry_close - when.tz_convert("America/New_York")).total_seconds()
+        exp_key = (expiration.year, expiration.month, expiration.day)
+        exp_cache = getattr(self, "_option_expiry_close_ns_cache", None)
+        if exp_cache is None:
+            exp_cache = {}
+            self._option_expiry_close_ns_cache = exp_cache
+        expiry_close_ns = exp_cache.get(exp_key)
+        if expiry_close_ns is None:
+            expiry_close = safe_tz_localize(
+                pd.Timestamp(datetime(exp_key[0], exp_key[1], exp_key[2], 16, 0)),
+                "America/New_York",
+            )
+            expiry_close_ns = int(expiry_close.value)
+            if len(exp_cache) > 4096:
+                exp_cache.clear()
+            exp_cache[exp_key] = expiry_close_ns
+
+        if getattr(when, "tzinfo", None) is not None:
+            if when is self.datetime or when == self.datetime:
+                when_ns = self._current_broker_datetime_ns()
+            else:
+                when_ns = int(pd.Timestamp(when).value)
+        else:
+            when_ns = int(safe_tz_localize(pd.Timestamp(when), "America/New_York").value)
+        if when_ns is None:
+            when_ns = int(safe_tz_localize(pd.Timestamp(when), "America/New_York").value)
+        seconds = (expiry_close_ns - when_ns) / 1e9
         if seconds <= 0:
             return None
         return seconds / (365.0 * 86400.0)
@@ -6110,8 +6291,8 @@ class BacktestingBroker(Broker):
         index = df.index
         if not isinstance(index, pd.DatetimeIndex):
             return None
-        cutoff = now.floor("min")
-        cutoff = cutoff.tz_localize(None) if index.tz is None else cutoff.tz_convert(index.tz)
+        cutoff = safe_tz_floor(now, "min")
+        cutoff = cutoff.tz_localize(None) if index.tz is None else safe_tz_localize(cutoff, index.tz)
         end = int(index.searchsorted(cutoff, side="left"))
         if end <= 0:
             return None
@@ -6130,8 +6311,7 @@ class BacktestingBroker(Broker):
         hits = np.nonzero(real)[0]
         if hits.size == 0:
             return None
-        ts = pd.Timestamp(window.index[hits[-1]])
-        ts = ts.tz_localize(now.tz) if ts.tz is None else ts.tz_convert(now.tz)
+        ts = safe_tz_localize(pd.Timestamp(window.index[hits[-1]]), now.tz)
         return ts, float(close[hits[-1]])
 
     def _chain_option_estimate_now(self, order, asset, underlying, spot, years_now) -> Optional[float]:
@@ -6142,10 +6322,8 @@ class BacktestingBroker(Broker):
             contracts = self._loaded_option_contracts(asset)
             if len(contracts) < self.OPTION_CHAIN_MIN_OTHER_CONTRACTS:
                 return None
-            now = pd.Timestamp(self.datetime)
-            if now.tz is None:
-                now = now.tz_localize("America/New_York")
-            session_start = now.floor("min") - pd.Timedelta(minutes=self.OPTION_CHAIN_SESSION_MINUTES)
+            now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+            session_start = safe_tz_floor(now, "min") - pd.Timedelta(minutes=self.OPTION_CHAIN_SESSION_MINUTES)
 
             trades = {}
             for contract, data in contracts:
@@ -6312,19 +6490,118 @@ class BacktestingBroker(Broker):
         in a calibrated synthetic bid/ask spread so both ``get_quote()`` callers and
         ``SMART_LIMIT`` orders operate accurately without downgrading to market.
         """
-        from lumibot.entities import Quote
+        quote_cls = BacktestingBroker.__dict__.get("_QUOTE_CLS")
+        if quote_cls is None:
+            from lumibot.entities import Quote as quote_cls
 
-        raw_quote = self.data_source.get_quote(asset, quote, exchange)
-        if getattr(self, "_suppress_synthetic_option_quote", False):
-            return raw_quote
-        asset_type = self._normalize_asset_type(getattr(asset, "asset_type", ""))
-        if asset_type != "option":
-            return raw_quote
+            BacktestingBroker._QUOTE_CLS = quote_cls
 
-        existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
-        existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
-        if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
-            return raw_quote
+        suppress_synth = bool(getattr(self, "_suppress_synthetic_option_quote", False))
+        now_dt = self.__dict__.get("_datetime")
+        if now_dt is None:
+            now_dt = getattr(self, "datetime", None)
+        ds = self.data_source
+        data_store = getattr(ds, "_data_store", None)
+        store_rev = getattr(data_store, "revision", None)
+        ds_rev = getattr(ds, "_data_store_revision", 0)
+        comp = getattr(ds, "_routed_companion", None)
+        comp_store = getattr(comp, "_data_store", None) if comp is not None else None
+        comp_store_rev = getattr(comp_store, "revision", None)
+        comp_rev = getattr(comp, "_data_store_revision", 0) if comp is not None else 0
+        if store_rev is not None:
+            store_ver = (store_rev, ds_rev)
+        else:
+            store_ver = (len(data_store) if isinstance(data_store, dict) else -1, ds_rev)
+        if comp_store_rev is not None:
+            comp_ver = (comp_store_rev, comp_rev)
+        else:
+            comp_ver = (len(comp_store) if isinstance(comp_store, dict) else -1, comp_rev)
+
+        prev_now_pair = self.__dict__.get("_per_bar_broker_quote_now")
+        if prev_now_pair is not None and prev_now_pair[0] is now_dt:
+            now_key = prev_now_pair[1]
+        elif now_dt is not None:
+            now_key = (
+                now_dt,
+                getattr(now_dt, "fold", 0),
+                now_dt.utcoffset() if getattr(now_dt, "tzinfo", None) is not None else None,
+            )
+            self.__dict__["_per_bar_broker_quote_now"] = (now_dt, now_key)
+        else:
+            now_key = None
+
+        quote_cache_stamp = (now_key, store_ver, id(ds), id(data_store), comp_ver, id(comp_store))
+        quote_cache = self.__dict__.get("_per_bar_broker_quote_cache")
+        if quote_cache is None or self.__dict__.get("_per_bar_broker_quote_stamp") != quote_cache_stamp:
+            quote_cache = {}
+            self.__dict__["_per_bar_broker_quote_cache"] = quote_cache
+            self.__dict__["_per_bar_broker_quote_stamp"] = quote_cache_stamp
+
+        # When _data_store is an untracked plain dict, also check backing entry object ids so
+        # direct same-key replacements invalidate immediately even without revision tracking.
+        check_plain_primary = store_rev is None and isinstance(data_store, dict)
+        check_plain_comp = comp_store_rev is None and isinstance(comp_store, dict)
+
+        can_cache_quote = (
+            now_dt is not None
+            and not suppress_synth
+            and "get_quote" not in getattr(ds, "__dict__", {})
+        )
+        q_cache_key = None
+        cur_sig = ()
+        if can_cache_quote:
+            try:
+                q_cache_key = (asset, quote, exchange)
+                if check_plain_primary or check_plain_comp:
+                    sig_parts = []
+                    if check_plain_primary:
+                        sig_parts.extend((
+                            id(data_store.get((asset, quote, "minute"))),
+                            id(data_store.get((asset, quote, "day"))),
+                            id(data_store.get((asset, quote))),
+                            id(data_store.get(asset)),
+                        ))
+                    if check_plain_comp:
+                        sig_parts.extend((
+                            id(comp_store.get((asset, quote, "minute"))),
+                            id(comp_store.get((asset, quote, "day"))),
+                            id(comp_store.get((asset, quote))),
+                            id(comp_store.get(asset)),
+                        ))
+                    cur_sig = tuple(sig_parts)
+                cached_entry = quote_cache.get(q_cache_key)
+                if cached_entry is not None and cached_entry[1] == cur_sig:
+                    return cached_entry[0]
+            except TypeError:
+                q_cache_key = None
+
+        cached_type = getattr(asset, "_cached_asset_type_key", None)
+        asset_type = cached_type if cached_type is not None else self._normalize_asset_type(getattr(asset, "asset_type", ""))
+        quotes_have_bid_ask = getattr(self.data_source, "quotes_have_bid_ask", None)
+        trade_only_option_source = (
+            not suppress_synth
+            and asset_type == "option"
+            and callable(quotes_have_bid_ask)
+            and not quotes_have_bid_ask(asset)
+            and "get_quote" not in getattr(self.data_source, "__dict__", {})
+        )
+
+        raw_quote = None
+        if not trade_only_option_source:
+            raw_quote = self.data_source.get_quote(asset, quote, exchange)
+            if suppress_synth:
+                return raw_quote
+            if asset_type != "option":
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                return raw_quote
+
+            existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
+            existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
+            if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                return raw_quote
 
         probe = self._MarkProbe(asset, quote)
         mid = None
@@ -6341,42 +6618,59 @@ class BacktestingBroker(Broker):
             mid, price_source = None, None
         mid_val = self._coerce_price(mid)
         if mid_val is None or mid_val <= 0:
+            if trade_only_option_source:
+                raw_quote = self.data_source.get_quote(asset, quote, exchange)
             raw_price = self._coerce_price(getattr(raw_quote, "price", None)) if raw_quote is not None else None
             if raw_price is not None and raw_price > 0:
                 mid_val = raw_price
                 price_source = price_source or "trade_bar"
             else:
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
                 return raw_quote
 
-        from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+        synth_fn = getattr(self, "_synthetic_option_bid_ask_fn", None)
+        if synth_fn is None:
+            from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+
+            synth_fn = synthetic_option_bid_ask
+            self._synthetic_option_bid_ask_fn = synth_fn
 
         dte_days = 0.0
-        now_dt = None
         try:
-            now_dt = self.datetime
+            if now_dt is None:
+                now_dt = self.datetime
             years = self._option_years_to_expiry(asset, now_dt)
             if years is not None and math.isfinite(years) and years > 0:
                 dte_days = float(years) * 365.0
         except Exception:
             dte_days = 0.0
 
-        bid, ask = synthetic_option_bid_ask(mid_val, dte_days=dte_days, symbol=getattr(asset, "symbol", None))
-        existing_raw = getattr(raw_quote, "raw_data", None)
-        merged_raw = dict(existing_raw) if isinstance(existing_raw, dict) else {}
+        bid, ask = synth_fn(mid_val, dte_days=dte_days, symbol=getattr(asset, "symbol", None))
+        existing_raw = getattr(raw_quote, "raw_data", None) if raw_quote is not None else None
+        if isinstance(existing_raw, dict):
+            merged_raw = dict(existing_raw)
+        elif trade_only_option_source and str(getattr(self.data_source, "SOURCE", "") or "").upper() == "ALPACA":
+            merged_raw = {"source": "alpaca_trade_bars"}
+        else:
+            merged_raw = {}
         merged_raw.update(
             {
                 "synthetic_quote": True,
                 "price_source": price_source or "estimated",
             }
         )
-        return Quote(
+        result_quote = quote_cls(
             asset=asset,
             price=float(mid_val),
             bid=bid,
             ask=ask,
-            timestamp=now_dt or getattr(raw_quote, "timestamp", None),
+            timestamp=now_dt or (getattr(raw_quote, "timestamp", None) if raw_quote is not None else None),
             raw_data=merged_raw,
         )
+        if q_cache_key is not None:
+            quote_cache[q_cache_key] = (result_quote, cur_sig)
+        return result_quote
 
     def _option_fill_price_at_bar(self, order) -> tuple:
         """(price, source) for an option order at the current bar; (None, None) if no price.
@@ -6463,7 +6757,7 @@ class BacktestingBroker(Broker):
         if cache is None:
             cache = {}
             self._option_valuation_bar_cache = cache
-        key = (asset, length)
+        key = (asset, quote, length)
         hit = cache.get(key)
         if hit is not None and hit[0] == bucket:
             return hit[1]
@@ -6471,28 +6765,27 @@ class BacktestingBroker(Broker):
         cache[key] = (bucket, frame)
         return frame
 
-    def _valuation_arrays(self, asset, quote, length: int, bucket):
-        """(UTC nanosecond stamps, closes) of ``_recent_real_bars`` from the data source's arrays.
-
-        Only for data sources that offer ``recent_bar_arrays`` and only when it answers; None
-        means "use the frame path". Remembered for the current valuation bar like
-        ``_valuation_bars``. The rows are the ones ``_read_recent_real_bars`` keeps: the
-        execution-bar request, then nothing after the current minute.
-        """
-        lookup = getattr(self.data_source, "recent_bar_arrays", None)
-        if not callable(lookup) or getattr(asset, "asset_type", None) == "crypto":
-            return None
-        source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
-        if source_name not in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
-            return None
-        cache = getattr(self, "_option_valuation_array_cache", None)
+    def _valuation_arrays_full(self, asset, quote, length: int, bucket):
+        """(UTC nanosecond stamps, opens, closes) of ``_recent_real_bars`` from data source arrays."""
+        cache = self.__dict__.get("_option_valuation_array_full_cache")
         if cache is None:
             cache = {}
-            self._option_valuation_array_cache = cache
-        key = (asset, int(length))
+            self.__dict__["_option_valuation_array_full_cache"] = cache
+        key = (asset, quote, int(length))
         hit = cache.get(key)
         if hit is not None and hit[0] == bucket:
             return hit[1]
+        ds = self.data_source
+        ds_cap = self.__dict__.get("_valuation_arrays_source_cap")
+        if ds_cap is None or ds_cap[0] is not ds:
+            lookup = getattr(ds, "recent_bar_arrays", None)
+            source_name = str(getattr(ds, "SOURCE", "") or "").upper()
+            supported = callable(lookup) and source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}
+            ds_cap = (ds, supported, lookup, source_name)
+            self.__dict__["_valuation_arrays_source_cap"] = ds_cap
+        if not ds_cap[1] or getattr(asset, "asset_type", None) == "crypto":
+            return None
+        lookup, source_name = ds_cap[2], ds_cap[3]
         result = None
         try:
             timeshift, kwargs = self._execution_bar_request(source_name)
@@ -6500,15 +6793,26 @@ class BacktestingBroker(Broker):
         except Exception:
             got = None
         if got is not None:
-            stamps, _opens, closes = got
-            now = pd.Timestamp(self.datetime)
-            if len(stamps) and now.tz is not None:
+            stamps, opens, closes = got
+            now_ns = self._current_broker_datetime_ns()
+            if len(stamps) and now_ns is not None:
                 # _read_recent_real_bars keeps rows whose minute is at or before the current one.
-                keep = (stamps // 60_000_000_000) <= (now.value // 60_000_000_000)
-                stamps, closes = stamps[keep], closes[keep]
-                result = (stamps, closes) if len(stamps) else None
+                cur_min = now_ns // 60_000_000_000
+                if (int(stamps[-1]) // 60_000_000_000) <= cur_min:
+                    result = (stamps, opens, closes)
+                else:
+                    keep = (stamps // 60_000_000_000) <= cur_min
+                    stamps, opens, closes = stamps[keep], opens[keep], closes[keep]
+                    result = (stamps, opens, closes) if len(stamps) else None
         cache[key] = (bucket, result)
         return result
+
+    def _valuation_arrays(self, asset, quote, length: int, bucket):
+        """(UTC nanosecond stamps, closes) of ``_recent_real_bars`` from the data source's arrays."""
+        full = self._valuation_arrays_full(asset, quote, length, bucket)
+        if full is None:
+            return None
+        return full[0], full[2]
 
     def option_marks_for_valuation(self, assets, quote) -> dict:
         """{contract: estimated price} for held option contracts with no real price on this bar.
@@ -6525,13 +6829,18 @@ class BacktestingBroker(Broker):
         black_scholes_forward_price, implied_volatility_forward = fns
 
         marks = {}
-        now = pd.Timestamp(self.datetime)
-        if now.tz is None:
-            now = now.tz_localize("America/New_York")
         daily = str(getattr(self.data_source, "_timestep", "minute")) == "day"
-        today = now.date()
-        phase = self._daily_session_phase(now) if daily else None
-        bucket = today if daily else now.floor("min")
+        now_ns = None if daily else self._current_broker_datetime_ns()
+        if now_ns is not None:
+            now = None
+            today = None
+            phase = None
+            bucket = now_ns // 60_000_000_000
+        else:
+            now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+            today = now.date()
+            phase = self._daily_session_phase(now) if daily else None
+            bucket = today if daily else safe_tz_floor(now, "min")
         lookback = self.OPTION_IV_LOOKBACK_DAY_BARS if daily else self.OPTION_IV_LOOKBACK_MINUTE_BARS
         iv_cache = getattr(self, "_option_valuation_iv_cache", None)
         if iv_cache is None:
@@ -6559,7 +6868,8 @@ class BacktestingBroker(Broker):
                     last_ts = None
                     # Same rule as _bar_matches_now (minute of the last bar == current minute);
                     # US exchange offsets are whole minutes, so UTC minutes compare the same.
-                    last_bar_now = int(stamps[-1]) // 60_000_000_000 == now.value // 60_000_000_000
+                    cmp_ns = now_ns if now_ns is not None else now.value
+                    last_bar_now = int(stamps[-1]) // 60_000_000_000 == cmp_ns // 60_000_000_000
                 else:
                     last_bar_now = None
                     frame = self._valuation_bars(asset, quote, 3, bucket)
@@ -6575,6 +6885,8 @@ class BacktestingBroker(Broker):
                 elif last_bar_now if last_bar_now is not None else self._bar_matches_now(last_ts):
                     self._count_option_valuation_mark("real")
                     continue
+                if now is None:
+                    now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
                 # A source whose quotes never carry a bid or ask (trade-bar sources) cannot
                 # answer this check; asking costs a full quote lookup per leg per bar.
                 quotes_have_bid_ask = getattr(self.data_source, "quotes_have_bid_ask", None)
@@ -6792,11 +7104,7 @@ class BacktestingBroker(Broker):
                         last_dt = df_check.index.max() if df_check is not None and hasattr(df_check, "index") else None
 
                         def _ny_date(value):
-                            ts = pd.Timestamp(value)
-                            if ts.tz is None:
-                                ts = ts.tz_localize("America/New_York")
-                            else:
-                                ts = ts.tz_convert("America/New_York")
+                            ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                             return ts.date()
 
                         if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):

@@ -2282,12 +2282,19 @@ def _create_tearsheet_impl(
     return result
 
 
+_WAIT_FOR_RISK_FREE_PREFETCH = None
+
+
 def get_risk_free_rate(dt: datetime = None):
     # A backtest starts downloading this series in the background; join it so the lookup
     # reads the freshly cached series instead of downloading it a second time.
-    from lumibot.tools.report_speedups import wait_for_risk_free_prefetch
+    global _WAIT_FOR_RISK_FREE_PREFETCH
+    if _WAIT_FOR_RISK_FREE_PREFETCH is None:
+        from lumibot.tools.report_speedups import wait_for_risk_free_prefetch
 
-    wait_for_risk_free_prefetch()
+        _WAIT_FOR_RISK_FREE_PREFETCH = wait_for_risk_free_prefetch
+
+    _WAIT_FOR_RISK_FREE_PREFETCH()
     try:
         result = yh.get_risk_free_rate(dt=dt)
     except Exception as e:

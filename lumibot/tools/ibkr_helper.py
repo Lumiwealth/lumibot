@@ -6099,6 +6099,7 @@ def _lookup_conid_remote(
         raise RuntimeError(message)
 
     contract_infos: Dict[int, Dict[str, Any]] = {}
+    last_contract_info_error: Optional[Exception] = None
 
     def _forex_symbol_tokens(raw_sym: str) -> tuple[str, Optional[str]]:
         token = str(raw_sym or "").strip().upper()
@@ -6127,7 +6128,7 @@ def _lookup_conid_remote(
         return False
 
     def _get_contract_info_cached(conid: int) -> Dict[str, Any]:
-        nonlocal definite_answers
+        nonlocal definite_answers, last_contract_info_error
         if conid not in contract_infos:
             try:
                 info = _fetch_contract_info(conid)
@@ -6138,6 +6139,7 @@ def _lookup_conid_remote(
                     exc,
                 )
                 definite_answers = False
+                last_contract_info_error = exc
                 info = {}
             if not isinstance(info, dict) or not info:
                 definite_answers = False
@@ -6261,6 +6263,8 @@ def _lookup_conid_remote(
         _record_negative_conid(key=_conid_key(asset=asset, quote=quote, exchange=exchange).to_key(), reason="no_conid", message=message)
     else:
         logger.warning("IBKR conid lookup for %s got a non-definite answer; not stored as a miss.", asset.symbol)
+    if last_contract_info_error is not None:
+        raise RuntimeError(f"{message}: {last_contract_info_error}") from last_contract_info_error
     raise RuntimeError(message)
 
 

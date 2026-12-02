@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "177f1f68e3685783e024db0f77bcf5fa69c772cee4d91a000c3c86de96884b98",
+    "candidate_runtime_fingerprint": "7b7f2d069e251962dadcd5aed40fa6f38bf4daa00b8ccaa8c7c56541e84d22d7",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",

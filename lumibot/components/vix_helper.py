@@ -95,22 +95,27 @@ class VixHelper:
         if not idx.is_monotonic_increasing:
             df.sort_index(inplace=True)
             idx = df.index
-        index_ns = idx.asi8
+        try:
+            ns_idx = idx.as_unit("ns")
+        except (AttributeError, TypeError):
+            ns_idx = idx
+        index_ns = ns_idx.asi8
         open_arr = df["Open"].to_numpy() if "Open" in df.columns else None
         close_arr = df["Close"].to_numpy() if "Close" in df.columns else None
         idx_tz = idx.tz
         self._series_index_cache[attr_name] = (df, n, index_ns, open_arr, close_arr, idx_tz)
         return index_ns, open_arr, close_arr, idx_tz
 
+    _EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
     @staticmethod
     def _datetime_to_index_ns(dt_val, idx_tz) -> int:
         """Convert a datetime/Timestamp to int64 nanoseconds matching ``idx_tz`` safely across DST."""
         if idx_tz is not None and isinstance(dt_val, datetime.datetime) and not isinstance(dt_val, pd.Timestamp):
             if dt_val.tzinfo is not None:
-                # Exact integer ns epoch without boxing pd.Timestamp
-                ts_sec = dt_val.timestamp()
-                sec_int = int(ts_sec)
-                return sec_int * 1_000_000_000 + dt_val.microsecond * 1_000
+                # Exact integer ns epoch without float rounding or boxing pd.Timestamp
+                delta = dt_val - VixHelper._EPOCH_UTC
+                return ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
         ts = pd.Timestamp(dt_val)
         if idx_tz is not None:
             if ts.tzinfo is None:

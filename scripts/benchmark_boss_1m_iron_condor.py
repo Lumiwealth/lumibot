@@ -2,10 +2,10 @@
 """Deterministic $0.00 offline Boss Benchmark & Parity Harness for LumiBot backtesting.
 
 Benchmarks and records exact trade-by-trade + equity-curve fingerprints for:
-1. ``boss-full``: 2-year (504 trading days, 196,560 1-minute bars) SPY + SPX Iron Condor
+1. ``boss-full``: 2-year (504 scheduled NYSE trading sessions of 1-minute bars) SPY + SPX Iron Condor
    checking delta, quotes, VIX, and VIX1D every minute via AlpacaBacktesting +
    RoutedBacktestingPandas companion + OptionsHelper + VixHelper.
-2. ``boss-quick``: 21-trading-day (8,190 1-minute bars) slice of the exact same Boss strategy
+2. ``boss-quick``: 21-trading-day slice of the exact same Boss strategy
    for rapid cProfile iteration and exact parity checks.
 3. ``high-trades``: High-trade-count (16,000+ fills) 1-minute strategy stress test for
    order/position/stats tracking scalability.
@@ -26,6 +26,7 @@ import os
 import pstats
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -160,7 +161,12 @@ def _build_option_minute_frame(
 
     spots = sub["open"].to_numpy(dtype=float)
     exp_ns = pd.Timestamp(exp_close).value
-    ts_ns = sub.index.asi8
+    sub_idx = sub.index
+    try:
+        sub_idx = sub_idx.as_unit("ns")
+    except (AttributeError, TypeError):
+        pass
+    ts_ns = sub_idx.asi8
     t_years = np.maximum((exp_ns - ts_ns) / (365.0 * 86400.0 * 1e9), 1.0 / (365.0 * 1440.0))
 
     # Vectorized Black-Scholes (exact match with black_scholes_forward_price at r=0)
@@ -246,11 +252,11 @@ class OfflineBossAlpacaBacktesting(AlpacaBacktesting):
         # Pre-seed option contract month listings for BOTH SPY and SPX
         trading_dates = sorted({ts.date() for ts in spy_df.index})
         expirations = _weekly_expirations(trading_dates)
-        self._preseed_option_months("SPY", spy_df, expirations, step=2.0, half_strikes=14)
-        self._preseed_option_months("SPX", spx_df, expirations, step=25.0, half_strikes=14)
+        self._preseed_option_months("SPY", spy_df, expirations, step=2.0, half_strikes=18)
+        self._preseed_option_months("SPX", spx_df, expirations, step=25.0, half_strikes=18)
 
-        # Configure real RoutedBacktestingPandas companion for INDEX assets (SPX, VIX, VIX1D)
-        # matching BotSpot production routing where Alpaca serves stocks/options and companion serves indices!
+        # Configure real RoutedBacktestingPandas companion where Alpaca serves synthetic stocks
+        # and options while the companion serves synthetic indices (SPX, VIX, VIX1D).
         self._other_source_routes = {"index": "ibkr"}
         companion = RoutedBacktestingPandas(
             datetime_start=datetime_start,
@@ -285,11 +291,17 @@ class OfflineBossAlpacaBacktesting(AlpacaBacktesting):
     ) -> None:
         memory = self._state("_option_contract_months", dict)
         by_month: dict[dt.date, list] = {}
-        # Map each date to spot price for centered strike grids
+        # Center each expiration's strike grid using only the price available when the contract
+        # series is listed (7 days before expiry, or the first trading day of the window), never
+        # the future expiration-day price, so strike selection has zero lookahead bias.
         day_spots = underlying_df["open"].groupby(underlying_df.index.date).first().to_dict()
+        sorted_days = sorted(day_spots)
         fallback_spot = float(underlying_df["open"].iloc[0])
         for exp in expirations:
-            spot = float(day_spots.get(exp, fallback_spot))
+            list_cutoff = exp - dt.timedelta(days=7)
+            prior_days = [d for d in sorted_days if d <= list_cutoff]
+            listing_day = prior_days[-1] if prior_days else sorted_days[0]
+            spot = float(day_spots.get(listing_day, fallback_spot))
             atm = round(spot / step) * step
             strikes = [float(atm + i * step) for i in range(-half_strikes, half_strikes + 1) if atm + i * step > 0]
             month_start = exp.replace(day=1)
@@ -304,6 +316,12 @@ class OfflineBossAlpacaBacktesting(AlpacaBacktesting):
         while cur <= end_m:
             memory[(symbol, cur)] = sorted(set(by_month.get(cur, [])))
             cur = self._next_month(cur)
+
+    def _load_option_months(self, symbol: str, months: list) -> None:
+        """Keep synthetic option listings strictly in memory (never read/write real Alpaca cache)."""
+        memory = self._state("_option_contract_months", dict)
+        for month in months:
+            memory.setdefault((symbol, month), [])
 
     def _fetch_option_contracts(self, symbol: str, first: dt.date, last: dt.date):
         """Offline benchmark never makes network requests for out-of-window contract months."""
@@ -355,12 +373,56 @@ class OfflineBossAlpacaBacktesting(AlpacaBacktesting):
         raise RuntimeError(f"Unexpected offline download request for {base_asset} ({timestep})")
 
 
+class _OfflineVixHelper(VixHelper):
+    """Benchmark-only VixHelper that supplies fixed synthetic tables without network refreshes."""
+
+    def __init__(self, strategy, vix_daily_df: pd.DataFrame, vix1d_daily_df: pd.DataFrame) -> None:
+        super().__init__(strategy)
+        self.historical_vix = vix_daily_df
+        self.historical_vix_1d = vix1d_daily_df
+
+    @property
+    def last_historical_vix_update(self):
+        # Always report today's date so VixHelper never triggers a Yahoo refresh across midnight.
+        return dt.datetime.now()
+
+    @last_historical_vix_update.setter
+    def last_historical_vix_update(self, _value):
+        pass
+
+    @property
+    def last_historical_vix_1d_update(self):
+        return dt.datetime.now()
+
+    @last_historical_vix_1d_update.setter
+    def last_historical_vix_1d_update(self, _value):
+        pass
+
+    @property
+    def last_historical_gvz_update(self):
+        return dt.datetime.now()
+
+    @last_historical_gvz_update.setter
+    def last_historical_gvz_update(self, _value):
+        pass
+
+    def update_historical_vix_data(self):
+        return None
+
+    def update_historical_vix_1d_data(self):
+        return None
+
+    def update_historical_gvz_data(self):
+        return None
+
+
 class BossSpySpxIronCondorStrategy(Strategy):
     """2-year 1M SPY + SPX Iron Condor checking delta, quotes, VIX, and VIX1D every minute."""
 
     parameters = {
         "vix_daily_df": None,
         "vix1d_daily_df": None,
+        "session_close_by_date": None,
         "target_put_delta": -0.16,
         "target_call_delta": 0.16,
         "max_vix": 30.0,
@@ -373,14 +435,11 @@ class BossSpySpxIronCondorStrategy(Strategy):
         self.sleeptime = "1M"
         self.set_market("NYSE")
         self.options_helper = OptionsHelper(self)
-        self.vix_helper = VixHelper(self)
-
-        # Pre-seed VixHelper's daily tables offline (zero Yahoo HTTP calls)
-        now_actual = dt.datetime.now()
-        self.vix_helper.historical_vix = self.parameters["vix_daily_df"]
-        self.vix_helper.last_historical_vix_update = now_actual
-        self.vix_helper.historical_vix_1d = self.parameters["vix1d_daily_df"]
-        self.vix_helper.last_historical_vix_1d_update = now_actual
+        self.vix_helper = _OfflineVixHelper(
+            self,
+            self.parameters["vix_daily_df"],
+            self.parameters["vix1d_daily_df"],
+        )
 
         self.spy = Asset("SPY", asset_type=Asset.AssetType.STOCK)
         self.spx = Asset("SPX", asset_type=Asset.AssetType.INDEX)
@@ -431,7 +490,11 @@ class BossSpySpxIronCondorStrategy(Strategy):
         entry_credit = info["entry_credit"]
         pnl_pct = (entry_credit - close_debit) / max(entry_credit, 0.05)
 
-        force_exit = now.date() == info["expiry"] and now.hour == 15 and now.minute >= 40
+        session_closes = self.parameters.get("session_close_by_date") or {}
+        close_hm = session_closes.get(now.date(), 16 * 60)
+        exit_hm = close_hm - 20
+        now_hm = now.hour * 60 + now.minute
+        force_exit = now.date() == info["expiry"] and now_hm >= exit_hm
         if (
             force_exit
             or pnl_pct >= self.parameters["profit_take_pct"]
@@ -606,33 +669,74 @@ class HighTradeCountScalperStrategy(Strategy):
             _ = self.get_positions()
 
 
+@contextmanager
+def _without_backtesting_datasource_env():
+    """Prevent external BACKTESTING_DATA_SOURCE env overrides from replacing the offline fixture."""
+    saved = {}
+    for var in ("BACKTESTING_DATA_SOURCE", "BACKTESTING_DATA_SOURCES"):
+        if var in os.environ:
+            saved[var] = os.environ.pop(var)
+    try:
+        yield
+    finally:
+        for var, val in saved.items():
+            os.environ[var] = val
+
+
 def _extract_parity_fingerprint(strat: Strategy) -> dict[str, Any]:
     broker = strat.broker
-    filled_orders = list(broker._filled_orders.get_list())
+    # Fingerprint the COMPLETE untrimmed execution-event stream (broker._trade_event_log_df),
+    # leaving broker._filled_orders retention trimming enabled during the run.
+    trade_df = broker._trade_event_log_df
     fills = []
-    for o in filled_orders:
-        a = o.asset
-        fills.append(
-            {
-                "symbol": getattr(a, "symbol", None),
-                "asset_type": str(getattr(a, "asset_type", "")),
-                "strike": float(a.strike) if getattr(a, "strike", None) is not None else None,
-                "right": str(getattr(a, "right", "") or ""),
-                "expiration": a.expiration.isoformat() if getattr(a, "expiration", None) is not None else None,
-                "side": str(getattr(o, "side", "")),
-                "qty": round(float(getattr(o, "quantity", 0) or 0), 6),
-                "price": round(float(o.get_fill_price() or 0.0), 6),
-            }
-        )
+    if trade_df is not None and not trade_df.empty:
+        for row in trade_df.to_dict(orient="records"):
+            status = str(row.get("status") or "").lower()
+            event_kind = str(row.get("event_kind") or "trade").lower()
+            if event_kind != "trade" or status not in {"fill", "partial_fill", "filled"}:
+                continue
+            t_val = row.get("time")
+            t_str = t_val.isoformat() if hasattr(t_val, "isoformat") else str(t_val)
+            exp_val = row.get("asset.expiration")
+            if exp_val is None or (isinstance(exp_val, float) and math.isnan(exp_val)) or pd.isna(exp_val):
+                exp_str = None
+            elif hasattr(exp_val, "isoformat"):
+                exp_str = exp_val.isoformat()
+            else:
+                exp_str = str(exp_val)
+            strike_val = row.get("asset.strike")
+            strike_out = (
+                None
+                if (strike_val is None or pd.isna(strike_val))
+                else repr(float(strike_val))
+            )
+            qty_val = row.get("filled_quantity")
+            price_val = row.get("price")
+            cost_val = row.get("trade_cost")
+            fills.append(
+                {
+                    "time": t_str,
+                    "symbol": row.get("symbol"),
+                    "asset_type": str(row.get("asset.asset_type") or ""),
+                    "strike": strike_out,
+                    "right": str(row.get("asset.right") or ""),
+                    "expiration": exp_str,
+                    "side": str(row.get("side") or ""),
+                    "status": status,
+                    "qty": repr(float(qty_val)) if (qty_val is not None and not pd.isna(qty_val)) else None,
+                    "price": repr(float(price_val)) if (price_val is not None and not pd.isna(price_val)) else None,
+                    "trade_cost": repr(float(cost_val)) if (cost_val is not None and not pd.isna(cost_val)) else None,
+                }
+            )
     fills_hash = hashlib.sha256(json.dumps(fills, sort_keys=True).encode()).hexdigest()
 
     stats_rows = []
     for row in strat._stats_list:
         dt_val = row.get("datetime")
         dt_str = dt_val.isoformat() if hasattr(dt_val, "isoformat") else str(dt_val)
-        pv = round(float(row.get("portfolio_value", 0.0) or 0.0), 4)
-        cash = round(float(row.get("cash", 0.0) or 0.0), 4)
-        stats_rows.append((dt_str, pv, cash))
+        pv = float(row.get("portfolio_value", 0.0) or 0.0)
+        cash = float(row.get("cash", 0.0) or 0.0)
+        stats_rows.append((dt_str, repr(pv), repr(cash)))
     equity_hash = hashlib.sha256(json.dumps(stats_rows).encode()).hexdigest()
 
     return {
@@ -641,11 +745,17 @@ def _extract_parity_fingerprint(strat: Strategy) -> dict[str, Any]:
         "fills_sha256": fills_hash,
         "stats_row_count": len(stats_rows),
         "equity_sha256": equity_hash,
-        "start_portfolio_value": stats_rows[0][1] if stats_rows else None,
-        "mid_portfolio_value": stats_rows[len(stats_rows) // 2][1] if stats_rows else None,
-        "end_portfolio_value": stats_rows[-1][1] if stats_rows else None,
-        "end_cash": stats_rows[-1][2] if stats_rows else None,
+        "start_portfolio_value": float(stats_rows[0][1]) if stats_rows else None,
+        "mid_portfolio_value": float(stats_rows[len(stats_rows) // 2][1]) if stats_rows else None,
+        "end_portfolio_value": float(stats_rows[-1][1]) if stats_rows else None,
+        "end_cash": float(stats_rows[-1][2]) if stats_rows else None,
     }
+
+
+def _select_trading_days(all_days: pd.DataFrame, num_days: int) -> pd.DataFrame:
+    if type(num_days) is not int or num_days < 1 or num_days > len(all_days):
+        raise ValueError(f"num_days must be between 1 and {len(all_days)}, got {num_days!r}")
+    return all_days.iloc[:num_days]
 
 
 def run_boss_benchmark(num_days: int, *, profile_out: str | None = None) -> dict[str, Any]:
@@ -656,11 +766,17 @@ def run_boss_benchmark(num_days: int, *, profile_out: str | None = None) -> dict
         end_date=NY_TZ.localize(dt.datetime(2026, 2, 1, 0, 0)),
         tzinfo=NY_TZ,
     )
-    # Use full sessions so 504 days = 196,560 minute bars (or exact calendar sessions in range)
-    selected_days = all_days.iloc[:num_days]
+    selected_days = _select_trading_days(all_days, num_days)
     minute_index = _build_session_minute_index(selected_days)
+    full_2yr_days = all_days.iloc[: min(504, len(all_days))]
+    full_2yr_bars = len(_build_session_minute_index(full_2yr_days))
     start_dt = minute_index[0].to_pydatetime()
     end_dt = minute_index[-1].to_pydatetime()
+
+    session_close_by_date: dict[dt.date, int] = {}
+    for _, row in selected_days.iterrows():
+        m_close = pd.Timestamp(row["market_close"]).tz_convert(NY_TZ)
+        session_close_by_date[m_close.date()] = m_close.hour * 60 + m_close.minute
 
     gen_t0 = time.perf_counter()
     spy_df = _generate_gbm_ohlcv(minute_index, start_price=475.0, drift_annual=0.10, vol_annual=0.15, seed=101)
@@ -699,22 +815,28 @@ def run_boss_benchmark(num_days: int, *, profile_out: str | None = None) -> dict
         if profiler is not None:
             profiler.enable()
         try:
-            _results, strat = BossSpySpxIronCondorStrategy.run_backtest(
-                datasource_class=_PrebuiltSource,
-                backtesting_start=start_dt,
-                backtesting_end=end_dt,
-                budget=250_000.0,
-                parameters={"vix_daily_df": vix_daily, "vix1d_daily_df": vix1d_daily},
-                show_plot=False,
-                show_tearsheet=False,
-                save_tearsheet=False,
-                show_indicators=False,
-                save_logfile=False,
-                save_stats_file=False,
-                show_progress_bar=False,
-                quiet_logs=True,
-                benchmark_asset=None,
-            )
+            with _without_backtesting_datasource_env():
+                _results, strat = BossSpySpxIronCondorStrategy.run_backtest(
+                    datasource_class=_PrebuiltSource,
+                    backtesting_start=start_dt,
+                    backtesting_end=end_dt,
+                    budget=250_000.0,
+                    risk_free_rate=0.045,
+                    parameters={
+                        "vix_daily_df": vix_daily,
+                        "vix1d_daily_df": vix1d_daily,
+                        "session_close_by_date": session_close_by_date,
+                    },
+                    show_plot=False,
+                    show_tearsheet=False,
+                    save_tearsheet=False,
+                    show_indicators=False,
+                    save_logfile=False,
+                    save_stats_file=False,
+                    show_progress_bar=False,
+                    quiet_logs=True,
+                    benchmark_asset=None,
+                )
         finally:
             if profiler is not None:
                 profiler.disable()
@@ -745,14 +867,15 @@ def run_boss_benchmark(num_days: int, *, profile_out: str | None = None) -> dict
                 }
             )
 
+    actual_days = len(selected_days)
     return {
-        "mode": f"boss_{num_days}d",
-        "trading_days": num_days,
+        "mode": f"boss_{actual_days}d",
+        "trading_days": actual_days,
         "minute_bars": len(minute_index),
         "data_gen_seconds": round(gen_elapsed, 3),
         "backtest_seconds": round(elapsed, 3),
         "bars_per_second": round(len(minute_index) / max(elapsed, 1e-6), 1),
-        "projected_2yr_seconds": round(elapsed * (196_560.0 / max(len(minute_index), 1)), 2),
+        "projected_2yr_seconds": round(elapsed * (float(full_2yr_bars) / max(len(minute_index), 1)), 2),
         "fingerprint": fingerprint,
         "top_cumtime": top_cum,
         "top_tottime": top_tot,
@@ -767,7 +890,7 @@ def run_high_trade_benchmark(num_days: int = 45, *, profile_out: str | None = No
         end_date=NY_TZ.localize(dt.datetime(2024, 6, 1, 0, 0)),
         tzinfo=NY_TZ,
     )
-    selected_days = all_days.iloc[:num_days]
+    selected_days = _select_trading_days(all_days, num_days)
     minute_index = _build_session_minute_index(selected_days)
     start_dt = minute_index[0].to_pydatetime()
     end_dt = minute_index[-1].to_pydatetime()
@@ -781,22 +904,24 @@ def run_high_trade_benchmark(num_days: int = 45, *, profile_out: str | None = No
     if profiler is not None:
         profiler.enable()
     try:
-        _results, strat = HighTradeCountScalperStrategy.run_backtest(
-            PandasDataBacktesting,
-            start_dt,
-            end_dt,
-            pandas_data=pandas_data,
-            budget=100_000.0,
-            show_plot=False,
-            show_tearsheet=False,
-            save_tearsheet=False,
-            show_indicators=False,
-            save_logfile=False,
-            save_stats_file=False,
-            show_progress_bar=False,
-            quiet_logs=True,
-            benchmark_asset=None,
-        )
+        with _without_backtesting_datasource_env():
+            _results, strat = HighTradeCountScalperStrategy.run_backtest(
+                PandasDataBacktesting,
+                start_dt,
+                end_dt,
+                pandas_data=pandas_data,
+                budget=100_000.0,
+                risk_free_rate=0.045,
+                show_plot=False,
+                show_tearsheet=False,
+                save_tearsheet=False,
+                show_indicators=False,
+                save_logfile=False,
+                save_stats_file=False,
+                show_progress_bar=False,
+                quiet_logs=True,
+                benchmark_asset=None,
+            )
     finally:
         if profiler is not None:
             profiler.disable()
@@ -827,9 +952,10 @@ def run_high_trade_benchmark(num_days: int = 45, *, profile_out: str | None = No
                 }
             )
 
+    actual_days = len(selected_days)
     return {
-        "mode": f"high_trades_{num_days}d",
-        "trading_days": num_days,
+        "mode": f"high_trades_{actual_days}d",
+        "trading_days": actual_days,
         "minute_bars": len(minute_index),
         "backtest_seconds": round(elapsed, 3),
         "bars_per_second": round(len(minute_index) / max(elapsed, 1e-6), 1),
@@ -847,15 +973,18 @@ def main():
     parser.add_argument("--json-out", type=str, default=None, help="Path to write JSON summary")
     args = parser.parse_args()
 
-    if args.mode == "boss-quick":
-        days = args.days or 21
-        summary = run_boss_benchmark(days, profile_out=args.profile_out)
-    elif args.mode == "boss-full":
-        days = args.days or 504
-        summary = run_boss_benchmark(days, profile_out=args.profile_out)
-    else:
-        days = args.days or 45
-        summary = run_high_trade_benchmark(days, profile_out=args.profile_out)
+    try:
+        if args.mode == "boss-quick":
+            days = 21 if args.days is None else args.days
+            summary = run_boss_benchmark(days, profile_out=args.profile_out)
+        elif args.mode == "boss-full":
+            days = 504 if args.days is None else args.days
+            summary = run_boss_benchmark(days, profile_out=args.profile_out)
+        else:
+            days = 45 if args.days is None else args.days
+            summary = run_high_trade_benchmark(days, profile_out=args.profile_out)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     print(json.dumps(summary, indent=2))
     if args.json_out:

@@ -1450,6 +1450,7 @@ class Broker(ABC):
         self._tracked_orders_cache_key = None
         self._tracked_orders_filter_cache.clear()
         self._active_tracked_orders_filter_cache.clear()
+        self.__dict__.pop("_bucket_filter_indexes", None)
 
     @staticmethod
     def _iter_order_tree(orders):
@@ -1757,6 +1758,7 @@ class Broker(ABC):
         if (matched_order.order_class == Order.OrderClass.MULTILEG
                 and matched_order.asset.asset_type == "multileg" and order_lumi.asset != matched_order.asset):
             order_lumi.asset = matched_order.asset
+            self.__dict__.pop("_bucket_filter_indexes", None)
             changed = True
         if matched_order.child_orders:
             order_lumi.child_orders = [

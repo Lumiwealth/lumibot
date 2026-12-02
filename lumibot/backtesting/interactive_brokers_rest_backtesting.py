@@ -827,6 +827,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         # Only write the legacy key for minute data to avoid collisions with daily bars.
         if dataset_key == "minute":
             self._data_store[legacy_key] = data
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
     @staticmethod
     def _explicit_future_history_end(asset, end_dt: datetime) -> datetime:

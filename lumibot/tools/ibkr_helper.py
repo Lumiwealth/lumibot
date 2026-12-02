@@ -147,9 +147,9 @@ IBKR_INTRADAY_HISTORY_DELAY = timedelta(minutes=20)
 IBKR_STOCK_INDEX_HOURLY_REPAIR_PERIOD = "2000h"
 
 IBKR_CONID_NEGATIVE_CACHE_TTL_SECONDS = 24 * 60 * 60  # 24h (persisted via BacktestCacheManager when enabled)
-# Raise when the stock/index lookup learns new symbol forms, so misses stored by an older lookup are
+# Raise when the stock/index/forex lookup learns new symbol forms, so misses stored by an older lookup are
 # asked again instead of blocking the improved lookup for up to a day.
-IBKR_CONID_NEGATIVE_LOOKUP_VERSION = 2
+IBKR_CONID_NEGATIVE_LOOKUP_VERSION = 3
 
 
 class IbkrFuturesConidLookupError(RuntimeError):
@@ -6127,8 +6127,11 @@ def _lookup_conid_remote(
         return False
 
     def _get_contract_info_cached(conid: int) -> Dict[str, Any]:
+        nonlocal definite_answers
         if conid not in contract_infos:
             info = _fetch_contract_info(conid)
+            if not isinstance(info, dict) or not info:
+                definite_answers = False
             contract_infos[conid] = info if isinstance(info, dict) else {}
         return contract_infos[conid]
 
@@ -7362,8 +7365,14 @@ def _conid_key(asset: Asset, quote: Optional[Asset], exchange: Optional[str]) ->
             expiration = str(asset.expiration)
     if asset_type == "option":
         expiration = f"{expiration}|{_option_strike_text(asset)}|{str(getattr(asset, 'right', '') or '').upper()}"
+    if asset_type == "forex":
+        # Version forex cache keys so legacy conids.json entries poisoned by non-CASH STK symbols
+        # (e.g. STK 'USD' under forex|USD|JPY||) are ignored and re-resolved via CASH/CMDTY checks.
+        key_asset_type = "forex:v2"
+    else:
+        key_asset_type = asset_type
     return IbkrConidKey(
-        asset_type=asset_type,
+        asset_type=key_asset_type,
         symbol=symbol,
         quote_symbol=quote_symbol,
         exchange=exch,

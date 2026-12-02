@@ -3,7 +3,7 @@ import logging
 import math
 import os
 import subprocess
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional, Union
 
@@ -1152,6 +1152,7 @@ class ThetaDataBacktestingPandas(PandasData):
         if cached_data is not None and canonical_key not in self.pandas_data:
             self.pandas_data[canonical_key] = cached_data
             self._data_store[canonical_key] = cached_data
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
         existing_meta = self._dataset_metadata.get(canonical_key)
         if existing_meta is None and legacy_key in self._dataset_metadata:
@@ -2836,9 +2837,12 @@ class ThetaDataBacktestingPandas(PandasData):
 
         dt = self.get_datetime()
         now_ns_utc = None
-        if isinstance(dt, datetime) and getattr(dt, "tzinfo", None) is not None:
+        if isinstance(dt, pd.Timestamp) and dt.tzinfo is not None:
+            now_ns_utc = int(dt.value)
+        elif isinstance(dt, datetime) and getattr(dt, "tzinfo", None) is not None:
             try:
-                now_ns_utc = int(round(dt.timestamp() * 1_000_000_000))
+                delta = dt - datetime(1970, 1, 1, tzinfo=timezone.utc)
+                now_ns_utc = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
             except Exception:
                 now_ns_utc = None
         four_days_ns = 345_600_000_000_000  # 4 * 86400 * 1e9

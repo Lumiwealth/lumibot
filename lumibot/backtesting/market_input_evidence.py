@@ -7,6 +7,7 @@ actually returned them. Its manifest states the scope and any incomplete capture
 from __future__ import annotations
 
 import csv
+from datetime import datetime
 from decimal import Decimal
 import hashlib
 from contextlib import contextmanager
@@ -357,6 +358,15 @@ class MarketInputEvidence:
                 self._last_scalar_observation = None
                 self._last_price_max_ts = None
                 self._last_price_fps_at_max_ts.clear()
+                try:
+                    self._row_count = self._connection.execute("SELECT COUNT(*) FROM input_rows").fetchone()[0]
+                    self._observation_count = self._connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+                    self._last_price_payload_bytes = self._connection.execute(
+                        "SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) FROM observations "
+                        "WHERE json_extract(payload, '$.purpose') = 'last_price'"
+                    ).fetchone()[0]
+                except Exception:
+                    pass
                 self.incomplete.add("capture_error")
             finally:
                 self._deferred_pending_writes = 0
@@ -418,7 +428,10 @@ class MarketInputEvidence:
         most of a 500-stock scan's time; the records and their order are unchanged.
         """
         with self.lock:
-            self._flush_pending_last_price_locked()
+            if not self._batch_depth and self._deferred_commit_depth:
+                self._flush_deferred_locked()
+            else:
+                self._flush_pending_last_price_locked()
             initial_counts = self._row_count, self._observation_count, self._last_price_payload_bytes
             if not self._batch_depth and not self._connection.in_transaction:
                 self._connection.execute("BEGIN")
@@ -436,7 +449,12 @@ class MarketInputEvidence:
                         self._row_count, self._observation_count, self._last_price_payload_bytes = initial_counts
                         self._serialized_rows.clear()
                         self._prefix_states.clear()
+                        self._last_frame_obs.clear()
                         self._last_scalar_observation = None
+                        self._last_price_max_ts = None
+                        self._last_price_fps_at_max_ts.clear()
+                        self._pending_last_price_rows.clear()
+                        self._pending_last_price_fps.clear()
                         self.incomplete.add("capture_error")
 
     def _read_records(self, table):
@@ -666,7 +684,7 @@ class MarketInputEvidence:
             literal, reason = None, reason or "unsupported_scalar"
         with self.lock:
             cached_when, when_iso = self._last_when_cache
-            if cached_when != when:
+            if not (cached_when is when and isinstance(when, datetime)):
                 when_iso = when.isoformat()
                 self._last_when_cache = (when, when_iso)
             observation = {"asset": self._encoded_identity(asset, quote),

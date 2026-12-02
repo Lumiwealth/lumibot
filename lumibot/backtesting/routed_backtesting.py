@@ -432,6 +432,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
         legacy_data = self._router._data_store.get(legacy_key)
         if legacy_data is None or legacy_data is existing or getattr(legacy_data, "timestep", None) == ts_unit:
             self._router._data_store[legacy_key] = data
+        self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         try:
             self._router._find_asset_in_data_store_cache.clear()
         except Exception:
@@ -943,6 +944,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         # multi-minute datasets (which would otherwise satisfy minute requests incorrectly).
         if dataset_key == "minute" and legacy_key not in self._router._data_store:
             self._router._data_store[legacy_key] = data
+        self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         return None
 
     def _fetch_df(

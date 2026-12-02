@@ -1,8 +1,10 @@
+import copy
 import os
 import pickle
 import re
 import time
 import random
+from collections import OrderedDict
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -84,12 +86,37 @@ class YahooHelper:
 
     # In-memory cache of loaded pickle files keyed by pickle_file_path -> (mtime_ns, size, _YahooData)
     # Prevents thousands of repeated disk pickle.load() calls per minute in backtests (e.g. ^IRX).
-    _PICKLE_MEM_CACHE = {}
-    _FORMATTED_DF_CACHE = {}
+    # Canonical cached objects stay private; public callers always receive isolated copies so
+    # mutating consumers (e.g. YahooData._append_data deleting Adj Close) cannot corrupt cached frames.
+    _PICKLE_MEM_CACHE = OrderedDict()
+    _PICKLE_MEM_CACHE_MAX = 256
+    _FORMATTED_DF_CACHE = OrderedDict()
+    _FORMATTED_DF_CACHE_MAX = 256
     _RISK_FREE_INDEX_CACHE = None
 
     @staticmethod
-    def check_pickle_file(symbol, type):
+    def _clone_yahoo_data(yahoo_data):
+        if yahoo_data is None:
+            return None
+        data = yahoo_data.data
+        if isinstance(data, pd.DataFrame):
+            cloned_data = data.copy(deep=True)
+        elif isinstance(data, (dict, list, set)):
+            cloned_data = copy.deepcopy(data)
+        else:
+            cloned_data = data
+        return _YahooData(yahoo_data.symbol, yahoo_data.type, cloned_data)
+
+    @staticmethod
+    def _put_pickle_mem_cache(pickle_file_path, mtime_ns, size, yahoo_data):
+        cache = YahooHelper._PICKLE_MEM_CACHE
+        cache[pickle_file_path] = (mtime_ns, size, yahoo_data)
+        cache.move_to_end(pickle_file_path)
+        while len(cache) > YahooHelper._PICKLE_MEM_CACHE_MAX:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _check_pickle_file_cached(symbol, type):
         if YahooHelper.CACHING_ENABLED:
             file_name = f"{symbol}_{type.lower()}.pickle"
             pickle_file_path = os.path.join(YahooHelper.LUMIBOT_YAHOO_CACHE_FOLDER, file_name)
@@ -102,6 +129,7 @@ class YahooHelper:
                 try:
                     st = os.stat(pickle_file_path)
                     if st.st_mtime_ns == cached_mem[0] and st.st_size == cached_mem[1]:
+                        YahooHelper._PICKLE_MEM_CACHE.move_to_end(pickle_file_path)
                         return cached_mem[2]
                 except OSError:
                     YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
@@ -120,9 +148,7 @@ class YahooHelper:
                     st = os.stat(pickle_file_path)
                     with open(pickle_file_path, "rb") as f:
                         loaded = pickle.load(f)
-                    if len(YahooHelper._PICKLE_MEM_CACHE) > 256:
-                        YahooHelper._PICKLE_MEM_CACHE.clear()
-                    YahooHelper._PICKLE_MEM_CACHE[pickle_file_path] = (st.st_mtime_ns, st.st_size, loaded)
+                    YahooHelper._put_pickle_mem_cache(pickle_file_path, st.st_mtime_ns, st.st_size, loaded)
                     return loaded
                 except Exception as e:
                     logger.error("Error while loading pickle file %s: %s" % (pickle_file_path, e))
@@ -134,6 +160,11 @@ class YahooHelper:
         return None
 
     @staticmethod
+    def check_pickle_file(symbol, type):
+        loaded = YahooHelper._check_pickle_file_cached(symbol, type)
+        return YahooHelper._clone_yahoo_data(loaded)
+
+    @staticmethod
     def dump_pickle_file(symbol, type, data):
         if YahooHelper.CACHING_ENABLED:
             yahoo_data = _YahooData(symbol, type, data)
@@ -143,7 +174,13 @@ class YahooHelper:
                 pickle.dump(yahoo_data, f)
             try:
                 st = os.stat(pickle_file_path)
-                YahooHelper._PICKLE_MEM_CACHE[pickle_file_path] = (st.st_mtime_ns, st.st_size, yahoo_data)
+                # Store an isolated copy under the same bounded LRU policy as disk loads.
+                YahooHelper._put_pickle_mem_cache(
+                    pickle_file_path,
+                    st.st_mtime_ns,
+                    st.st_size,
+                    YahooHelper._clone_yahoo_data(yahoo_data),
+                )
             except OSError:
                 YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
             try:
@@ -158,7 +195,7 @@ class YahooHelper:
     # ====================Formatters methods===============================
 
     @staticmethod
-    def format_df(df, auto_adjust):
+    def _format_df_cached(df, auto_adjust):
         # Check if df is empty
         if df is None or df.empty:
             return df
@@ -166,16 +203,17 @@ class YahooHelper:
         cache_key = (id(df), bool(auto_adjust))
         cached = YahooHelper._FORMATTED_DF_CACHE.get(cache_key)
         if cached is not None and cached[0] is df and cached[1] == len(df):
+            YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
             return cached[2]
 
         raw_df = df
         if auto_adjust:
-            df = df.copy()
-            del df["Close"]
-            del df["Open"]
-            del df["High"]
-            del df["Low"]
-            df.rename(
+            formatted = df.copy()
+            del formatted["Close"]
+            del formatted["Open"]
+            del formatted["High"]
+            del formatted["Low"]
+            formatted.rename(
                 columns={
                     "Adj Close": "Close",
                     "Adj Open": "Open",
@@ -187,12 +225,21 @@ class YahooHelper:
         else:
             drop_cols = [col for col in ("Adj Open", "Adj High", "Adj Low") if col in df.columns]
             if drop_cols:
-                df = df.drop(columns=drop_cols)
+                formatted = df.drop(columns=drop_cols)
+            else:
+                formatted = df.copy()
 
-        if len(YahooHelper._FORMATTED_DF_CACHE) > 256:
-            YahooHelper._FORMATTED_DF_CACHE.clear()
-        YahooHelper._FORMATTED_DF_CACHE[cache_key] = (raw_df, len(raw_df), df)
-        return df
+        YahooHelper._FORMATTED_DF_CACHE[cache_key] = (raw_df, len(raw_df), formatted)
+        YahooHelper._FORMATTED_DF_CACHE.move_to_end(cache_key)
+        while len(YahooHelper._FORMATTED_DF_CACHE) > YahooHelper._FORMATTED_DF_CACHE_MAX:
+            YahooHelper._FORMATTED_DF_CACHE.popitem(last=False)
+        return formatted
+
+    @staticmethod
+    def format_df(df, auto_adjust):
+        if df is None or df.empty:
+            return df
+        return YahooHelper._format_df_cached(df, auto_adjust).copy(deep=True)
 
     @staticmethod
     def process_df(df, asset_info=None):
@@ -534,14 +581,49 @@ class YahooHelper:
         return result
 
     @staticmethod
+    def _get_symbol_data_readonly(
+        symbol,
+        interval="1d",
+        caching=True,
+        auto_adjust=False,
+        last_needed_datetime=None,
+    ):
+        """Internal read-only helper that reuses private cached frames without copying."""
+        if isinstance(symbol, str) and re.fullmatch(r"[A-Za-z]+\.[A-Za-z]{1,2}", symbol):
+            symbol = symbol.replace(".", "-").upper()
+        if interval not in ["1m", "15m", "1d"]:
+            raise ValueError("Unknown interval %s" % interval)
+        raw_df = None
+        if caching:
+            cached_data = YahooHelper._check_pickle_file_cached(symbol, interval)
+            if cached_data and cached_data.is_up_to_date(last_needed_datetime=last_needed_datetime):
+                raw_df = cached_data.data
+        if raw_df is None:
+            raw_df = YahooHelper.fetch_symbol_data(
+                symbol,
+                interval=interval,
+                caching=caching,
+                last_needed_datetime=last_needed_datetime,
+            )
+        return YahooHelper._format_df_cached(raw_df, auto_adjust)
+
+    @staticmethod
     def get_risk_free_rate(with_logging: bool = False, caching: bool = True, dt: datetime = None):
         # 13 Week Treasury Rate (^IRX)
         if dt is None:
             # If we don't have a datetime, we will get the latest value
             irx_price = YahooHelper.get_symbol_last_price("^IRX")
         else:
-            # If we do have a datetime, we will get the value at that datetime
-            irx_df = YahooHelper.get_symbol_data("^IRX", last_needed_datetime=dt)
+            # If we do have a datetime, we will get the value at that datetime.
+            # Reuse the private read-only cached frame when get_symbol_data has not been patched.
+            if YahooHelper.get_symbol_data is _DEFAULT_YAHOO_GET_SYMBOL_DATA:
+                irx_df = YahooHelper._get_symbol_data_readonly(
+                    "^IRX",
+                    caching=caching,
+                    last_needed_datetime=dt,
+                )
+            else:
+                irx_df = YahooHelper.get_symbol_data("^IRX", last_needed_datetime=dt)
 
             if irx_df is None or irx_df.empty:
                 return None
@@ -559,7 +641,12 @@ class YahooHelper:
                     work_df.index = pd.to_datetime(work_df.index)
                 if not work_df.index.is_monotonic_increasing:
                     work_df = work_df.sort_index()
-                index_ns = work_df.index.asi8
+                idx = work_df.index
+                try:
+                    idx = idx.as_unit("ns")
+                except (AttributeError, TypeError):
+                    pass
+                index_ns = idx.asi8
                 closes_arr = work_df["Close"].to_numpy()
                 idx_tz = work_df.index.tz
                 YahooHelper._RISK_FREE_INDEX_CACHE = (irx_df, len(irx_df), index_ns, closes_arr, idx_tz)
@@ -618,3 +705,6 @@ class YahooHelper:
                 df.loc[target_day, "stock_splits"] = stock_splits
 
         return df
+
+
+_DEFAULT_YAHOO_GET_SYMBOL_DATA = YahooHelper.get_symbol_data

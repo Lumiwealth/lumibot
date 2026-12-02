@@ -73,6 +73,7 @@ class OptionsHelper:
         # current strategy datetime to avoid repeated get_quote()/get_greeks() work.
         self._per_bar_cache_dt: Optional[datetime] = None
         self._per_bar_option_mark_cache: Dict[Asset, Tuple[Optional[float], Optional[float], Optional[float]]] = {}
+        self._per_bar_option_mark_checked_last_price: set = set()
         self._per_bar_delta_cache: Dict[Tuple[Asset, Optional[float]], Optional[float]] = {}
         self._per_bar_greeks_cache: Dict[Tuple[Asset, Optional[float], Optional[float]], Optional[Dict[str, Any]]] = {}
 
@@ -222,9 +223,19 @@ class OptionsHelper:
         except Exception:
             return
 
-        if self._per_bar_cache_dt != current_dt:
+        prev_dt = self._per_bar_cache_dt
+        if prev_dt is not current_dt and (
+            prev_dt != current_dt
+            or getattr(prev_dt, "fold", 0) != getattr(current_dt, "fold", 0)
+            or (
+                getattr(prev_dt, "tzinfo", None) is not None
+                and getattr(current_dt, "tzinfo", None) is not None
+                and prev_dt.utcoffset() != current_dt.utcoffset()
+            )
+        ):
             self._per_bar_cache_dt = current_dt
             self._per_bar_option_mark_cache = {}
+            self._per_bar_option_mark_checked_last_price = set()
             self._per_bar_delta_cache = {}
             self._per_bar_greeks_cache = {}
 
@@ -298,30 +309,64 @@ class OptionsHelper:
             return None
         return numeric
 
-    def _quote_already_checked_last_price(self) -> bool:
-        """True when snapshot option quotes directly delegate to AlpacaBacktesting.get_last_price
-        and the strategy uses the standard Strategy.get_last_price without overrides/mocks."""
-        cached = self.__dict__.get("_quote_delegates_to_last_price")
-        if cached is not None:
-            return cached
-        result = False
-        try:
-            from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
-            from lumibot.strategies.strategy import Strategy
+    def _direct_alpaca_last_price_source(self):
+        """Return the AlpacaBacktesting option source iff snapshot ``get_quote`` is the
+        un-overridden ``AlpacaBacktesting.get_quote`` (which delegates directly to ``get_last_price``)
+        and the strategy does not override ``get_quote`` or ``get_last_price``.
 
-            broker = getattr(self.strategy, "broker", None)
-            if broker is not None and getattr(broker, "IS_BACKTESTING_BROKER", False) is True:
-                source = getattr(broker, "option_source", None) or getattr(broker, "data_source", None)
-                if (
-                    isinstance(source, AlpacaBacktesting)
-                    and getattr(type(self.strategy), "get_last_price", None) is Strategy.get_last_price
-                    and "get_last_price" not in getattr(self.strategy, "__dict__", {})
-                ):
-                    result = True
-        except Exception:
-            result = False
-        self.__dict__["_quote_delegates_to_last_price"] = result
-        return result
+        Class-level checks are cached per (broker, source) identity; instance-level ``__dict__``
+        overrides are checked dynamically so test monkeypatches are always honored.
+        """
+        strat = self.strategy
+        strat_dict = getattr(strat, "__dict__", None)
+        broker = strat_dict.get("broker") if strat_dict is not None else getattr(strat, "broker", None)
+        if broker is None:
+            return None
+        cached = self.__dict__.get("_direct_alpaca_source_check")
+        broker_dict = getattr(broker, "__dict__", None)
+        source = (
+            (broker_dict.get("option_source") or broker_dict.get("data_source"))
+            if broker_dict is not None
+            else (getattr(broker, "option_source", None) or getattr(broker, "data_source", None))
+        )
+        if source is None:
+            return None
+        if cached is None or cached[0] is not broker or cached[1] is not source:
+            eligible = False
+            try:
+                if getattr(broker, "IS_BACKTESTING_BROKER", False) is True:
+                    from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
+                    from lumibot.strategies.strategy import Strategy
+
+                    if (
+                        isinstance(source, AlpacaBacktesting)
+                        and getattr(type(source), "get_quote", None) is AlpacaBacktesting.get_quote
+                        and getattr(type(strat), "get_quote", None) is Strategy.get_quote
+                        and getattr(type(strat), "get_last_price", None) is Strategy.get_last_price
+                    ):
+                        eligible = True
+            except Exception:
+                eligible = False
+            cached = (broker, source, eligible)
+            self.__dict__["_direct_alpaca_source_check"] = cached
+        if not cached[2]:
+            return None
+        src_dict = getattr(source, "__dict__", None)
+        if (src_dict is not None and "get_quote" in src_dict) or (
+            strat_dict is not None and ("get_quote" in strat_dict or "get_last_price" in strat_dict)
+        ):
+            return None
+        return source
+
+    def _quote_already_checked_last_price(self, cache_key=None) -> bool:
+        """True only when the selected snapshot mark path actually attempted the equivalent
+        ``get_last_price`` read (and ``Strategy.get_last_price`` is not overridden)."""
+        if cache_key is None:
+            return self._direct_alpaca_last_price_source() is not None
+        checked = self.__dict__.get("_per_bar_option_mark_checked_last_price")
+        if not checked or cache_key not in checked:
+            return False
+        return self._direct_alpaca_last_price_source() is not None
 
     def _get_option_mark_from_quote(
         self,
@@ -340,21 +385,12 @@ class OptionsHelper:
             return cached
 
         batch = self.__dict__.get("_quote_batch")
-        # PERF: for trade-bar-only option sources (e.g. AlpacaBacktesting), get_quote() only
-        # wraps get_last_price() in a Quote(bid=None, ask=None, price=last_price). Reading the
-        # mark directly avoids allocating hundreds of thousands of transient Quote objects during
-        # delta strike walks while honoring any instance-level mock of get_quote().
-        if snapshot and batch is None and self._quote_already_checked_last_price():
-            source = self.__dict__.get("_direct_option_mark_source")
-            if source is None:
-                broker = getattr(self.strategy, "broker", None)
-                source = getattr(broker, "option_source", None) or getattr(broker, "data_source", None)
-                self.__dict__["_direct_option_mark_source"] = source
-            if (
-                source is not None
-                and "get_quote" not in source.__dict__
-                and "get_quote" not in self.strategy.__dict__
-            ):
+        # PERF: for trade-bar-only option sources (e.g. AlpacaBacktesting) whose bound get_quote
+        # is the un-overridden AlpacaBacktesting.get_quote delegating to get_last_price(), read the
+        # mark directly to avoid allocating transient Quote objects during delta strike walks.
+        if snapshot and batch is None:
+            source = self._direct_alpaca_last_price_source()
+            if source is not None:
                 try:
                     raw_price = source.get_last_price(option_asset, quote=None, exchange=None)
                 except Exception:
@@ -369,6 +405,11 @@ class OptionsHelper:
                         price = None
                 result = (price, None, None)
                 self._per_bar_option_mark_cache[cache_key] = result
+                checked = self.__dict__.get("_per_bar_option_mark_checked_last_price")
+                if checked is None:
+                    checked = set()
+                    self.__dict__["_per_bar_option_mark_checked_last_price"] = checked
+                checked.add(cache_key)
                 return result
         try:
             if batch is not None and option_asset in batch:
@@ -1378,7 +1419,7 @@ class OptionsHelper:
             return numeric
 
         option_price, _, _ = self._get_option_mark_from_quote(option, snapshot=True, _skip_reset=True)
-        if option_price is None and not self._quote_already_checked_last_price():
+        if option_price is None and not self._quote_already_checked_last_price((option, True)):
             try:
                 option_price = _coerce_price(self.strategy.get_last_price(option))
             except Exception:

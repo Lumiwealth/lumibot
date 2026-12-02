@@ -113,17 +113,71 @@ def safe_tz_localize(obj, tz, *, ambiguous_scalar: bool = True, nonexistent: str
     if isinstance(obj, dt.datetime):
         if obj.tzinfo is not None and obj.tzinfo.utcoffset(obj) is not None:
             return obj.astimezone(tz)
-        if hasattr(tz, "localize"):
-            try:
-                return tz.localize(obj, is_dst=None)
-            except pytz.AmbiguousTimeError:
-                return tz.localize(obj, is_dst=bool(ambiguous_scalar))
-            except pytz.NonExistentTimeError:
-                return tz.normalize(tz.localize(obj, is_dst=False))
-        return obj.replace(tzinfo=tz)
+        # Apply the exact same DST policy (ambiguous_scalar + nonexistent, including "raise"
+        # and ZoneInfo targets) as pandas Timestamps, then return a Python datetime.
+        ts = pd.Timestamp(obj).tz_localize(tz, ambiguous=ambiguous_scalar, nonexistent=nonexistent)
+        if pd.isna(ts):
+            return ts
+        return ts.to_pydatetime()
 
     ts = pd.Timestamp(obj)
     return safe_tz_localize(ts, tz, ambiguous_scalar=ambiguous_scalar, nonexistent=nonexistent)
+
+
+_UTC_FLOOR_OFFSET_ALIGNED_CACHE: dict[tuple[str, int], bool] = {}
+
+
+def _parse_utc_floor_step_seconds(freq: str) -> int | None:
+    """Return step size in seconds when ``freq`` is a fixed-duration sub-day step, else None."""
+    freq_norm = str(freq or "").strip().lower()
+    if freq_norm in {"s", "1s"}:
+        return 1
+    if freq_norm in {"min", "1min", "t", "1t"}:
+        return 60
+    if freq_norm in {"h", "1h"}:
+        return 3600
+    if freq_norm.endswith("min") and freq_norm[:-3].isdigit():
+        n = int(freq_norm[:-3])
+        return n * 60 if n > 0 and n <= 60 else None
+    if freq_norm.endswith("s") and freq_norm[:-1].isdigit():
+        n = int(freq_norm[:-1])
+        return n if n > 0 and n <= 3600 else None
+    return None
+
+
+def _tz_offsets_align_with_step(obj: pd.DatetimeIndex, step_seconds: int) -> bool:
+    """True only when every timestamp's UTC offset in ``obj`` is a multiple of ``step_seconds``."""
+    if step_seconds <= 0 or (3600 % step_seconds) != 0:
+        return False
+    tz = obj.tz
+    if tz is None:
+        return False
+    tz_key = getattr(tz, "zone", None) or getattr(tz, "key", None) or str(tz)
+    cache_key = (tz_key, step_seconds)
+    zone_aligned = _UTC_FLOOR_OFFSET_ALIGNED_CACHE.get(cache_key)
+    if zone_aligned is None:
+        zone_aligned = True
+        for probe_month in (1, 7):
+            try:
+                probe = pd.Timestamp(year=2026, month=probe_month, day=15, hour=12, tz=tz)
+                off = probe.utcoffset()
+                if off is None or int(off.total_seconds()) % step_seconds != 0:
+                    zone_aligned = False
+                    break
+            except Exception:
+                zone_aligned = False
+                break
+        if len(_UTC_FLOOR_OFFSET_ALIGNED_CACHE) > 512:
+            _UTC_FLOOR_OFFSET_ALIGNED_CACHE.clear()
+        _UTC_FLOOR_OFFSET_ALIGNED_CACHE[cache_key] = zone_aligned
+    if not zone_aligned:
+        return False
+    # Also verify the actual boundary timestamps of ``obj`` (guards historical LMT/custom offsets).
+    for sample in (obj[0], obj[-1]):
+        off = sample.utcoffset()
+        if off is None or int(off.total_seconds()) % step_seconds != 0:
+            return False
+    return True
 
 
 def safe_tz_floor(obj, freq: str):
@@ -139,10 +193,10 @@ def safe_tz_floor(obj, freq: str):
     if isinstance(obj, pd.DatetimeIndex):
         if obj.tz is None or len(obj) == 0:
             return obj.floor(freq)
-        # Sub-day minute/second/1h frequencies on whole-hour/minute offset zones can be
-        # floored cleanly in UTC and converted back without losing EDT vs EST fold.
-        freq_norm = str(freq or "").strip().lower()
-        if freq_norm in {"min", "1min", "t", "1t", "s", "1s", "h", "1h"} or freq_norm.endswith("min"):
+        # Only floor in UTC when every UTC offset aligns with the step (e.g. whole-hour offsets
+        # with 1min/15min/1h steps); otherwise preserve local wall-clock bucket boundaries.
+        step_seconds = _parse_utc_floor_step_seconds(freq)
+        if step_seconds is not None and _tz_offsets_align_with_step(obj, step_seconds):
             try:
                 return obj.tz_convert("UTC").floor(freq).tz_convert(obj.tz)
             except Exception:

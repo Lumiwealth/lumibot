@@ -191,6 +191,7 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         # Track per-strategy futures lots for accurate margin/P&L when flipping
@@ -261,6 +262,7 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         self._daily_sessions = {}
@@ -3660,12 +3662,21 @@ class BacktestingBroker(Broker):
                             future_window = timedelta(minutes=5)
 
                         df_idx = df_original.index
+                        ns_idx = None
                         if (
                             isinstance(df_idx, pd.DatetimeIndex)
                             and len(df_idx) > 0
                             and df_idx.is_monotonic_increasing
+                            and (df_idx.tz is not None) == (sim_ts.tzinfo is not None)
                         ):
-                            idx_ns = df_idx.asi8
+                            try:
+                                ns_idx = df_idx.as_unit("ns")
+                            except (AttributeError, TypeError):
+                                ns_idx = df_idx
+                            except Exception:
+                                ns_idx = None
+                        if ns_idx is not None:
+                            idx_ns = ns_idx.asi8
                             sim_ns = int(sim_ts.value)
                             max_ns = sim_ns + int(future_window.total_seconds() * 1_000_000_000)
                             start_pos = int(np.searchsorted(idx_ns, sim_ns, side="left"))
@@ -6036,7 +6047,14 @@ class BacktestingBroker(Broker):
             target = now.date()
             return np.array([d == target for d in index.date], dtype=bool)
         if index.tz is not None and now.tzinfo is not None:
-            return np.asarray((index.asi8 // 60_000_000_000) == (now.value // 60_000_000_000), dtype=bool)
+            try:
+                ns_index = index.as_unit("ns")
+            except (AttributeError, TypeError):
+                ns_index = index
+            except Exception:
+                ns_index = None
+            if ns_index is not None:
+                return np.asarray((ns_index.asi8 // 60_000_000_000) == (now.value // 60_000_000_000), dtype=bool)
         return np.asarray(safe_tz_floor(index, "min") == safe_tz_floor(now, "min"), dtype=bool)
 
     def _current_broker_datetime_ns(self) -> Optional[int]:
@@ -6044,7 +6062,14 @@ class BacktestingBroker(Broker):
         if dt is None or getattr(dt, "tzinfo", None) is None:
             return None
         cached = getattr(self, "_cached_broker_dt_ns", None)
-        if cached is not None and (cached[0] is dt or cached[0] == dt):
+        if cached is not None and (
+            cached[0] is dt
+            or (
+                cached[0] == dt
+                and getattr(cached[0], "fold", 0) == getattr(dt, "fold", 0)
+                and cached[0].utcoffset() == dt.utcoffset()
+            )
+        ):
             return cached[1]
         ns = int(pd.Timestamp(dt).value)
         self._cached_broker_dt_ns = (dt, ns)
@@ -6472,21 +6497,81 @@ class BacktestingBroker(Broker):
             BacktestingBroker._QUOTE_CLS = quote_cls
 
         suppress_synth = bool(getattr(self, "_suppress_synthetic_option_quote", False))
-        now_dt = getattr(self, "datetime", None)
-        data_store = getattr(self.data_source, "_data_store", None)
-        store_len = len(data_store) if isinstance(data_store, dict) else -1
-        quote_cache_stamp = (now_dt, store_len, id(self.data_source))
-        quote_cache = getattr(self, "_per_bar_broker_quote_cache", None)
-        if quote_cache is None or getattr(self, "_per_bar_broker_quote_stamp", None) != quote_cache_stamp:
+        now_dt = self.__dict__.get("_datetime")
+        if now_dt is None:
+            now_dt = getattr(self, "datetime", None)
+        ds = self.data_source
+        data_store = getattr(ds, "_data_store", None)
+        store_rev = getattr(data_store, "revision", None)
+        ds_rev = getattr(ds, "_data_store_revision", 0)
+        comp = getattr(ds, "_routed_companion", None)
+        comp_store = getattr(comp, "_data_store", None) if comp is not None else None
+        comp_store_rev = getattr(comp_store, "revision", None)
+        comp_rev = getattr(comp, "_data_store_revision", 0) if comp is not None else 0
+        if store_rev is not None:
+            store_ver = (store_rev, ds_rev)
+        else:
+            store_ver = (len(data_store) if isinstance(data_store, dict) else -1, ds_rev)
+        if comp_store_rev is not None:
+            comp_ver = (comp_store_rev, comp_rev)
+        else:
+            comp_ver = (len(comp_store) if isinstance(comp_store, dict) else -1, comp_rev)
+
+        prev_now_pair = self.__dict__.get("_per_bar_broker_quote_now")
+        if prev_now_pair is not None and prev_now_pair[0] is now_dt:
+            now_key = prev_now_pair[1]
+        elif now_dt is not None:
+            now_key = (
+                now_dt,
+                getattr(now_dt, "fold", 0),
+                now_dt.utcoffset() if getattr(now_dt, "tzinfo", None) is not None else None,
+            )
+            self.__dict__["_per_bar_broker_quote_now"] = (now_dt, now_key)
+        else:
+            now_key = None
+
+        quote_cache_stamp = (now_key, store_ver, id(ds), id(data_store), comp_ver, id(comp_store))
+        quote_cache = self.__dict__.get("_per_bar_broker_quote_cache")
+        if quote_cache is None or self.__dict__.get("_per_bar_broker_quote_stamp") != quote_cache_stamp:
             quote_cache = {}
-            self._per_bar_broker_quote_cache = quote_cache
-            self._per_bar_broker_quote_stamp = quote_cache_stamp
+            self.__dict__["_per_bar_broker_quote_cache"] = quote_cache
+            self.__dict__["_per_bar_broker_quote_stamp"] = quote_cache_stamp
+
+        # When _data_store is an untracked plain dict, also check backing entry object ids so
+        # direct same-key replacements invalidate immediately even without revision tracking.
+        check_plain_primary = store_rev is None and isinstance(data_store, dict)
+        check_plain_comp = comp_store_rev is None and isinstance(comp_store, dict)
+
+        can_cache_quote = (
+            now_dt is not None
+            and not suppress_synth
+            and "get_quote" not in getattr(ds, "__dict__", {})
+        )
         q_cache_key = None
-        if now_dt is not None and not suppress_synth:
+        cur_sig = ()
+        if can_cache_quote:
             try:
                 q_cache_key = (asset, quote, exchange)
-                if q_cache_key in quote_cache:
-                    return quote_cache[q_cache_key]
+                if check_plain_primary or check_plain_comp:
+                    sig_parts = []
+                    if check_plain_primary:
+                        sig_parts.extend((
+                            id(data_store.get((asset, quote, "minute"))),
+                            id(data_store.get((asset, quote, "day"))),
+                            id(data_store.get((asset, quote))),
+                            id(data_store.get(asset)),
+                        ))
+                    if check_plain_comp:
+                        sig_parts.extend((
+                            id(comp_store.get((asset, quote, "minute"))),
+                            id(comp_store.get((asset, quote, "day"))),
+                            id(comp_store.get((asset, quote))),
+                            id(comp_store.get(asset)),
+                        ))
+                    cur_sig = tuple(sig_parts)
+                cached_entry = quote_cache.get(q_cache_key)
+                if cached_entry is not None and cached_entry[1] == cur_sig:
+                    return cached_entry[0]
             except TypeError:
                 q_cache_key = None
 
@@ -6508,14 +6593,14 @@ class BacktestingBroker(Broker):
                 return raw_quote
             if asset_type != "option":
                 if q_cache_key is not None:
-                    quote_cache[q_cache_key] = raw_quote
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
                 return raw_quote
 
             existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
             existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
             if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
                 if q_cache_key is not None:
-                    quote_cache[q_cache_key] = raw_quote
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
                 return raw_quote
 
         probe = self._MarkProbe(asset, quote)
@@ -6541,7 +6626,7 @@ class BacktestingBroker(Broker):
                 price_source = price_source or "trade_bar"
             else:
                 if q_cache_key is not None:
-                    quote_cache[q_cache_key] = raw_quote
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
                 return raw_quote
 
         synth_fn = getattr(self, "_synthetic_option_bid_ask_fn", None)
@@ -6584,7 +6669,7 @@ class BacktestingBroker(Broker):
             raw_data=merged_raw,
         )
         if q_cache_key is not None:
-            quote_cache[q_cache_key] = result_quote
+            quote_cache[q_cache_key] = (result_quote, cur_sig)
         return result_quote
 
     def _option_fill_price_at_bar(self, order) -> tuple:
@@ -6672,7 +6757,7 @@ class BacktestingBroker(Broker):
         if cache is None:
             cache = {}
             self._option_valuation_bar_cache = cache
-        key = (asset, length)
+        key = (asset, quote, length)
         hit = cache.get(key)
         if hit is not None and hit[0] == bucket:
             return hit[1]
@@ -6686,7 +6771,7 @@ class BacktestingBroker(Broker):
         if cache is None:
             cache = {}
             self.__dict__["_option_valuation_array_full_cache"] = cache
-        key = (asset, int(length))
+        key = (asset, quote, int(length))
         hit = cache.get(key)
         if hit is not None and hit[0] == bucket:
             return hit[1]

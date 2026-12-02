@@ -556,13 +556,30 @@ class Strategy(_Strategy):
             return self._risk_free_rate
         else:
             # Use the yahoo data to get the risk free rate, or 0 if None is returned.
-            # PERF: ^IRX is daily midnight data; nearest-date tie-breaking only changes across
-            # the midday (12:00) or calendar-day boundary in backtesting. Caching per half-day
-            # eliminates thousands of redundant minute-level stat/lookup calls while returning
-            # identical values.
+            # PERF: ^IRX is daily midnight data in LUMIBOT_DEFAULT_PYTZ. YahooHelper.get_risk_free_rate
+            # breaks exact ties toward the earlier midnight (<= midpoint -> earlier day, > midpoint ->
+            # later day). On DST days the midpoint shifts to 11:30 (fall back) or 12:30 (spring forward).
+            # Compute the exact midpoint once per calendar day and cache both sides cleanly.
             now = self.get_datetime()
-            if self.is_backtesting and hasattr(now, "year") and hasattr(now, "hour"):
-                cache_key = (now.year, now.month, now.day, now.hour >= 12)
+            if self.is_backtesting and isinstance(now, datetime.datetime):
+                default_pytz = _default_pytz()
+                now_local = now.astimezone(default_pytz) if now.tzinfo is not None else now
+                day_key = (now_local.year, now_local.month, now_local.day)
+                cached_mid = self.__dict__.get("_rfr_day_midpoint")
+                if cached_mid is None or cached_mid[0] != day_key:
+                    d0_naive = datetime.datetime(day_key[0], day_key[1], day_key[2])
+                    d1_naive = d0_naive + datetime.timedelta(days=1)
+                    if now.tzinfo is not None:
+                        d0 = default_pytz.localize(d0_naive)
+                        d1 = default_pytz.localize(d1_naive)
+                        midpoint = d0 + (d1 - d0) / 2
+                    else:
+                        midpoint = d0_naive + datetime.timedelta(hours=12)
+                    cached_mid = (day_key, midpoint)
+                    self.__dict__["_rfr_day_midpoint"] = cached_mid
+                midpoint = cached_mid[1]
+                # Exact tie (now == midpoint) stays False (earlier date); strictly after moves to True.
+                cache_key = (day_key, now > midpoint)
             else:
                 cache_key = now
             cached = self.__dict__.get("_risk_free_rate_at")

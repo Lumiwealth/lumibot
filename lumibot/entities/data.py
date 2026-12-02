@@ -59,6 +59,9 @@ except (pd._config.config.OptionError, AttributeError):
     pass
 
 
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
 def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
     """Return "closed", "forming" or None for the intraday bar at row ``i`` at time ``dt``.
 
@@ -88,7 +91,8 @@ def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
             else:
                 dt_ns = int(dt.value)
         elif isinstance(dt, datetime.datetime) and dt.tzinfo is not None and index_tz is not None:
-            dt_ns = int(round(dt.timestamp() * 1_000_000_000))
+            delta = dt - _EPOCH_UTC
+            dt_ns = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
         else:
             ts = pd.Timestamp(dt)
             if ts.tzinfo is None and index_tz is not None:

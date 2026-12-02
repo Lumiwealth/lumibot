@@ -266,3 +266,88 @@ def test_forex_lookup_handles_untyped_fallback_when_typed_search_returns_empty(m
         exchange=None,
     )
     assert resolved == 15016059
+
+
+def test_resolve_conid_ignores_legacy_poisoned_forex_cache_entry(monkeypatch, tmp_path):
+    """Legacy unversioned forex|USD|JPY|| entries (e.g. STK 898278495) must be bypassed and re-resolved."""
+    import json
+
+    cache_dir = tmp_path / "ibkr"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    conids_file = cache_dir / "conids.json"
+    # Pre-seed poisoned legacy unversioned forex key
+    conids_file.write_text(json.dumps({"forex|USD|JPY||": 898278495}), encoding="utf-8")
+
+    monkeypatch.setattr(helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(helper, "_RUNTIME_CONID_CACHE", {"forex|USD|JPY||": 898278495})
+    monkeypatch.setattr(helper, "_NEGATIVE_CONID_CACHE", {})
+    monkeypatch.setattr(helper, "_NEGATIVE_CONID_CACHE_LOADED", True)
+
+    class _NoopCache:
+        enabled = False
+
+        def ensure_local_file(self, *a, **k):
+            pass
+
+        def on_local_update(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(helper, "get_backtest_cache", lambda: _NoopCache())
+
+    remote_calls = []
+
+    def fake_request(url, querystring=None, headers=None, timeout=None):
+        remote_calls.append((url, dict(querystring or {})))
+        if url.endswith("/secdef/search"):
+            return [{"conid": "15016059", "symbol": "USD.JPY", "sections": [{"secType": "CASH"}]}]
+        if url.endswith("/info"):
+            return {
+                "con_id": 15016059,
+                "symbol": "USD",
+                "local_symbol": "USD.JPY",
+                "currency": "JPY",
+                "instrument_type": "CASH",
+            }
+        raise AssertionError(f"Unexpected url: {url}")
+
+    monkeypatch.setattr(helper, "queue_request", fake_request)
+
+    usd = Asset("USD", asset_type=Asset.AssetType.FOREX)
+    jpy = Asset("JPY", asset_type=Asset.AssetType.FOREX)
+    first = helper._resolve_conid(asset=usd, quote=jpy, exchange=None)
+    assert first == 15016059
+    assert len(remote_calls) >= 1
+
+    # Second call hits the validated forex:v2 runtime cache without another network call
+    calls_before = len(remote_calls)
+    second = helper._resolve_conid(asset=usd, quote=jpy, exchange=None)
+    assert second == 15016059
+    assert len(remote_calls) == calls_before
+    persisted = json.loads(conids_file.read_text(encoding="utf-8"))
+    assert persisted.get("forex:v2|USD|JPY||") == 15016059
+
+
+def test_negative_conid_version_advanced_and_empty_info_does_not_record_definite_miss(monkeypatch):
+    """Version-2 negative misses are stale under v3, and empty /info metadata never stores a definite no_conid miss."""
+    assert helper.IBKR_CONID_NEGATIVE_LOOKUP_VERSION >= 3
+    assert not helper._negative_conid_entry_is_current({"lookup_version": 2, "ts": 9999999999.0})
+
+    def fake_request(url, querystring=None, headers=None, timeout=None):
+        if url.endswith("/secdef/search"):
+            return [{"conid": "15016059", "symbol": "USD", "sections": [{"secType": "CASH"}]}]
+        if url.endswith("/info"):
+            # Simulate unavailable /info response
+            return {}
+        raise AssertionError(f"Unexpected url: {url}")
+
+    recorded_neg = []
+    monkeypatch.setattr(helper, "queue_request", fake_request)
+    monkeypatch.setattr(helper, "_record_negative_conid", lambda **kwargs: recorded_neg.append(kwargs))
+
+    with pytest.raises(RuntimeError, match="Unable to resolve IBKR conid"):
+        helper._lookup_conid_remote(
+            asset=Asset("USD", asset_type=Asset.AssetType.FOREX),
+            quote=Asset("JPY", asset_type=Asset.AssetType.FOREX),
+            exchange=None,
+        )
+    assert recorded_neg == [], "Unavailable /info metadata must not cache a definite no_conid miss"

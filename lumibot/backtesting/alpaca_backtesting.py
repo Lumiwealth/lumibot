@@ -88,6 +88,47 @@ def _alpaca_asset_class(fn) -> str | None:
     return None
 
 
+class _VersionedDataStore(dict):
+    """Dict subclass with an O(1) monotonic revision counter bumped on every mutation."""
+
+    __slots__ = ("revision",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.revision = 0
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.revision += 1
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.revision += 1
+
+    def clear(self):
+        super().clear()
+        self.revision += 1
+
+    def pop(self, *args):
+        val = super().pop(*args)
+        self.revision += 1
+        return val
+
+    def popitem(self):
+        item = super().popitem()
+        self.revision += 1
+        return item
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self.revision += 1
+        return super().setdefault(key, default)
+
+    def update(self, *args, **kwargs):
+        super().update(*args, **kwargs)
+        self.revision += 1
+
+
 class AlpacaBacktesting(DataSourceBacktesting):
     """Backtest with historical data from your own Alpaca account (stocks, crypto, options).
 
@@ -296,7 +337,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         self._auto_adjust: bool = kwargs.get('auto_adjust', True)
         self.CACHE_SUBFOLDER = 'alpaca'
-        self._data_store: dict[str, pd.DataFrame] = {}
+        self._data_store: dict[str, pd.DataFrame] = _VersionedDataStore()
         self._refreshed_keys = {}
         self._refresh_cache: bool = kwargs.get('refresh_cache', False)
         # 5, 10, 15 and 30-minute stock bars are built from the cached 1-minute series when the
@@ -448,7 +489,14 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if dt is None or getattr(dt, "tzinfo", None) is None:
             return None
         cached = self.__dict__.get("_cached_datetime_ns")
-        if cached is not None and (cached[0] is dt or cached[0] == dt):
+        if cached is not None and (
+            cached[0] is dt
+            or (
+                cached[0] == dt
+                and getattr(cached[0], "fold", 0) == getattr(dt, "fold", 0)
+                and cached[0].utcoffset() == dt.utcoffset()
+            )
+        ):
             return cached[1]
         ns = int(pd.Timestamp(dt).value)
         self.__dict__["_cached_datetime_ns"] = (dt, ns)
@@ -488,10 +536,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if other_source is not None:
             return other_source.get_last_price(asset, timestep=self._timestep, quote=quote, exchange=exchange)
 
+        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
+
         if self._is_option(asset):
             return self._get_option_last_price(asset, quote)
-
-        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
 
         timestep = self._timestep
         source_timestep, resample_rule = self._normalize_timestep_for_source(timestep)
@@ -1887,6 +1935,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     self.tzinfo, self._data_datetime_start, self._data_datetime_end, write_csv=False,
                 )
                 store[key] = frame
+                self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
                 return
         if covered_until is not None:
             # Prints only up to covered_until: no print yet is not "never traded".
@@ -1896,6 +1945,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 self.tzinfo, self._data_datetime_start, covered_until, write_csv=False,
             )
             store[key] = frame
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             return
         if rows is None or rows.empty:
             logger.error(
@@ -1910,9 +1960,11 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
             store[key] = empty
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             self._state("_refreshed_keys", dict)[key] = True
             return
         store[key] = self._finish_option_frame(key, rows, self.tzinfo, self._data_datetime_start, self._data_datetime_end)
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
     def _fast_option_store_key(self, asset: Asset, quote: Asset | None, timestep: str):
         """Return ``(key, sanitized_asset, sanitized_quote)`` cached by pointer identity."""
@@ -1978,6 +2030,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
             empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             empty.index = pd.DatetimeIndex([], tz=self.tzinfo, name="timestamp")
             store[key] = empty
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             self._state("_refreshed_keys", dict)[key] = True
             return empty
 
@@ -2255,7 +2308,13 @@ class AlpacaBacktesting(DataSourceBacktesting):
             return None
         if "open" not in frame.columns or "close" not in frame.columns:
             return None
-        marks = (index.asi8, frame["open"].to_numpy(), frame["close"].to_numpy(), [-1])
+        try:
+            ns_index = index.as_unit("ns")
+        except (AttributeError, TypeError):
+            ns_index = index  # pandas < 2.0 is always nanosecond resolution
+        except Exception:
+            return None
+        marks = (ns_index.asi8, frame["open"].to_numpy(), frame["close"].to_numpy(), [-1])
         if len(cache) > 8192:
             cache.clear()
         cache[frame_id] = (frame, marks)
@@ -2833,6 +2892,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         # Store in _data_store
         df = df.set_index('timestamp')
         self._data_store[key] = df
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
         logger.info(f"Finished fetching and caching data for {key}")
         return df
 
@@ -3156,6 +3216,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
             df.set_index('timestamp', inplace=True)
             self._data_store[key] = df
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
             logger.info(f"Loaded cached data for key: {key} from cache.")
             return True
         except Exception as e:
@@ -3314,6 +3375,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         df.to_csv(os.path.join(cache_dir, f"{key}.csv"), index=False)
         df = df.set_index("timestamp")
         store[key] = df
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
         if refresh:
             self._state("_refreshed_keys", dict)[key] = True
         return df

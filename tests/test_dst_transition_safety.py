@@ -18,6 +18,7 @@ from lumibot.backtesting import AlpacaBacktesting, BacktestingBroker, PandasData
 from lumibot.backtesting.routed_backtesting import _align_timestamp_to_index_tz
 from lumibot.entities import Asset, Bars, Data, Order
 from lumibot.strategies import Strategy
+from lumibot.tools.helpers import safe_tz_floor, safe_tz_localize
 
 NY_TZ = pytz.timezone("America/New_York")
 
@@ -262,8 +263,44 @@ class TestRoutedAndDataDstTransitions:
         aware_ref = pd.Timestamp(NY_TZ.localize(datetime(2026, 11, 1, 1, 30), is_dst=True))
         aligned_ambig = _align_timestamp_to_index_tz(datetime(2026, 11, 1, 1, 30), aware_ref)
         assert aligned_ambig.tzinfo is not None
+        assert pd.Timestamp(aligned_ambig).tz_convert("UTC") == pd.Timestamp("2026-11-01 05:30:00+00:00")
         aligned_nonexist = _align_timestamp_to_index_tz(datetime(2026, 3, 8, 2, 30), aware_ref)
         assert aligned_nonexist.tzinfo is not None
+        assert pd.Timestamp(aligned_nonexist).tz_convert("UTC") == pd.Timestamp("2026-03-08 07:00:00+00:00")
+
+    def test_safe_tz_localize_python_datetime_matches_pandas_nonexistent_policy_and_zoneinfo(self):
+        from zoneinfo import ZoneInfo
+
+        gap_naive = datetime(2026, 3, 8, 2, 30)
+        # Default nonexistent="shift_forward" must match pd.Timestamp -> 03:00 EDT (07:00 UTC)
+        for tz_obj in (NY_TZ, ZoneInfo("America/New_York")):
+            py_loc = safe_tz_localize(gap_naive, tz_obj)
+            pd_loc = safe_tz_localize(pd.Timestamp(gap_naive), tz_obj)
+            assert isinstance(py_loc, datetime) and not isinstance(py_loc, pd.Timestamp)
+            assert pd.Timestamp(py_loc).tz_convert("UTC") == pd.Timestamp("2026-03-08 07:00:00+00:00")
+            assert pd.Timestamp(py_loc).tz_convert("UTC") == pd_loc.tz_convert("UTC")
+            # Caller-supplied nonexistent="raise" must raise for Python datetime too
+            with pytest.raises((pytz.NonExistentTimeError, ValueError)):
+                safe_tz_localize(gap_naive, tz_obj, nonexistent="raise")
+        # Aware inputs keep exact instant conversion
+        aware_utc = datetime(2026, 3, 8, 6, 45, tzinfo=pytz.UTC)
+        converted = safe_tz_localize(aware_utc, NY_TZ)
+        assert pd.Timestamp(converted).tz_convert("UTC") == pd.Timestamp("2026-03-08 06:45:00+00:00")
+
+    def test_safe_tz_floor_preserves_local_wall_clock_for_subhour_offsets_and_nondividing_steps(self):
+        # UTC+05:30 (Asia/Kolkata): 10:10 local must floor to 10:00 local (NOT 09:30 via UTC!)
+        kolkata = pytz.timezone("Asia/Kolkata")
+        ts_k = pd.Timestamp(kolkata.localize(datetime(2026, 6, 1, 10, 10)))
+        idx_k = pd.DatetimeIndex([ts_k])
+        scalar_k = safe_tz_floor(ts_k, "1h")
+        vector_k = safe_tz_floor(idx_k, "1h")
+        assert scalar_k.hour == 10 and scalar_k.minute == 0
+        assert vector_k[0] == scalar_k
+
+        # Multi-minute step that does not divide the offset (40min on America/New_York):
+        ts_ny = pd.Timestamp(NY_TZ.localize(datetime(2026, 6, 1, 10, 10)))
+        idx_ny = pd.DatetimeIndex([ts_ny])
+        assert safe_tz_floor(idx_ny, "40min")[0] == safe_tz_floor(ts_ny, "40min")
 
     def test_end_to_end_24_7_crypto_backtest_crosses_dst_fallback_and_spring_forward(self):
         """Full 24/7 backtest crossing 2026-11-01 01:30 EDT/EST and 2026-03-08 02:30 without crashing."""
@@ -290,9 +327,9 @@ class TestRoutedAndDataDstTransitions:
         asset = Asset("BTC", asset_type=Asset.AssetType.CRYPTO)
         quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
 
-        for utc_start, utc_end in [
-            ("2026-11-01 04:00:00+00:00", "2026-11-01 08:00:00+00:00"),  # spans 00:00 EDT -> 03:00 EST (both 01:30s!)
-            ("2026-03-08 06:00:00+00:00", "2026-03-08 09:00:00+00:00"),  # spans 01:00 EST -> 05:00 EDT (skips 02:xx)
+        for kind, utc_start, utc_end in [
+            ("fallback", "2026-11-01 04:00:00+00:00", "2026-11-01 08:00:00+00:00"),
+            ("spring_forward", "2026-03-08 06:00:00+00:00", "2026-03-08 09:00:00+00:00"),
         ]:
             idx_utc = pd.date_range(utc_start, utc_end, freq="1min", tz="UTC")
             idx_ny = idx_utc.tz_convert(NY_TZ)
@@ -330,6 +367,20 @@ class TestRoutedAndDataDstTransitions:
             )
             assert strat is not None
             assert len(strat.seen_times) >= 8
+            seen_utc = [pd.Timestamp(t).tz_convert("UTC") for t in strat.seen_times]
+            if kind == "fallback":
+                # Must visit BOTH occurrences of 2026-11-01 01:30 (EDT = 05:30Z, EST = 06:30Z)
+                assert pd.Timestamp("2026-11-01 05:30:00+00:00") in seen_utc
+                assert pd.Timestamp("2026-11-01 06:30:00+00:00") in seen_utc
+            else:
+                # Spring-forward: 01:45 EST (06:45Z) advances 15 elapsed minutes directly to 03:00 EDT (07:00Z)
+                t_before = pd.Timestamp("2026-03-08 06:45:00+00:00")
+                t_after = pd.Timestamp("2026-03-08 07:00:00+00:00")
+                assert t_before in seen_utc and t_after in seen_utc
+                idx_before = seen_utc.index(t_before)
+                assert seen_utc[idx_before + 1] == t_after
+                assert strat.seen_times[idx_before].hour == 1 and strat.seen_times[idx_before].minute == 45
+                assert strat.seen_times[idx_before + 1].hour == 3 and strat.seen_times[idx_before + 1].minute == 0
             # Verify order actually filled across the DST transition window
             pos = strat.get_position(asset)
             assert pos is not None and float(pos.quantity) == pytest.approx(0.1)

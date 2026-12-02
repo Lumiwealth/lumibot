@@ -356,8 +356,17 @@ API Reference
 Package quote integrity
 -----------------------
 
-``calculate_multileg_limit_price`` requires valid bid/ask quotes for every
-option leg. Missing, failed, nonfinite, negative or crossed quotes return
-``None`` for the entire package, never a partial-leg price. The supported
-styles are ``best``, ``mid`` and ``fastest``; other styles raise ``ValueError``.
-The result remains a signed per-unit price, not a fill guarantee.
+``calculate_multileg_limit_price`` requires a non-empty list of valid ``Order``
+objects and valid bid/ask quotes for every option leg. Empty lists, ``None`` or
+malformed order entries, and missing, failed, nonfinite, negative or crossed
+quotes return ``None`` for the entire package, never a partial-leg price. The
+supported styles are ``best``, ``mid`` and ``fastest``; other styles raise
+``ValueError``. The result is the signed net price of one reduced package
+(for example, six long and three short contracts price one 2:1 package, not
+all three packages), not a fill guarantee.
+
+Similarly, ``execute_orders`` validates that the order list is non-empty and
+contains no ``None`` or malformed entries before pricing or submitting; invalid
+inputs log an error and return ``False`` cleanly without raising ``AttributeError``.
+``build_call_orders`` and ``build_put_orders`` continue to return ``(None, None)``
+when a leg cannot be priced.

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.115",
+  "package_version": "4.6.116",
   "cases": [],
-  "no_cases_reason": "Author review for 4.6.115 (Dec 2 2026): no changes to single-option chain/quote guidance or option order execution rules; all 10 primary release-scope cases (including options_unequal_call_ratio_atomic_open) remain verified via source-compatibility.json alongside 446 passing targeted deterministic tests at $0.00 API spend."
+  "no_cases_reason": "Author review for 4.6.116 (Dec 2 2026): consolidates Alpaca PIT option chain active-date filtering, OptionsHelper None/empty-expiry/horizon-cache fixes, and bulk option prefetch without changing agent prompts, skills, tool schemas, or single-option chain/quote guidance; all 10 primary release-scope cases remain verified via source-compatibility.json alongside targeted deterministic unit tests at $0.00 API spend."
 }

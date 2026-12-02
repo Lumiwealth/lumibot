@@ -616,6 +616,44 @@ class AlpacaBacktesting(DataSourceBacktesting):
         num_decimals = get_decimals(price)
         return quantize_to_num_decimals(price, num_decimals)
 
+    def get_last_prices(self, assets, quote=None, exchange=None):
+        """Return last known prices, batch-prefetching Alpaca option contracts first.
+
+        Without prefetching, ``DataSource.get_last_prices`` loops ``get_last_price`` one
+        contract at a time, turning a 300-contract option scan into 300 sequential
+        1-contract Alpaca requests per bar. Prefetching batches up to
+        ``ALPACA_OPTION_SYMBOLS_PER_REQUEST`` (100) contracts per request before reading
+        the exact same per-contract last prices and returning the same ``AssetsMapping``.
+        """
+        asset_list = list(assets or ())
+        option_groups = {}
+        for item in asset_list:
+            if item is None:
+                continue
+            try:
+                if self._other_source_for(item) is not None:
+                    continue
+                base_asset, item_quote = self._sanitize_base_and_quote_asset(item, quote)
+            except Exception:
+                continue
+            if self._is_option(base_asset):
+                group_key = (item_quote, getattr(base_asset, "expiration", None))
+                option_groups.setdefault(group_key, []).append(base_asset)
+        until = getattr(self, "_datetime", None)
+        for (item_quote, _expiration), option_assets in option_groups.items():
+            if len(option_assets) >= 2:
+                try:
+                    self.prefetch_option_bars(option_assets, quote=item_quote, until=until, speculative=True)
+                except AlpacaOptionsDataPlanError:
+                    raise
+                except Exception as exc:
+                    logger.debug(
+                        "Batch option prefetch in get_last_prices failed for %d contracts; falling back to serial reads: %s",
+                        len(option_assets),
+                        exc,
+                    )
+        return super().get_last_prices(asset_list, quote=quote, exchange=exchange)
+
     def _session_bounds(self, session_date):
         """(market_open, market_close) of the loaded calendar's session on ``session_date``, or None.
 
@@ -815,6 +853,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 quote=quote,
                 return_polars=return_polars,
                 remove_incomplete_current_bar=remove_incomplete_current_bar,
+                extend_history=_extend_history,
             )
 
         # Determine search target datetime
@@ -1424,6 +1463,318 @@ class AlpacaBacktesting(DataSourceBacktesting):
             f"{symbol}_{month.strftime('%Y-%m')}.json",
         )
 
+    def _option_month_first_dates_file(self, symbol: str, month: date) -> str:
+        return os.path.join(
+            LUMIBOT_CACHE_FOLDER, self.CACHE_SUBFOLDER, "option_chains", "by_expiration_month",
+            f"{symbol}_{month.strftime('%Y-%m')}.first_dates.json",
+        )
+
+    @staticmethod
+    def _option_client_has_credentials(client) -> bool:
+        if client is None:
+            return False
+        return any(
+            isinstance(getattr(client, attr, None), str) and bool(getattr(client, attr, None))
+            for attr in ("_api_key", "_oauth_token")
+        )
+
+    def _get_underlying_price_for_chain_probe(self, symbol: str, target_date: date) -> Optional[float]:
+        """Fast in-memory underlying price hint for picking near-ATM probe strikes (zero API calls)."""
+        store = self.__dict__.get("_data_store") or {}
+        if not store:
+            return None
+        prefix = f"{symbol.upper()}-"
+        target_ts = pd.Timestamp(target_date, tz="UTC") + pd.Timedelta(days=1)
+        for key, data in store.items():
+            if not isinstance(key, str) or not key.startswith(prefix):
+                continue
+            if "-option_" in key:
+                continue
+            df = data if isinstance(data, pd.DataFrame) else getattr(data, "df", None)
+            if df is None or df.empty or "close" not in df.columns:
+                continue
+            try:
+                idx = df.index
+                probe_ts = target_ts.tz_convert(idx.tz) if getattr(idx, "tz", None) is not None else target_ts.tz_localize(None)
+                pos = int(idx.searchsorted(probe_ts, side="right")) - 1
+                if pos < 0:
+                    pos = 0
+                val = float(df["close"].iloc[pos])
+                if val > 0:
+                    return val
+            except Exception:
+                continue
+        return None
+
+    def _get_option_month_first_dates(self, symbol: str, months: list) -> dict:
+        """Discover and cache the first active trading date of each expiration in ``months``.
+
+        Alpaca's ``/v2/options/contracts`` endpoint has no listing date, so a chain built from
+        it includes unborn mid-week daily expirations (e.g. SPY Wednesday expiries that are only
+        listed ~12-14 days before expiration) when queried 30+ days out. Probing up to 4 near-ATM
+        contracts per expiration with one daily-bars request per month recovers the real first
+        trading date of every expiration with zero hardcoded calendar assumptions, eliminating
+        chain lookahead and preventing 30-DTE strategies from picking unborn expirations.
+        """
+        client = self.__dict__.get("_option_client")
+        if client is None or not hasattr(client, "get_option_bars"):
+            return {}
+        if not (
+            self._option_client_has_credentials(client)
+            or bool(self.__dict__.get("_enable_option_chain_first_dates_probe"))
+        ):
+            return {}
+
+        memory = self._state("_option_month_first_dates", dict)
+        contracts_mem = self._state("_option_contract_months", dict)
+        remote_cache = None
+        try:
+            from lumibot.tools.backtest_cache import get_backtest_cache
+
+            remote_cache = get_backtest_cache()
+            if remote_cache is not None and not remote_cache.enabled:
+                remote_cache = None
+        except Exception:
+            remote_cache = None
+
+        today_utc = datetime.now(pytz.UTC).date()
+        today_iso = today_utc.isoformat()
+        now_mono = time.monotonic()
+        out = {}
+        for month in months:
+            key = (symbol, month)
+            is_final = self._option_month_is_final(month)
+            month_end_date = self._month_end(month)
+            month_end_iso = month_end_date.isoformat()
+
+            def _meta_is_fresh(entry: dict) -> bool:
+                if not isinstance(entry, dict) or entry.get("v") != 1:
+                    return False
+                if entry.get("probed") is not True:
+                    retry_after = entry.get("retry_after")
+                    return isinstance(retry_after, (int, float)) and now_mono < float(retry_after)
+                probe_end_val = str(entry.get("probe_end") or "")
+                if is_final:
+                    return probe_end_val >= month_end_iso
+                return probe_end_val == today_iso
+
+            cached = memory.get(key)
+            if cached is not None and _meta_is_fresh(cached):
+                out[month] = cached
+                continue
+
+            path = self._option_month_first_dates_file(symbol, month)
+            if remote_cache is not None and not os.path.exists(path):
+                try:
+                    remote_cache.ensure_local_file(Path(path))
+                except Exception:
+                    pass
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as handle:
+                        loaded = json.load(handle)
+                    if isinstance(loaded, dict) and loaded.get("probed") is True and _meta_is_fresh(loaded):
+                        memory[key] = loaded
+                        out[month] = loaded
+                        continue
+                except (OSError, ValueError, TypeError):
+                    pass
+
+            rows = contracts_mem.get(key) or []
+            by_exp: dict = {}
+            for row in rows:
+                exp = row[0]
+                right = str(row[1]).upper()
+                strike = float(row[2])
+                root = str(row[3]) if len(row) > 3 else symbol
+                by_exp.setdefault(exp, []).append((right, strike, root))
+            # Only probe multi-weekly / daily-expiration chains (>= 6 expirations in a month,
+            # e.g. SPY/QQQ/IWM/GLD/TLT). Normal weekly stocks have <= 5 expiries/month even in
+            # Good Friday holiday weeks and never need a chain active-date probe.
+            if len(by_exp) < 6 or not any(exp.weekday() != 4 for exp in by_exp):
+                meta = {
+                    "v": 1,
+                    "probed": True,
+                    "has_any_bars": False,
+                    "probe_end": (month_end_iso if is_final else today_iso),
+                    "first_dates": {},
+                }
+                memory[key] = meta
+                out[month] = meta
+                continue
+
+            probe_start_date = month - timedelta(days=int(self.OPTION_CHAIN_MAX_DAYS))
+            latest_allowed_dt = datetime.now(pytz.UTC) - timedelta(minutes=16)
+            probe_end_dt = min(
+                datetime(month_end_date.year, month_end_date.month, month_end_date.day, 23, 59, tzinfo=pytz.UTC),
+                latest_allowed_dt,
+            )
+            probe_start_dt = datetime(
+                probe_start_date.year, probe_start_date.month, probe_start_date.day, 0, 0, tzinfo=pytz.UTC
+            )
+            if probe_end_dt <= probe_start_dt:
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 60.0,
+                }
+                memory[key] = meta
+                out[month] = meta
+                continue
+
+            probe_syms = []
+            sym_to_exp = {}
+            for exp, exp_rows in sorted(by_exp.items()):
+                strikes_all = sorted({k for _, k, _ in exp_rows})
+                median_strike = strikes_all[len(strikes_all) // 2]
+                ref_early = self._get_underlying_price_for_chain_probe(symbol, exp - timedelta(days=21)) or median_strike
+                ref_late = self._get_underlying_price_for_chain_probe(symbol, min(exp, probe_end_dt.date())) or ref_early
+                chosen = []
+                seen_local = set()
+                for right in ("PUT", "CALL"):
+                    side_rows = [(k, r) for r_side, k, r in exp_rows if r_side == right]
+                    if not side_rows:
+                        continue
+                    for ref_px in (ref_early, ref_late):
+                        nearest = min(side_rows, key=lambda item: abs(item[0] - ref_px))
+                        occ = self._occ_symbol(
+                            Asset(nearest[1], asset_type=Asset.AssetType.OPTION, expiration=exp, strike=nearest[0], right=right)
+                        )
+                        if occ not in seen_local:
+                            seen_local.add(occ)
+                            chosen.append(occ)
+                    if len([c for c in chosen if c[-9] == right[0]]) < 2 and len(side_rows) >= 2:
+                        ordered = sorted(side_rows, key=lambda item: abs(item[0] - ref_early))
+                        for k_val, r_val in ordered[:2]:
+                            occ = self._occ_symbol(
+                                Asset(r_val, asset_type=Asset.AssetType.OPTION, expiration=exp, strike=k_val, right=right)
+                            )
+                            if occ not in seen_local:
+                                seen_local.add(occ)
+                                chosen.append(occ)
+                for occ in chosen[:4]:
+                    if occ not in sym_to_exp:
+                        sym_to_exp[occ] = exp
+                        probe_syms.append(occ)
+
+            first_by_exp: dict = {}
+            try:
+                from alpaca.data.requests import OptionBarsRequest
+
+                chunk_size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
+                for offset in range(0, len(probe_syms), chunk_size):
+                    chunk = probe_syms[offset:offset + chunk_size]
+                    req = OptionBarsRequest(
+                        symbol_or_symbols=chunk[0] if len(chunk) == 1 else chunk,
+                        timeframe=TimeFrame.Day,
+                        start=probe_start_dt,
+                        end=probe_end_dt,
+                    )
+                    resp = self._alpaca_request(
+                        client.get_option_bars,
+                        req,
+                        what=f"{symbol} {month.strftime('%Y-%m')} option chain active dates ({len(chunk)} contracts)",
+                    )
+                    df = getattr(resp, "df", None)
+                    if df is None or df.empty:
+                        continue
+                    if isinstance(df.index, pd.MultiIndex):
+                        idx_sym = df.index.get_level_values(0)
+                        idx_ts = df.index.get_level_values(1)
+                        for occ_sym, ts in zip(idx_sym, idx_ts):
+                            exp_d = sym_to_exp.get(occ_sym)
+                            if exp_d is None:
+                                continue
+                            bar_d = pd.Timestamp(ts).date()
+                            prev = first_by_exp.get(exp_d)
+                            if prev is None or bar_d < prev:
+                                first_by_exp[exp_d] = bar_d
+                    elif len(chunk) == 1:
+                        exp_d = sym_to_exp.get(chunk[0])
+                        if exp_d is not None:
+                            bar_d = pd.Timestamp(df.index.min()).date()
+                            prev = first_by_exp.get(exp_d)
+                            if prev is None or bar_d < prev:
+                                first_by_exp[exp_d] = bar_d
+            except AlpacaOptionsDataPlanError as exc:
+                # Listing contracts does not require historical option-bar access; treat a
+                # data-plan 403 as unavailable active-date metadata so get_chains still works
+                # while actual price/bar reads continue to raise AlpacaOptionsDataPlanError.
+                logger.debug("Skipping Alpaca option chain active-date probe for %s %s (plan restriction): %s", symbol, month, exc)
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 300.0,
+                }
+                memory[key] = meta
+                out[month] = meta
+                continue
+            except Exception as exc:
+                logger.debug("Skipping Alpaca option chain active-date probe for %s %s: %s", symbol, month, exc)
+                meta = {
+                    "v": 1,
+                    "probed": False,
+                    "has_any_bars": False,
+                    "first_dates": {},
+                    "retry_after": now_mono + 60.0,
+                }
+                memory[key] = meta
+                out[month] = meta
+                continue
+
+            meta = {
+                "v": 1,
+                "probed": True,
+                "has_any_bars": bool(first_by_exp),
+                "probe_start": probe_start_date.isoformat(),
+                "probe_end": (month_end_date if is_final else today_utc).isoformat(),
+                "first_dates": {exp_d.isoformat(): fd.isoformat() for exp_d, fd in sorted(first_by_exp.items())},
+            }
+            memory[key] = meta
+            out[month] = meta
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(meta, handle, separators=(",", ":"))
+                if remote_cache is not None and is_final:
+                    remote_cache.on_local_update(Path(path))
+            except Exception as exc:
+                logger.debug("Could not persist Alpaca option chain active-dates cache %s: %s", path, exc)
+
+        return out
+
+    @staticmethod
+    def _expiration_active_on_date(expiration: date, current_date: date, month_meta: Optional[dict]) -> bool:
+        """True if ``expiration`` had already started trading on or before ``current_date``."""
+        if not month_meta or not month_meta.get("has_any_bars"):
+            return True
+        first_dates = month_meta.get("first_dates") or {}
+        first_str = first_dates.get(expiration.isoformat())
+        if first_str:
+            try:
+                return current_date >= date.fromisoformat(first_str)
+            except ValueError:
+                return True
+        # Other expirations in the same month traded, while all 4 near-ATM probes for this
+        # expiration had zero daily bars. Drop unlisted future expirations in open months, and
+        # drop untraded non-Friday daily expirations only when >= 6 other expirations in the
+        # same month have corroborating bar history.
+        probe_end_str = month_meta.get("probe_end")
+        if probe_end_str:
+            try:
+                probe_end = date.fromisoformat(probe_end_str)
+                if expiration > probe_end and current_date <= probe_end and current_date < expiration:
+                    return False
+            except ValueError:
+                pass
+        if expiration.weekday() != 4 and len(first_dates) >= 6 and current_date < expiration:
+            return False
+        return True
+
     def _option_month_is_final(self, month: date) -> bool:
         """True once every expiration in the month has passed, so the listing can no longer grow."""
         return self._month_end(month) < datetime.now(pytz.UTC).date() - timedelta(days=1)
@@ -1695,12 +2046,26 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         # The day's chain is built from per-expiration-month contract lists, which are cached in
         # memory, on disk and in the shared remote cache (see _list_option_contracts).
+        contracts = self._list_option_contracts(symbol, first_expiration, last_expiration)
+        months = []
+        month_cursor = self._month_start(first_expiration)
+        while month_cursor <= last_expiration:
+            months.append(month_cursor)
+            month_cursor = self._next_month(month_cursor)
+        first_dates_by_month = self._get_option_month_first_dates(symbol, months) if contracts else {}
+
         chain = self._empty_chain(symbol)
         listed_roots = self._state("_listed_option_roots", dict)
-        for expiration, right, strike, *root in self._list_option_contracts(symbol, first_expiration, last_expiration):
-            chain["Chains"][right].setdefault(expiration.isoformat(), set()).add(strike)
+        listed_strikes = self._state("_listed_option_strikes", dict)
+        for expiration, right, strike, *root in contracts:
+            exp_iso = expiration.isoformat()
+            listed_strikes.setdefault((symbol, exp_iso, right), set()).add(float(strike))
             if root:
-                listed_roots.setdefault((symbol, expiration.isoformat(), right, float(strike)), set()).add(root[0])
+                listed_roots.setdefault((symbol, exp_iso, right, float(strike)), set()).add(root[0])
+            month_meta = first_dates_by_month.get(self._month_start(expiration))
+            if not self._expiration_active_on_date(expiration, current_date, month_meta):
+                continue
+            chain["Chains"][right].setdefault(exp_iso, set()).add(strike)
         for side in ("CALL", "PUT"):
             chain["Chains"][side] = {
                 expiry: sorted(strikes) for expiry, strikes in sorted(chain["Chains"][side].items())
@@ -1744,7 +2109,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
     OPTION_PICK_LOOKBACK_DAYS = 7
 
     def prefetch_option_bars(self, assets, quote: Asset | None = None, timestep: str | None = None,
-                             until: datetime | None = None, through_window_end: bool = False) -> int:
+                             until: datetime | None = None, through_window_end: bool = False,
+                             speculative: bool = False) -> int:
         """Load real trade bars for many option contracts with as few requests as possible.
 
         A delta or price search probes many strikes. Each probe used to download one
@@ -1761,6 +2127,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         ``through_window_end`` (with ``until``) keeps the late start but loads through the end
         of the window (each contract's expiry), so nothing needs extending later.
+
+        ``speculative`` marks newly loaded contracts in ``_option_speculative_keys`` so
+        ``loaded_option_minute_frames`` ignores them until explicitly read, preventing
+        speculative neighbor prefetches from altering volatility-smile model selection.
         """
         timestep = timestep or self.__dict__.get("_timestep") or "minute"
         source_timestep, _ = self._normalize_timestep_for_source(timestep)
@@ -1771,8 +2141,9 @@ class AlpacaBacktesting(DataSourceBacktesting):
         covered = self._state("_option_covered_until", dict)
         wanted = {}
         extend = {}
+        newly_loaded_speculative = set() if speculative else None
         for asset in assets or []:
-            if not self._is_option(asset):
+            if not self._is_option(asset) or self._other_source_for(asset) is not None:
                 continue
             asset, asset_quote = self._sanitize_base_and_quote_asset(asset, quote)
             key = self._get_asset_key(base_asset=asset, quote_asset=asset_quote, timestep=source_timestep)
@@ -1783,10 +2154,18 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 continue
             if self._refresh_cache and key not in refreshed:
                 wanted[key] = (asset, asset_quote)
+                if newly_loaded_speculative is not None:
+                    newly_loaded_speculative.add(key)
                 continue
             if self._load_ohlcv_into_data_store(key):
+                if newly_loaded_speculative is not None:
+                    newly_loaded_speculative.add(key)
                 continue
             wanted[key] = (asset, asset_quote)
+            if newly_loaded_speculative is not None:
+                newly_loaded_speculative.add(key)
+        if newly_loaded_speculative:
+            self._state("_option_speculative_keys", set).update(newly_loaded_speculative)
         if extend:
             self._extend_option_frames(extend, source_timestep)
         if not wanted:
@@ -1809,7 +2188,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
         size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
         for offset in range(0, len(items), size):
             chunk = items[offset:offset + size]
-            symbols = sorted(self._occ_symbol(asset) for _key, (asset, _quote) in chunk)
+            chunk_assets = [asset for _key, (asset, _quote) in chunk]
+            symbols = sorted(self._occ_symbol(asset) for asset in chunk_assets)
             first_asset, first_quote = chunk[0][1]
             client, request = self._history_request(
                 base_asset=first_asset,
@@ -1821,16 +2201,25 @@ class AlpacaBacktesting(DataSourceBacktesting):
             )
             # One contract keeps the plain-string request a single download sends.
             update = {"symbol_or_symbols": symbols[0] if len(symbols) == 1 else symbols}
-            if covered_until is not None:
-                update["end"] = covered_until.to_pydatetime()
             if loaded_from is not None:
                 update["start"] = loaded_from.to_pydatetime()
+            # Derive the batch end from the shared history window and optional ``until`` cutoff
+            # before clamping to the latest expiration in ``chunk`` so an earlier-expiring first
+            # option cannot truncate history for later-expiring contracts in a mixed-expiry batch.
+            shared_end = (
+                covered_until.to_pydatetime()
+                if covered_until is not None
+                else self._data_datetime_end + timedelta(days=1)
+            )
+            latest_allowed = datetime.now(pytz.UTC) - timedelta(minutes=16)
+            if pd.Timestamp(shared_end) > pd.Timestamp(latest_allowed):
+                shared_end = max(latest_allowed, self._data_datetime_start + timedelta(minutes=1))
             update["end"] = self._option_request_end(
-                [asset for _key, (asset, _quote) in chunk], request.start, update.get("end", request.end)
+                chunk_assets, update.get("start", request.start), shared_end
             )
             request = request.model_copy(update=update)
             what = f"{len(symbols)} option contracts"
-            listed = self._listed_occ_symbols([asset for _key, (asset, _quote) in chunk])
+            listed = self._listed_occ_symbols(chunk_assets)
             try:
                 bars = fetch_alpaca_bars(
                     client, request,

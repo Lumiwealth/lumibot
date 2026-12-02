@@ -2381,7 +2381,9 @@ def build_compact_state_snapshot(
             continue
         asset = pos.get("asset") if isinstance(pos.get("asset"), dict) else {}
         sym = str(asset.get("symbol") or pos.get("symbol") or "?").upper()
-        asset_type = str(asset.get("asset_type") or "").lower()
+        outcome = str(asset.get("outcome") or "").strip().upper()
+        sym_display = f"{sym}({outcome})" if outcome else sym
+        asset_type = str(asset.get("asset_type") or asset.get("type") or "").lower()
         if sym == "USD" and asset_type in {"forex", "cash", ""}:
             continue
         qty = pos.get("quantity")
@@ -2400,9 +2402,9 @@ def build_compact_state_snapshot(
         except (TypeError, ValueError):
             mv_f = 0.0
         if p_f is not None and math.isfinite(p_f):
-            label = f"{sym}:{_fmt_qty(q_f)}@{p_f:.2f}"
+            label = f"{sym_display}:{_fmt_qty(q_f)}@{p_f:.2f}"
         else:
-            label = f"{sym}:{_fmt_qty(q_f)}"
+            label = f"{sym_display}:{_fmt_qty(q_f)}"
         non_cash_rows.append((abs(mv_f), label))
     non_cash_rows.sort(key=lambda item: item[0], reverse=True)
     max_pos_items = 10
@@ -2422,10 +2424,12 @@ def build_compact_state_snapshot(
                 continue
             asset = order.get("asset") if isinstance(order.get("asset"), dict) else {}
             sym = str(asset.get("symbol") or order.get("symbol") or "?").upper()
+            outcome = str(asset.get("outcome") or "").strip().upper()
+            sym_display = f"{sym}({outcome})" if outcome else sym
             side = str(order.get("side") or "").lower()
             qty = _fmt_qty(order.get("quantity"))
             status = str(order.get("status") or "").lower()
-            ord_labels.append(f"{side} {qty} {sym}({status})")
+            ord_labels.append(f"{side} {qty} {sym_display}({status})")
         remaining_ord = max(len(raw_orders) - len(ord_labels), 0) + int(snap.get("open_orders_omitted") or 0)
         ord_line = "open_orders: " + ", ".join(ord_labels) + (f" (+{remaining_ord} more)" if remaining_ord > 0 else "")
     else:

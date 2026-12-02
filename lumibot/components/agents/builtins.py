@@ -708,6 +708,9 @@ def _asset_to_dict(asset: Any) -> dict[str, Any] | str:
     multiplier = getattr(asset, "multiplier", None)
     if multiplier not in {None, 1, 1.0}:
         payload["mult"] = _jsonable(multiplier)
+    outcome = getattr(asset, "outcome", None)
+    if outcome:
+        payload["outcome"] = str(outcome).strip().lower()
     return payload
 
 
@@ -5789,7 +5792,7 @@ def _prediction_quote_for_outcome(strategy: Any, data_source: Any, ticker: str, 
     row: dict[str, Any] = {
         "ticker": ticker,
         "outcome": normalized_outcome,
-        "asset": asset.to_dict(),
+        "asset": _asset_to_dict(asset),
         "bid": float(bid) if bid is not None else None,
         "ask": float(ask) if ask is not None else None,
         "mid": mid,

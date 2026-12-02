@@ -29,6 +29,7 @@ class _RecordingOptionClient:
     def __init__(self, rows_by_occ):
         self.rows_by_occ = rows_by_occ
         self.requests = []
+        self.request_windows = []
 
     def get_option_bars(self, request):
         symbols = request.symbol_or_symbols
@@ -37,6 +38,7 @@ class _RecordingOptionClient:
         start, end = pd.Timestamp(request.start), pd.Timestamp(request.end)
         start = start.tz_localize("UTC") if start.tzinfo is None else start
         end = end.tz_localize("UTC") if end.tzinfo is None else end
+        self.request_windows.append((list(symbols), start, end))
         out = {}
         for sym in symbols:
             bars = [
@@ -787,12 +789,20 @@ def test_option_reference_trade_honors_history_before_start_separately_from_curr
     )
     src_on._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
     # Direct current-bar fill read on neighbor must NOT reach before start
+    nov29_ts = pd.Timestamp("2024-11-29T05:00:00Z")
     assert broker_on._leg_bar_open_now(Order("test", neighbor, 1, "buy")) is None
     assert src_on._option_client.requests == [["SPY250110P00570000"]]  # window-only read, no pre-start reach-back!
+    assert len(src_on._option_client.request_windows) == 1
+    _syms, fill_start, _fill_end = src_on._option_client.request_windows[0]
+    assert fill_start > nov29_ts, f"Fill request must exclude pre-start Nov 29 print, got start={fill_start}"
 
     # Reference trade lookup via get_quote DOES reach back to Nov 29 when configured
     q_on = broker_on.get_quote(wing)
     assert q_on is not None and q_on.price is not None and q_on.price > 0.5
+    assert any(
+        "SPY250110P00570000" in syms and req_start <= nov29_ts <= req_end
+        for syms, req_start, req_end in src_on._option_client.request_windows[1:]
+    ), src_on._option_client.request_windows
 
     # 2. With history_before_start=False: Nov 29 pre-start print is NOT fetched
     src_off, broker_off = _build_daily_alpaca_broker(
@@ -917,8 +927,8 @@ def test_get_expiration_on_or_after_date_preserves_otm_probe_for_one_probe_theta
         SOURCE = "THETADATA"
         _timestep = "minute"
 
-        def get_quote(self, asset, **_kwargs):
-            probed.append(float(asset.strike))
+        def get_quote(self, asset, **kwargs):
+            probed.append((float(asset.strike), kwargs.get("snapshot_only")))
             if float(asset.strike) == 120.0:
                 return Quote(asset=asset, price=2.50, bid=2.40, ask=2.60)
             return Quote(asset=asset, price=None)
@@ -941,10 +951,7 @@ def test_get_expiration_on_or_after_date_preserves_otm_probe_for_one_probe_theta
             return 100.0
 
         def get_quote(self, asset, **_kwargs):
-            probed.append(float(asset.strike))
-            if float(asset.strike) == 120.0:
-                return Quote(asset=asset, price=2.50, bid=2.40, ask=2.60)
-            return Quote(asset=asset, price=None)
+            raise AssertionError(f"Regular Strategy.get_quote route must not be invoked during snapshot validation ({asset})")
 
         def log_message(self, *_a, **_kw):
             pass
@@ -955,7 +962,7 @@ def test_get_expiration_on_or_after_date_preserves_otm_probe_for_one_probe_theta
         date(2025, 4, 1), chains, "call", underlying_asset=Asset("AAPL")
     )
     assert chosen == date(2025, 4, 4)
-    assert probed == [120.0]
+    assert probed == [(120.0, True)]
 
 
 def test_alpaca_get_last_prices_batches_multiple_options_in_one_request_with_exact_parity(monkeypatch, tmp_path):
@@ -1079,4 +1086,226 @@ def test_strategy_get_quotes_batches_option_prefetch_on_alpaca_and_preserves_syn
         q = quotes[opt]
         assert q is not None and q.price is not None and q.price > 0
         assert q.bid is not None and q.ask is not None and 0 < q.bid < q.ask
+
+
+def test_alpaca_mixed_expiry_prefetch_and_get_last_prices_do_not_truncate_later_expiry(monkeypatch, tmp_path):
+    """In a Dec 2-20 2024 window, requesting a Dec 6 option followed by a Jan 17 option on Dec 20
+    (final day where covered_until is None) must preserve Jan 17's Dec 20 prints in BOTH
+    get_last_prices() and direct mixed-expiry prefetch_option_bars().
+    """
+    dec6 = date(2024, 12, 6)
+    jan17 = date(2025, 1, 17)
+    dec6_opt = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=dec6, strike=600.0, right="call")
+    jan17_opt = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=jan17, strike=600.0, right="call")
+    option_rows = {
+        "SPY241206C00600000": [("2024-12-05T15:00:00Z", 4.10, 4.30, 4.00, 4.20, 50)],
+        "SPY250117C00600000": [
+            ("2024-12-05T15:00:00Z", 12.10, 12.30, 12.00, 12.20, 50),
+            ("2024-12-20T15:00:00Z", 14.50, 14.80, 14.40, 14.75, 80),
+        ],
+    }
+
+    def _make_src(tag):
+        src = _alpaca_source(
+            monkeypatch, tmp_path / tag, start=datetime(2024, 12, 2), end=datetime(2024, 12, 20), timestep="minute"
+        )
+        src._option_client = _RecordingOptionClient(option_rows)
+        src._datetime = _NY_TZ.localize(datetime(2024, 12, 20, 11, 0))
+        src._remember_listed_contracts({
+            "UnderlyingSymbol": "SPY",
+            "Chains": {"CALL": {dec6.isoformat(): [600.0], jan17.isoformat(): [600.0]}, "PUT": {}},
+        })
+        return src
+
+    # Serial reference
+    serial_src = _make_src("serial_mixed")
+    expected_dec6 = serial_src.get_last_price(dec6_opt)
+    expected_jan17 = serial_src.get_last_price(jan17_opt)
+    assert expected_jan17 == pytest.approx(14.75)
+
+    # 1. Mixed-expiry get_last_prices()
+    batch_src = _make_src("batch_mixed_prices")
+    prices = batch_src.get_last_prices([dec6_opt, jan17_opt])
+    assert prices[dec6_opt] == pytest.approx(expected_dec6)
+    assert prices[jan17_opt] == pytest.approx(14.75)
+
+    # 2. Direct mixed-expiry prefetch_option_bars() with Dec 6 first and Jan 17 second
+    direct_src = _make_src("direct_mixed_prefetch")
+    direct_src.prefetch_option_bars([dec6_opt, jan17_opt], until=direct_src._datetime)
+    assert direct_src.get_last_price(dec6_opt) == pytest.approx(expected_dec6)
+    assert direct_src.get_last_price(jan17_opt) == pytest.approx(14.75)
+
+
+def test_strategy_get_quotes_excludes_routed_options_from_alpaca_prefetch():
+    """When default=alpaca and option=ibkr, Strategy.get_quotes() must exclude options routed
+    through _other_source_for from Alpaca prefetch_option_bars and resolve them via get_quote().
+    """
+    expiry = date(2025, 1, 17)
+    opts = [
+        Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=expiry, strike=k, right="put")
+        for k in (580.0, 585.0, 590.0)
+    ]
+    prefetch_called = []
+
+    class _RoutedAlpacaStub:
+        def _other_source_for(self, asset):
+            return object() if getattr(asset, "asset_type", None) == Asset.AssetType.OPTION else None
+
+        def prefetch_option_bars(self, assets, **_kwargs):
+            prefetch_called.append(list(assets))
+            raise RuntimeError("Alpaca options data plan not available for routed IBKR options")
+
+    class _Strat(Strategy):
+        is_backtesting = True
+
+        def __init__(self):
+            self.broker = SimpleNamespace(
+                IS_BACKTESTING_BROKER=True,
+                data_source=_RoutedAlpacaStub(),
+                option_source=None,
+                quote_assets=set(),
+            )
+            self._name = "test"
+            self.logger = None
+            self.parameters = {}
+            self.quote_asset = Asset("USD", asset_type="forex")
+
+        def get_datetime(self):
+            return datetime(2024, 12, 2, 10, 0)
+
+        def get_quote(self, asset, **_kwargs):
+            return Quote(asset=asset, price=3.0, bid=2.95, ask=3.05)
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    strat = _Strat()
+    quotes = strat.get_quotes(opts)
+    assert prefetch_called == []
+    assert set(quotes.keys()) == set(opts)
+    assert all(quotes[o].bid == 2.95 and quotes[o].ask == 3.05 for o in opts)
+
+
+def test_order_validation_rejects_missing_or_unrecognized_side_before_pricing_or_marking():
+    """Orders with side=None or unrecognized side must be rejected by calculate_multileg_limit_price,
+    check_spread_profit, and execute_orders before any quote lookup (never silently treated as sells).
+    Valid open/close sides remain accepted.
+    """
+    strat = _make_stub_strategy()
+    opt = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=date(2025, 1, 10), strike=580.0, right="put")
+    strat.get_quote = Mock(return_value=Quote(asset=opt, bid=2.0, ask=2.2, price=2.1))
+    strat.get_last_price = Mock(return_value=2.1)
+    helper = OptionsHelper(strat)
+
+    real_none_side = Order("test", opt, 1, None)
+    assert real_none_side.is_buy_order() is False
+    stub_none_side = SimpleNamespace(asset=opt, quantity=1, side=None, is_buy_order=lambda: False)
+    stub_blank_side = SimpleNamespace(asset=opt, quantity=1, side="   ", is_buy_order=lambda: False)
+    stub_bad_side = SimpleNamespace(asset=opt, quantity=1, side="hold", is_buy_order=lambda: False)
+
+    for bad_order in (real_none_side, stub_none_side, stub_blank_side, stub_bad_side):
+        assert helper.calculate_multileg_limit_price([bad_order], "mid") is None
+        assert helper.check_spread_profit(-200.0, [bad_order]) is None
+        assert helper.execute_orders([bad_order], limit_type=None) is False
+        assert helper.execute_orders([bad_order], limit_type="mid") is False
+
+    strat.get_quote.assert_not_called()
+    strat.get_last_price.assert_not_called()
+    strat.submit_orders.assert_not_called()
+
+    # Valid open/close sides keep working cleanly
+    for side, expected_sign in (
+        ("buy_to_open", 2.1),
+        ("sell_to_open", -2.1),
+        ("buy_to_close", 2.1),
+        ("sell_to_close", -2.1),
+    ):
+        valid = Order("test", opt, 1, side)
+        assert helper.calculate_multileg_limit_price([valid], "mid") == pytest.approx(expected_sign)
+        assert helper.check_spread_profit(-200.0 if expected_sign < 0 else 200.0, [valid]) is not None
+
+
+def test_get_expiration_on_or_after_date_falls_back_to_broker_quote_for_sparse_listed_expiry(monkeypatch, tmp_path):
+    """Daily Alpaca backtest with spot 100 and a single 35-DTE call expiry [100, 101, 105, 120]
+    where ONLY strike 101 traded: direct trade probes at 100/105/120 miss, then bounded ATM
+    broker-quote fallback synthesizes a quote from neighbor 101 and validates the expiry.
+    """
+    expiry = date(2025, 1, 6)
+    strikes = [100.0, 101.0, 105.0, 120.0]
+    stock_rows = {
+        "TEST": [
+            ("2024-11-29T05:00:00Z", 99.5, 100.5, 99.0, 100.0, 1_000_000),
+            ("2024-12-02T05:00:00Z", 100.0, 101.0, 99.5, 100.2, 1_000_000),
+        ]
+    }
+    option_rows = {
+        "TEST250106C00101000": [("2024-11-29T05:00:00Z", 3.10, 3.30, 3.00, 3.20, 15)],
+    }
+    source = _alpaca_source(
+        monkeypatch, tmp_path / "sparse_expiry", start=datetime(2024, 12, 2), end=datetime(2025, 1, 10), timestep="day"
+    )
+    source._history_before_start = True
+    source._option_client = _RecordingOptionClient(option_rows)
+    source._stock_client = _RecordingStockClient(stock_rows)
+    source._datetime = _NY_TZ.localize(datetime(2024, 12, 2, 9, 30))
+
+    months = source._state("_option_contract_months", dict)
+    for m in (date(2024, 12, 1), date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)):
+        months[("TEST", m)] = [(expiry, "CALL", s, "TEST") for s in strikes] if m == date(2025, 1, 1) else []
+    chains = {
+        "UnderlyingSymbol": "TEST",
+        "Chains": {"CALL": {expiry.isoformat(): strikes}, "PUT": {}},
+    }
+    source._remember_listed_contracts(chains)
+    broker = BacktestingBroker(data_source=source)
+
+    class _Strat(Strategy):
+        is_backtesting = True
+
+        def __init__(self, b):
+            self.broker = b
+            self._name = "test"
+            self.logger = None
+            self.parameters = {}
+            self.sleeptime = "1D"
+            self.quote_asset = Asset("USD", asset_type="forex")
+
+        def get_datetime(self):
+            return self.broker.data_source._datetime
+
+        def log_message(self, *_a, **_kw):
+            pass
+
+    helper = OptionsHelper(_Strat(broker))
+    chosen = helper.get_expiration_on_or_after_date(
+        date(2025, 1, 6), chains, "call", underlying_asset=Asset("TEST")
+    )
+    assert chosen == expiry
+
+
+def test_cached_iv_from_short_dte_does_not_pollute_leaps_delta_walk():
+    """Observing high 53% IV on a short-DTE option (7 DTE) must not override the cold-start
+    seed of a 1-year LEAPS search on the same symbol and right.
+    """
+    as_of = datetime(2025, 1, 16, 10, 0)
+    short_exp = date(2025, 1, 23)  # 7 DTE
+    leaps_exp = date(2026, 1, 16)  # 365 DTE
+    strikes = [float(k) for k in range(100, 191)]
+
+    strat = _SyntheticVolStrategy(underlying_price=100.0, iv_pct=35.0, expiry=leaps_exp, as_of=as_of, strikes=strikes)
+    helper = OptionsHelper(strat)
+    asset = Asset("TEST")
+
+    # Seed high 53% IV on the 7-DTE expiry
+    helper._record_observed_iv(
+        asset, "call", {"implied_volatility": 0.53},
+        underlying_price=100.0, strike=105.0, expiry=short_exp, observed_delta=0.30,
+    )
+    # Cold-start LEAPS (365 DTE) seed should NOT be pulled to 0.53 (strike ~180); it stays at equity default 0.35 (~143)
+    leaps_seed_sigma = helper._seed_sigma_for_delta_walk(asset, is_call=True, expiry=leaps_exp)
+    assert leaps_seed_sigma == pytest.approx(0.35)
+    # Same short-DTE bucket still benefits from the cached 0.53 IV
+    short_seed_sigma = helper._seed_sigma_for_delta_walk(asset, is_call=True, expiry=short_exp)
+    assert short_seed_sigma == pytest.approx(0.53)
+
 

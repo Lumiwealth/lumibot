@@ -1706,6 +1706,20 @@ class OptionsHelper:
             return None
         return min(max(sigma, self._OBSERVED_IV_MIN), self._OBSERVED_IV_MAX)
 
+    def _iv_dte_bucket(self, expiry: Optional[date]) -> Optional[str]:
+        """Group expirations by coarse term-structure bucket so short-DTE IV spikes don't seed LEAPS."""
+        if expiry is None:
+            return None
+        t_years = self._years_to_expiry(expiry)
+        if t_years is None or not math.isfinite(t_years) or t_years <= 0:
+            return None
+        dte_days = t_years * 365.0
+        if dte_days <= 14.0:
+            return "short"
+        if dte_days <= 90.0:
+            return "medium"
+        return "long"
+
     def _record_observed_iv(
         self,
         underlying_asset: Asset,
@@ -1717,7 +1731,7 @@ class OptionsHelper:
         expiry: Optional[date] = None,
         observed_delta: Optional[float] = None,
     ) -> Optional[float]:
-        """Remember a clean observed IV per (symbol, right) and per (symbol, None) for walk seeding."""
+        """Remember a clean observed IV per (symbol, right, dte_bucket) and (symbol, None, dte_bucket)."""
         raw_iv = greeks.get("implied_volatility")
         if raw_iv is None:
             return None
@@ -1742,8 +1756,13 @@ class OptionsHelper:
         sym = str(getattr(underlying_asset, "symbol", underlying_asset) or "").upper()
         if sym:
             cache = self.__dict__.setdefault("_last_observed_iv", {})
-            cache[(sym, right_upper)] = sigma
-            cache[(sym, None)] = sigma
+            bucket = self._iv_dte_bucket(expiry)
+            if bucket is not None:
+                cache[(sym, right_upper, bucket)] = sigma
+                cache[(sym, None, bucket)] = sigma
+            else:
+                cache[(sym, right_upper)] = sigma
+                cache[(sym, None)] = sigma
         return sigma
 
     def _observed_iv_for_option(
@@ -1823,15 +1842,24 @@ class OptionsHelper:
             at -= 1
         return at
 
-    def _seed_sigma_for_delta_walk(self, underlying_asset: Asset, is_call: bool) -> float:
-        """Return rolling observed decimal IV for ``(symbol, right)`` or a realistic cold-start default."""
+    def _seed_sigma_for_delta_walk(
+        self, underlying_asset: Asset, is_call: bool, expiry: Optional[date] = None
+    ) -> float:
+        """Return rolling observed decimal IV for ``(symbol, right, dte_bucket)`` or a cold-start default."""
         sym = str(getattr(underlying_asset, "symbol", underlying_asset) or "").upper()
         right_upper = "CALL" if is_call else "PUT"
         observed = self.__dict__.get("_last_observed_iv")
         if isinstance(observed, dict) and sym:
-            seeded = observed.get((sym, right_upper))
-            if seeded is None:
-                seeded = observed.get((sym, None))
+            bucket = self._iv_dte_bucket(expiry)
+            seeded = None
+            if bucket is not None:
+                seeded = observed.get((sym, right_upper, bucket))
+                if seeded is None:
+                    seeded = observed.get((sym, None, bucket))
+            else:
+                seeded = observed.get((sym, right_upper))
+                if seeded is None:
+                    seeded = observed.get((sym, None))
             if seeded is not None and math.isfinite(seeded) and self._OBSERVED_IV_MIN <= seeded <= self._OBSERVED_IV_MAX:
                 return float(seeded)
         try:
@@ -1843,7 +1871,7 @@ class OptionsHelper:
     def _delta_walk_start(self, underlying_asset: Asset, underlying_price: float, expiry: date,
                           is_call: bool, target_delta: float, strikes: List[float]) -> int:
         """Index of the listed strike nearest a Black-Scholes estimate for the target delta."""
-        sigma = self._seed_sigma_for_delta_walk(underlying_asset, is_call)
+        sigma = self._seed_sigma_for_delta_walk(underlying_asset, is_call, expiry=expiry)
         estimate = self._bs_strike_for_delta(
             underlying_price=float(underlying_price),
             t_years=self._years_to_expiry(expiry),
@@ -2307,12 +2335,45 @@ class OptionsHelper:
                 )
                 return None
             if check_qty:
-                if not callable(getattr(order, "is_buy_order", None)):
+                is_buy_fn = getattr(order, "is_buy_order", None)
+                if not callable(is_buy_fn):
                     self.strategy.log_message(
                         f"{context}: order at index {idx} is missing callable is_buy_order ({order!r}).",
                         color="red",
                     )
                     return None
+                raw_side = getattr(order, "side", None)
+                is_sell_fn = getattr(order, "is_sell_order", None)
+                if callable(is_sell_fn):
+                    try:
+                        is_buy = bool(is_buy_fn())
+                        is_sell = bool(is_sell_fn())
+                    except Exception:
+                        is_buy = is_sell = False
+                    if is_buy == is_sell:
+                        self.strategy.log_message(
+                            f"{context}: order at index {idx} has missing or unrecognized side ({raw_side!r}).",
+                            color="red",
+                        )
+                        return None
+                else:
+                    side_text = str(getattr(raw_side, "value", raw_side) or "").strip().lower()
+                    valid_sides = {
+                        "buy",
+                        "buy_to_open",
+                        "buy_to_cover",
+                        "buy_to_close",
+                        "sell",
+                        "sell_short",
+                        "sell_to_open",
+                        "sell_to_close",
+                    }
+                    if side_text not in valid_sides:
+                        self.strategy.log_message(
+                            f"{context}: order at index {idx} has missing or unrecognized side ({raw_side!r}).",
+                            color="red",
+                        )
+                        return None
                 raw_qty = getattr(order, "quantity", None)
                 if raw_qty is None or isinstance(raw_qty, bool):
                     self.strategy.log_message(
@@ -3436,6 +3497,25 @@ class OptionsHelper:
                         except Exception as exc:
                             logger.warning("Batched expiry validation prefetch failed: %s", exc)
 
+            deferred_broker_fallback: List[Tuple[date, Optional[Tuple[str, date, str]], Asset]] = []
+
+            def _cache_disabled(c_key: Optional[Tuple[str, date, str]]) -> None:
+                if c_key is not None and as_of_date_for_cache is not None and quote_validation_cache is not None:
+                    existing = quote_validation_cache.get(c_key)
+                    if not (isinstance(existing, dict) and isinstance(existing.get("available_from"), date)):
+                        quote_validation_cache[c_key] = {
+                            "disabled_until": as_of_date_for_cache + timedelta(days=7),
+                        }
+
+            def _cache_available(c_key: Optional[Tuple[str, date, str]]) -> None:
+                if c_key is not None and as_of_date_for_cache is not None and quote_validation_cache is not None:
+                    existing = quote_validation_cache.get(c_key)
+                    if isinstance(existing, dict) and isinstance(existing.get("available_from"), date):
+                        available_from = existing["available_from"]
+                    else:
+                        available_from = as_of_date_for_cache
+                    quote_validation_cache[c_key] = {"available_from": available_from}
+
             for exp_str, exp_date in candidates_to_check:
                 strike_probe_candidates = prefetched_probe_map.get(exp_str)
                 if strike_probe_candidates is None:
@@ -3471,7 +3551,7 @@ class OptionsHelper:
                                 f"for {call_or_put_caps} (dt={dt}).",
                                 color="yellow",
                             )
-                        return None
+                        break
 
                     # Use a point-in-time quote probe for validation.
                     #
@@ -3494,6 +3574,7 @@ class OptionsHelper:
                             if max_strike_probes <= 1
                             else max(max_strike_probes, len(strike_probe_candidates))
                         )
+                        deferred_fallback_option: Optional[Asset] = None
                         for test_strike in strike_probe_candidates[:probe_limit]:
                             test_option = Asset(
                                 underlying_symbol,
@@ -3520,14 +3601,18 @@ class OptionsHelper:
                                 # signal and cause downstream cache churn (e.g., selecting far-dated
                                 # expirations with no usable intraday pricing).
                                 # Similarly, on trade-bar-only Alpaca backtests where snapshot=True
-                                # already checked real trade bars via get_last_price(), falling back to
-                                # snapshot=False triggers BacktestingBroker.get_quote() synthetic
-                                # neighbor scanning across unlisted expiries (dozens of wasted requests).
-                                if not is_theta_backtest and not self._quote_already_checked_last_price((test_option, True)):
-                                    mark_price, bid, ask = self._get_option_mark_from_quote(
-                                        test_option,
-                                        snapshot=False,
-                                    )
+                                # already checked real trade bars via get_last_price(), defer the
+                                # broker quote fallback until all direct probes miss so unlisted daily
+                                # expiries never trigger neighbor scans when a traded expiry exists.
+                                if not is_theta_backtest:
+                                    if self._quote_already_checked_last_price((test_option, True)):
+                                        if deferred_fallback_option is None:
+                                            deferred_fallback_option = test_option
+                                    else:
+                                        mark_price, bid, ask = self._get_option_mark_from_quote(
+                                            test_option,
+                                            snapshot=False,
+                                        )
                             has_bid_ask = bid is not None or ask is not None
 
                             if has_bid_ask:
@@ -3535,34 +3620,24 @@ class OptionsHelper:
                                     f"Found valid expiry {exp_date} with quote data for {call_or_put_caps}",
                                     color="blue",
                                 )
-                                if cache_key is not None and as_of_date_for_cache is not None and quote_validation_cache is not None:
-                                    existing = quote_validation_cache.get(cache_key)
-                                    if isinstance(existing, dict) and isinstance(existing.get("available_from"), date):
-                                        available_from = existing["available_from"]
-                                    else:
-                                        available_from = as_of_date_for_cache
-                                    quote_validation_cache[cache_key] = {"available_from": available_from}
+                                for _d_exp, d_key, _d_opt in deferred_broker_fallback:
+                                    _cache_disabled(d_key)
+                                _cache_available(cache_key)
                                 return exp_date
                             if mark_price is not None:
                                 self.strategy.log_message(
                                     f"Found valid expiry {exp_date} with quote-derived price data for {call_or_put_caps}",
                                     color="blue",
                                 )
-                                if cache_key is not None and as_of_date_for_cache is not None and quote_validation_cache is not None:
-                                    existing = quote_validation_cache.get(cache_key)
-                                    if isinstance(existing, dict) and isinstance(existing.get("available_from"), date):
-                                        available_from = existing["available_from"]
-                                    else:
-                                        available_from = as_of_date_for_cache
-                                    quote_validation_cache[cache_key] = {"available_from": available_from}
+                                for _d_exp, d_key, _d_opt in deferred_broker_fallback:
+                                    _cache_disabled(d_key)
+                                _cache_available(cache_key)
                                 return exp_date
 
-                        if cache_key is not None and as_of_date_for_cache is not None and quote_validation_cache is not None:
-                            existing = quote_validation_cache.get(cache_key)
-                            if not (isinstance(existing, dict) and isinstance(existing.get("available_from"), date)):
-                                quote_validation_cache[cache_key] = {
-                                    "disabled_until": as_of_date_for_cache + timedelta(days=7),
-                                }
+                        if deferred_fallback_option is not None:
+                            deferred_broker_fallback.append((exp_date, cache_key, deferred_fallback_option))
+                        else:
+                            _cache_disabled(cache_key)
                     except Exception:
                         pass
                 else:
@@ -3573,6 +3648,28 @@ class OptionsHelper:
                         color="yellow",
                     )
                     return exp_date
+
+            # Bounded broker-pricing fallback when NO candidate expiry had a direct trade on its
+            # probed strikes (e.g., a sparse listed expiry where a neighboring strike traded).
+            if deferred_broker_fallback:
+                fallback_limit = 3
+                for idx, (fb_exp, fb_key, fb_opt) in enumerate(deferred_broker_fallback[:fallback_limit]):
+                    try:
+                        mark_price, bid, ask = self._get_option_mark_from_quote(fb_opt, snapshot=False)
+                    except Exception:
+                        mark_price, bid, ask = None, None, None
+                    if bid is not None or ask is not None or mark_price is not None:
+                        self.strategy.log_message(
+                            f"Found valid expiry {fb_exp} via broker quote fallback for {call_or_put_caps}",
+                            color="blue",
+                        )
+                        for _d_exp, d_key, _d_opt in deferred_broker_fallback[:idx]:
+                            _cache_disabled(d_key)
+                        _cache_available(fb_key)
+                        return fb_exp
+                    _cache_disabled(fb_key)
+                for _d_exp, d_key, _d_opt in deferred_broker_fallback[fallback_limit:]:
+                    _cache_disabled(d_key)
 
             return None
 

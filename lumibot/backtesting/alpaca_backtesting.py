@@ -637,9 +637,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
             except Exception:
                 continue
             if self._is_option(base_asset):
-                option_groups.setdefault(item_quote, []).append(base_asset)
+                group_key = (item_quote, getattr(base_asset, "expiration", None))
+                option_groups.setdefault(group_key, []).append(base_asset)
         until = getattr(self, "_datetime", None)
-        for item_quote, option_assets in option_groups.items():
+        for (item_quote, _expiration), option_assets in option_groups.items():
             if len(option_assets) >= 2:
                 self.prefetch_option_bars(option_assets, quote=item_quote, until=until)
         return super().get_last_prices(asset_list, quote=quote, exchange=exchange)
@@ -1807,7 +1808,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         extend = {}
         newly_loaded_speculative = set() if speculative else None
         for asset in assets or []:
-            if not self._is_option(asset):
+            if not self._is_option(asset) or self._other_source_for(asset) is not None:
                 continue
             asset, asset_quote = self._sanitize_base_and_quote_asset(asset, quote)
             key = self._get_asset_key(base_asset=asset, quote_asset=asset_quote, timestep=source_timestep)
@@ -1852,7 +1853,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
         size = max(1, int(self.ALPACA_OPTION_SYMBOLS_PER_REQUEST))
         for offset in range(0, len(items), size):
             chunk = items[offset:offset + size]
-            symbols = sorted(self._occ_symbol(asset) for _key, (asset, _quote) in chunk)
+            chunk_assets = [asset for _key, (asset, _quote) in chunk]
+            symbols = sorted(self._occ_symbol(asset) for asset in chunk_assets)
             first_asset, first_quote = chunk[0][1]
             client, request = self._history_request(
                 base_asset=first_asset,
@@ -1864,16 +1866,25 @@ class AlpacaBacktesting(DataSourceBacktesting):
             )
             # One contract keeps the plain-string request a single download sends.
             update = {"symbol_or_symbols": symbols[0] if len(symbols) == 1 else symbols}
-            if covered_until is not None:
-                update["end"] = covered_until.to_pydatetime()
             if loaded_from is not None:
                 update["start"] = loaded_from.to_pydatetime()
+            # Derive the batch end from the shared history window and optional ``until`` cutoff
+            # before clamping to the latest expiration in ``chunk`` so an earlier-expiring first
+            # option cannot truncate history for later-expiring contracts in a mixed-expiry batch.
+            shared_end = (
+                covered_until.to_pydatetime()
+                if covered_until is not None
+                else self._data_datetime_end + timedelta(days=1)
+            )
+            latest_allowed = datetime.now(pytz.UTC) - timedelta(minutes=16)
+            if pd.Timestamp(shared_end) > pd.Timestamp(latest_allowed):
+                shared_end = max(latest_allowed, self._data_datetime_start + timedelta(minutes=1))
             update["end"] = self._option_request_end(
-                [asset for _key, (asset, _quote) in chunk], request.start, update.get("end", request.end)
+                chunk_assets, update.get("start", request.start), shared_end
             )
             request = request.model_copy(update=update)
             what = f"{len(symbols)} option contracts"
-            listed = self._listed_occ_symbols([asset for _key, (asset, _quote) in chunk])
+            listed = self._listed_occ_symbols(chunk_assets)
             try:
                 bars = fetch_alpaca_bars(
                     client, request,

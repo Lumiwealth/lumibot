@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.6.123 - Unreleased
+
+### Added
+
+- **Nace Drex Provider for `self.agents.decide()` (`lumibot/components/agents/decisions.py`, `docsrc/agents_decisions.rst`):**
+  - Added `nace/<model>` routing (e.g. `nace/drex-max-finance`) to Nace's OpenAI-compatible `POST https://console.nace.ai/v1/decisions`, authenticated with `NACE_API_KEY` or `api_key=`, parsed into the same `DecisionResult`, and never sent through the managed gateway.
+
 ## 4.6.122 - 2026-12-09
 
 ### Added

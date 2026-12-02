@@ -521,6 +521,66 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
     assert res.choice("action") == "BUY"
 
 
+def test_nace_drex_decisions_use_nace_key_and_attribution_not_the_gateway(monkeypatch):
+    from lumibot import __version__
+    from lumibot.components.agents.decisions import execute_decision
+
+    monkeypatch.setenv("NACE_API_KEY", "nace_sk_test")
+    monkeypatch.setenv("BOTSPOT_AI_GATEWAY_URL", "https://api.botspot.trade/ai-gateway")
+    monkeypatch.setenv("BOTSPOT_AI_GATEWAY_TOKEN", "test-capability-token")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["headers"] = request.headers
+        seen["body"] = json.loads(request.content.decode())
+        return httpx.Response(
+            200,
+            json={
+                "model": "drex-max-finance",
+                "answers": [
+                    {
+                        "type": "choice",
+                        "name": "verdict",
+                        "choice": "VETO",
+                        "confidence": 0.97,
+                        "probabilities": [
+                            {"value": "PASS", "probability": 0.03},
+                            {"value": "VETO", "probability": 0.97},
+                        ],
+                    }
+                ],
+                "usage": {"input_tokens": 120, "output_tokens": 0},
+            },
+        )
+
+    res = execute_decision(
+        model="nace/drex-max-finance",
+        evidence={"symbol": "INTC", "return_3d_pct": -6.2},
+        questions={"verdict": {"type": "choice", "instructions": "PASS or VETO?", "choices": ["PASS", "VETO"]}},
+        http_transport=httpx.MockTransport(handler),
+    )
+    assert seen["url"] == "https://console.nace.ai/v1/decisions"
+    assert seen["headers"]["authorization"] == "Bearer nace_sk_test"
+    assert seen["headers"]["x-nace-client"] == seen["headers"]["user-agent"] == f"lumibot/{__version__}"
+    assert seen["body"]["model"] == "drex-max-finance"
+    assert seen["body"]["questions"][0]["choices"] == [
+        {"value": "PASS", "description": "PASS"},
+        {"value": "VETO", "description": "VETO"},
+    ]
+    assert res.provider == "nace"
+    assert res.choice("verdict") == "VETO"
+    assert res["verdict"].probabilities == {"PASS": 0.03, "VETO": 0.97}
+
+    monkeypatch.delenv("NACE_API_KEY")
+    with pytest.raises(RuntimeError, match="NACE_API_KEY"):
+        execute_decision(
+            model="nace/drex-max-finance",
+            evidence="x",
+            questions=[{"name": "q", "type": "predicate", "instructions": "?"}],
+        )
+
+
 def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

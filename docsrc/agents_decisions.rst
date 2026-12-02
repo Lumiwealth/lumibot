@@ -83,6 +83,11 @@ LumiBot routes ``self.agents.decide(model=...)`` automatically from the model ID
   JSON-schema structured responses (``reasoning.effort="none"``) on
   ``POST /v1/responses`` for **$0.00 API-spend local backtesting**, returning
   the exact same typed ``DecisionResult`` with automatic ``AgentReplayCache``.
+- **Nace Drex** (``model="nace/drex-max-finance"``): calls Nace's
+  OpenAI-compatible ``POST /v1/decisions`` (default base
+  ``https://console.nace.ai``, overridable via ``base_url``). Authenticate
+  with ``NACE_API_KEY`` or explicit ``api_key=...``. Never routed through the
+  managed gateway.
 - **Managed BotSpot AI Gateway**: when no personal BYOK key or custom
   ``base_url`` is supplied and hosted gateway credentials
   (``LUMIBOT_AI_GATEWAY_URL`` / ``LUMIBOT_AI_GATEWAY_TOKEN`` or legacy

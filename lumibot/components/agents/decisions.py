@@ -24,6 +24,7 @@ from .replay_cache import AgentReplayCache, _normalize_json
 
 DEFAULT_OPENAI_DECISIONS_BASE_URL = "https://api.openai.com"
 DEFAULT_GEMINI_DECISIONS_BASE_URL = "https://generativelanguage.googleapis.com"
+DEFAULT_NACE_DECISIONS_BASE_URL = "https://console.nace.ai"
 DEFAULT_CHATGPT_RESPONSES_URL = "https://api.openai.com/v1/responses"
 
 _SHARED_HTTP_CLIENT: httpx.Client | None = None
@@ -200,6 +201,8 @@ def _detect_decision_provider(model: str) -> tuple[str, str]:
         return "openai", raw.split("/", 1)[1]
     if lower.startswith("google/"):
         return "google", raw.split("/", 1)[1]
+    if lower.startswith("nace/"):
+        return "nace", raw.split("/", 1)[1]
     if lower.startswith("models/gemini-"):
         return "google", raw[len("models/"):]
     if lower.startswith("gemini-"):
@@ -209,7 +212,8 @@ def _detect_decision_provider(model: str) -> tuple[str, str]:
     raise ValueError(
         f"Unsupported decision model {model!r}. Expected an OpenAI decision model (e.g. 'gpt-6-luna'), "
         "a ChatGPT subscription model (e.g. 'chatgpt/gpt-6-luna'), "
-        "or a Google Gemini decision model (e.g. 'gemini-decision-1')."
+        "a Google Gemini decision model (e.g. 'gemini-decision-1'), "
+        "or a Nace Drex model (e.g. 'nace/drex-max-finance')."
     )
 
 
@@ -1092,7 +1096,7 @@ def execute_decision(
         else bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
     )
 
-    if not has_byok_key and not base_url and managed_gateway_url and managed_gateway_token:
+    if provider != "nace" and not has_byok_key and not base_url and managed_gateway_url and managed_gateway_token:
         use_managed_gateway = True
         import uuid as _uuid
 
@@ -1143,6 +1147,21 @@ def execute_decision(
             normalized_questions,
             prompt_cache_key=prompt_cache_key,
         )
+    elif provider == "nace":
+        from lumibot import __version__
+
+        resolved_key = api_key or os.environ.get("NACE_API_KEY")
+        if not resolved_key:
+            raise RuntimeError("Nace Drex Decisions API requires NACE_API_KEY (or explicit api_key).")
+        resolved_base = (base_url or DEFAULT_NACE_DECISIONS_BASE_URL).rstrip("/")
+        url = resolved_base if resolved_base.endswith("/v1/decisions") else f"{resolved_base}/v1/decisions"
+        headers = {
+            "Authorization": f"Bearer {resolved_key}",
+            "Content-Type": "application/json",
+            "X-Nace-Client": f"lumibot/{__version__}",
+            "User-Agent": f"lumibot/{__version__}",
+        }
+        body = _build_openai_request(clean_model, normalized_evidence, normalized_questions)
     else:
         resolved_key = api_key or os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
         if not resolved_key:
@@ -1186,7 +1205,8 @@ def execute_decision(
         )
 
     payload = response.json()
-    result = _parse_openai_response(clean_model, payload) if provider == "openai" else _parse_gemini_response(clean_model, payload)
+    result = _parse_gemini_response(clean_model, payload) if provider == "google" else _parse_openai_response(clean_model, payload)
+    result.provider = provider
     result.latency_ms = max(int((time.perf_counter() - t0) * 1000), 0)
     result.cache_hit = False
     result.cache_key = cache_key

@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.6.116 - 2026-12-02
+
+### Fixed
+
+- **Alpaca Point-in-Time Option Chains (`lumibot/backtesting/alpaca_backtesting.py`):**
+  - Filtered unborn mid-week daily expirations (such as SPY/QQQ/IWM Mon-Thu dailies that are only listed ~12 to 14 days before expiry) out of `AlpacaBacktesting.get_chains()` by probing up to 4 near-ATM contracts per expiration in 1 batched daily-bars request per month for multi-weekly/daily chains (`>= 6` expirations in the month) and caching first active trading dates in `.first_dates.json` (shared via S3 for finalized months, zero extra requests on standard weekly/monthly stocks).
+  - Hardened active-date caching with full month-end coverage validation, retryable backoff on transient probe errors, non-fatal `AlpacaOptionsDataPlanError` metadata fallback inside `get_chains()`, direct `pd.DataFrame` reads from `_data_store`, and serial fallback in `get_last_prices()` when speculative batch option prefetch fails.
+- **OptionsHelper Speed, Empty-Expiry Prefetch, Horizon Cache & Malformed-Leg Safety (`lumibot/components/options_helper.py`):**
+  - Hardened `execute_orders`, `calculate_multileg_limit_price`, and `check_spread_profit` against `None`, empty, or malformed option legs, quantities, and unrecognized directions before quote lookup or order submission.
+  - Seeded and jumped `_walk_strikes()` with DTE-bucketed observed Black-Scholes IV, and added full-expiry batched prefetch when both target-delta and ATM bands have zero priced strikes (bounding empty/unborn expiries to `<= 4` calls instead of `21+` while preserving sparse far-OTM strikes).
+  - Fixed `_expiration_horizon_cache` in `get_expiration_on_or_after_date()` so a cached non-fallback expiry that has fallen behind the advancing target date (`cached_expiry < dt`) is never returned on subsequent weeks.
+- **Bulk Option Prefetch & IV Smile Isolation (`lumibot/backtesting/backtesting_broker.py`, `lumibot/strategies/strategy.py`, `lumibot/backtesting/alpaca_backtesting.py`):**
+  - Anchored daily underlying IV fallback reads to the option reference trade timestamp, isolated speculatively prefetched neighbor strikes from the volatility-smile pool, and batch-prefetched multi-contract option quotes/last prices by expiration.
+
 ## 4.6.115 - 2026-12-02
 
 ### Added

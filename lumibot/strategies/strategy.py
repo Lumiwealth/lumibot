@@ -3559,6 +3559,42 @@ class Strategy(_Strategy):
                     raise ValueError("Bulk quote adapter returned another asset's quote")
                 result.update({asset: quotes[asset] for asset in selected})
             else:
+                if getattr(self.broker, "IS_BACKTESTING_BROKER", False):
+                    prefetch = getattr(source, "prefetch_option_bars", None)
+                    if callable(prefetch):
+                        other_source_for = getattr(source, "_other_source_for", None)
+                        option_groups = {}
+                        for asset in selected:
+                            if getattr(asset, "asset_type", None) != Asset.AssetType.OPTION:
+                                continue
+                            if callable(other_source_for) and other_source_for(asset) is not None:
+                                continue
+                            option_groups.setdefault(getattr(asset, "expiration", None), []).append(asset)
+                        until = None
+                        if any(len(group) >= 2 for group in option_groups.values()):
+                            try:
+                                until = self.get_datetime()
+                            except Exception:
+                                until = None
+                        for option_selected in option_groups.values():
+                            if len(option_selected) < 2:
+                                continue
+                            try:
+                                if until is not None:
+                                    prefetch(option_selected, quote=quote, until=until, speculative=True)
+                                else:
+                                    prefetch(option_selected, quote=quote, speculative=True)
+                            except TypeError:
+                                try:
+                                    if until is not None:
+                                        prefetch(option_selected, quote=quote, until=until)
+                                    else:
+                                        prefetch(option_selected, quote=quote)
+                                except TypeError:
+                                    if until is not None:
+                                        prefetch(option_selected, until=until)
+                                    else:
+                                        prefetch(option_selected)
                 result.update({asset: self.get_quote(asset, quote=quote, exchange=exchange) for asset in selected})
         return {asset: result[asset] for asset in assets}
 

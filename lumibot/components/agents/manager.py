@@ -3027,6 +3027,12 @@ class AgentHandle:
                     error_category=category,
                     fallback_used=True,
                 )
+                # Structured reason a host can show without reading log text.
+                execution_outcome.update(
+                    model=model_name,
+                    error_class=exc.__class__.__name__,
+                    error_message=str(exc)[:300],
+                )
                 if requires_reconciliation:
                     execution_outcome.update(
                         broker_state_certainty="unknown",

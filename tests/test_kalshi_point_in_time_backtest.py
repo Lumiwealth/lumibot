@@ -167,11 +167,14 @@ class _HistoricalFakeKalshiClient:
         if path == "/markets":
             status = (params or {}).get("status")
             min_close_ts = (params or {}).get("min_close_ts")
+            max_close_ts = (params or {}).get("max_close_ts")
             pool = self.settled_markets if status == "settled" else self.open_markets
             for row in pool:
-                if min_close_ts is not None and row.get("close_time"):
+                if row.get("close_time"):
                     close_ts = int(pd.Timestamp(row["close_time"]).timestamp())
-                    if close_ts < int(min_close_ts):
+                    if min_close_ts is not None and close_ts < int(min_close_ts):
+                        continue
+                    if max_close_ts is not None and close_ts > int(max_close_ts):
                         continue
                 yield dict(row)
 
@@ -244,6 +247,9 @@ def test_point_in_time_search_discovers_historical_open_markets_without_future_l
     rows_cached = ds.search_markets(query="Fed", status="open", limit=10)
     assert [r["ticker"] for r in rows_cached] == tickers
     assert len(client.calls) == calls_before
+    # Settled query must bound max_close_ts so newest-first pagination doesn't crowd out backtest-window markets
+    settled_calls = [p for m, path, p in client.calls if path == "/markets" and p.get("status") == "settled"]
+    assert settled_calls and all("max_close_ts" in p for p in settled_calls)
 
 
 def test_get_market_metadata_fetches_uncached_ticker_and_blocks_future_or_missing():

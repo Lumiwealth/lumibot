@@ -221,10 +221,12 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
     MCPServer(
         name="my-data-server",
         url="https://my-mcp-server.example.com/mcp",
+        transport="streamable_http",
+        exposed_tools=["get_quote"],
         timeout_seconds=120,
     )
 
-Any MCP server that speaks the Model Context Protocol over HTTP or Streamable HTTP works with LumiBot. There are over 20,000 MCP servers available today covering news, economic data, filings, social sentiment, and more.
+For a Streamable HTTP server, use ``transport="streamable_http"`` as shown. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport`` to use the default ``"http"``. Replace the URL with your endpoint and list at least one tool it offers in ``exposed_tools``.
 
 Built-in Tools
 --------------

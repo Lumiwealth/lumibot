@@ -296,8 +296,10 @@ class KalshiBacktesting(PandasData):
         if cached is not None:
             return cached
 
-        fetch_limit = min(max(int(limit) * 2, 15), 30)
+        is_scoped = bool(base_kwargs.get("series_ticker") or base_kwargs.get("event_ticker"))
+        fetch_limit = min(max(int(limit) * 10, 150), 250) if is_scoped else min(max(int(limit) * 2, 15), 30)
         start_ts = int(KalshiData._utc(self.datetime_start).timestamp())
+        end_ts = int((KalshiData._utc(self.datetime_end) + pd.Timedelta(days=14)).timestamp())
         merged = {}
 
         # Include preloaded / previously cached metadata matching this scope.
@@ -314,9 +316,12 @@ class KalshiBacktesting(PandasData):
             ):
                 merged[row["ticker"]] = row
 
-        # Query markets that were settled after datetime_start (open during backtest!) and currently open markets.
+        # Query markets that were settled inside/just after the backtest window (Kalshi returns newest-first,
+        # so bounding max_close_ts prevents post-backtest markets from crowding out daily/weekly series!)
+        # plus currently open long-dated markets.
         settled_kwargs = dict(base_kwargs)
         settled_kwargs.setdefault("min_close_ts", start_ts)
+        settled_kwargs.setdefault("max_close_ts", end_ts)
         for status_arg, extra_kwargs, lim in (
             ("settled", settled_kwargs, fetch_limit),
             ("open", base_kwargs, min(max(int(limit), 10), 20)),

@@ -2601,7 +2601,8 @@ class AgentHandle:
             if not payload:
                 continue
             if payload.get("tool_error") is True:
-                error = payload.get("error") or {}
+                raw_error = payload.get("error")
+                error = raw_error if isinstance(raw_error, dict) else {"message": str(raw_error or "unknown error")}
                 warnings.append(
                     {
                         "kind": "tool_error",

@@ -70,12 +70,16 @@ def _summary_rows(tmp_path):
     return rows
 
 
+def _gateway_error(message, status_code, code):
+    return ManagedAiGatewayError(message, status_code=status_code, code=code)
+
+
 @pytest.mark.parametrize(
     "exc,category",
     [
-        (ManagedAiGatewayError("The requested AI model is not available.", status_code=400, code="invalid_request"), "config"),
-        (ManagedAiGatewayError("Provider rejected the credentials.", status_code=401, code="provider_auth_failed"), "auth"),
-        (ManagedAiGatewayError("Provider quota exhausted.", status_code=402, code="provider_quota_exhausted"), "billing"),
+        (_gateway_error("The requested AI model is not available.", 400, "invalid_request"), "config"),
+        (_gateway_error("Provider rejected the credentials.", 401, "provider_auth_failed"), "auth"),
+        (_gateway_error("Provider quota exhausted.", 402, "provider_quota_exhausted"), "billing"),
     ],
 )
 def test_live_permanent_failure_records_reason_and_model(monkeypatch, tmp_path, exc, category):

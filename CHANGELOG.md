@@ -1,6 +1,37 @@
 # Changelog
 
-## 4.6.115 - Unreleased
+## 4.6.115 - 2026-12-02
+
+### Added
+
+- **AI Agent 20x Backtest Engine Speedups (`lumibot/components/agents/tool_executor.py`, `pit_tool_cache.py`, `runtime.py`, `manager.py`, `builtins.py`, `skills.py`, `chatgpt_llm.py`):**
+  - Added `ParallelToolExecutor` for concurrent read-only tool fan-out while keeping mutating, browser, DuckDB-write, and custom-state tools strictly serialized.
+  - Added Turn-1 compact state snapshot injection so backtest agents receive a complete initial account snapshot without redundant opening account reads, compacted Turn-1 tool schemas/context (`<= 4,500` tokens), bounded tool responses, added tool-group scoping, and made pure-Python gating first-class.
+  - Added persistent SQLite WAL point-in-time (`PITToolCache`) disk cache for deterministic point-in-time tool reads across backtest runs.
+  - Added a generic per-tool circuit breaker for read-only tools, a bounded in-run `read_document` URL cache, and increased `read_document` page size (`16,000` default / `32,000` max chars).
+- **ChatGPT Subscription Provider & Connection Pooling for `self.agents.decide()` (`lumibot/components/agents/decisions.py`, `docsrc/agents_decisions.rst`):**
+  - Added `chatgpt/<model>` OAuth `/v1/responses` provider routing and HTTP keep-alive connection pooling to `self.agents.decide()`, preserving deterministic `AgentReplayCache` behavior.
+- **11-Domain Progressive-Disclosure ADK Skills & Deterministic Eval Journeys (`lumibot/components/agents/skills/`, `agent_eval_journeys/catalog.json`):**
+  - Expanded built-in ADK skills to 11 domains (`crypto-futures-trading`, `fast-ai-strategies`, `forex-trading`, `futures-trading`, `indicators-and-signals`, `prediction-markets`, `spot-crypto-trading`, plus deepened `references/` for `research-data` and `web-documents`).
+  - Added structured LumiBot journeys (`agent_eval_journeys/catalog.json`) and deterministic code-graded eval test suites covering anti-lookahead YouTube/news/filings, Turn-1 token/response bounding, parallel execution, PIT disk caching, circuit breakers, and multi-bar replay determinism.
+- **Clean Workflow Visuals & Complete Marketplace CTAs (`docs/assets/ai-agent-workflows/`, `docsrc/agents_example_*.rst`):**
+  - Added and updated all 6 clean title-only workflow diagrams (`ai-model-arena-bot.png`, `diamonds-in-the-rough-ai-turnaround-bot.png`, `fast-decision-crypto-futures-bot.png`, `finance-media-outlet-ai-bot.png`, `kalshi-prediction-market-bot.png`, `weekly-investor-views-vidiq-bot.png`).
+  - Added prominent top **View / Run on BotSpot Marketplace** CTA boxes and verified BotSpot Courses / AI Trading Challenge CTAs across all 21 `docsrc/agents_example_*.rst` pages.
+
+### Fixed
+
+- **Kalshi Point-in-Time Backtesting & Agent Display (`lumibot/backtesting/kalshi_backtesting.py`, `lumibot/data_sources/kalshi_data.py`, `lumibot/components/agents/builtins.py`, `runtime.py`):**
+  - Fixed point-in-time market discovery (including bounding `max_close_ts` for daily/weekly series), switched default historical data mode to production history, fixed metadata lookup, redacted settlement-era `updated_time` and `occurrence_datetime` prior to settlement to prevent look-ahead leakage, and fixed agent outcome display.
+- **Multi-Bar Warm Replay Cache Determinism (`lumibot/components/agents/manager.py`, `builtins.py`):**
+  - Normalized `AgentReplayCache` keys to ignore ephemeral decision/action UUIDs and marked `orders_wait_for_terminal` `replay_on_cache=True` so warm multi-bar backtest replays preserve exact sell-fill-before-buy ordering and hit 100% cache reuse.
+- **Trailing-Chunk JSON Parsing in ChatGPT Decisions (`lumibot/components/agents/decisions.py`):**
+  - Fixed `_parse_first_json_object` so ChatGPT `self.agents.decide()` responses containing trailing text or extra chunks parse the first JSON object cleanly without failing.
+- **Non-Dict Tool Error Payload Crash in `_derive_warnings` (`lumibot/components/agents/manager.py`):**
+  - Guarded `AgentHandle._derive_warnings` with `isinstance(raw_error, dict)` so tool results with string or non-dict `error` payloads no longer raise `AttributeError`.
+- **Generic Unpriced-Ticker Valuation Resilience (`lumibot/tools/unpriced_lookups.py`, `lumibot/strategies/_strategy.py`):**
+  - Kept valuing held symbols that stop being priceable during a backtest so stats and tearsheet export complete cleanly with zero hardcoded ticker aliases.
+- **Model Arena Contestant ID (`lumibot/example_strategies/ai_model_arena.py`, `docsrc/agents_example_model_arena.rst`):**
+  - Updated the Anthropic contestant identifier to `anthropic/claude-opus-5-5`.
 
 ## 4.6.114 - 2026-12-01
 

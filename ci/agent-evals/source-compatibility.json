@@ -3,7 +3,7 @@
   "source_commit": "b430498ff04a06ab8ca39a05d37078a8cabf3b51",
   "receipt_sha256": "323667eb02b334d6ce9b7a158924abadbb254792c04644588ddd9abe034ef37c",
   "author_review": {
-    "candidate_runtime_fingerprint": "7b7f2d069e251962dadcd5aed40fa6f38bf4daa00b8ccaa8c7c56541e84d22d7",
+    "candidate_runtime_fingerprint": "44b0d4fe297136a175acffd47ef1264f362b328826b6e5c38ffbc7265128791c",
     "case_ids": [
       "attention_overnight_management_preserves_entry_opportunity",
       "crypto_fractional_quantity_sizing",
@@ -16,6 +16,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for 4.6.114 (Dec 1 2026): consolidates PR #1369 (Alpaca option sibling-strike scan batching, expiry probe batching, empty deep-OTM backfill/reach-back batching, speculative smile isolation), PR #1371 (Wave 1A 1M option/VIX/high-trade-count backtest hot-loop speedups proven bit-identical in fill & equity parity, DST safe_tz_localize/safe_tz_floor crash safety, and IBKR Forex CASH/CMDTY forex:v2 conid resolution), plus 4 CodeRabbit hardening fixes (safe candidate /info error continuation in ibkr_helper, unmemoized public YahooHelper.format_df against in-place mutation while keeping private read-only cache, tracked-order filter cache invalidation on in-place multileg order.asset updates in Broker, and rollback-safe MarketInputEvidence.record_last_price deduplication). Zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; all retained cases run unchanged Pandas fixtures with identical prices, quotes, fills, and tool results; zero new model runs."
+    "reason": "Author review for 4.6.115 (Dec 2 2026): consolidates the AI agent backtest engine speedups (ParallelToolExecutor for concurrent read-only tools while serializing mutating/browser/DuckDB-write/custom-state tools, Turn-1 compact state snapshot and <=4.5k schema/context compaction, SQLite WAL PITToolCache, bounded in-run read_document URL cache with 16K/32K paging, generic per-tool circuit breaker, and deterministic AgentReplayCache UUID normalization + orders_wait_for_terminal replay_on_cache=True), chatgpt/<model> OAuth /v1/responses routing + keep-alive pooling + _parse_first_json_object trailing-chunk fix in self.agents.decide(), 5 generic Kalshi point-in-time backtest/data/tool fixes (including max_close_ts bounding and pre-settlement timestamp redaction), 11-domain progressive-disclosure ADK skills, generic unpriced-ticker valuation resilience, AgentHandle._derive_warnings non-dict error guard, ai_model_arena anthropic/claude-opus-5-5 fix, and 6 clean title-only workflow PNGs with Marketplace CTAs across all 21 docsrc examples. Verified by 446 passing targeted deterministic unit and eval tests (0 failures, $0.00 AI API spend); retaining the immutable native qualification receipts from v4.6.113 without claiming new model runs."
   }
 }

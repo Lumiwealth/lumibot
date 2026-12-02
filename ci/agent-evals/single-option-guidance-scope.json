@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.114",
+  "package_version": "4.6.115",
   "cases": [],
-  "no_cases_reason": "Author review for 4.6.114 (Dec 1 2026): zero edits to lumibot/components/agents/, prompts, skills, tool schemas, model wrappers, or retained PandasDataBacktesting fixtures; changes are strictly Alpaca option scan/expiry/backfill batching, 1M/VIX/high-trade-count backtest hot-loop speedups (proven bit-identical fill & equity parity), DST transition safety, IBKR Forex CASH/CMDTY forex:v2 conid resolution, and cache/rollback integrity fixes. All 10 primary release-scope cases remain verified via source-compatibility.json with zero new model runs."
+  "no_cases_reason": "Author review for 4.6.115 (Dec 2 2026): no changes to single-option chain/quote guidance or option order execution rules; all 10 primary release-scope cases (including options_unequal_call_ratio_atomic_open) remain verified via source-compatibility.json alongside 446 passing targeted deterministic tests at $0.00 API spend."
 }

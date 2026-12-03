@@ -108,6 +108,8 @@ Detailed Comparisons
    lumibot_vs_lean
    lumibot_vs_freqtrade
    lumibot_vs_backtrader
+   lumibot_vs_vectorbt
+   lumibot_vs_nautilustrader
 
 Why Lumibot Is Different
 ************************

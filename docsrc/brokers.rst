@@ -1,8 +1,10 @@
+:seo_title: Supported Trading Brokers & Crypto Exchanges (100+) | LumiBot Python
+
 Trading Brokers Supported by LumiBot
 ====================================
 
 .. meta::
-   :description: Compare trading brokers supported by LumiBot for stocks, options, crypto, futures, forex, paper trading, live trading, and backtesting.
+   :description: Connect LumiBot Python trading bots to 100+ brokers and crypto exchanges including Alpaca, Interactive Brokers, Schwab, Tradier, Tradovate, Bitunix, Polymarket, and CCXT.
 
 LumiBot connects to **100+ brokers and crypto exchanges**. There are nine direct broker integrations (Alpaca, Charles Schwab, Interactive Brokers, Tradier, Tradovate, TopstepX through ProjectX, Bitunix, Kalshi and Polymarket) plus one shared crypto broker built on the `CCXT library <https://github.com/ccxt/ccxt>`__, which accepts the 100+ exchange ids your installed CCXT version lists. The same strategy code backtests, paper trades and trades live. Browse by group below, or open the :doc:`A to Z list of every broker and exchange <brokers.all>`.
 

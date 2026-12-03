@@ -1,8 +1,10 @@
+:seo_title: Tradovate Futures Trading Bot in Python: CME API Setup (LumiBot)
+
 Tradovate
 ===================================
 
 .. meta::
-   :description: Tradovate does not provide market data. You must use a separate data source for live trading.
+   :description: Build a Tradovate futures trading bot in Python with LumiBot for CME markets. Complete API credentials setup, market data pairing, and live execution guide.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
@@ -17,7 +19,7 @@ Getting Started
 
 To get started with Tradovate, you'll need:
 
-1. A Tradovate account (create one at `tradeovate.com <https://www.tradeovate.com/>`_)
+1. A Tradovate account (create one at `tradovate.com <https://www.tradovate.com/>`_)
 2. API credentials from your Tradovate dashboard
 3. A separate data source for market data
 
@@ -293,7 +295,7 @@ Troubleshooting
 - Check that you're trading during market hours
 - Ensure the contract symbols are correctly formatted
 
-For additional support, consult the `Tradovate API documentation <https://api.tradeovate.com/>`_ or contact Tradovate support directly.
+For additional support, consult the `Tradovate API documentation <https://api.tradovate.com/>`_ or contact Tradovate support directly.
 
 Frequently asked questions
 --------------------------

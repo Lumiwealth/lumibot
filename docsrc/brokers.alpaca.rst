@@ -4,7 +4,7 @@ Alpaca API Trading with LumiBot
 .. meta::
    :description: Connect LumiBot to Alpaca for stock, ETF, option, and crypto trading with API credentials, paper or live mode, and runnable Python examples.
 
-The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading.
+The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading. For brokerage-side endpoints, account rules, and rate limits, see the `Alpaca API documentation <https://docs.alpaca.markets/>`__.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 

@@ -82,7 +82,7 @@ ogp_custom_meta_tags = [
 # sphinx-llms-txt configuration for AI discoverability
 # ============================================================================
 llms_txt_summary = """Lumibot is a Python trading and backtesting framework for stocks, options, crypto, futures, forex, and prediction markets.
-It supports multiple brokers (Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, ProjectX/TopstepX, Bitunix, Kalshi, Polymarket, CCXT) and data sources (Yahoo, Alpaca, Polygon, Databento, IBKR, ThetaData, Kalshi, Polymarket, CCXT).
+It supports multiple brokers (Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, ProjectX/TopstepX, Bitunix, Kalshi, Polymarket, CCXT) and data sources (Yahoo, Alpaca, Polygon, Databento, IBKR, Kalshi, Polymarket, CCXT).
 Lumibot also includes built-in AI trading agents (self.agents.create, self.agents.decide, self.agents.run_together, self.agents.run_batch), parallel read-only tools, DuckDB-powered time-series analysis, replayable agent backtests, prediction-market agent tools, optional live order approval hooks, and external MCP tool support.
 
 CRITICAL RULES FOR CODE GENERATION:

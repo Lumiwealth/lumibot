@@ -1572,18 +1572,57 @@ class Alpaca(Broker):
 
     # =======Account functions=========
 
+    @staticmethod
+    def _portfolio_history_to_df(response):
+        import pandas as pd
+
+        if response is None:
+            return pd.DataFrame(columns=["equity", "profit_loss", "profit_loss_pct"])
+
+        if isinstance(response, dict):
+            timestamps = response.get("timestamp") or []
+            equity = response.get("equity") or []
+            profit_loss = response.get("profit_loss") or []
+            profit_loss_pct = response.get("profit_loss_pct") or []
+        else:
+            timestamps = getattr(response, "timestamp", None) or []
+            equity = getattr(response, "equity", None) or []
+            profit_loss = getattr(response, "profit_loss", None) or []
+            profit_loss_pct = getattr(response, "profit_loss_pct", None) or []
+
+        if not timestamps:
+            return pd.DataFrame(columns=["equity", "profit_loss", "profit_loss_pct"])
+
+        index = pd.to_datetime(timestamps, unit="s", utc=True)
+        return pd.DataFrame(
+            {
+                "equity": list(equity),
+                "profit_loss": list(profit_loss) if len(profit_loss) == len(timestamps) else [None] * len(timestamps),
+                "profit_loss_pct": (
+                    list(profit_loss_pct) if len(profit_loss_pct) == len(timestamps) else [None] * len(timestamps)
+                ),
+            },
+            index=index,
+        )
+
     def get_historical_account_value(self):
         """Get the historical account value of the account."""
-        response_day = self.api.get_portfolio_history(period="12M", timeframe="1D")
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
 
-        response_hour = self.api.get_portfolio_history(period="30D", timeframe="1H", extended_hours=True)
-
-        response_minute = self.api.get_portfolio_history(period="1D", timeframe="1Min", extended_hours=True)
+        response_day = self.api.get_portfolio_history(
+            GetPortfolioHistoryRequest(period="12M", timeframe="1D")
+        )
+        response_hour = self.api.get_portfolio_history(
+            GetPortfolioHistoryRequest(period="30D", timeframe="1H", extended_hours=True)
+        )
+        response_minute = self.api.get_portfolio_history(
+            GetPortfolioHistoryRequest(period="1D", timeframe="1Min", extended_hours=True)
+        )
 
         return {
-            "minute": response_minute.df,
-            "hour": response_hour.df,
-            "day": response_day.df,
+            "minute": self._portfolio_history_to_df(response_minute),
+            "hour": self._portfolio_history_to_df(response_hour),
+            "day": self._portfolio_history_to_df(response_day),
         }
 
     @classmethod

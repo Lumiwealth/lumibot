@@ -915,49 +915,82 @@ class ProjectXClient:
 
     def get_accounts(self) -> List[Dict]:
         """Get list of available accounts"""
-        # Use cached data if available and fresh
-        if (self._account_cache is not None and 
+        # Use cached data only if non-empty and fresh (never cache an empty accounts list).
+        if (self._account_cache and
             time.time() - self._account_cache_time < self._cache_ttl):
             self.logger.debug(f"🚀 Using cached account data")
             return self._account_cache
-        
+
         response = self.api.account_search()
         if response and response.get("success"):
             accounts = response.get("accounts", [])
-            self._account_cache = accounts
-            self._account_cache_time = time.time()
+            if not accounts:
+                self.logger.debug("ProjectX account_search returned empty active accounts list; retrying once")
+                time.sleep(0.5)
+                response = self.api.account_search()
+                if response and response.get("success"):
+                    accounts = response.get("accounts", [])
+                else:
+                    raise Exception(f"Failed to retrieve accounts: {response}")
+            if accounts:
+                self._account_cache = accounts
+                self._account_cache_time = time.time()
             return accounts
         else:
             raise Exception(f"Failed to retrieve accounts: {response}")
-    
+
     def get_preferred_account_id(self) -> int:
         """Get preferred account ID - use configured preferred account or highest balance"""
         accounts = self.get_accounts()
-        
-        if not accounts:
-            raise Exception("No accounts found")
-        
+
         self.logger.debug(f"Found {len(accounts)} accounts: {[acc.get('name', 'Unknown') for acc in accounts]}")
-        
+
         # First priority: Use specifically configured preferred account name
-        preferred_name = self.config.get("preferred_account_name")
+        raw_preferred = self.config.get("preferred_account_name")
+        preferred_name = str(raw_preferred).strip() if raw_preferred is not None else ""
         if preferred_name:
             self.logger.info(f"Looking for preferred account: {preferred_name}")
             for account in accounts:
-                if account.get('name') == preferred_name:
+                account_name = str(account.get("name") or "").strip()
+                if account_name == preferred_name:
                     account_id = account.get('id')
                     account_balance = account.get('balance', 0)
                     self.logger.info(f"✅ Using preferred account: {preferred_name} (ID: {account_id}, Balance: ${account_balance:,.2f})")
                     return account_id
-            
-            raise ValueError(f"Preferred account '{preferred_name}' was not found; no other account was selected")
-        
+
+            active_names = ", ".join(str(acc.get("name") or "Unknown").strip() for acc in accounts)
+            matched_inactive = None
+            try:
+                diag_response = self.api.account_search(only_active_accounts=False)
+                if isinstance(diag_response, dict) and diag_response.get("success"):
+                    for acc in diag_response.get("accounts") or []:
+                        if str(acc.get("name") or "").strip() == preferred_name:
+                            matched_inactive = acc
+                            break
+            except Exception as exc:
+                self.logger.debug(f"Diagnostic inactive account search failed: {type(exc).__name__}")
+
+            if matched_inactive is not None:
+                raise ValueError(
+                    f"Preferred account '{preferred_name}' is inactive or not tradable on ProjectX "
+                    f"(canTrade={matched_inactive.get('canTrade')}); active accounts: [{active_names}]. "
+                    "Update or reconnect your ProjectX account."
+                )
+
+            raise ValueError(
+                f"Preferred account '{preferred_name}' was not found among active accounts [{active_names}]; "
+                "no other account was selected. Update your saved preferred account name."
+            )
+
+        if not accounts:
+            raise Exception("No accounts found")
+
         # Fallback: Select account with highest balance
         selected_account = max(accounts, key=lambda x: x.get('balance', 0))
         account_id = selected_account.get('id')
         account_name = selected_account.get('name', 'Unknown')
         account_balance = selected_account.get('balance', 0)
-        
+
         self.logger.info(f"✅ Selected highest balance account: {account_name} (ID: {account_id}, Balance: ${account_balance:,.2f})")
         return account_id
     

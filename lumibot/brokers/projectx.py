@@ -1028,7 +1028,7 @@ class ProjectX(Broker):
 
         except Exception as e:
             self.logger.error(f"❌ Error getting orders: {e}")
-            raise RuntimeError("ProjectX order state is unavailable") from e
+            raise RuntimeError(f"ProjectX order state is unavailable: {e}") from e
 
     def _get_positions_at_broker(self) -> List[Position]:
         """Get all positions from the broker."""
@@ -1148,13 +1148,30 @@ class ProjectX(Broker):
         self._restore_bracket_links(orders)
         return orders
 
+    @staticmethod
+    def _latest_trade_timestamp(trades: List[dict]):
+        """Return the latest non-empty creationTimestamp across matched trades."""
+        from lumibot.tools.projectx_helpers import _to_utc_iso
+
+        timestamps = [row.get("creationTimestamp") for row in trades if row.get("creationTimestamp")]
+        if not timestamps:
+            return None
+
+        def _sort_key(ts):
+            try:
+                return (1, _to_utc_iso(ts, is_est=False))
+            except Exception:
+                return (0, str(ts))
+
+        return max(timestamps, key=_sort_key)
+
     def _pull_broker_all_orders(self) -> List[dict]:
         """Get all orders from broker, including recently filled ones via trades."""
         try:
             # REST-only callers defer connection until their first read, just
             # as positions and the other order-read path already do.
             if not self.account_id and not self.connect():
-                raise RuntimeError("Failed to connect for order retrieval")
+                raise RuntimeError(self._connect_failure_message("order retrieval"))
             # Get all orders from today to catch any recent activity
             end_date = datetime.now(_default_pytz()).replace(hour=23, minute=59, second=59)
             start_date = end_date.replace(hour=0, minute=0, second=0) - timedelta(days=self.order_lookback_days)
@@ -1177,7 +1194,7 @@ class ProjectX(Broker):
             elif isinstance(orders, dict) and orders.get("success"):
                 order_list = orders.get("orders", [])
                 self.logger.debug(f"API returned {len(order_list)} orders")
-            
+
             # Recover execution totals only for orders whose original terms are known.
             # A trade alone cannot reveal the original order's size/type or final state.
             trades_by_order = {}
@@ -1190,11 +1207,27 @@ class ProjectX(Broker):
                     if not trades:
                         continue
                     quantity = sum(float(row.get("size") or 0) for row in trades)
-                    notional = sum(float(row.get("size") or 0) * float(row["price"])
-                                   for row in trades if row.get("price") is not None)
-                    if quantity > float(order.get("fillVolume") or 0):
-                        order["fillVolume"] = quantity
-                        order["filledPrice"] = notional / quantity
+                    priced_quantity = sum(
+                        float(row.get("size") or 0)
+                        for row in trades
+                        if row.get("price") is not None
+                    )
+                    notional = sum(
+                        float(row.get("size") or 0) * float(row["price"])
+                        for row in trades
+                        if row.get("price") is not None
+                    )
+                    if quantity > 0:
+                        existing_fill_vol = float(order.get("fillVolume") or 0)
+                        order["fillVolume"] = max(existing_fill_vol, quantity)
+                        if priced_quantity > 0 and (
+                            order.get("filledPrice") in (None, 0) or quantity > existing_fill_vol
+                        ):
+                            order["filledPrice"] = notional / priced_quantity
+                    if not order.get("updateTimestamp"):
+                        latest_ts = self._latest_trade_timestamp(trades)
+                        if latest_ts is not None:
+                            order["updateTimestamp"] = latest_ts
             except Exception as exc:
                 self.logger.warning(f"Execution history recovery unavailable: {type(exc).__name__}")
 
@@ -1205,7 +1238,7 @@ class ProjectX(Broker):
 
         except Exception as e:
             self.logger.error(f"Error getting all orders: {e}")
-            raise RuntimeError("ProjectX order state is unavailable") from e
+            raise RuntimeError(f"ProjectX order state is unavailable: {e}") from e
     
     def _search_recent_trades(self, start_date, end_date) -> List[dict]:
         """Search for recent trades to identify filled orders."""
@@ -1477,29 +1510,35 @@ class ProjectX(Broker):
                 symbol, asset_type, expiration = key
                 asset = Asset(symbol, asset_type=asset_type, expiration=expiration)
                 from lumibot.tools.projectx_helpers import contract_price_multiplier
-                multiplier = contract_price_multiplier(self.client.get_contract_details(contract_id))
+                multiplier = None
+                try:
+                    multiplier = contract_price_multiplier(self.client.get_contract_details(contract_id))
+                except Exception as exc:
+                    self.logger.warning(f"Could not read contract multiplier for {contract_id}: {type(exc).__name__}")
                 if multiplier is not None:
                     asset.multiplier = multiplier
-                self._asset_cache[contract_id] = asset
+                    self._asset_cache[contract_id] = asset
                 return asset
         try:
             asset = self._get_asset_from_contract_id(contract_id)
             if asset is not None:
                 self._asset_cache[contract_id] = asset
-            return asset
+                return asset
         except Exception as exc:
             self.logger.warning(f"Could not read contract metadata for {contract_id}: {type(exc).__name__}")
-            return None
+        # Fallback to contract ID pattern when contract details fail or return {} (e.g. HTTP 429).
+        # Intentionally do NOT cache this degraded fallback so a subsequent non-throttled lookup
+        # can still populate the exact exchange root and tick-based multiplier.
+        return self._extract_asset_from_contract_pattern(contract_id)
 
     def _extract_asset_from_contract_pattern(self, contract_id: str) -> Asset:
         """Extract asset symbol from common contract ID patterns to avoid API calls."""
         try:
-            # Common pattern: CON.F.US.SYMBOL.EXPIRY (e.g., CON.F.US.MES.U25)
-            if contract_id.startswith("CON.F.US."):
+            # Common pattern: CON.F.<REGION>.SYMBOL.EXPIRY (e.g., CON.F.US.MES.U25, CON.F.US.MGC.G27)
+            if contract_id.startswith("CON.F."):
                 parts = contract_id.split(".")
-                if len(parts) >= 5:
+                if len(parts) >= 5 and parts[3]:
                     symbol = parts[3]  # Extract the symbol part
-                    expiry_code = parts[4]  # Extract expiry (e.g., U25)
 
                     # For continuous futures, use the base symbol as cont_future
                     # This matches what the strategy expects
@@ -1509,7 +1548,8 @@ class ProjectX(Broker):
             # Pattern: SYMBOL-EXPIRY (e.g., MES-MAR25)
             if "-" in contract_id:
                 symbol = contract_id.split("-")[0]
-                return Asset(symbol, asset_type=Asset.AssetType.CONT_FUTURE)
+                if symbol:
+                    return Asset(symbol, asset_type=Asset.AssetType.CONT_FUTURE)
 
             return None
 

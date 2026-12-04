@@ -60,6 +60,10 @@ class MetaMask(Broker):
         "bracket": ORDER_NATIVE,
         "oto": ORDER_NATIVE,
         "oco": ORDER_NATIVE,
+        "multileg": (
+            ORDER_UNSUPPORTED,
+            "Multi-leg orders are not supported by MetaMask.",
+        ),
         "trailing_leg": (
             ORDER_UNSUPPORTED,
             "Trailing stop legs are not supported by MetaMask. Use a fixed stop or stop-limit price instead.",

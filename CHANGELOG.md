@@ -13,6 +13,8 @@
 - **ProjectX fills no longer vanish under rate limits (`lumibot/brokers/projectx.py`, `lumibot/tools/projectx_helpers.py`):**
   - A filled order whose contract lookup failed (HTTP 429 or empty) is kept, using the `CON.F.<region>.<root>.<expiry>` contract ID pattern without caching the degraded result; fill volume, average price and timestamp are recovered from trades.
   - An empty active-account list is retried once and never cached; a missing preferred account now says whether it is inactive and lists the active account names.
+- **Drift rebalancer values held options with the contract multiplier (`lumibot/components/drift_rebalancer_logic.py`, `docsrc/drift_rebalancer.rst`):**
+  - Preserve held option contract multipliers in drift valuation, preventing spurious drift and incorrect standard-contract resize orders. (PR #1225)
 
 ## 4.6.116 - 2026-12-02
 

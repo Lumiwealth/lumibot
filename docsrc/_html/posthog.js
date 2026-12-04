@@ -138,6 +138,184 @@
 
   window.__lumibotRewriteBotspotDestinationUrl = rewriteBotspotDestinationUrl;
 
+  // Second docs experiment. It takes over only when PostHog returns one of its
+  // variants for this visitor. Then the destination test above is never read,
+  // so it records no exposure. While this flag returns nothing (for example an
+  // unlaunched draft), the destination test runs exactly as before.
+  var CHALLENGE_AB_FLAG = "lumibot_docs_challenge_ab_v1";
+  var CHALLENGE_URL = "https://botspot.trade/challenges";
+  var BOOTCAMP_URL = "https://botspot.trade/courses/ai-trading-bootcamp";
+  var TRAILER_EMBED_URL = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1";
+  var TRAILER_CLASS = "lumibot-bootcamp-trailer";
+  var TRAILER_COPY = {
+    control: {
+      text: "Watch the AI Trading Bootcamp trailer.",
+      link: "See the Bootcamp",
+      url: BOOTCAMP_URL
+    },
+    challenge: {
+      text: "Watch the AI Trading Bootcamp trailer, then join the free 7-day AI Trading Challenge.",
+      link: "Join the free Challenge",
+      url: CHALLENGE_URL
+    }
+  };
+  // Click events report the experiment that actually shaped this page.
+  var activeDestinationFlag = DESTINATION_AB_FLAG;
+  var activeChallengeArm = "";
+
+  function readChallengeVariant(posthog) {
+    try {
+      // send_event: false reads the flag without an exposure event, so visitors
+      // outside this experiment never show up in its results.
+      var variant = posthog.getFeatureFlag(CHALLENGE_AB_FLAG, { send_event: false });
+      return variant === "control" || variant === "challenge" ? variant : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function tagChallengeExperiment(parsed, arm) {
+    parsed.searchParams.set("utm_exp_flag", CHALLENGE_AB_FLAG);
+    parsed.searchParams.set("utm_exp_arm", arm);
+    return parsed.toString();
+  }
+
+  function rewriteChallengeDestinationUrl(href, arm) {
+    if (!href) {
+      return href;
+    }
+    var normalizedArm = arm === "challenge" ? "challenge" : "control";
+    try {
+      var parsed = new URL(href);
+      if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
+        return href;
+      }
+      var targetPath = parsed.pathname || "/";
+      var isSales = targetPath === "/sales" || targetPath.indexOf("/sales/") === 0;
+      var isBootcamp = targetPath === "/courses/ai-trading-bootcamp" || targetPath.indexOf("/courses/ai-trading-bootcamp/") === 0;
+      if (!isSales && !isBootcamp) {
+        return href;
+      }
+      if (normalizedArm === "control") {
+        return tagChallengeExperiment(parsed, normalizedArm);
+      }
+      // Keep only campaign tags: sales-page parameters such as showLogin,
+      // prompt and sample do not apply to the challenge page.
+      var challenge = new URL(CHALLENGE_URL);
+      parsed.searchParams.forEach(function (value, key) {
+        if (key.indexOf("utm_") === 0) {
+          challenge.searchParams.append(key, value);
+        }
+      });
+      return tagChallengeExperiment(challenge, normalizedArm);
+    } catch (error) {
+      return href;
+    }
+  }
+
+  function applyChallengeAbLinks(arm) {
+    // Same original-href store as the destination test, so either experiment
+    // always rewrites from the authored link.
+    var links = document.querySelectorAll('a[href*="botspot.trade"]');
+    for (var i = 0; i < links.length; i++) {
+      var anchor = links[i];
+      if (!anchor.getAttribute("data-orig-href")) {
+        anchor.setAttribute("data-orig-href", anchor.href);
+      }
+      var originalHref = anchor.getAttribute("data-orig-href") || anchor.href;
+      var updatedHref = rewriteChallengeDestinationUrl(originalHref, arm);
+      if (updatedHref && updatedHref !== anchor.href) {
+        anchor.href = updatedHref;
+      }
+    }
+  }
+
+  function buildBootcampTrailer(arm) {
+    var copy = TRAILER_COPY[arm];
+    var block = document.createElement("div");
+    block.className = TRAILER_CLASS;
+    block.setAttribute("data-experiment-arm", arm);
+
+    var frame = document.createElement("div");
+    frame.className = TRAILER_CLASS + "-frame";
+    var iframe = document.createElement("iframe");
+    iframe.setAttribute("title", "AI Trading Bootcamp trailer");
+    iframe.setAttribute("loading", "lazy");
+    iframe.setAttribute("allow", "accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
+    iframe.setAttribute("allowfullscreen", "");
+    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    iframe.setAttribute("src", TRAILER_EMBED_URL);
+    frame.appendChild(iframe);
+    block.appendChild(frame);
+
+    var linkUrl = new URL(copy.url);
+    linkUrl.searchParams.set("utm_source", "documentation");
+    linkUrl.searchParams.set("utm_medium", "docs");
+    linkUrl.searchParams.set("utm_campaign", "lumibot_ai_trading");
+    linkUrl.searchParams.set("utm_content", "trailer");
+    var link = document.createElement("a");
+    link.href = tagChallengeExperiment(linkUrl, arm);
+    link.textContent = copy.link;
+
+    var text = document.createElement("p");
+    text.className = TRAILER_CLASS + "-text";
+    text.appendChild(document.createTextNode(copy.text + " "));
+    text.appendChild(link);
+    block.appendChild(text);
+    return block;
+  }
+
+  function showBootcampTrailer(arm) {
+    if (!document.querySelector || !document.createElement) {
+      return;
+    }
+    // Once per page, right after the first shared BotSpot MCP callout
+    // (docsrc/_snippets/botspot_mcp_callout.rst). Pages without one get none.
+    var existing = document.querySelector("." + TRAILER_CLASS);
+    if (existing) {
+      if (existing.getAttribute("data-experiment-arm") === arm) {
+        return;
+      }
+      existing.parentNode.removeChild(existing);
+    }
+    var callout = document.querySelector(".botspot-mcp-callout");
+    if (!callout || !callout.parentNode) {
+      return;
+    }
+    callout.parentNode.insertBefore(buildBootcampTrailer(arm), callout.nextSibling);
+  }
+
+  // Returns true when this visitor is in the challenge experiment. Once a page
+  // has used it, later flag refreshes keep it, so the destination test is never
+  // read (and never exposed) on that page.
+  function runChallengeExperiment(posthog) {
+    var arm = readChallengeVariant(posthog);
+    if (arm) {
+      try {
+        // Read again with default options so PostHog records the exposure.
+        posthog.getFeatureFlag(CHALLENGE_AB_FLAG);
+      } catch (error) {
+        // Exposure tracking must never block the page.
+      }
+    }
+    arm = arm || activeChallengeArm;
+    if (!arm) {
+      return false;
+    }
+    activeChallengeArm = arm;
+    activeDestinationFlag = CHALLENGE_AB_FLAG;
+    activeDestinationArm = arm;
+    try {
+      if (typeof document !== "undefined" && document.querySelectorAll) {
+        applyChallengeAbLinks(arm);
+        showBootcampTrailer(arm);
+      }
+    } catch (error) {
+      // Stay out of the destination test even if this page is unusual.
+    }
+    return true;
+  }
+
   var script = document.createElement("script");
   script.async = true;
   script.src = "https://us-assets.i.posthog.com/static/array.js";
@@ -168,6 +346,11 @@
         capture("lumibot_docs_pageview");
         if (typeof posthog.onFeatureFlags === "function") {
           posthog.onFeatureFlags(function () {
+            // The challenge experiment is checked first; the destination test
+            // below only runs when that flag returns nothing.
+            if (runChallengeExperiment(posthog)) {
+              return;
+            }
             try {
               var variant = posthog.getFeatureFlag(DESTINATION_AB_FLAG);
               applyDestinationAbLinks(variant === "test" ? "test" : "control");
@@ -226,7 +409,7 @@
           link.pathname.startsWith("/marketplace") ? "marketplace" :
           link.pathname === "/agents" ? "mcp" : "other",
         link_utm_content: new URLSearchParams(link.search).get("utm_content") || "",
-        destination_ab_flag: DESTINATION_AB_FLAG,
+        destination_ab_flag: activeDestinationFlag,
         destination_ab_arm: activeDestinationArm
       });
       return;

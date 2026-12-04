@@ -7,6 +7,8 @@
 - **Broker order capabilities without a connection (`lumibot/brokers/broker.py`, `docsrc/brokers.order_support.rst`):**
   - Added `Broker.order_capabilities(execution_mode=...)`, a class method that lists a broker's order types, order classes, multi-leg support and plain reasons with zero network calls. A platform can now tell before sending whether a broker supports an order, for example that TopstepX/ProjectX cannot hold an OCO bracket for a one-shot trade.
   - Declared order support for Kalshi and Polymarket (market and limit only) and multi-leg limits for Bitunix and MetaMask.
+- **Docs challenge A/B test, off until its flag is launched (`docsrc/_html/posthog.js`, `docsrc/_html/custom.css`):**
+  - Added `lumibot_docs_challenge_ab_v1`. When PostHog returns its `control` or `challenge` variant, the docs skip `lumibot_docs_destination_ab_v1`, tag sales and AI Trading Bootcamp links with the new test (the `challenge` arm sends them to the free challenge), and show the AI Trading Bootcamp trailer after the first BotSpot MCP callout. While the flag returns nothing, the existing destination test runs unchanged.
 
 ### Fixed
 

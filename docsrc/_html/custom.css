@@ -391,3 +391,36 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     outline: 2px solid var(--color-brand-primary);
     outline-offset: 3px;
 }
+
+/* Bootcamp trailer that posthog.js adds after the first BotSpot MCP callout,
+   only for the lumibot_docs_challenge_ab_v1 experiment. Furo theme variables
+   keep it right in light and dark mode. */
+.lumibot-bootcamp-trailer {
+    max-width: 720px;
+    margin: 1.5rem auto;
+}
+.lumibot-bootcamp-trailer-frame {
+    position: relative;
+    width: 100%;
+    padding-top: 56.25%; /* 16:9 */
+    overflow: hidden;
+    border: 1px solid var(--color-background-border);
+    border-radius: 10px;
+    background: var(--color-background-secondary);
+}
+.lumibot-bootcamp-trailer-frame iframe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+.lumibot-bootcamp-trailer-text {
+    margin: 0.6rem 0 0;
+    color: var(--color-foreground-primary);
+}
+.lumibot-bootcamp-trailer-text a {
+    font-weight: 700;
+    white-space: nowrap;
+}

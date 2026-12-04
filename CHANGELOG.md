@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.6.117 - Unreleased
+
+### Added
+
+- **Broker order capabilities without a connection (`lumibot/brokers/broker.py`, `docsrc/brokers.order_support.rst`):**
+  - Added `Broker.order_capabilities(execution_mode=...)`, a class method that lists a broker's order types, order classes, multi-leg support and plain reasons with zero network calls. A platform can now tell before sending whether a broker supports an order, for example that TopstepX/ProjectX cannot hold an OCO bracket for a one-shot trade.
+  - Declared order support for Kalshi and Polymarket (market and limit only) and multi-leg limits for Bitunix and MetaMask.
+
+### Fixed
+
+- **ProjectX fills no longer vanish under rate limits (`lumibot/brokers/projectx.py`, `lumibot/tools/projectx_helpers.py`):**
+  - A filled order whose contract lookup failed (HTTP 429 or empty) is kept, using the `CON.F.<region>.<root>.<expiry>` contract ID pattern without caching the degraded result; fill volume, average price and timestamp are recovered from trades.
+  - An empty active-account list is retried once and never cached; a missing preferred account now says whether it is inactive and lists the active account names.
+
 ## 4.6.116 - 2026-12-02
 
 ### Fixed

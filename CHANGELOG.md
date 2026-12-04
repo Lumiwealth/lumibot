@@ -15,6 +15,8 @@
   - An empty active-account list is retried once and never cached; a missing preferred account now says whether it is inactive and lists the active account names.
 - **Drift rebalancer values held options with the contract multiplier (`lumibot/components/drift_rebalancer_logic.py`, `docsrc/drift_rebalancer.rst`):**
   - Preserve held option contract multipliers in drift valuation, preventing spurious drift and incorrect standard-contract resize orders. (PR #1225)
+- **Percentage trailing stops in backtests: corrected docs and regression tests (`docsrc/entities.order.rst`, `docs/BROKER_ORDER_SEMANTICS.md`, `tests/test_percentage_trailing_stop_ratcheting.py`):**
+  - Correct the backtesting 2% example to use `trail_percent=0.02` and document the directional rule: buy stops follow price decreases and sell stops retain their threshold on pullbacks. Regression tests cover every order side and both quote and OHLC fills; the ratchet fix itself shipped in an earlier release. (PR #1224)
 
 ## 4.6.116 - 2026-12-02
 

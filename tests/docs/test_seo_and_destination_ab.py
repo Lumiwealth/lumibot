@@ -194,11 +194,21 @@ class FakeElement {
     child.parentNode = null;
     return child;
   }
+  // Layout comes from the scenario: elements without a rect sit at the very top.
+  getBoundingClientRect() { return this.rect || {top: 0, bottom: 0}; }
+  querySelector(selector) { return elementsIn(this).find((el) => el.matches(selector)) || null; }
+  querySelectorAll(selector) { return elementsIn(this).filter((el) => el.matches(selector)); }
   matches(selector) {
     const byClass = /^\.([\w-]+)$/.exec(selector);
     if (byClass) return this.className.split(/\s+/).includes(byClass[1]);
     const byHref = /^a\[href\*="([^"]+)"\]$/.exec(selector);
     if (byHref) return this.tagName === 'A' && this.href.includes(byHref[1]);
+    const byTag = /^([a-z][a-z0-9]*)$/i.exec(selector);
+    if (byTag) return this.tagName === byTag[1].toUpperCase();
+    const byAttribute = /^([a-z][a-z0-9]*)\[([\w-]+)="([^"]*)"\]$/i.exec(selector);
+    if (byAttribute) {
+      return this.tagName === byAttribute[1].toUpperCase() && this.getAttribute(byAttribute[2]) === byAttribute[3];
+    }
     throw new Error('Unsupported selector in the fake DOM: ' + selector);
   }
 }
@@ -232,10 +242,23 @@ function anchor(href, text) {
   return link;
 }
 
-// A docs article: shared MCP callouts (each with its /agents setup button) and
-// paragraphs with authored BotSpot links.
+// A Furo docs page: the article holds the page section with shared MCP callouts
+// (each with its /agents setup button), paragraphs with authored BotSpot links
+// and Sphinx-style sub-sections ({heading, text, top}); the footer with the
+// previous/next links sits outside the article.
+const content = document.createElement('div');
+body.appendChild(content);
+const article = document.createElement('article');
+article.setAttribute('role', 'main');
+content.appendChild(article);
+const footer = document.createElement('footer');
+footer.appendChild(anchor('https://lumibot.lumiwealth.com/next.html', 'Next'));
+content.appendChild(footer);
 const section = document.createElement('section');
-body.appendChild(section);
+article.appendChild(section);
+const title = document.createElement('h1');
+title.textContent = 'Page title';
+section.appendChild(title);
 const callouts = [];
 const calloutLinks = [];
 const authored = {};
@@ -244,12 +267,22 @@ scenario.layout.forEach((item) => {
   if (item === 'callout') {
     const callout = document.createElement('div');
     callout.className = 'admonition tip botspot-mcp-callout';
+    callout.rect = {top: scenario.calloutBottom - 300, bottom: scenario.calloutBottom};
     const setup = anchor('https://botspot.trade/agents', 'Connect your AI assistant');
     paragraph.appendChild(setup);
     callout.appendChild(paragraph);
     section.appendChild(callout);
     callouts.push(callout);
     calloutLinks.push(setup);
+  } else if (typeof item === 'object') {
+    const subsection = document.createElement('section');
+    const heading = document.createElement(item.heading);
+    heading.textContent = item.text;
+    heading.rect = {top: item.top, bottom: item.top + 40};
+    subsection.appendChild(heading);
+    paragraph.textContent = 'Section text';
+    subsection.appendChild(paragraph);
+    section.appendChild(subsection);
   } else {
     authored[item] = anchor(scenario.links[item], 'Example');
     paragraph.appendChild(authored[item]);
@@ -276,7 +309,7 @@ const posthog = {
     return Object.prototype.hasOwnProperty.call(flags, key) ? flags[key] : undefined;
   },
 };
-const window = {location: new URL(scenario.url), posthog};
+const window = {location: new URL(scenario.url), posthog, innerHeight: scenario.innerHeight};
 vm.runInContext(source, vm.createContext({window, document, URL, URLSearchParams}));
 const callbackCount = Array.isArray(scenario.flags) ? scenario.flags.length : scenario.flagCallbacks;
 for (callbackIndex = 0; callbackIndex < callbackCount; callbackIndex++) {
@@ -284,12 +317,24 @@ for (callbackIndex = 0; callbackIndex < callbackCount; callbackIndex++) {
 }
 
 const trailers = elementsIn(body).filter((el) => el.matches('.lumibot-bootcamp-trailer'));
+function placementOf(block) {
+  if (callouts.length && block.previousSibling === callouts[0]) return 'after first callout';
+  const next = block.nextSibling;
+  if (next && next.tagName === 'SECTION') {
+    const heading = next.childNodes.find((child) => child.nodeType === 1 && /^H[1-6]$/.test(child.tagName));
+    return 'before section ' + (heading ? heading.textContent : '?');
+  }
+  if (!next && block.parentNode === article) return 'end of article';
+  return 'elsewhere';
+}
 function describeTrailer(block) {
   const inside = elementsIn(block);
   const iframe = inside.find((el) => el.tagName === 'IFRAME');
   const paragraph = inside.find((el) => el.tagName === 'P');
   const links = inside.filter((el) => el.tagName === 'A');
   return {
+    placement: placementOf(block),
+    insideArticle: elementsIn(article).includes(block),
     afterFirstCallout: callouts.length > 0 && block.previousSibling === callouts[0],
     iframe: iframe ? iframe.attributes : null,
     text: paragraph ? paragraph.textContent : null,
@@ -328,8 +373,12 @@ console.log(JSON.stringify({
 '''
 
 
-def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1):
-    """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback)."""
+def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1,
+                        callout_bottom=1400, inner_height=800):
+    """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback).
+
+    By default every callout ends below an 800px viewport, so the trailer goes right after the first.
+    """
     node = shutil.which("node")
     assert node, "Node.js is required for the documentation JavaScript contract test"
     scenario = {
@@ -338,6 +387,8 @@ def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, fl
         "layout": DEFAULT_LAYOUT if layout is None else layout,
         "links": AUTHORED_LINKS,
         "flagCallbacks": flag_callbacks,
+        "calloutBottom": callout_bottom,
+        "innerHeight": inner_height,
     }
     result = subprocess.run(
         [node, "-e", EXPERIMENT_HARNESS, str(POSTHOG_JS), json.dumps(scenario)],
@@ -349,6 +400,11 @@ def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, fl
 
 def tagged(url, flag, arm):
     return f"{url}&utm_exp_flag={flag}&utm_exp_arm={arm}"
+
+
+def subsection(level, text, top):
+    """A Sphinx-style sub-section whose heading starts ``top`` px below the viewport top."""
+    return {"heading": level, "text": text, "top": top}
 
 
 @pytest.mark.parametrize(
@@ -496,13 +552,41 @@ def test_trailer_needs_the_challenge_flag_and_a_callout():
     assert run_docs_experiment({DESTINATION_FLAG: "test"})["trailers"] == []
     assert run_docs_experiment({DESTINATION_FLAG: "control"})["trailers"] == []
 
-    no_callout = run_docs_experiment({CHALLENGE_FLAG: "challenge"}, layout=list(AUTHORED_LINKS))
+    no_callout = run_docs_experiment(
+        {CHALLENGE_FLAG: "challenge"}, layout=[*AUTHORED_LINKS, subsection("h2", "Below", 1500)],
+        callout_bottom=500)
     assert no_callout["trailers"] == []
     assert no_callout["links"]["sales"].startswith("https://botspot.trade/challenges?")
 
     # If the arm ever changes on a flag refresh, the copy follows it and stays single.
     switched = run_docs_experiment([{CHALLENGE_FLAG: "control"}, {CHALLENGE_FLAG: "challenge"}])
     assert [t["linkText"] for t in switched["trailers"]] == ["Join the free Challenge"]
+
+
+@pytest.mark.parametrize(
+    "callout_bottom, layout, expected",
+    [
+        # 1. The callout ends below the viewport: right after it.
+        (900, ["callout", subsection("h2", "Setup", 1500), "sales"], "after first callout"),
+        # 2. The callout is visible: before the first h2 below the viewport. Visible
+        #    headings are skipped, and so are h3s when the page has h2s.
+        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Small", 900), "sales",
+               subsection("h2", "Below", 1200), subsection("h2", "Later", 2000)], "before section Below"),
+        # 2b. A page with no h2 uses its h3s.
+        (500, ["callout", subsection("h3", "Visible", 600), subsection("h3", "Below", 1000)],
+         "before section Below"),
+        # 3. No such heading below the viewport: end of the article, before the footer.
+        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Below but h3", 1500)],
+         "end of article"),
+    ],
+    ids=["callout-below-viewport", "first-h2-below-viewport", "h3-when-no-h2", "end-of-article"],
+)
+def test_trailer_never_moves_what_the_reader_can_see(callout_bottom, layout, expected):
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: "challenge", DESTINATION_FLAG: "test"}, layout=layout,
+        callout_bottom=callout_bottom, inner_height=800, flag_callbacks=2)
+    assert [t["placement"] for t in result["trailers"]] == [expected]
+    assert result["trailers"][0]["insideArticle"]
 
 
 def test_trailer_styles_use_docs_theme_variables():

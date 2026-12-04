@@ -265,24 +265,61 @@
     return block;
   }
 
+  // Where the trailer goes, chosen so it never moves anything the reader can
+  // currently see (no layout shift): always below the bottom of the viewport.
+  function findTrailerSpot(callout) {
+    var viewportBottom = window.innerHeight || 0;
+    // 1. The callout ends below the viewport: right after it.
+    if (callout.getBoundingClientRect().bottom > viewportBottom) {
+      return { parent: callout.parentNode, before: callout.nextSibling };
+    }
+    var article = document.querySelector('article[role="main"]') || document.querySelector("article");
+    if (!article) {
+      return null;
+    }
+    // 2. Before the first section heading below the viewport: h2, or h3 when
+    // the page has no h2.
+    var headings = article.querySelectorAll("h2");
+    if (!headings.length) {
+      headings = article.querySelectorAll("h3");
+    }
+    for (var i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top > viewportBottom) {
+        // Sphinx wraps each heading in its own section. Going before that
+        // section keeps "#section" links landing on the heading.
+        var parent = headings[i].parentNode;
+        var target = parent && parent.tagName === "SECTION" ? parent : headings[i];
+        return { parent: target.parentNode, before: target };
+      }
+    }
+    // 3. Otherwise the end of the article, before the footer and the
+    // previous/next links (both sit outside the article).
+    return { parent: article, before: null };
+  }
+
   function showBootcampTrailer(arm) {
     if (!document.querySelector || !document.createElement) {
       return;
     }
-    // Once per page, right after the first shared BotSpot MCP callout
-    // (docsrc/_snippets/botspot_mcp_callout.rst). Pages without one get none.
+    // Once per page, and only on pages with the shared BotSpot MCP callout
+    // (docsrc/_snippets/botspot_mcp_callout.rst).
     var existing = document.querySelector("." + TRAILER_CLASS);
     if (existing) {
-      if (existing.getAttribute("data-experiment-arm") === arm) {
-        return;
+      if (existing.getAttribute("data-experiment-arm") !== arm) {
+        // Same spot, new copy: nothing else on the page moves.
+        existing.parentNode.insertBefore(buildBootcampTrailer(arm), existing);
+        existing.parentNode.removeChild(existing);
       }
-      existing.parentNode.removeChild(existing);
+      return;
     }
     var callout = document.querySelector(".botspot-mcp-callout");
     if (!callout || !callout.parentNode) {
       return;
     }
-    callout.parentNode.insertBefore(buildBootcampTrailer(arm), callout.nextSibling);
+    var spot = findTrailerSpot(callout);
+    if (spot && spot.parent) {
+      spot.parent.insertBefore(buildBootcampTrailer(arm), spot.before);
+    }
   }
 
   // Returns true when this visitor is in the challenge experiment. Once a page

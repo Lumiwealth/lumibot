@@ -87,7 +87,9 @@ LumiBot routes ``self.agents.decide(model=...)`` automatically from the model ID
   OpenAI-compatible ``POST /v1/decisions`` (default base
   ``https://console.nace.ai``, overridable via ``base_url``). Authenticate
   with ``NACE_API_KEY`` or explicit ``api_key=...``. Never routed through the
-  managed gateway.
+  managed gateway. Images must be inline: pass a ``pathlib.Path``, raw
+  ``bytes``, or a ``data:image/...;base64,...`` URI; Nace rejects HTTPS image
+  URLs with HTTP 422.
 - **Managed BotSpot AI Gateway**: when no personal BYOK key or custom
   ``base_url`` is supplied and hosted gateway credentials
   (``LUMIBOT_AI_GATEWAY_URL`` / ``LUMIBOT_AI_GATEWAY_TOKEN`` or legacy

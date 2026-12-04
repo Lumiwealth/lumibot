@@ -26,7 +26,7 @@ At a glance
      - Vectorized array backtesting accelerated with NumPy and Numba
      - Event-driven strategy lifecycle (``on_trading_iteration``) with same-code backtest and live execution
    * - License
-     - Apache-2.0 (open-source VectorBT); separate commercial license for VectorBT PRO
+     - Apache 2.0 with Commons Clause (VectorBT); separate commercial license for VectorBT PRO
      - GPL-3.0 (open source)
    * - Parameter sweeps
      - Very fast across thousands of parameter combinations on historical OHLCV arrays

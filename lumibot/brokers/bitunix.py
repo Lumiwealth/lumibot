@@ -80,6 +80,7 @@ class Bitunix(Broker):
         "bracket": ORDER_NATIVE, "oto": ORDER_NATIVE,
         "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported by Bitunix. Use a bracket or OTO entry with "
                 "secondary_limit_price / secondary_stop_price instead."),
+        "multileg": (ORDER_UNSUPPORTED, "Multi-leg orders are not supported by Bitunix."),
         "trailing_leg": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported by Bitunix: the exchange API "
                          "has no trailing field. Use a fixed secondary_stop_price instead."),
         "stop_limit_leg": ORDER_NATIVE,

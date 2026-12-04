@@ -1,12 +1,16 @@
+:seo_title: LumiBot Environment Variables: Backtesting, Brokers & AI Agents
+
 .. _environment_variables:
 
 Environment Variables
 =====================
 
 .. meta::
-   :description: LumiBot supports configuring many behaviors via environment variables. This page documents the variables most commonly used for backtesting, ThetaData.
+   :description: Reference for LumiBot environment variables covering backtesting data sources, broker credentials, AI agent profiles, dotenv discovery, and remote caching.
 
-LumiBot supports configuring many behaviors via environment variables. This page documents the variables most commonly used for **backtesting**, **ThetaData**, and **remote caching**.
+LumiBot supports configuring many behaviors via environment variables. This page documents the variables most commonly used for **backtesting**, **broker credentials**, **AI agent profiles**, and **remote caching**.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. important::
 

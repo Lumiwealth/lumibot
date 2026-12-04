@@ -1,11 +1,15 @@
+:seo_title: LumiBot Strategy API Overview: Python Trading & Backtesting Methods
+
 Strategy API Overview
 =====================
 
 .. meta::
-   :description: Learn the core LumiBot Strategy API for prices, positions, orders, portfolio state, schedules, backtests, and trading lifecycle methods.
+   :description: Complete reference overview of the LumiBot Python Strategy API: prices, historical bars, positions, orders, schedules, backtesting, and live trading lifecycle methods.
 
 Most LumiBot strategies need one lifecycle method and a small group of data,
 account, and order methods. Start with this complete daily-stock example:
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. code-block:: python
 

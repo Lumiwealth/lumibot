@@ -1,8 +1,10 @@
+:seo_title: Bitunix Python Trading Bot: USDT Perpetual Futures API & AI Agents (LumiBot)
+
 Bitunix API Perpetual Futures Trading with LumiBot
 ==================================================
 
 .. meta::
-   :description: Configure Bitunix API perpetual futures trading with LumiBot, including USDT futures funding, credentials, order setup, and supported behavior.
+   :description: Build a Bitunix USDT perpetual futures trading bot in Python with LumiBot. Complete API key setup, hedge-mode requirements, historical bars, and AI agent execution.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 

@@ -21,6 +21,8 @@ CALLOUT = ".. include:: _snippets/botspot_mcp_callout.rst"
 COMPARISONS = {
     "lumibot_vs_freqtrade": "https://github.com/freqtrade/freqtrade",
     "lumibot_vs_backtrader": "https://github.com/mementum/backtrader",
+    "lumibot_vs_vectorbt": "https://github.com/polakowo/vectorbt",
+    "lumibot_vs_nautilustrader": "https://github.com/nautechsystems/nautilus_trader",
     "lumibot_vs_lean": "https://github.com/QuantConnect/Lean",
     "lumibot_vs_openalice": "https://github.com/TraderAlice/OpenAlice",
     "lumibot_vs_tradingagents": "https://github.com/TauricResearch/TradingAgents",

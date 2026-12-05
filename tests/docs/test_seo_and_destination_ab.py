@@ -1,8 +1,17 @@
-"""Tests for LumiBot multi-engine SEO links, broker titles, and PostHog destination A/B routing."""
+"""Tests for LumiBot multi-engine SEO links, broker titles, and PostHog destination A/B routing.
+
+The docs run two link experiments from docsrc/_html/posthog.js. The newer
+``lumibot_docs_challenge_ab_v1`` test takes over only when PostHog returns one
+of its variants; otherwise ``lumibot_docs_destination_ab_v1`` runs unchanged.
+"""
 
 import json
+import re
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCSRC = ROOT / "docsrc"
@@ -88,3 +97,502 @@ console.log(JSON.stringify(results));
     assert res["testSalesAiExample"].startswith("https://botspot.trade/marketplace?")
     assert res["testBootcampAiExample"].startswith("https://botspot.trade/marketplace?")
     assert res["testChallengesUnchanged"] == "https://botspot.trade/challenges?utm_campaign=lumibot"
+
+
+# ---------------------------------------------------------------------------
+# Challenge experiment (lumibot_docs_challenge_ab_v1)
+#
+# The real docs script runs in a Node VM against a tiny fake DOM and a fake
+# PostHog client, like tests/test_public_docs_tracking.py. No browser, network
+# or production events are used.
+# ---------------------------------------------------------------------------
+
+POSTHOG_JS = DOCSRC / "_html" / "posthog.js"
+CUSTOM_CSS = DOCSRC / "_html" / "custom.css"
+DESTINATION_FLAG = "lumibot_docs_destination_ab_v1"
+CHALLENGE_FLAG = "lumibot_docs_challenge_ab_v1"
+TRAILER_SRC = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1"
+MCP_SETUP_URL = "https://botspot.trade/agents"
+AUTHORED_LINKS = {
+    "sales": (
+        "https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=exchange_page"
+        "&utm_campaign=lumibot_ccxt&utm_content=okx"
+    ),
+    "sales_sample": (
+        "https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=faq"
+        "&utm_campaign=lumibot&utm_content=no_code_answer&sample=lumibot_deploy_sample"
+    ),
+    "bootcamp": (
+        "https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs"
+        "&utm_campaign=lumibot_ai_trading&utm_content=bootcamp"
+    ),
+    "challenge": (
+        "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs"
+        "&utm_campaign=lumibot_ai_trading&utm_content=free_challenge"
+    ),
+    "marketplace": (
+        "https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs"
+        "&utm_campaign=lumibot_ai_examples&utm_content=example"
+    ),
+    "lookalike": "https://botspot.trade.evil.example/sales?utm_source=documentation",
+}
+# Two shared BotSpot MCP callouts, so tests can prove the trailer follows the first.
+DEFAULT_LAYOUT = ["callout", *AUTHORED_LINKS, "callout"]
+
+EXPERIMENT_HARNESS = r'''
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const scenario = JSON.parse(process.argv[2]);
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.parentNode = null; this.data = String(text); }
+  get textContent() { return this.data; }
+}
+
+class FakeElement {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName).toUpperCase();
+    this.attributes = {};
+    this.childNodes = [];
+    this.parentNode = null;
+  }
+  get className() { return this.getAttribute('class') || ''; }
+  set className(value) { this.setAttribute('class', value); }
+  get href() { return this.getAttribute('href') || ''; }
+  set href(value) { this.setAttribute('href', value); }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
+  set textContent(value) {
+    this.childNodes.slice().forEach((node) => this.removeChild(node));
+    this.appendChild(new FakeText(value));
+  }
+  get nextSibling() { return this.sibling(1); }
+  get previousSibling() { return this.sibling(-1); }
+  sibling(offset) {
+    if (!this.parentNode) return null;
+    const siblings = this.parentNode.childNodes;
+    return siblings[siblings.indexOf(this) + offset] || null;
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+  }
+  appendChild(child) { return this.insertBefore(child, null); }
+  insertBefore(child, reference) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = reference == null ? this.childNodes.length : this.childNodes.indexOf(reference);
+    if (index < 0) throw new Error('insertBefore: reference node is not a child');
+    this.childNodes.splice(index, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+  removeChild(child) {
+    const index = this.childNodes.indexOf(child);
+    if (index < 0) throw new Error('removeChild: node is not a child');
+    this.childNodes.splice(index, 1);
+    child.parentNode = null;
+    return child;
+  }
+  // Layout comes from the scenario: elements without a rect sit at the very top.
+  getBoundingClientRect() { return this.rect || {top: 0, bottom: 0}; }
+  querySelector(selector) { return elementsIn(this).find((el) => el.matches(selector)) || null; }
+  querySelectorAll(selector) { return elementsIn(this).filter((el) => el.matches(selector)); }
+  matches(selector) {
+    const byClass = /^\.([\w-]+)$/.exec(selector);
+    if (byClass) return this.className.split(/\s+/).includes(byClass[1]);
+    const byHref = /^a\[href\*="([^"]+)"\]$/.exec(selector);
+    if (byHref) return this.tagName === 'A' && this.href.includes(byHref[1]);
+    const byTag = /^([a-z][a-z0-9]*)$/i.exec(selector);
+    if (byTag) return this.tagName === byTag[1].toUpperCase();
+    const byAttribute = /^([a-z][a-z0-9]*)\[([\w-]+)="([^"]*)"\]$/i.exec(selector);
+    if (byAttribute) {
+      return this.tagName === byAttribute[1].toUpperCase() && this.getAttribute(byAttribute[2]) === byAttribute[3];
+    }
+    throw new Error('Unsupported selector in the fake DOM: ' + selector);
+  }
+}
+
+function elementsIn(root) {
+  const found = [];
+  (function visit(node) {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === 1) { found.push(child); visit(child); }
+    });
+  })(root);
+  return found;
+}
+
+const body = new FakeElement('body');
+const clickListeners = [];
+const document = {
+  title: 'LumiBot docs page', referrer: '', body,
+  head: {appendChild: (script) => script.onload()},
+  createElement: (tagName) => new FakeElement(tagName),
+  createTextNode: (text) => new FakeText(text),
+  querySelector: (selector) => elementsIn(body).find((el) => el.matches(selector)) || null,
+  querySelectorAll: (selector) => elementsIn(body).filter((el) => el.matches(selector)),
+  addEventListener: (type, callback) => { if (type === 'click') clickListeners.push(callback); },
+};
+
+function anchor(href, text) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.textContent = text;
+  return link;
+}
+
+// A Furo docs page: the article holds the page section with shared MCP callouts
+// (each with its /agents setup button), paragraphs with authored BotSpot links
+// and Sphinx-style sub-sections ({heading, text, top}); the footer with the
+// previous/next links sits outside the article.
+const content = document.createElement('div');
+body.appendChild(content);
+const article = document.createElement('article');
+article.setAttribute('role', 'main');
+content.appendChild(article);
+const footer = document.createElement('footer');
+footer.appendChild(anchor('https://lumibot.lumiwealth.com/next.html', 'Next'));
+content.appendChild(footer);
+const section = document.createElement('section');
+article.appendChild(section);
+const title = document.createElement('h1');
+title.textContent = 'Page title';
+section.appendChild(title);
+const callouts = [];
+const calloutLinks = [];
+const authored = {};
+scenario.layout.forEach((item) => {
+  const paragraph = document.createElement('p');
+  if (item === 'callout') {
+    const callout = document.createElement('div');
+    callout.className = 'admonition tip botspot-mcp-callout';
+    callout.rect = {top: scenario.calloutBottom - 300, bottom: scenario.calloutBottom};
+    const setup = anchor('https://botspot.trade/agents', 'Connect your AI assistant');
+    paragraph.appendChild(setup);
+    callout.appendChild(paragraph);
+    section.appendChild(callout);
+    callouts.push(callout);
+    calloutLinks.push(setup);
+  } else if (typeof item === 'object') {
+    const subsection = document.createElement('section');
+    const heading = document.createElement(item.heading);
+    heading.textContent = item.text;
+    heading.rect = {top: item.top, bottom: item.top + 40};
+    subsection.appendChild(heading);
+    paragraph.textContent = 'Section text';
+    subsection.appendChild(paragraph);
+    section.appendChild(subsection);
+  } else {
+    authored[item] = anchor(scenario.links[item], 'Example');
+    paragraph.appendChild(authored[item]);
+    section.appendChild(paragraph);
+  }
+});
+
+// scenario.flags is one flag map, or one map per onFeatureFlags callback.
+let callbackIndex = 0;
+const flagsNow = () => (Array.isArray(scenario.flags)
+  ? scenario.flags[Math.min(callbackIndex, scenario.flags.length - 1)]
+  : scenario.flags);
+const events = [];
+const flagCalls = [];
+const flagListeners = [];
+const posthog = {
+  init: (_key, config) => config.loaded(posthog),
+  register: () => {},
+  capture: (name, properties) => events.push({name, properties}),
+  onFeatureFlags: (callback) => flagListeners.push(callback),
+  getFeatureFlag: (key, options) => {
+    flagCalls.push({key, options: options === undefined ? null : options});
+    const flags = flagsNow();
+    return Object.prototype.hasOwnProperty.call(flags, key) ? flags[key] : undefined;
+  },
+};
+const window = {location: new URL(scenario.url), posthog, innerHeight: scenario.innerHeight};
+vm.runInContext(source, vm.createContext({window, document, URL, URLSearchParams}));
+const callbackCount = Array.isArray(scenario.flags) ? scenario.flags.length : scenario.flagCallbacks;
+for (callbackIndex = 0; callbackIndex < callbackCount; callbackIndex++) {
+  flagListeners.forEach((listener) => listener());
+}
+
+const trailers = elementsIn(body).filter((el) => el.matches('.lumibot-bootcamp-trailer'));
+function placementOf(block) {
+  if (callouts.length && block.previousSibling === callouts[0]) return 'after first callout';
+  const next = block.nextSibling;
+  if (next && next.tagName === 'SECTION') {
+    const heading = next.childNodes.find((child) => child.nodeType === 1 && /^H[1-6]$/.test(child.tagName));
+    return 'before section ' + (heading ? heading.textContent : '?');
+  }
+  if (!next && block.parentNode === article) return 'end of article';
+  return 'elsewhere';
+}
+function describeTrailer(block) {
+  const inside = elementsIn(block);
+  const iframe = inside.find((el) => el.tagName === 'IFRAME');
+  const paragraph = inside.find((el) => el.tagName === 'P');
+  const links = inside.filter((el) => el.tagName === 'A');
+  return {
+    placement: placementOf(block),
+    insideArticle: elementsIn(article).includes(block),
+    afterFirstCallout: callouts.length > 0 && block.previousSibling === callouts[0],
+    iframe: iframe ? iframe.attributes : null,
+    text: paragraph ? paragraph.textContent : null,
+    linkCount: links.length,
+    linkText: links.length ? links[0].textContent : null,
+    linkHref: links.length ? links[0].href : null,
+    linkInText: Boolean(links.length && links[0].parentNode === paragraph),
+  };
+}
+
+function click(element) {
+  const link = new URL(element.href);
+  link.textContent = element.textContent;
+  link.closest = () => null;
+  clickListeners.forEach((listener) => listener({target: {closest: () => link}}));
+}
+Object.values(authored).forEach(click);
+calloutLinks.forEach(click);
+trailers.forEach((block) => elementsIn(block).filter((el) => el.tagName === 'A').forEach(click));
+
+const links = {};
+Object.keys(authored).forEach((name) => { links[name] = authored[name].href; });
+console.log(JSON.stringify({
+  flagCalls,
+  links,
+  calloutLinks: calloutLinks.map((link) => link.href),
+  trailers: trailers.map(describeTrailer),
+  clicks: events.filter((event) => event.name === 'lumibot_docs_botspot_click').map((event) => ({
+    href: event.properties.link_href,
+    destination: event.properties.destination,
+    utmContent: event.properties.link_utm_content,
+    flag: event.properties.destination_ab_flag,
+    arm: event.properties.destination_ab_arm,
+  })),
+}));
+'''
+
+
+def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1,
+                        callout_bottom=1400, inner_height=800):
+    """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback).
+
+    By default every callout ends below an 800px viewport, so the trailer goes right after the first.
+    """
+    node = shutil.which("node")
+    assert node, "Node.js is required for the documentation JavaScript contract test"
+    scenario = {
+        "url": f"https://lumibot.lumiwealth.com{path}",
+        "flags": flags,
+        "layout": DEFAULT_LAYOUT if layout is None else layout,
+        "links": AUTHORED_LINKS,
+        "flagCallbacks": flag_callbacks,
+        "calloutBottom": callout_bottom,
+        "innerHeight": inner_height,
+    }
+    result = subprocess.run(
+        [node, "-e", EXPERIMENT_HARNESS, str(POSTHOG_JS), json.dumps(scenario)],
+        text=True, capture_output=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def tagged(url, flag, arm):
+    return f"{url}&utm_exp_flag={flag}&utm_exp_arm={arm}"
+
+
+def subsection(level, text, top):
+    """A Sphinx-style sub-section whose heading starts ``top`` px below the viewport top."""
+    return {"heading": level, "text": text, "top": top}
+
+
+@pytest.mark.parametrize(
+    "challenge_value, v1_arm",
+    [("missing", "test"), (False, "test"), (None, "control"), ("unexpected", "test")],
+)
+def test_destination_ab_v1_still_runs_when_challenge_flag_returns_nothing(challenge_value, v1_arm):
+    flags = {DESTINATION_FLAG: v1_arm}
+    if challenge_value != "missing":
+        flags[CHALLENGE_FLAG] = challenge_value
+    result = run_docs_experiment(flags, flag_callbacks=2)
+
+    # The challenge flag is peeked first without an exposure event; then v1 is read
+    # exactly as before, which records its usual exposure.
+    assert result["flagCalls"] == [
+        {"key": CHALLENGE_FLAG, "options": {"send_event": False}},
+        {"key": DESTINATION_FLAG, "options": None},
+    ] * 2
+
+    # Today's v1 rewriting: the test arm sends sales and Bootcamp links to /agents
+    # on non-AI pages, the control arm keeps them; both get the v1 exp params.
+    def v1(url):
+        if v1_arm == "test":
+            url = url.replace("https://botspot.trade/sales?", "https://botspot.trade/agents?")
+            url = url.replace("https://botspot.trade/courses/ai-trading-bootcamp?", "https://botspot.trade/agents?")
+        return tagged(url, DESTINATION_FLAG, v1_arm)
+
+    assert result["links"] == {
+        "sales": v1(AUTHORED_LINKS["sales"]),
+        "sales_sample": v1(AUTHORED_LINKS["sales_sample"]),
+        "bootcamp": v1(AUTHORED_LINKS["bootcamp"]),
+        "challenge": AUTHORED_LINKS["challenge"],
+        "marketplace": AUTHORED_LINKS["marketplace"],
+        "lookalike": AUTHORED_LINKS["lookalike"],
+    }
+    assert result["calloutLinks"] == [MCP_SETUP_URL, MCP_SETUP_URL]
+    assert result["trailers"] == []
+    assert result["clicks"], "BotSpot clicks should still be captured"
+    assert {(c["flag"], c["arm"]) for c in result["clicks"]} == {(DESTINATION_FLAG, v1_arm)}
+
+
+@pytest.mark.parametrize("path", ["/brokers.ccxt.okx.html", "/agents_example_citadel_sector_pods.html"])
+def test_challenge_arm_sends_sales_and_bootcamp_links_to_the_free_challenge(path):
+    result = run_docs_experiment({CHALLENGE_FLAG: "challenge", DESTINATION_FLAG: "test"}, path=path)
+
+    # v1 is never read, so it records no exposure; the challenge flag records one.
+    assert result["flagCalls"] == [
+        {"key": CHALLENGE_FLAG, "options": {"send_event": False}},
+        {"key": CHALLENGE_FLAG, "options": None},
+    ]
+    # Only campaign (utm_*) params survive the move; sales-only params such as
+    # showLogin and sample do not apply to the challenge page.
+    challenges = "https://botspot.trade/challenges?utm_source=documentation"
+    assert result["links"] == {
+        "sales": tagged(
+            f"{challenges}&utm_medium=exchange_page&utm_campaign=lumibot_ccxt&utm_content=okx",
+            CHALLENGE_FLAG, "challenge"),
+        "sales_sample": tagged(
+            f"{challenges}&utm_medium=faq&utm_campaign=lumibot&utm_content=no_code_answer",
+            CHALLENGE_FLAG, "challenge"),
+        "bootcamp": tagged(
+            f"{challenges}&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp",
+            CHALLENGE_FLAG, "challenge"),
+        "challenge": AUTHORED_LINKS["challenge"],
+        "marketplace": AUTHORED_LINKS["marketplace"],
+        "lookalike": AUTHORED_LINKS["lookalike"],
+    }
+    assert result["calloutLinks"] == [MCP_SETUP_URL, MCP_SETUP_URL]
+    assert {(c["flag"], c["arm"]) for c in result["clicks"]} == {(CHALLENGE_FLAG, "challenge")}
+    moved = [c for c in result["clicks"] if "utm_exp_arm=challenge" in c["href"]]
+    assert {c["destination"] for c in moved} == {"challenge"}
+
+
+def test_challenge_experiment_never_falls_back_to_v1_on_the_same_page():
+    # A later flag refresh without the challenge variant must not expose v1.
+    result = run_docs_experiment([
+        {CHALLENGE_FLAG: "challenge", DESTINATION_FLAG: "test"},
+        {DESTINATION_FLAG: "test"},
+    ])
+    assert DESTINATION_FLAG not in [call["key"] for call in result["flagCalls"]]
+    assert result["links"]["sales"].startswith("https://botspot.trade/challenges?")
+    assert len(result["trailers"]) == 1
+
+
+def test_challenge_control_arm_keeps_authored_links_and_tags_them():
+    result = run_docs_experiment({CHALLENGE_FLAG: "control", DESTINATION_FLAG: "test"}, flag_callbacks=2)
+
+    assert DESTINATION_FLAG not in [call["key"] for call in result["flagCalls"]]
+    assert {"key": CHALLENGE_FLAG, "options": None} in result["flagCalls"]
+    assert result["links"] == {
+        "sales": tagged(AUTHORED_LINKS["sales"], CHALLENGE_FLAG, "control"),
+        "sales_sample": tagged(AUTHORED_LINKS["sales_sample"], CHALLENGE_FLAG, "control"),
+        "bootcamp": tagged(AUTHORED_LINKS["bootcamp"], CHALLENGE_FLAG, "control"),
+        "challenge": AUTHORED_LINKS["challenge"],
+        "marketplace": AUTHORED_LINKS["marketplace"],
+        "lookalike": AUTHORED_LINKS["lookalike"],
+    }
+    assert result["calloutLinks"] == [MCP_SETUP_URL, MCP_SETUP_URL]
+    assert {(c["flag"], c["arm"]) for c in result["clicks"]} == {(CHALLENGE_FLAG, "control")}
+
+
+TRAILER_COPY = {
+    "control": (
+        "Watch the AI Trading Bootcamp trailer.",
+        "See the Bootcamp",
+        "https://botspot.trade/courses/ai-trading-bootcamp",
+        "bootcamp",
+    ),
+    "challenge": (
+        "Watch the AI Trading Bootcamp trailer, then join the free 7-day AI Trading Challenge.",
+        "Join the free Challenge",
+        "https://botspot.trade/challenges",
+        "challenge",
+    ),
+}
+
+
+@pytest.mark.parametrize("arm", ["control", "challenge"])
+def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
+    text, link_text, link_base, destination = TRAILER_COPY[arm]
+    result = run_docs_experiment({CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"}, flag_callbacks=2)
+
+    assert len(result["trailers"]) == 1, "one trailer per page, even when flags load twice"
+    trailer = result["trailers"][0]
+    assert trailer["afterFirstCallout"]
+    iframe = trailer["iframe"]
+    assert iframe["src"] == TRAILER_SRC
+    assert iframe["title"] == "AI Trading Bootcamp trailer"
+    assert iframe["loading"] == "lazy"
+    assert "allowfullscreen" in iframe
+    assert trailer["text"] == f"{text} {link_text}"
+    assert trailer["linkCount"] == 1 and trailer["linkInText"]
+    assert trailer["linkText"] == link_text
+    assert trailer["linkHref"] == tagged(
+        f"{link_base}?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=trailer",
+        CHALLENGE_FLAG, arm)
+    assert chr(0x2014) not in trailer["text"] and chr(0x2013) not in trailer["text"]  # no em/en dashes
+
+    trailer_clicks = [c for c in result["clicks"] if c["utmContent"] == "trailer"]
+    assert [(c["destination"], c["flag"], c["arm"]) for c in trailer_clicks] == [
+        (destination, CHALLENGE_FLAG, arm)]
+
+
+def test_trailer_needs_the_challenge_flag_and_a_callout():
+    assert run_docs_experiment({DESTINATION_FLAG: "test"})["trailers"] == []
+    assert run_docs_experiment({DESTINATION_FLAG: "control"})["trailers"] == []
+
+    no_callout = run_docs_experiment(
+        {CHALLENGE_FLAG: "challenge"}, layout=[*AUTHORED_LINKS, subsection("h2", "Below", 1500)],
+        callout_bottom=500)
+    assert no_callout["trailers"] == []
+    assert no_callout["links"]["sales"].startswith("https://botspot.trade/challenges?")
+
+    # If the arm ever changes on a flag refresh, the copy follows it and stays single.
+    switched = run_docs_experiment([{CHALLENGE_FLAG: "control"}, {CHALLENGE_FLAG: "challenge"}])
+    assert [t["linkText"] for t in switched["trailers"]] == ["Join the free Challenge"]
+
+
+@pytest.mark.parametrize(
+    "callout_bottom, layout, expected",
+    [
+        # 1. The callout ends below the viewport: right after it.
+        (900, ["callout", subsection("h2", "Setup", 1500), "sales"], "after first callout"),
+        # 2. The callout is visible: before the first h2 below the viewport. Visible
+        #    headings are skipped, and so are h3s when the page has h2s.
+        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Small", 900), "sales",
+               subsection("h2", "Below", 1200), subsection("h2", "Later", 2000)], "before section Below"),
+        # 2b. A page with no h2 uses its h3s.
+        (500, ["callout", subsection("h3", "Visible", 600), subsection("h3", "Below", 1000)],
+         "before section Below"),
+        # 3. No such heading below the viewport: end of the article, before the footer.
+        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Below but h3", 1500)],
+         "end of article"),
+    ],
+    ids=["callout-below-viewport", "first-h2-below-viewport", "h3-when-no-h2", "end-of-article"],
+)
+def test_trailer_never_moves_what_the_reader_can_see(callout_bottom, layout, expected):
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: "challenge", DESTINATION_FLAG: "test"}, layout=layout,
+        callout_bottom=callout_bottom, inner_height=800, flag_callbacks=2)
+    assert [t["placement"] for t in result["trailers"]] == [expected]
+    assert result["trailers"][0]["insideArticle"]
+
+
+def test_trailer_styles_use_docs_theme_variables():
+    css = CUSTOM_CSS.read_text(encoding="utf-8")
+    block = re.search(r"\.lumibot-bootcamp-trailer\s*\{([^}]*)\}", css)
+    assert block, "custom.css must style the injected trailer"
+    assert "max-width: 720px" in block.group(1)
+    frame = re.search(r"\.lumibot-bootcamp-trailer-frame\s*\{([^}]*)\}", css)
+    assert frame and "var(--color-background-" in frame.group(1)

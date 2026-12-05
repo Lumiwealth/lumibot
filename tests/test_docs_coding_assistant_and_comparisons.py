@@ -125,7 +125,7 @@ def test_connect_cta_has_one_destination_and_no_client_install_badges():
     snippet = (DOCSRC / "_snippets" / "botspot_mcp_connect.rst").read_text()
     assert snippet.count('<a ') == 1
     assert 'href="https://botspot.trade/agents"' in snippet
-    assert "Connect your AI assistant" in snippet
+    assert "Connect ChatGPT, Claude or another agent to your broker" in snippet
     assert "<img" not in snippet
     assert not (DOCSRC / "_snippets" / "botspot_mcp_install_buttons.rst").exists()
     for source in [*_all_doc_sources(), ROOT / "README.md"]:

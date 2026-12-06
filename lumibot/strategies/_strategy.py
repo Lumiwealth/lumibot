@@ -852,8 +852,13 @@ class _Strategy:
                 "ALPACA_API_KEY=your_api_key\n"
                 "ALPACA_API_SECRET=your_api_secret\n"
                 "ALPACA_IS_PAPER=true\n\n"
-                "For more information, see: http://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
+                "For more information, see: https://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
             )
+            from lumibot.components.agents import botspot_hint
+
+            _tip = botspot_hint.no_broker_tip_line()
+            if _tip:
+                error_message = f"{error_message}\n\n{_tip}"
             self.logger.error(colored(error_message, "red"))
             raise ValueError(error_message)
 
@@ -4469,10 +4474,10 @@ class _Strategy:
         if not hasattr(self, "lumiwealth_api_key") or self.lumiwealth_api_key is None or self.lumiwealth_api_key == "":
             # Log that we are not sending the update to the cloud
             if not self._logged_missing_lumiwealth_api_key:
-                self.logger.warning("LUMIWEALTH_API_KEY not set. Not sending an update to the cloud because "
-                                    "lumiwealth_api_key is not set. If you would like to be able to track your bot "
-                                    "performance on www.botspot.trade, please set the lumiwealth_api_key parameter "
-                                    "in the strategy initialization or the LUMIWEALTH_API_KEY environment variable.")
+                # A tip, not a problem: the bot runs fine without it (Rob, 2026-12-05).
+                from lumibot.components.agents import botspot_hint
+
+                self.logger.info(botspot_hint.missing_cloud_key_message())
                 self._logged_missing_lumiwealth_api_key = True
             return
 

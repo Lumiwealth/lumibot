@@ -1053,7 +1053,11 @@ def execute_decision(
     elif provider == "openai":
         resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         if not resolved_key:
-            raise RuntimeError("OpenAI Decisions API requires OPENAI_API_KEY (or explicit api_key).")
+            raise RuntimeError(
+                "OpenAI Decisions API requires OPENAI_API_KEY (or explicit api_key). "
+                "Create a key at https://platform.openai.com/api-keys, then set OPENAI_API_KEY in your .env file "
+                "or pass api_key=. Setup guide: https://lumibot.lumiwealth.com/agents_decisions.html"
+            )
         resolved_base = (base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_OPENAI_DECISIONS_BASE_URL).rstrip("/")
         url = resolved_base if resolved_base.endswith("/v1/decisions") else f"{resolved_base}/v1/decisions"
         headers = {

@@ -290,6 +290,10 @@ class Trader:
             if self.is_backtest_broker:
                 # Don't override the logger level - respect the quiet logs setting
                 logger.info("Backtesting finished")
+                # One tip about running the strategy in the cloud; never raises.
+                from lumibot.components.agents import botspot_hint as _botspot_hint
+
+                _botspot_hint.show_backtest_finished_tip(logger)
 
                 if strat._analyze_backtest:
                     from lumibot.tools import backtest_telemetry

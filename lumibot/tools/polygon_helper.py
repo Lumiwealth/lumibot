@@ -1031,6 +1031,11 @@ class PolygonClient(RESTClient):
                         "it helps support this project.\n"
                         "You can use the coupon code 'LUMI10' for 10% off."
                     )
+                    from lumibot.components.agents import botspot_hint
+
+                    _tip = botspot_hint.data_tip_line("polygon_rate_limit")
+                    if _tip:
+                        message = f"{message}\n{_tip}"
                     colored_message = colored(message, "yellow")
                     logger.warning(colored_message)
                     logger.debug(f"Error: {e}")

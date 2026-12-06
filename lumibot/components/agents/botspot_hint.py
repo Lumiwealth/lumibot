@@ -76,6 +76,112 @@ def _reset_for_tests() -> None:
     global _shown
     with _lock:
         _shown = False
+        _tips_shown.clear()
+
+
+# ---- one-time "BotSpot tip" lines at moments people get stuck ---------------
+#
+# Rob, 2026-12-05: messages that say what is missing should also say what it
+# is, why it matters and how to fix it, and point to BotSpot where that is a
+# real next step. People and their coding agents both read these logs. Tips
+# state facts only (see the module invariants). Each tip shows once per
+# process, never in CI or with LUMIBOT_HIDE_BOTSPOT_TIP / LUMIBOT_NO_BOTSPOT_HINT
+# / DO_NOT_TRACK, and BotSpot-pointing tips stay off runs hosted on BotSpot.
+
+BOTSPOT_HOME_URL = "https://botspot.trade/"
+DOCS_URL = "https://lumibot.lumiwealth.com"
+TIP_PREFIX = "BotSpot tip: "
+_tips_shown: set[str] = set()
+
+
+def tip_link(content: str, base: str = BOTSPOT_HOME_URL) -> str:
+    return f"{base}?{_UTM.format(medium='log', content=content)}"
+
+
+def botspot_tips_allowed(environ=None) -> bool:
+    """True when a BotSpot-pointing line may be added to a message."""
+    try:
+        return not hint_suppressed(environ) and not running_on_botspot(environ)
+    except Exception:
+        return False
+
+
+def emit_tip(key: str, lines, log=None, stream=None, show_on_botspot: bool = False) -> bool:
+    """Show a one-time tip. Returns True when it was shown. Never raises.
+
+    With ``stream`` the tip is printed there (CLI output). Otherwise it goes to
+    ``log`` at INFO, and is printed when INFO is hidden (quiet backtests), so
+    the tip is not lost exactly when a run ends.
+    """
+    try:
+        if hint_suppressed():
+            return False
+        if running_on_botspot() and not show_on_botspot:
+            return False
+        with _lock:
+            if key in _tips_shown:
+                return False
+            _tips_shown.add(key)
+        text = "\n".join(f"{TIP_PREFIX}{line}" for line in lines)
+        if stream is not None:
+            print(text, file=stream, flush=True)
+            return True
+        import logging
+
+        if log is None:
+            log = logging.getLogger("lumibot")
+        enabled = getattr(log, "isEnabledFor", None)
+        if callable(enabled) and not enabled(logging.INFO):
+            print(text, flush=True)
+        else:
+            log.info(text)
+        return True
+    except Exception:
+        return False
+
+
+def backtest_finished_tip_lines() -> list[str]:
+    return [
+        "this backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, as cloud backtests or as a bot on a paper or real-money broker account that keeps trading when your computer is off.",
+        f"create a free BotSpot account: {tip_link('backtest_finished')}",
+        "`lumibot connect botspot` also links BotSpot to your AI apps (Claude, ChatGPT, Cursor, Codex) and LumiBot strategy agents.",
+    ]
+
+
+def show_backtest_finished_tip(log=None, stream=None) -> bool:
+    return emit_tip("backtest_finished", backtest_finished_tip_lines(), log=log, stream=stream)
+
+
+def missing_cloud_key_message() -> str:
+    """Live or paper run without LUMIWEALTH_API_KEY: say what it is and how to get it."""
+    message = (
+        "LUMIWEALTH_API_KEY is not set, so this bot's trades and performance are not sent to BotSpot. "
+        "With the key, you can follow this bot on botspot.trade (positions, orders, performance), "
+        "from your phone or your AI app. BotSpot gives you the key when you add the bot there. "
+        "Set it as the LUMIWEALTH_API_KEY environment variable or pass lumiwealth_api_key to the strategy."
+    )
+    if botspot_tips_allowed():
+        message += f" Get a key: {tip_link('lumiwealth_api_key')}"
+    return message
+
+
+def data_tip_line(content: str) -> str:
+    """One line for data errors: BotSpot cloud backtests come with market data."""
+    if not botspot_tips_allowed():
+        return ""
+    return (
+        f"{TIP_PREFIX}BotSpot cloud backtests include stock, futures and crypto market data, "
+        f"with no data key to set up: {tip_link(content)}"
+    )
+
+
+def no_broker_tip_line() -> str:
+    if not botspot_tips_allowed():
+        return ""
+    return (
+        f"{TIP_PREFIX}BotSpot runs LumiBot strategies in the cloud with market data and broker "
+        f"connections built in, so none of this setup is needed there: {tip_link('no_broker_configured')}"
+    )
 
 
 def botspot_connected(environ=None) -> bool:

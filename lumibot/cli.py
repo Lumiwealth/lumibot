@@ -464,6 +464,12 @@ def _report_backtest(results) -> None:
     if tearsheet is not None:
         print(f"\nOpen the report:  open {tearsheet}")
 
+    # The same once-per-process tip the trader shows; skipped if already shown.
+    from lumibot.components.agents import botspot_hint
+
+    print()
+    botspot_hint.show_backtest_finished_tip(stream=sys.stdout)
+
 
 def cmd_run(args) -> int:
     strategy_file = _require_project(args.project)

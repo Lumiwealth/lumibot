@@ -62,10 +62,10 @@ def account(broker, mes):  # noqa: F811
     return broker
 
 
-def _strategy(broker):
+def _strategy(projectx):
     from lumibot.strategies.strategy import Strategy
 
-    return Strategy(broker=broker, name=BOT, synchronize_broker_on_start=False)
+    return Strategy(broker=projectx, name=BOT, synchronize_broker_on_start=False)
 
 
 def test_strategy_lists_only_orders_it_placed(account):

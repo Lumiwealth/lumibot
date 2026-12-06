@@ -1645,7 +1645,7 @@ class Schwab(Broker):
             schwab_positions = securities_account.get('positions', [])
 
             pos_dict = {}  # key: (symbol, asset_type, expiration, strike, right)
-            strategy_name = strategy.name if strategy is not None else "Unknown"
+            strategy_name = self._strategy_name_from_input(strategy) or "Unknown"
 
             for schwab_position in schwab_positions:
                 # Extract instrument details

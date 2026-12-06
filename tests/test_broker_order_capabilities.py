@@ -6,7 +6,7 @@ import pytest
 
 from lumibot.brokers.alpaca import Alpaca
 from lumibot.brokers.bitunix import Bitunix
-from lumibot.brokers.broker import Broker, ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED, Broker
 from lumibot.brokers.ccxt import Ccxt
 from lumibot.brokers.interactive_brokers_rest import InteractiveBrokersREST
 from lumibot.brokers.kalshi import Kalshi
@@ -16,7 +16,7 @@ from lumibot.brokers.projectx import ProjectX
 from lumibot.brokers.schwab import Schwab
 from lumibot.brokers.tradier import Tradier
 from lumibot.brokers.tradovate import Tradovate
-
+from lumibot.brokers.webull import Webull
 
 ALL_BROKERS = [
     Alpaca,
@@ -24,6 +24,7 @@ ALL_BROKERS = [
     Tradovate,
     Schwab,
     Tradier,
+    Webull,
     InteractiveBrokersREST,
     Ccxt,
     Bitunix,

@@ -691,7 +691,14 @@ class Tradovate(Broker):
 
             quantity = response.get("orderQty", 0)
             action = response.get("action", "").lower()
-            order_type = response.get("orderType", "market").lower()
+            raw_order_type = str(response.get("orderType") or "market").lower()
+            order_type = {
+                "market": Order.OrderType.MARKET,
+                "limit": Order.OrderType.LIMIT,
+                "stop": Order.OrderType.STOP,
+                "stoplimit": Order.OrderType.STOP_LIMIT,
+                "stop_limit": Order.OrderType.STOP_LIMIT,
+            }.get(raw_order_type, raw_order_type)
             limit_price = response.get("price")
             stop_price = response.get("stopPrice")
 
@@ -720,17 +727,34 @@ class Tradovate(Broker):
                 # Replace the trailing 'Z' with '+00:00' to properly parse UTC time.
                 date_created = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
 
-            # Create the Lumibot Order. For unknown fields, we simply leave them out.
-            order_obj = Order(
-                strategy=strategy_name,
-                asset=asset,
-                quantity=quantity,
-                side=action,
-                order_type=order_type,  # Fixed: use order_type instead of deprecated 'type'
-                identifier=order_id,
-                quote=Asset("USD", asset_type=Asset.AssetType.FOREX)
-            )
+            order_kwargs = {
+                "strategy": strategy_name,
+                "asset": asset,
+                "quantity": quantity,
+                "side": action,
+                "order_type": order_type,  # Fixed: use order_type instead of deprecated 'type'
+                "identifier": order_id,
+                "quote": Asset("USD", asset_type=Asset.AssetType.FOREX),
+            }
+            if order_type == Order.OrderType.STOP_LIMIT:
+                if stop_price is not None:
+                    order_kwargs["stop_price"] = float(stop_price)
+                if limit_price is not None:
+                    order_kwargs["stop_limit_price"] = float(limit_price)
+            else:
+                if limit_price is not None:
+                    order_kwargs["limit_price"] = float(limit_price)
+                if stop_price is not None:
+                    order_kwargs["stop_price"] = float(stop_price)
+
+            order_obj = Order(**order_kwargs)
             order_obj.status = status
+            if date_created is not None:
+                order_obj.broker_create_date = date_created
+            if response.get("filledQuantity") is not None:
+                order_obj.filled_quantity = float(response["filledQuantity"])
+            if response.get("avgFillPrice") is not None:
+                order_obj.avg_fill_price = float(response["avgFillPrice"])
             return order_obj
         except Exception as e:
             logger.error(colored(f"Error parsing order: {e}", "red"))

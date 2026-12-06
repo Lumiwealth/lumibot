@@ -4,7 +4,11 @@ from logging import getLogger
 from threading import Lock, Thread
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from lumibot.brokers.broker import Broker, OrderSubmissionUncertain
+from lumibot.brokers.broker import (
+    Broker,
+    ORDER_NATIVE,
+    OrderSubmissionUncertain,
+)
 from lumibot.entities import Asset, Order, Position
 from lumibot.tools.helpers import get_multileg_quantity_units
 from lumibot.tools.webull_helpers import (
@@ -62,6 +66,23 @@ class WebullPlacementUncertain(WebullAPIError, OrderSubmissionUncertain):
 
 class Webull(Broker):
     """Connect one explicitly selected Webull account to a LumiBot strategy."""
+
+    # Webull OpenAPI v3 supports native market, limit, stop, stop-limit, trailing
+    # stop, bracket/OTO/OCO linked orders, and atomic multi-leg option packages.
+    # Asset-specific constraints (e.g., futures/event linked orders) are validated
+    # explicitly in _order_row/_submit_order before any wire request is sent.
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE,
+        "limit": ORDER_NATIVE,
+        "stop": ORDER_NATIVE,
+        "stop_limit": ORDER_NATIVE,
+        "trailing_stop": ORDER_NATIVE,
+        "bracket": ORDER_NATIVE,
+        "oto": ORDER_NATIVE,
+        "oco": ORDER_NATIVE,
+        "trailing_leg": ORDER_NATIVE,
+        "stop_limit_leg": ORDER_NATIVE,
+    }
 
     _REQUIRE_EXECUTION_PRICE_ON_OBSERVATION = True
 

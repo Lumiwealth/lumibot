@@ -645,6 +645,11 @@ class Polymarket(Broker):
             avg_fill_price=avg_fill_price,
             time_in_force=str(self._first_present(payload, "time_in_force", "timeInForce", "tif") or "gtc").lower(),
         )
+        matched_qty = self._optional_float(
+            self._first_present(payload, "size_matched", "sizeMatched", "matched_size", "matchedSize")
+        )
+        if matched_qty is not None:
+            order.filled_quantity = matched_qty
         order._raw = payload
         order.broker_create_date = self._first_present(payload, "created_at", "createdAt", "created")
         order.broker_update_date = self._first_present(payload, "updated_at", "updatedAt", "updated")
@@ -693,7 +698,7 @@ class Polymarket(Broker):
                 kwargs["price"] = str(min_price)
 
         response = self._create_and_post_market_order(**kwargs)
-        return self._order_from_submit_response(response, order)
+        return self._track_submitted_order(self._order_from_submit_response(response, order))
 
     def _submit_limit_order(self, order):
         self._ensure_trading_ready()
@@ -722,7 +727,27 @@ class Polymarket(Broker):
             expiration=expiration,
             post_only=post_only,
         )
-        return self._order_from_submit_response(response, order)
+        return self._track_submitted_order(self._order_from_submit_response(response, order))
+
+    def _track_submitted_order(self, order: Order) -> Order:
+        """Register a locally submitted order in the broker tracker with local ownership."""
+        if not order or not getattr(order, "identifier", None):
+            return order
+        order._local_order_ownership = True
+        with self._lock:
+            if self.get_tracked_order(order.identifier) is not None:
+                return order
+            if order.status == Order.OrderStatus.FILLED:
+                order.set_filled()
+                self._filled_orders.append(order)
+            elif order.status == Order.OrderStatus.CANCELED:
+                order.set_canceled()
+                self._canceled_orders.append(order)
+            elif order.status in (Order.OrderStatus.ERROR, Order.OrderStatus.REJECTED):
+                self._error_orders.append(order)
+            else:
+                self._unprocessed_orders.append(order)
+        return order
 
     def cancel_order(self, order):
         identifier = getattr(order, "identifier", order)
@@ -905,7 +930,10 @@ class Polymarket(Broker):
         return self._to_float(override or 0.0)
 
     def _data_api_get(self, path: str, params: dict | None = None) -> Any:
-        url = f"https://data-api.polymarket.com/{path.lstrip('/')}"
+        base_url = getattr(getattr(self, "data_source", None), "data_api_url", None) or self.config.get(
+            "DATA_API_URL", PolymarketData.DATA_API_URL
+        )
+        url = f"{str(base_url).rstrip('/')}/{path.lstrip('/')}"
         response = self._data_api_client.get(url, params=params or {})
         if isinstance(response, (dict, list)):
             return response
@@ -1019,7 +1047,10 @@ class Polymarket(Broker):
             post_args,
             post_only=any(self._truthy((order.custom_params or {}).get("post_only")) for order in orders),
         )
-        return [self._order_from_submit_response(item, original) for item, original in zip(self._listify(response), orders)]
+        return [
+            self._track_submitted_order(self._order_from_submit_response(item, original))
+            for item, original in zip(self._listify(response), orders)
+        ]
 
     def _create_order_options(self, token_id: str):
         try:

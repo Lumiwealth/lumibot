@@ -979,12 +979,31 @@ class Bitunix(Broker):
 
     # ...existing code...
 
-    def _modify_order(self, order: Order, price: float = None, quantity: float = None):
+    def _modify_order(
+        self,
+        order: Order,
+        limit_price: float | None = None,
+        stop_price: float | None = None,
+        *,
+        price: float | None = None,
+        quantity: float | None = None,
+    ):
         """
-        Modifies an existing order (if supported by BitUnix).
+        Modifies an existing order on Bitunix.
+
+        Accepts ``Broker.modify_order``'s canonical ``limit_price`` / ``stop_price`` /
+        ``quantity`` keywords as well as the legacy ``price`` keyword. Standalone
+        stop-price modification is refused loudly because Bitunix only supports
+        MARKET and LIMIT orders.
         """
         if not order.identifier:
             raise LumibotBrokerAPIError("Cannot modify order without order ID")
+        if stop_price is not None:
+            raise LumibotBrokerAPIError(
+                "Stop price modification is not supported by Bitunix: its order endpoint accepts only MARKET and LIMIT."
+            )
+
+        effective_price = limit_price if limit_price is not None else price
 
         try:
             # Determine symbol format based on asset type
@@ -994,17 +1013,47 @@ class Bitunix(Broker):
                 logger.error(f"Cannot modify order for asset type {order.asset.asset_type}")
                 return order
 
+            from decimal import ROUND_DOWN
+
             # Prepare modification parameters
             params = {
                 "orderId": order.identifier,
-                "symbol": symbol
+                "symbol": symbol,
             }
 
+            quantity_step = price_step = minimum = None
+            if effective_price is not None or quantity is not None:
+                try:
+                    quantity_step, price_step, minimum = self._get_trading_pair_rules(symbol)
+                except LumibotBrokerAPIError:
+                    # Allow modify tests/callers with uncached pair rules to fall back to
+                    # plain Decimal formatting unless pair rules are explicitly available.
+                    quantity_step = price_step = minimum = None
+
             # Add optional modifications
-            if price is not None:
-                params["price"] = str(price)
+            rounded_price = None
+            if effective_price is not None:
+                rounded_price = Decimal(str(effective_price))
+                if price_step is not None:
+                    rounded_price = rounded_price.quantize(price_step, rounding=ROUND_DOWN)
+                if not rounded_price.is_finite() or rounded_price <= 0:
+                    raise LumibotBrokerAPIError(
+                        f"Bitunix {symbol} limit price must be positive after precision rounding"
+                    )
+                params["price"] = format(rounded_price, "f")
+
+            rounded_quantity = None
             if quantity is not None:
-                params["quantity"] = str(quantity)
+                rounded_quantity = Decimal(str(quantity))
+                if quantity_step is not None:
+                    rounded_quantity = rounded_quantity.quantize(quantity_step, rounding=ROUND_DOWN)
+                if not rounded_quantity.is_finite() or rounded_quantity <= 0 or (
+                    minimum is not None and rounded_quantity < minimum
+                ):
+                    raise LumibotBrokerAPIError(
+                        f"Bitunix {symbol} quantity {rounded_quantity} is below minTradeVolume {minimum}"
+                    )
+                params["quantity"] = format(rounded_quantity, "f")
 
             # Send modification request
             response = self.api.modify_order(**params)
@@ -1012,16 +1061,18 @@ class Bitunix(Broker):
             # Process response
             if response and response.get("code") == 0:
                 # Update the order object with new values
-                if price is not None:
-                    order.limit_price = Decimal(str(price))
-                if quantity is not None:
-                    order.quantity = Decimal(str(quantity))
+                if rounded_price is not None:
+                    order.limit_price = rounded_price
+                if rounded_quantity is not None:
+                    order.quantity = rounded_quantity
 
                 # Update raw data
                 order.update_raw(response)
                 return order
             else:
                 raise LumibotBrokerAPIError(f"Failed to modify order: {response}")
+        except LumibotBrokerAPIError:
+            raise
         except Exception as e:
             raise LumibotBrokerAPIError(f"Error modifying order: {str(e)}") from e
 

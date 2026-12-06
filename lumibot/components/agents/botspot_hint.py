@@ -166,7 +166,7 @@ def show_live_run_tip(log=None) -> bool:
 
 def bot_crash_tip_lines() -> list[str]:
     return [
-        "on BotSpot, a bot that stops without its owner stopping it is started again automatically, and its owner is emailed.",
+        "on BotSpot, an always-on bot that stops without its owner stopping it is started again automatically, and its owner is emailed.",
         f"run this bot on BotSpot: {tip_link('bot_crash')}",
     ]
 

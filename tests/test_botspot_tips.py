@@ -178,6 +178,10 @@ def test_bot_crash_tip_says_botspot_restarts_and_emails():
     assert botspot_hint.show_bot_crash_tip(log) is True
     message = log.lines[0]
     assert "started again automatically" in message and "emailed" in message
+    # Only always-on bots are restarted by the platform (scheduled bots are not),
+    # so the tip must not promise it for every bot.
+    assert "an always-on bot" in message
+    assert "a bot that stops" not in message
     assert "utm_content=bot_crash" in message
 
 

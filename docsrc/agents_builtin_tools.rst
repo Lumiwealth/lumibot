@@ -376,6 +376,10 @@ readiness accepts a page sequence only when every page has the same identifier;
 if positions or open orders change between calls, restart pagination at offset
 zero.
 
+Positions never include the account's own cash (the strategy's quote asset,
+usually USD). Cash is reported as account cash in ``account_portfolio`` and the
+agent's account snapshot. Holdings in other currencies are positions.
+
 Both tools support exact symbol, asset type, expiration, strike, and option
 right filters. This allows an agent to find a specific contract even when it
 falls outside the first visible page. Open-order filters also inspect compact

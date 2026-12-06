@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **AI agents: account cash is no longer listed as a position (`lumibot/components/agents/manager.py`, `lumibot/components/agents/builtins.py`, `docsrc/agents_builtin_tools.rst`):**
+  - The agent's account snapshot, the post-fill backtest snapshot and `account_positions` counted the quote-currency cash line (for example 100,000 USD) as a position, while the snapshot text said "positions: none". Agents then said the account had no positions and were judged wrong (6 of 10 release evals on Dec 5 2026, also on 4.6.116). Cash now appears only as account cash; holdings in other currencies are still positions.
+
 - **ProjectX/TopstepX: a bot no longer takes over or cancels your own orders (`lumibot/brokers/projectx.py`, `docsrc/brokers.projectx.rst`):**
   - At its first account read a strategy adopted every order on the account, so it listed orders you placed yourself as its own and `cancel_open_orders()` on stop or restart cancelled them (a resting take-profit was cancelled when a bot was updated). Now only orders the strategy already tracks or that carry its own tag belong to it; others stay live at the broker and are named once in the log, the same contract Schwab already follows.
 - **ProjectX/TopstepX: a throttled ES or NQ fill keeps its chart symbol (`lumibot/brokers/projectx.py`):**

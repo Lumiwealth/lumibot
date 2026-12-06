@@ -83,35 +83,67 @@ def botspot_connected(environ=None) -> bool:
     return any(str(env.get(name) or "").strip() for name in _CONNECTED_ENVS)
 
 
-def startup_tip_message() -> str:
-    link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='startup_tip')}"
-    rule = "=" * 72
-    return (
-        f"\n{rule}\n"
-        "BotSpot MCP is not connected. Connect it free for research data\n"
-        "(economics, SEC filings and available news), plus permitted Community/Marketplace reads.\n"
-        f"  {link}\n"
-        "  Or run: lumibot connect botspot\n"
-        f"Hide this message: {HIDE_TIP_ENV}=1\n"
-        f"{rule}"
-    )
+MCP_SERVER_URL = "https://mcp.botspot.trade/mcp"
+# Hosted BotSpot runs set these; the tip then speaks to someone already on BotSpot.
+_HOSTED_ENVS = ("BOTSPOT_DEPLOYMENT_ID", "BOTSPOT_RUN_ID")
+
+
+def running_on_botspot(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return any(str(env.get(name) or "").strip() for name in _HOSTED_ENVS)
+
+
+def startup_tip_message(hosted: bool | None = None) -> str:
+    """The startup tip: what the BotSpot MCP is, what it gives, how to connect.
+
+    Every line stands alone, because log viewers (including BotSpot's) show
+    each line as its own row. No decorative rules (Rob, 2026-12-05: the old
+    tip said "not connected" without saying what it is or how to set it up).
+    """
+    if hosted is None:
+        hosted = running_on_botspot()
+    if hosted:
+        link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='hosted_tip')}"
+        lines = [
+            "BotSpot tip: you can work with this strategy, its bots and its backtests from Claude, ChatGPT, Cursor or Codex with the free BotSpot MCP.",
+            "BotSpot tip: the BotSpot MCP connects your AI app to your BotSpot account.",
+            "BotSpot tip: then just ask your AI app to check on this strategy, read its logs, run backtests or pull research data (economic data, SEC filings, news).",
+            f"BotSpot tip: to connect, add this MCP server in your AI app's connector settings: {MCP_SERVER_URL}",
+            f"BotSpot tip: step-by-step setup guide: {link}",
+            f"BotSpot tip: to hide this tip, add the environment variable {HIDE_TIP_ENV}=1",
+        ]
+    else:
+        link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='startup_tip')}"
+        lines = [
+            "BotSpot tip (optional, free): connect the BotSpot MCP.",
+            "BotSpot tip: the BotSpot MCP connects your AI apps (Claude, ChatGPT, Cursor, Claude Code, Codex) and LumiBot strategy agents to BotSpot.",
+            "BotSpot tip: it gives them research data (economic data, SEC filings, news), cloud backtests, paper trading, and the BotSpot Marketplace and Community. Connecting is free.",
+            "BotSpot tip: to connect this computer, run this in a terminal (about one minute, creates a free account if you need one): lumibot connect botspot",
+            f"BotSpot tip: to connect an AI app, add this MCP server in its connector settings: {MCP_SERVER_URL}",
+            f"BotSpot tip: step-by-step setup guide: {link}",
+            f"BotSpot tip: to hide this tip, set {HIDE_TIP_ENV}=1",
+        ]
+    return "\n".join(lines)
 
 
 def show_startup_tip(log=None) -> bool:
-    """Log the startup tip once per run when BotSpot is not connected.
+    """Log the startup tip once per run, at INFO (it is a tip, not a problem).
 
     Called at the start of ``Trader.run_all`` (backtests and live runs). It
     shares the once-per-process claim with the agent hint, so a run shows one
-    BotSpot message at most. It never raises.
+    BotSpot message at most. On a hosted BotSpot run it explains how to reach
+    the bot from an AI app; elsewhere it is skipped once BotSpot is linked.
+    It never raises.
     """
     try:
-        if botspot_connected() or not claim_unlinked_hint():
+        hosted = running_on_botspot()
+        if (not hosted and botspot_connected()) or not claim_unlinked_hint():
             return False
         if log is None:
             import logging
 
             log = logging.getLogger("lumibot")
-        log.warning(startup_tip_message())
+        log.info(startup_tip_message(hosted=hosted))
         return True
     except Exception:
         return False

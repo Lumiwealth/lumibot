@@ -398,3 +398,116 @@ def test_position_snapshot_reads_position_index_legs(derivatives):
     ])
     positions = derivatives._pull_positions(SimpleNamespace(name="strategy", quote_asset=Asset("USDT", "crypto")))
     assert sorted((p.position_side, p.quantity) for p in positions) == [("long", 3), ("short", -1)]
+
+
+# Phemex hedge-mode cancel/amend (Dev testnet, Dec 1-2 2026): an order read back from Phemex's
+# open-order list carries no hedge leg, so ccxt sends posSide "Merged" and a Hedge-mode account
+# answers 20004 TE_ERR_INCONSISTENT_POS_MODE. The cancel crashed and the order stayed open.
+_POS_MODE_REPLY = 'phemex {"code":20004,"msg":"TE_ERR_INCONSISTENT_POS_MODE","data":null}'
+
+
+def _phemex_row(status, side="Buy", **extra):
+    row = {"orderID": "resting-order", "clOrdID": "", "symbol": "BTCUSDT", "side": side,
+           "orderType": "Limit", "priceRp": "20000", "orderQtyRq": "4", "leavesQtyRq": "4",
+           "cumQtyRq": "0", "closedPnlRv": "0", "timeInForce": "GoodTillCancel",
+           "reduceOnly": False, "ordStatus": status, "actionTimeNs": "1764691951000000000"}
+    row.update(extra)
+    return {"code": 0, "msg": "", "data": row}
+
+
+def _imported_open_order(derivatives, side="buy", reduce_only=False, position_side=None):
+    # The shape LumiBot builds from a G open-order row: no posSide field, so no leg.
+    imported = derivatives._parse_broker_order({
+        "id": "resting-order", "symbol": "BTC/USDT:USDT", "type": "limit", "side": side,
+        "amount": 4, "price": 20000, "status": "open", "reduceOnly": reduce_only,
+        "info": {} if position_side is None else {"posSide": position_side.capitalize()},
+    }, "strategy")
+    imported.pair = imported.asset.symbol
+    return imported
+
+
+def _native(derivatives, *replies):
+    import ccxt
+
+    derivatives.api.cancel_order = type(derivatives.api).cancel_order.__get__(derivatives.api)
+    derivatives.api.edit_order = type(derivatives.api).edit_order.__get__(derivatives.api)
+    derivatives.api.request = Mock(side_effect=[
+        ccxt.ExchangeError(reply) if isinstance(reply, str) else reply for reply in replies
+    ])
+    return derivatives.api.request
+
+
+@pytest.mark.parametrize(
+    "side, reduce_only, leg",
+    [("buy", False, "Long"), ("sell", False, "Short"), ("buy", True, "Short"), ("sell", True, "Long")],
+)
+def test_phemex_hedge_cancel_without_known_leg_retries_once_with_the_orders_leg(
+    derivatives, side, reduce_only, leg,
+):
+    resting = _imported_open_order(derivatives, side=side, reduce_only=reduce_only)
+    assert resting.position_side is None
+    request = _native(derivatives, _POS_MODE_REPLY, _phemex_row("Canceled", side=side.capitalize()))
+
+    derivatives.cancel_order(resting)
+
+    sent = [call.args[3] for call in request.call_args_list]
+    assert [body["posSide"] for body in sent] == ["Merged", leg]
+    assert resting.status == "canceled"
+    assert resting.position_side == leg.lower()
+
+
+def test_phemex_one_way_cancel_with_stale_leg_retries_once_as_merged(derivatives):
+    resting = _imported_open_order(derivatives, position_side="long")
+    request = _native(derivatives, _POS_MODE_REPLY, _phemex_row("Canceled"))
+
+    derivatives.cancel_order(resting)
+
+    assert [call.args[3]["posSide"] for call in request.call_args_list] == ["Long", "Merged"]
+    assert resting.status == "canceled"
+    assert resting.position_side is None
+
+
+def test_phemex_hedge_amend_without_known_leg_retries_once_with_the_orders_leg(derivatives):
+    resting = _imported_open_order(derivatives)
+    resting.status = "new"
+    request = _native(derivatives, _POS_MODE_REPLY, _phemex_row("New", priceRp="20100"))
+
+    derivatives.modify_order(resting, limit_price=20100)
+
+    sent = [call.args[3] for call in request.call_args_list]
+    assert [body["posSide"] for body in sent] == ["Merged", "Long"]
+    assert Decimal(sent[1]["priceRp"]) == 20100
+    assert resting.limit_price == 20100
+
+
+def test_phemex_cancel_does_not_retry_other_rejections(derivatives):
+    import ccxt
+
+    resting = _imported_open_order(derivatives)
+    request = _native(derivatives, 'phemex {"code":10002,"msg":"OM_ORDER_NOT_FOUND","data":null}')
+
+    with pytest.raises(ccxt.BaseError):
+        derivatives.cancel_order(resting)
+
+    assert request.call_count == 1
+
+
+def test_phemex_cancel_stops_after_one_position_mode_retry(derivatives):
+    import ccxt
+
+    resting = _imported_open_order(derivatives)
+    request = _native(derivatives, _POS_MODE_REPLY, _POS_MODE_REPLY)
+
+    with pytest.raises(ccxt.ExchangeError, match="20004"):
+        derivatives.cancel_order(resting)
+
+    assert request.call_count == 2
+
+
+@pytest.mark.parametrize("value, expected", [("1", "long"), ("2", "short"), ("3", None), (1, "long")])
+def test_order_import_reads_phemex_numeric_position_side(derivatives, value, expected):
+    parsed = derivatives._parse_broker_order({
+        "id": "contract-order", "symbol": "BTC/USDT:USDT", "type": "limit", "side": "buy",
+        "amount": 2, "price": 20000, "status": "open", "info": {"posSide": value},
+    }, "strategy")
+    assert parsed.position_side == expected

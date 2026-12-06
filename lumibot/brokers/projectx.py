@@ -314,6 +314,10 @@ class ProjectX(Broker):
 
         # Orders configuration
         self.order_lookback_days = 30  # Look back period for fetching historical orders
+        # One-order reads (set_order_read_markets): None means the normal 30-day read.
+        self._order_read_markets = None
+        self._order_read_floor = None
+        self._closed_order_read_days = None
 
         # Thread management
         self.max_workers = max_workers
@@ -1165,6 +1169,74 @@ class ProjectX(Broker):
 
         return max(timestamps, key=_sort_key)
 
+    def set_order_read_markets(self, symbols):
+        """Read for one order, or ``None`` for the normal 30-day account read.
+
+        ProjectX returns working orders for the whole account in one request, so a
+        market name cannot narrow the request itself. A caller that checks or changes
+        one order (a chart cancel or modify) names its market here, and each order
+        read becomes: every working order (``Order/searchOpen``, any age) plus order
+        and trade history since the oldest working or already-read order, never later
+        than midnight. A Practice account with about 1,300 orders in 30 days read all
+        of them, and all their trades, before and after every cancel.
+        """
+        self._order_read_floor = None
+        if symbols is None:
+            self._order_read_markets = None
+            return
+        if isinstance(symbols, str):
+            raise ValueError("Name the markets as a list, for example ['MES']")
+        names = [str(symbol).strip() for symbol in symbols if symbol is not None and str(symbol).strip()]
+        if not names or len(names) != len(list(symbols)):
+            raise ValueError(f"ProjectX cannot read orders for markets {symbols!r}")
+        self._order_read_markets = names
+
+    def set_closed_order_read_window(self, days):
+        """A read that wants finished orders (a chart's fills) keeps the normal 30-day reach.
+
+        Only reads for working orders, or for one order being changed, take the short
+        window of ``set_order_read_markets``. ``None`` returns to that short window.
+        """
+        self._closed_order_read_days = days
+
+    @staticmethod
+    def _projectx_time(value):
+        """Parse a ProjectX timestamp (``Z`` or offset, up to 7 decimals); naive means UTC."""
+        import re
+        from datetime import timezone
+
+        if not value:
+            return None
+        text = str(value).strip().replace("Z", "+00:00")
+        text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    def _one_order_read_start(self, midnight):
+        """Working orders and the earliest point the history read must reach, or None."""
+        try:
+            working = self.client.search_open_orders(self.account_id)
+        except Exception as exc:
+            self.logger.warning(f"ProjectX working-order read failed ({exc}); reading 30 days instead")
+            return None, None
+        times = [self._projectx_time(row.get("creationTimestamp")) for row in working if isinstance(row, dict)]
+        times += [
+            self._projectx_time(getattr(order, "broker_create_date", None))
+            for order in self.get_all_orders()
+            if order.is_active()
+        ]
+        # A minute of slack before the oldest order for clock skew; never further
+        # back than the normal read, never later than midnight.
+        earliest = min([midnight, *(t - timedelta(minutes=1) for t in times if t is not None)])
+        if self._order_read_floor is not None:
+            earliest = min(earliest, self._order_read_floor)
+        earliest = max(earliest, midnight - timedelta(days=self.order_lookback_days))
+        self._order_read_floor = earliest
+        return working, earliest.astimezone(midnight.tzinfo)
+
     def _pull_broker_all_orders(self) -> List[dict]:
         """Get all orders from broker, including recently filled ones via trades."""
         try:
@@ -1174,7 +1246,13 @@ class ProjectX(Broker):
                 raise RuntimeError(self._connect_failure_message("order retrieval"))
             # Get all orders from today to catch any recent activity
             end_date = datetime.now(_default_pytz()).replace(hour=23, minute=59, second=59)
-            start_date = end_date.replace(hour=0, minute=0, second=0) - timedelta(days=self.order_lookback_days)
+            midnight = end_date.replace(hour=0, minute=0, second=0)
+            start_date = midnight - timedelta(days=self.order_lookback_days)
+            working = None
+            if self._order_read_markets is not None and not self._closed_order_read_days:
+                working, one_order_start = self._one_order_read_start(midnight)
+                if one_order_start is not None:
+                    start_date = one_order_start
 
             self.logger.debug(f"Searching orders: account={self.account_id}, "
                             f"start={start_date.isoformat()}, end={end_date.isoformat()}")
@@ -1194,6 +1272,12 @@ class ProjectX(Broker):
             elif isinstance(orders, dict) and orders.get("success"):
                 order_list = orders.get("orders", [])
                 self.logger.debug(f"API returned {len(order_list)} orders")
+            if working:
+                # A working order is never dropped because the history window missed it.
+                seen = {str(row.get("id")) for row in order_list if isinstance(row, dict)}
+                order_list = list(order_list) + [
+                    row for row in working if isinstance(row, dict) and str(row.get("id")) not in seen
+                ]
 
             # Recover execution totals only for orders whose original terms are known.
             # A trade alone cannot reveal the original order's size/type or final state.

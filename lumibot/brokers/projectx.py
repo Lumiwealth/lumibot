@@ -2148,18 +2148,47 @@ class ProjectX(Broker):
         # Recovered tags encode the full owner, but cannot be decoded into its
         # display name until sync supplies that name. Preserve the adapter's
         # verified-tag recovery contract and never replace another owner.
+        #
+        # WHY (2026-12-05): the order search returns the whole account, and
+        # _parse_broker_order stamps the syncing strategy's name on every row
+        # that has no owner yet. Returning those rows let a bot adopt the
+        # person's own orders (placed on the broker's site or from another app)
+        # at its first account read; cancel_open_orders() on stop or restart
+        # then cancelled them. Only orders this instance already tracks, or
+        # whose tag was built from this strategy's identity, belong in its
+        # local state. Untracked foreign orders stay live at the broker and are
+        # named once in the log (same contract as Schwab).
         name = self._strategy_name_from_input(strategy)
-        orders = list(orders)
+        owned, unmanaged = [], []
         for order in orders:
-            if order.strategy or not self.strategy_tag_matches(order.tag, name):
+            tracked = self.get_tracked_order(order.identifier, use_placeholders=True)
+            if tracked is not None:
+                if not tracked.strategy and self.strategy_tag_matches(order.tag, name):
+                    tracked.strategy = name
+                if tracked.strategy:
+                    order.strategy = tracked.strategy
+                owned.append(order)
                 continue
-            tracked = self.get_tracked_order(order.identifier)
-            if tracked is not None and tracked.strategy and tracked.strategy != name:
-                continue
-            order.strategy = name
-            if tracked is not None and not tracked.strategy:
-                tracked.strategy = name
-        return orders
+            if self.strategy_tag_matches(order.tag, name):
+                order.strategy = name
+                owned.append(order)
+            elif order.is_active():
+                unmanaged.append(str(order.identifier))
+        self._warn_unmanaged_open_orders(unmanaged)
+        return owned
+
+    def _warn_unmanaged_open_orders(self, identifiers):
+        """Name, once, open account orders this strategy did not place."""
+        warned = self.__dict__.setdefault("_unmanaged_open_orders_warned", set())
+        new = [identifier for identifier in identifiers if identifier not in warned]
+        if not new:
+            return
+        warned.update(new)
+        self.logger.warning(
+            "Not managing %d open order(s) on this ProjectX account that this strategy did not place: %s. "
+            "They stay live at the broker; this strategy will not track, modify or cancel them.",
+            len(new), ", ".join(new),
+        )
 
     def sync_orders(self, strategy):
         strategy_name = self._strategy_name_from_input(strategy)

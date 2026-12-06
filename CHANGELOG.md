@@ -2,6 +2,11 @@
 
 ## 4.6.118 - Unreleased
 
+### Fixed
+
+- **ProjectX/TopstepX: a bot no longer takes over or cancels your own orders (`lumibot/brokers/projectx.py`, `docsrc/brokers.projectx.rst`):**
+  - At its first account read a strategy adopted every order on the account, so it listed orders you placed yourself as its own and `cancel_open_orders()` on stop or restart cancelled them (a resting take-profit was cancelled when a bot was updated). Now only orders the strategy already tracks or that carry its own tag belong to it; others stay live at the broker and are named once in the log, the same contract Schwab already follows.
+
 ## 4.6.117 - 2026-12-05
 
 ### Added

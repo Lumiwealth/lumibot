@@ -100,7 +100,9 @@ def test_first_strategy_account_read_includes_rest_positions_and_orders(broker, 
     )])
     broker.client.order_search = Mock(return_value=[dict(
         id=72, accountId=1, contractId=contract_id, type=4, side=1, size=1,
-        stopPrice=4990.0, status=1, fillVolume=0, customTag="neutral-protective-exit",
+        stopPrice=4990.0, status=1, fillVolume=0,
+        # The strategy's own tag; account orders it did not place are not its orders (2026-12-05).
+        customTag=__import__("lumibot.tools.projectx_helpers", fromlist=["x"]).projectx_strategy_identity("AccountRead") + "A" * 22,
     )])
     broker.client.trade_search = Mock(return_value=[])
     strategy = Strategy(broker=broker, name="AccountRead", synchronize_broker_on_start=False)

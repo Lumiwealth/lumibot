@@ -538,6 +538,9 @@ def test_one_order_sync_sees_a_cancel_of_an_order_placed_days_ago(broker):
     created = _dt.now(_tz.utc) - _td(days=4)
     working = _working_row(6004, created)
     cancelled = _working_row(6004, created, status=3)
+    # The strategy's own order (its tag): a strategy never adopts untagged account orders (2026-12-05).
+    from lumibot.tools.projectx_helpers import projectx_strategy_identity
+    working["customTag"] = cancelled["customTag"] = projectx_strategy_identity("Strat") + "A" * 22
     broker.client.search_open_orders.side_effect = [[working], []]
     broker.client.order_search.side_effect = [[working], [cancelled]]
     broker.client.api.trade_search.return_value = {"success": True, "trades": []}

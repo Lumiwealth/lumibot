@@ -222,6 +222,13 @@ multiple accounts. An explicitly configured missing account fails visibly.
 Futures quantities must be positive whole contracts. Price multipliers come
 from the provider's tick value divided by tick size.
 
+A strategy owns only the orders it placed. Orders on the same account that you
+place yourself (on the broker's site or from another app) are never listed by
+``get_orders()``, and ``cancel_open_orders()`` never cancels them, including
+when the bot is stopped or restarted. After a restart a strategy finds its own
+earlier orders by the tag LumiBot gives every order. Untracked open orders it
+did not place are named once in the log and stay live at the broker.
+
 A request handed to transport stays actively tracked as ``SUBMITTED`` when its
 acceptance is unknown. This means sent, not accepted or filled. Inspect
 ``order.submission_outcome`` and reconcile the exact original tag before any

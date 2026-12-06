@@ -16,17 +16,6 @@ from lumibot import LUMIBOT_CACHE_FOLDER
 
 from .schemas import AgentRunResult, AgentTraceEvent, BoundTool, MCPServer, ToolDefinition
 from .skills import BUILTIN_SKILL_LOADING_INSTRUCTION
-
-# Backtest-only decision rule shared by the full and capability-scoped prompts.
-# It changes how the agent reads prices; it does not change fill timing or price.
-BACKTEST_DECISION_PRICE_RULE = (
-    "In a backtest the latest completed bar is the current market: the close of the newest completed bar is a valid "
-    "decision and sizing price, and an order you submit fills at the next available price after submission, like a broker. "
-    "Do not decline an authorized trade only because the newest price is a completed-bar close. An older bar stays history: "
-    "when newer bars or quotes exist, use them and do not call the older one current. "
-    "Missing or failed research is a disclosed limitation, not by itself a reason to hold: say which tools returned nothing "
-    "and apply the strategy's rules to the evidence you have, unless the strategy explicitly requires that evidence."
-)
 from .tool_context import agent_tool_context
 from .tools import bind_callable_tool
 
@@ -1776,7 +1765,6 @@ class AgentHandle:
             lines.append(
                 "BACKTESTING SAFETY RULES: Treat current_datetime as a hard wall against look-ahead bias; always bound end/end_date/until <= current_datetime and ignore future-dated rows."
             )
-            lines.append(BACKTEST_DECISION_PRICE_RULE)
             if has_research_or_web_tools:
                 lines.append("Filter document index first public availability <= current_datetime in SQL before opening links; pass available_at and expected_sha256 to read_document.")
         lines.append("End with RESULT: <concise summary of actions and why>.")
@@ -1930,7 +1918,6 @@ class AgentHandle:
                     "CRITICAL: When calling ANY external tool with a time-range or date-filter parameter (end, end_date, time_to, observation_end, before, until, to, date, timestamp, realtime_end), ALWAYS set it to at or before the current simulated datetime, and exclude any records published after the simulated datetime.",
                     "Some backtest data sources have option trade bars but no bid/ask history. When the tools provide usable exact-contract last_trade prices and the mandate permits minute-bar simulation, use them as disclosed pricing approximations instead of declining solely because historical bid/ask is absent. Verify the actual simulation orders, limits and fills; a last-trade anchor or preview is not a fill. Preserve an explicit requirement for historical bid/ask rather than inventing it or silently substituting a proxy.",
                     "In backtests, a complete account_snapshot returned inside orders_wait_for_terminal already supplies post-fill cash, positions, and open orders without extra account_portfolio/account_positions/orders_open_orders calls.",
-                    BACKTEST_DECISION_PRICE_RULE,
                 ]
             )
         else:

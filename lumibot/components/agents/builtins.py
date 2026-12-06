@@ -1179,7 +1179,8 @@ def _bind_positions(strategy: Any, manager: Any) -> BoundTool:
             strike=strike,
             right=right,
         )
-        current = strategy.get_positions(include_cash_positions=True) or []
+        # Quote-currency cash is account cash, not a position; other currencies stay.
+        current = strategy.get_positions() or []
         payloads = _sorted_position_payloads(list(current))
         filtered = [payload for payload in payloads if _asset_matches_filters(payload.get("asset", {}), filters)]
         result = _paged_payload(
@@ -2564,7 +2565,7 @@ def _bind_orders_wait_for_terminal(strategy: Any, manager: Any) -> BoundTool:
             # embedding the complete post-wait account snapshot eliminates 1-2
             # extra LLM round trips calling orders_get_status and account_* tools.
             try:
-                raw_positions = list(strategy.get_positions(include_cash_positions=True) or [])
+                raw_positions = list(strategy.get_positions() or [])
                 pos_payloads = _sorted_position_payloads(raw_positions)
                 tracked_orders = list(strategy.get_orders() or [])
                 active_statuses = {"unprocessed", "submitted", "open", "new", "cancelling", "partial_fill"}

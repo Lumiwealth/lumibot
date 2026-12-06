@@ -1547,7 +1547,10 @@ class AgentHandle:
         if not hasattr(self.manager.strategy, "get_positions"):
             return [], 0, False
         try:
-            positions = self.manager.strategy.get_positions(include_cash_positions=True) or []
+            # The quote-currency cash line is account.cash, not a position (Strategy
+            # .get_positions excludes it by default). Listing it made a cash-only account
+            # read "pos=1/1" beside "positions: none" and agents report it inconsistently.
+            positions = self.manager.strategy.get_positions() or []
         except Exception:
             return [], 0, False
         _order_to_dict, _position_to_dict = _get_builtin_serializers()

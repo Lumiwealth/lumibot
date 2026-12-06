@@ -538,3 +538,43 @@ def test_order_agent_projection_reports_the_fill_price_once_filled():
 
     assert payload["avg_fill_price"] == -0.8
     assert payload["legs"][0]["avg_fill_price"] == 2.1
+
+
+class _CashLineStrategy(_AccountStrategy):
+    """Mirrors Strategy.get_positions: the quote-currency cash line is a tracked
+    position that only appears with include_cash_positions=True."""
+
+    quote_asset = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    def __init__(self, positions=None):
+        super().__init__(positions=positions)
+        self._cash_line = Position("Test", self.quote_asset, Decimal("100000"))
+
+    def get_positions(self, include_cash_positions=False):
+        held = list(self._positions)
+        return held + [self._cash_line] if include_cash_positions else held
+
+
+def test_quote_cash_line_is_account_cash_not_a_position():
+    # Release evals (Dec 5 2026, 6 of 10 cases): the agent read "positions: none"
+    # beside "pos=1/1", said the account had no positions, and the judge failed it
+    # because the snapshot listed the 100,000 USD cash line as a position. Cash is
+    # already account.cash; Strategy.get_positions() excludes it by default.
+    eur = Position("Test", Asset("EUR", asset_type=Asset.AssetType.FOREX), Decimal("500"))
+    for held, expected in (([], []), ([eur], ["EUR"])):
+        strategy = _CashLineStrategy(positions=held)
+        strategy.is_backtesting = False
+        runtime = _CaptureRuntime()
+        agent = AgentManager(strategy).create(
+            name="cash_line", tools=[], include_builtin_tools=False, _runtime=runtime
+        )
+        agent.run(task_prompt="Inspect the account.")
+        context = runtime.requests[0].runtime_context
+        assert [p["asset"]["symbol"] for p in context["positions"]] == expected
+        assert context["account_snapshot"]["positions_total"] == len(expected)
+        assert context["account"]["cash"] == 100_000.0
+
+        tools, _ = _wrapped_tools(strategy, [BuiltinTools.account.positions()])
+        page = tools["account_positions"]()
+        assert page["total"] == len(expected)
+        assert [p["asset"]["symbol"] for p in page["positions"]] == expected

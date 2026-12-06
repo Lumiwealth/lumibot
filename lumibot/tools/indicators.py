@@ -1839,6 +1839,31 @@ def _total_return_with_two_decimals(shown, returns) -> object:
     return f"{total:,.2f}%"
 
 
+def _append_botspot_footer_to_tearsheet_html(tearsheet_file) -> None:
+    """Add one footer line to a local tearsheet. Never on BotSpot, never raises."""
+    try:
+        if not tearsheet_file:
+            return
+        from lumibot.components.agents import botspot_hint
+
+        footer = botspot_hint.tearsheet_footer_html()
+        path = str(tearsheet_file)
+        if not footer or not os.path.exists(path):
+            return
+        with open(path, "r", encoding="utf-8") as handle:
+            contents = handle.read()
+        if 'class="botspot-tip"' in contents:
+            return
+        if "</body>" in contents:
+            contents = contents.replace("</body>", footer + "\n</body>", 1)
+        else:
+            contents += footer
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(contents)
+    except Exception:
+        return
+
+
 def create_tearsheet(*args, **kwargs):
     """Build the QuantStats tearsheet, metrics JSON and summary frame for one backtest.
 
@@ -2209,6 +2234,7 @@ def _create_tearsheet_impl(
             json.dump(payload, handle, indent=2)
 
     _append_custom_metrics_to_tearsheet_html_if_missing()
+    _append_botspot_footer_to_tearsheet_html(tearsheet_file)
 
     # Generate machine-readable tearsheet metrics JSON alongside the HTML tearsheet.
     if tearsheet_metrics_file:

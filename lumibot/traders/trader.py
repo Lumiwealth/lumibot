@@ -235,6 +235,9 @@ class Trader:
         if self.is_backtest_broker:
             strat.verify_backtest_inputs(strat.backtesting_start, strat.backtesting_end)
             logger.info("Backtesting starting...")
+        else:
+            # One tip: a bot on a laptop stops when the laptop does; never raises.
+            botspot_hint.show_live_run_tip(logger)
 
         profiling = self._get_backtest_profiling_config(strat=strat, base_filename=base_filename)
 

@@ -152,6 +152,46 @@ def show_backtest_finished_tip(log=None, stream=None) -> bool:
     return emit_tip("backtest_finished", backtest_finished_tip_lines(), log=log, stream=stream)
 
 
+def live_run_tip_lines() -> list[str]:
+    return [
+        "this bot is running on this computer. It stops trading if the computer sleeps, shuts down or loses its internet connection.",
+        "BotSpot runs the same LumiBot strategy in the cloud, on a schedule or around the clock, so it keeps trading when this computer is off.",
+        f"move this bot to BotSpot (free account): {tip_link('live_run_started')}",
+    ]
+
+
+def show_live_run_tip(log=None) -> bool:
+    return emit_tip("live_run_started", live_run_tip_lines(), log=log)
+
+
+def bot_crash_tip_lines() -> list[str]:
+    return [
+        "on BotSpot, a bot that stops without its owner stopping it is started again automatically, and its owner is emailed.",
+        f"run this bot on BotSpot: {tip_link('bot_crash')}",
+    ]
+
+
+def show_bot_crash_tip(log=None) -> bool:
+    return emit_tip("bot_crash", bot_crash_tip_lines(), log=log)
+
+
+def tearsheet_footer_html() -> str:
+    """One quiet footer line for the local backtest report. Empty on BotSpot."""
+    if not botspot_tips_allowed():
+        return ""
+    link = f"{BOTSPOT_HOME_URL}?{_UTM.format(medium='tearsheet', content='tearsheet_footer')}"
+    return (
+        '<footer class="botspot-tip" style="max-width:960px;margin:32px auto 24px;padding:16px 20px;'
+        "border-top:1px solid #e5e7eb;text-align:center;font-family:-apple-system,BlinkMacSystemFont,"
+        "'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:1.5;color:#4b5563;\">"
+        "This backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, "
+        "as cloud backtests or as a bot on a paper or real-money account. "
+        f'<a href="{link}" target="_blank" rel="noopener" style="color:#2563eb;font-weight:600;'
+        'text-decoration:none;">Create a free BotSpot account</a>'
+        "</footer>"
+    )
+
+
 def missing_cloud_key_message() -> str:
     """Live or paper run without LUMIWEALTH_API_KEY: say what it is and how to get it."""
     message = (
@@ -191,7 +231,16 @@ def botspot_connected(environ=None) -> bool:
 
 MCP_SERVER_URL = "https://mcp.botspot.trade/mcp"
 # Hosted BotSpot runs set these; the tip then speaks to someone already on BotSpot.
-_HOSTED_ENVS = ("BOTSPOT_DEPLOYMENT_ID", "BOTSPOT_RUN_ID")
+# Bots carry BOTSPOT_DEPLOYMENT_ID / BOTSPOT_RUN_ID / BOTSPOT_ARTIFACT_RUN_ID.
+# Managed backtests always get DATADOWNLOADER_SKIP_LOCAL_START (and usually
+# BACKTEST_CACHE_LAMBDA) from the backtest launcher.
+_HOSTED_ENVS = (
+    "BOTSPOT_DEPLOYMENT_ID",
+    "BOTSPOT_RUN_ID",
+    "BOTSPOT_ARTIFACT_RUN_ID",
+    "DATADOWNLOADER_SKIP_LOCAL_START",
+    "BACKTEST_CACHE_LAMBDA",
+)
 
 
 def running_on_botspot(environ=None) -> bool:

@@ -356,6 +356,47 @@ def test_convert_broker_order_does_not_drop_fill_when_contract_details_429(broke
     assert order.avg_fill_price == pytest.approx(2655.4)
 
 
+# Contract shapes recorded from ProjectX: ES on 2026-11-01 (Contract/search) and NQ from the
+# official Contract/searchById example. ProjectX names some products by an internal root in the
+# contract id (EP for ES, ENQ for NQ); the exchange root comes from the contract name.
+RECORDED_CONTRACTS = {
+    "CON.F.US.EP.Z26": {
+        "id": "CON.F.US.EP.Z26", "name": "ESZ6", "description": "E-Mini S&P 500: December 2026",
+        "tickSize": 0.25, "tickValue": 12.5, "activeContract": True, "symbolId": "F.US.EP"},
+    "CON.F.US.ENQ.H25": {
+        "id": "CON.F.US.ENQ.H25", "name": "NQH5", "description": "E-mini NASDAQ-100: March 2025",
+        "tickSize": 0.25, "tickValue": 5, "activeContract": False, "symbolId": "F.US.ENQ"},
+    "CON.F.US.MGC.Z26": {
+        "id": "CON.F.US.MGC.Z26", "name": "MGCZ6", "description": "Micro Gold: December 2026",
+        "tickSize": 0.1, "tickValue": 1.0, "activeContract": True, "symbolId": "F.US.MGC"},
+}
+
+
+@pytest.mark.parametrize("contract_id", sorted(RECORDED_CONTRACTS))
+def test_rate_limited_fill_names_the_same_market_as_a_full_contract_read(broker, contract_id):
+    """A fill read while contract details are throttled (HTTP 429) must name the market the chart
+    shows. The chart asks for ES and the broker data path keeps only orders whose asset symbol
+    is ES, so a fill named EP (ProjectX's internal root) vanished from an ES chart (Rob's Dec 3
+    live stream: a TopstepX fill showed, then was gone, while every read hit 429)."""
+    broker.client.get_contract_details.return_value = RECORDED_CONTRACTS[contract_id]
+    full = broker._get_asset_from_contract_id_cached(contract_id)
+    broker._asset_cache.clear()
+
+    broker.client.get_contract_details.return_value = {}
+    order_row = {
+        "id": 3844745078, "accountId": 1001, "contractId": contract_id, "type": 2, "side": 0,
+        "size": 1, "status": 2, "fillVolume": 1, "filledPrice": 3762.5,
+        "creationTimestamp": "2026-12-04T00:51:18.95+00:00",
+        "updateTimestamp": "2026-12-04T00:51:18.98+00:00", "customTag": "single-trade",
+    }
+    order = broker._convert_broker_order_to_lumibot_order(order_row)
+    assert order is not None
+    assert order.asset.symbol == full.symbol
+    assert order.filled_quantity == 1
+    assert order.avg_fill_price == pytest.approx(3762.5)
+    assert order.broker_update_date == "2026-12-04T00:51:18.98+00:00"
+
+
 # ---------------------------------------------------------------------------
 # 3. One-order reads for chart cancel/modify (TopstepX livestream speed)
 #
@@ -570,3 +611,13 @@ def test_chart_fill_history_keeps_the_30_day_read(broker):
     broker.client.search_open_orders.return_value = []
     broker._pull_broker_all_orders()
     broker.client.search_open_orders.assert_called_once_with(1001)
+
+
+def test_throttled_read_uses_a_root_learned_from_an_earlier_full_read(broker):
+    """A product whose internal root is not in the table is named right once a full read saw it."""
+    broker.client.get_contract_details.return_value = {
+        "id": "CON.F.US.XYZ.Z26", "name": "ABCZ6", "tickSize": 0.25, "tickValue": 1.0}
+    assert broker._get_asset_from_contract_id_cached("CON.F.US.XYZ.Z26").symbol == "ABC"
+    broker._asset_cache.clear()
+    broker.client.get_contract_details.return_value = {}
+    assert broker._get_asset_from_contract_id_cached("CON.F.US.XYZ.H27").symbol == "ABC"

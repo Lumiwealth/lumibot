@@ -142,6 +142,23 @@ def test_price_normalization_must_not_weaken_sell_limit(venue):
         )
 
 
+@pytest.mark.parametrize("side,limit,expected", [("buy", "104326.4", "104326"), ("sell", "104321.7", "104322")])
+def test_prices_above_five_integer_digits_normalize_to_whole_numbers(venue, side, limit, expected):
+    # Hyperliquid always accepts integer prices, so 104326.4 rounds to 104326, not to 104330.
+    venue.session.request.return_value = reply(META)
+    plan = venue.order_action("BTC", side, Decimal("0.001"), "limit", Decimal(limit), "gtc", False, "0x" + "1" * 32)
+    assert plan["orders"][0]["p"] == expected
+
+
+def test_market_sell_slippage_bound_above_five_integer_digits_moves_one_whole_unit(venue):
+    venue.session.request.side_effect = [reply(META), reply([META, [{"markPx": "104000.1"}]])]
+    action = venue.order_action(
+        "BTC", "sell", Decimal("0.001"), "market", None, "gtc", True, "0x" + "2" * 32, slippage_bps=50
+    )
+    # 104000.1 less 50 bps is 103480.0995; the bound is the next whole price above it.
+    assert action["orders"][0]["p"] == "103481"
+
+
 def test_market_order_is_an_ioc_bounded_by_configured_slippage(venue):
     venue.session.request.side_effect = [reply(META), reply([META, [{"markPx": "60000"}]])]
     action = venue.order_action(

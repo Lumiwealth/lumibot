@@ -171,13 +171,12 @@ class MyStrategy(Strategy):
 - `PolygonDataBacktesting` - Stocks, options, forex, and crypto (requires API key)
 - `DataBentoDataBacktesting` - CME futures and institutional datasets
 - `InteractiveBrokersRESTBacktesting` - Multi-asset IBKR history
-- `ThetaDataBacktesting` - Intraday stocks and options (requires Data Downloader)
 - `CcxtBacktesting` - Spot crypto and perpetuals across CCXT exchanges
 - `KalshiBacktesting` - Kalshi YES/NO prediction-contract completed candles
 - `PolymarketBacktesting` - Prediction-contract history from Polymarket price-history data
 - `ProjectXBacktesting` - TopstepX / ProjectX futures history
 - `PandasDataBacktesting` - Your own local CSV/DataFrame bars
 
-Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|alpaca|polygon|databento|ibkr|thetadata|ccxt|kalshi|polymarket|projectx|alpha_vantage`
+Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|alpaca|polygon|databento|ibkr|ccxt|kalshi|polymarket|projectx|alpha_vantage`
 
 # Generated: 2026-11-30T20:04:16Z

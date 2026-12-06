@@ -192,12 +192,25 @@ _ORDER_SUPPORT_LABELS = {
     "stop_limit": "stop-limit orders",
     "trailing_stop": "trailing stop orders",
     "smart_limit": "smart limit orders",
+    "simple": "simple orders",
     "bracket": "bracket orders",
     "oto": "OTO orders",
     "oco": "OCO orders",
+    "multileg": "multi-leg orders",
+    "multileg_bracket": "multi-leg bracket orders",
     "trailing_leg": "trailing stop legs on bracket, OTO or OCO orders",
     "stop_limit_leg": "stop-limit legs on bracket or OTO orders",
 }
+
+_CAPABILITY_BASE_ORDER_TYPES = ("market", "limit", "stop", "stop_limit", "trailing_stop")
+_CAPABILITY_ORDER_TYPES = (*_CAPABILITY_BASE_ORDER_TYPES, "smart_limit")
+_CAPABILITY_COMPOUND_CLASSES = ("bracket", "oco", "oto")
+_CAPABILITY_ORDER_CLASSES = ("simple", "bracket", "oco", "oto", "multileg", "multileg_bracket")
+_CAPABILITY_EXTRA_FEATURES = ("trailing_leg", "stop_limit_leg")
+_SMART_LIMIT_SIMULATED_REASON = (
+    "LumiBot re-prices smart limit orders only while the strategy is running; "
+    "the last limit price stays at the broker when it stops."
+)
 
 
 class OrderSupport(tuple):
@@ -3738,6 +3751,163 @@ class Broker(ABC):
         if isinstance(value, tuple):
             return value[0], value[1]
         return value, None
+
+    @classmethod
+    def _build_capabilities_from_declaration(
+        cls,
+        declaration: dict,
+        *,
+        execution_mode: str,
+        atomic_multileg_default: bool,
+    ) -> dict:
+        name = cls.__name__
+        single_trade_mode = execution_mode == "single_trade"
+
+        def _unpack(feature: str) -> tuple[str, str | None]:
+            value = declaration.get(feature, ORDER_UNKNOWN)
+            if isinstance(value, tuple):
+                return value[0], value[1]
+            return value, None
+
+        def _supported_in_mode(status: str) -> bool:
+            if single_trade_mode:
+                return status == ORDER_NATIVE
+            return status in (ORDER_NATIVE, ORDER_SIMULATED)
+
+        def _feature_entry(feature: str, status: str, reason: str | None = None) -> dict:
+            entry = {
+                "status": status,
+                "supportedInMode": _supported_in_mode(status),
+            }
+            if reason is None and status in (ORDER_UNSUPPORTED, ORDER_SIMULATED):
+                label = _ORDER_SUPPORT_LABELS.get(feature, feature)
+                if status == ORDER_SIMULATED:
+                    reason = (
+                        f"LumiBot simulates {label} on {name}; they only work while the strategy is running."
+                    )
+                else:
+                    reason = f"{label[0].upper() + label[1:]} are not supported by {name}."
+            if reason:
+                entry["reason"] = reason
+            return entry
+
+        features: dict[str, dict] = {}
+        for order_type in _CAPABILITY_BASE_ORDER_TYPES:
+            status, reason = _unpack(order_type)
+            features[order_type] = _feature_entry(order_type, status, reason)
+
+        # Smart limit rides on limit orders and is always simulated while the strategy runs.
+        limit_status = features["limit"]["status"]
+        if limit_status in (ORDER_NATIVE, ORDER_SIMULATED):
+            features["smart_limit"] = _feature_entry("smart_limit", ORDER_SIMULATED, _SMART_LIMIT_SIMULATED_REASON)
+        elif limit_status == ORDER_UNSUPPORTED:
+            features["smart_limit"] = _feature_entry(
+                "smart_limit",
+                ORDER_UNSUPPORTED,
+                features["limit"].get("reason"),
+            )
+        else:
+            features["smart_limit"] = _feature_entry("smart_limit", ORDER_UNKNOWN)
+
+        # Simple order class is supported whenever at least one base order type is supported.
+        base_statuses = [features[ot]["status"] for ot in _CAPABILITY_BASE_ORDER_TYPES]
+        if ORDER_NATIVE in base_statuses:
+            features["simple"] = _feature_entry("simple", ORDER_NATIVE)
+        elif ORDER_SIMULATED in base_statuses:
+            features["simple"] = _feature_entry("simple", ORDER_SIMULATED)
+        elif all(st == ORDER_UNSUPPORTED for st in base_statuses):
+            features["simple"] = _feature_entry("simple", ORDER_UNSUPPORTED)
+        else:
+            features["simple"] = _feature_entry("simple", ORDER_UNKNOWN)
+
+        for compound in _CAPABILITY_COMPOUND_CLASSES:
+            status, reason = _unpack(compound)
+            features[compound] = _feature_entry(compound, status, reason)
+
+        if "multileg" in declaration:
+            ml_status, ml_reason = _unpack("multileg")
+            features["multileg"] = _feature_entry("multileg", ml_status, ml_reason)
+        elif atomic_multileg_default:
+            features["multileg"] = _feature_entry("multileg", ORDER_NATIVE)
+        else:
+            features["multileg"] = _feature_entry(
+                "multileg",
+                ORDER_UNSUPPORTED,
+                f"{name} does not support atomic multi-leg order submission.",
+            )
+
+        if "multileg_bracket" in declaration:
+            mlb_status, mlb_reason = _unpack("multileg_bracket")
+            features["multileg_bracket"] = _feature_entry("multileg_bracket", mlb_status, mlb_reason)
+        else:
+            features["multileg_bracket"] = _feature_entry(
+                "multileg_bracket",
+                ORDER_UNSUPPORTED,
+                f"Multi-leg bracket orders are not supported by {name}.",
+            )
+
+        for extra in _CAPABILITY_EXTRA_FEATURES:
+            status, reason = _unpack(extra)
+            features[extra] = _feature_entry(extra, status, reason)
+
+        order_types = [ot for ot in _CAPABILITY_ORDER_TYPES if features[ot]["supportedInMode"]]
+        order_classes = [oc for oc in _CAPABILITY_ORDER_CLASSES if features[oc]["supportedInMode"]]
+        result = {
+            "orderTypes": order_types,
+            "orderClasses": order_classes,
+            "atomicMultileg": features["multileg"]["status"] == ORDER_NATIVE,
+            "features": features,
+        }
+        allowed_entry = declaration.get("advanced_entry_types")
+        if allowed_entry is not None:
+            result["advancedEntryTypes"] = sorted(str(item) for item in allowed_entry)
+        return result
+
+    @classmethod
+    def order_capabilities(cls, *, execution_mode: str = "strategy") -> dict:
+        """Return pure, JSON-serializable order capabilities derived from class declarations.
+
+        Performs zero network calls and zero broker instantiation. In ``"single_trade"``
+        mode, only broker-native (``ORDER_NATIVE``) features are reported as supported;
+        ``ORDER_SIMULATED`` features are excluded because one-shot trade executors exit
+        immediately after submission.
+        """
+        mode = str(execution_mode or "").strip().lower()
+        if mode not in ("strategy", "single_trade"):
+            raise ValueError(f"Unsupported execution_mode {execution_mode!r}; expected 'strategy' or 'single_trade'")
+
+        atomic_multileg_default = getattr(cls, "_submit_orders", None) is not getattr(Broker, "_submit_orders", None)
+        base_declaration = dict(cls.ORDER_SUPPORT or {})
+        base = cls._build_capabilities_from_declaration(
+            base_declaration,
+            execution_mode=mode,
+            atomic_multileg_default=atomic_multileg_default,
+        )
+
+        by_asset: dict[str, dict] = {}
+        for asset_key, overrides in (cls.ORDER_SUPPORT_BY_ASSET or {}).items():
+            if not isinstance(overrides, dict):
+                continue
+            merged = dict(base_declaration)
+            merged.update(overrides)
+            by_asset[str(asset_key).lower()] = cls._build_capabilities_from_declaration(
+                merged,
+                execution_mode=mode,
+                atomic_multileg_default=atomic_multileg_default,
+            )
+
+        payload = {
+            "broker": cls.__name__,
+            "executionMode": mode,
+            "orderTypes": base["orderTypes"],
+            "orderClasses": base["orderClasses"],
+            "atomicMultileg": base["atomicMultileg"],
+            "features": base["features"],
+            "byAsset": by_asset,
+        }
+        if "advancedEntryTypes" in base:
+            payload["advancedEntryTypes"] = base["advancedEntryTypes"]
+        return payload
 
     def supports_order(self, order=None, *, order_type=None, order_class=None, asset_type=None,
                        trailing_leg=None, stop_limit_leg=None) -> OrderSupport:

@@ -67,7 +67,7 @@ We recommend **Alpaca** for beginners because they offer free paper trading acco
 Do I need a broker account to backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account. Polygon.io offers a free tier. ThetaData requires a subscription but provides the best options data. You only need a broker account when you're ready to paper trade or go live.
+No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account, while Alpaca, Polygon.io, and Databento provide intraday stocks, options, crypto, and futures historical data. You only need a broker account when you're ready to paper trade or go live.
 
 Can I use LumiBot without writing code?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -244,7 +244,7 @@ What is ``@agent_tool`` and how do I use it?
 What are MCP servers and how do they work with LumiBot?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. LumiBot can connect to any MCP-compatible server via URL -- there are over 20,000 available today covering news, economic data, filings, social sentiment, and more. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
+MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. The example below connects to a Streamable HTTP server. Replace the URL with your endpoint and ``get_quote`` with a tool your server offers. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
 
 .. code-block:: python
 
@@ -255,7 +255,12 @@ MCP (Model Context Protocol) servers are external services that provide tools an
         default_model="openai/gpt-6-luna",
         system_prompt="Your strategy prompt.",
         mcp_servers=[
-            MCPServer(name="my-server", url="https://my-mcp-server.example.com/mcp"),
+            MCPServer(
+                name="my-server",
+                url="https://my-mcp-server.example.com/mcp",
+                transport="streamable_http",
+                exposed_tools=["get_quote"],
+            ),
         ],
     )
 
@@ -382,7 +387,7 @@ What data sources are available for backtesting?
 LumiBot supports multiple backtesting data sources:
 
 - **Yahoo Finance** -- free, daily stock/ETF data. Best for quick prototyping.
-- **ThetaData** -- premium stocks and options data with deep history. Recommended for options.
+- **Alpaca** -- stocks, options, and crypto historical data with free paper API access.
 - **Polygon.io** -- stocks, options, crypto, forex. Free tier available.
 - **DataBento** -- high-quality data for stocks, futures, and options. Only source for futures backtesting.
 - **Interactive Brokers REST** -- via the LumiBot Data Downloader.
@@ -392,8 +397,8 @@ Which data source should I use?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 - **Quick prototyping (stocks):** Yahoo Finance -- free, no setup
-- **Options backtesting:** ThetaData -- best coverage and quality. Use promo code ``BotSpot10`` for 10% off.
-- **Futures backtesting:** DataBento -- only source that supports futures
+- **Options backtesting:** Polygon.io, Alpaca, or DataBento
+- **Futures backtesting:** DataBento -- supports continuous futures and full history
 - **Crypto backtesting:** Polygon.io or CCXT
 - **Custom data:** Pandas backtesting with your own CSV files
 
@@ -447,7 +452,7 @@ Yes. LumiBot supports several environment variables for backtest configuration:
 - ``IS_BACKTESTING`` -- available to a runner that explicitly checks it; it does not choose a runner by itself
 - ``BACKTESTING_START`` / ``BACKTESTING_END`` -- date range (``YYYY-MM-DD``)
 - ``BACKTESTING_BUDGET`` -- starting cash (e.g., ``100000``)
-- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``polygon``, ``thetadata``, etc.)
+- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``alpaca``, ``polygon``, ``databento``, etc.)
 - ``LUMIBOT_STRATEGY_PARAMETERS`` -- JSON string of reusable strategy parameters (backtest and live)
 
 See :doc:`environment_variables` for the full list and
@@ -471,7 +476,7 @@ The tearsheet will show your strategy's performance compared to the benchmark.
 Can I backtest options strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use ThetaData or Polygon as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
+Yes. Use Polygon.io, Alpaca, or DataBento as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
 
 Can I backtest futures strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

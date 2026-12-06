@@ -10,7 +10,7 @@ from time import monotonic
 
 from zoneinfo import ZoneInfo
 
-from lumibot.brokers.broker import Broker
+from lumibot.brokers.broker import Broker, ORDER_NATIVE, ORDER_UNSUPPORTED
 from lumibot.data_sources.kalshi_data import KalshiData
 from lumibot.entities import Asset, Order, Position
 from lumibot.tools.kalshi_client import KalshiAPIError, KalshiClient, decimal_value
@@ -47,6 +47,37 @@ class Kalshi(Broker):
     """
 
     NAME = "Kalshi"
+
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE,
+        "limit": ORDER_NATIVE,
+        "stop": (
+            ORDER_UNSUPPORTED,
+            "Stop orders are not supported by Kalshi. Use a market or limit order instead.",
+        ),
+        "stop_limit": (
+            ORDER_UNSUPPORTED,
+            "Stop-limit orders are not supported by Kalshi. Use a market or limit order instead.",
+        ),
+        "trailing_stop": (
+            ORDER_UNSUPPORTED,
+            "Trailing stop orders are not supported by Kalshi. Use a market or limit order instead.",
+        ),
+        "bracket": (
+            ORDER_UNSUPPORTED,
+            "Bracket orders are not supported by Kalshi. Submit separate market or limit orders instead.",
+        ),
+        "oto": (
+            ORDER_UNSUPPORTED,
+            "OTO orders are not supported by Kalshi. Submit separate market or limit orders instead.",
+        ),
+        "oco": (
+            ORDER_UNSUPPORTED,
+            "OCO orders are not supported by Kalshi. Submit separate market or limit orders instead.",
+        ),
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+    }
 
     def __init__(
         self, config=None, data_source=None, *, client=None, connect_stream=True, max_workers=4, polling_interval=5

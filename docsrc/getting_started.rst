@@ -1,8 +1,10 @@
+:seo_title: LumiBot Quickstart: Build & Backtest Python or AI Trading Bots in Minutes
+
 Start with LumiBot
 ******************
 
 .. meta::
-   :description: Choose your first LumiBot workflow: an AI trading backtest, a conventional Python strategy, or reusable research tools.
+   :description: Install LumiBot with pip install lumibot, run your first Python or AI trading backtest in minutes, and connect live brokers with the same strategy code.
 
 Traditional strategies are fully supported: define your own Python rules in a
 ``Strategy`` subclass, backtest, then configure a broker. AI agents are optional.

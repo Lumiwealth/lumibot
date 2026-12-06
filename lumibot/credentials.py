@@ -979,7 +979,16 @@ def _build_default_live_credentials():
             elif _is_generic_ccxt_name(data_source_name):
                 data_source = _generic_ccxt_data_source(data_source_name)
             else:
-                colored_message = _colored(f"Unknown data source name: {data_source_name}. Please check your environment variables.", "red")
+                from lumibot.components.agents import botspot_hint
+
+                _unknown = (
+                    f"Unknown data source name: {data_source_name}. DATA_SOURCE picks the live data source; "
+                    "the supported names are listed under each broker at https://lumibot.lumiwealth.com/brokers.html"
+                )
+                _tip = botspot_hint.data_tip_line("unknown_data_source")
+                if _tip:
+                    _unknown = f"{_unknown}\n{_tip}"
+                colored_message = _colored(_unknown, "red")
                 logger.error(colored_message)
         except ImportError as e:
             colored_message = _colored(f"Could not import data source {data_source_name}: {str(e)}", "red")
@@ -1314,7 +1323,16 @@ elif not is_backtesting or is_backtesting.lower() == "false":
             elif _is_generic_ccxt_name(data_source_name):
                 data_source = _generic_ccxt_data_source(data_source_name)
             else:
-                colored_message = _colored(f"Unknown data source name: {data_source_name}. Please check your environment variables.", "red")
+                from lumibot.components.agents import botspot_hint
+
+                _unknown = (
+                    f"Unknown data source name: {data_source_name}. DATA_SOURCE picks the live data source; "
+                    "the supported names are listed under each broker at https://lumibot.lumiwealth.com/brokers.html"
+                )
+                _tip = botspot_hint.data_tip_line("unknown_data_source")
+                if _tip:
+                    _unknown = f"{_unknown}\n{_tip}"
+                colored_message = _colored(_unknown, "red")
                 logger.error(colored_message)
         except ImportError as e:
             colored_message = _colored(f"Could not import data source {data_source_name}: {str(e)}", "red")

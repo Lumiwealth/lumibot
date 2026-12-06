@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from lumibot.brokers.broker import Broker, LumibotBrokerAPIError
+from lumibot.brokers.broker import Broker, LumibotBrokerAPIError, ORDER_NATIVE, ORDER_UNSUPPORTED
 from lumibot.data_sources.polymarket_data import PolymarketData
 from lumibot.entities import Asset, Order, Position
 from lumibot.trading_builtins import CustomStream, PollingStream
@@ -301,6 +301,37 @@ class PolymarketCLOBStream(CustomStream):
 
 class Polymarket(Broker):
     NAME = "Polymarket"
+
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE,
+        "limit": ORDER_NATIVE,
+        "stop": (
+            ORDER_UNSUPPORTED,
+            "Stop orders are not supported by Polymarket. Use a market or limit order instead.",
+        ),
+        "stop_limit": (
+            ORDER_UNSUPPORTED,
+            "Stop-limit orders are not supported by Polymarket. Use a market or limit order instead.",
+        ),
+        "trailing_stop": (
+            ORDER_UNSUPPORTED,
+            "Trailing stop orders are not supported by Polymarket. Use a market or limit order instead.",
+        ),
+        "bracket": (
+            ORDER_UNSUPPORTED,
+            "Bracket orders are not supported by Polymarket. Submit separate market or limit orders instead.",
+        ),
+        "oto": (
+            ORDER_UNSUPPORTED,
+            "OTO orders are not supported by Polymarket. Submit separate market or limit orders instead.",
+        ),
+        "oco": (
+            ORDER_UNSUPPORTED,
+            "OCO orders are not supported by Polymarket. Submit separate market or limit orders instead.",
+        ),
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+    }
 
     def __init__(
         self,

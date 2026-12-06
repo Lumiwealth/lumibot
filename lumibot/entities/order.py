@@ -817,6 +817,8 @@ class Order:
     def update_trail_stop_price(self, price):
         """Update the trail stop price.
         This will be used to determine if a trailing stop order should be triggered in a backtest.
+        Buy thresholds can only decrease; sell thresholds can only increase.
+        Backtesting uses a fractional percentage offset (0.02 means 2%).
 
         Parameters
         ----------

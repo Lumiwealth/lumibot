@@ -116,10 +116,11 @@ Supported Features
 ✅ **Stop Orders**: Stop-loss functionality  
 ✅ **Real-time Data**: Live market data
 ✅ **Historical Data**: Minute, hour, day timeframes
+✅ **Order Modification**: Change the price of a working order with ``modify_order``, or cancel it with ``cancel_order``
 
 ❌ **Stock Trading**: Futures only
 ❌ **Options Trading**: Futures only
-❌ **Order Modification**: Must cancel and re-place
+❌ **OCO and OTO orders**: ProjectX has none, so LumiBot refuses them up front instead of dropping a leg. Brackets are simulated by a running strategy: the stop and target are placed after the entry fills.
 
 Frequently asked questions
 --------------------------
@@ -143,6 +144,11 @@ What happens when ProjectX says "too many requests"?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ProjectX limits how often one API key can call it and answers HTTP 429 when the limit is hit. LumiBot waits and tries a read call (accounts, positions, orders, trades, contracts, history) up to two more times, following ProjectX's ``Retry-After`` hint and waiting at most 10 seconds. Orders are never sent twice: place, modify and cancel go out once. If the account lookup still fails, the error says why (for example ``HTTP 429 Too Many Requests``). Several bots, charts or scripts sharing one API key share its limit, so spread them out or use separate keys.
+
+How fast is a cancel or modify, and does LumiBot read all my old orders each time?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A strategy's normal order read covers the last 30 days of orders and trades, so a busy account can return more than a thousand orders. A tool that checks or changes one order, such as a chart's cancel button, can call ``broker.set_order_read_markets(["MES"])`` first. Each order read then asks ProjectX for every working order (any age) plus history only since the oldest working order, never later than midnight, which is a few rows instead of thousands. ``broker.set_order_read_markets(None)`` goes back to the 30-day read. A read that asks for finished orders with ``set_closed_order_read_window`` (for example a chart drawing its fills) keeps the 30-day read. A read right after a place, modify or cancel always goes to ProjectX, so it sees the change.
 
 Which account does LumiBot trade if I have more than one?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

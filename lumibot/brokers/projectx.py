@@ -314,6 +314,10 @@ class ProjectX(Broker):
 
         # Orders configuration
         self.order_lookback_days = 30  # Look back period for fetching historical orders
+        # One-order reads (set_order_read_markets): None means the normal 30-day read.
+        self._order_read_markets = None
+        self._order_read_floor = None
+        self._closed_order_read_days = None
 
         # Thread management
         self.max_workers = max_workers
@@ -1028,7 +1032,7 @@ class ProjectX(Broker):
 
         except Exception as e:
             self.logger.error(f"❌ Error getting orders: {e}")
-            raise RuntimeError("ProjectX order state is unavailable") from e
+            raise RuntimeError(f"ProjectX order state is unavailable: {e}") from e
 
     def _get_positions_at_broker(self) -> List[Position]:
         """Get all positions from the broker."""
@@ -1148,16 +1152,107 @@ class ProjectX(Broker):
         self._restore_bracket_links(orders)
         return orders
 
+    @staticmethod
+    def _latest_trade_timestamp(trades: List[dict]):
+        """Return the latest non-empty creationTimestamp across matched trades."""
+        from lumibot.tools.projectx_helpers import _to_utc_iso
+
+        timestamps = [row.get("creationTimestamp") for row in trades if row.get("creationTimestamp")]
+        if not timestamps:
+            return None
+
+        def _sort_key(ts):
+            try:
+                return (1, _to_utc_iso(ts, is_est=False))
+            except Exception:
+                return (0, str(ts))
+
+        return max(timestamps, key=_sort_key)
+
+    def set_order_read_markets(self, symbols):
+        """Read for one order, or ``None`` for the normal 30-day account read.
+
+        ProjectX returns working orders for the whole account in one request, so a
+        market name cannot narrow the request itself. A caller that checks or changes
+        one order (a chart cancel or modify) names its market here, and each order
+        read becomes: every working order (``Order/searchOpen``, any age) plus order
+        and trade history since the oldest working or already-read order, never later
+        than midnight. A Practice account with about 1,300 orders in 30 days read all
+        of them, and all their trades, before and after every cancel.
+        """
+        self._order_read_floor = None
+        if symbols is None:
+            self._order_read_markets = None
+            return
+        if isinstance(symbols, str):
+            raise ValueError("Name the markets as a list, for example ['MES']")
+        names = [str(symbol).strip() for symbol in symbols if symbol is not None and str(symbol).strip()]
+        if not names or len(names) != len(list(symbols)):
+            raise ValueError(f"ProjectX cannot read orders for markets {symbols!r}")
+        self._order_read_markets = names
+
+    def set_closed_order_read_window(self, days):
+        """A read that wants finished orders (a chart's fills) keeps the normal 30-day reach.
+
+        Only reads for working orders, or for one order being changed, take the short
+        window of ``set_order_read_markets``. ``None`` returns to that short window.
+        """
+        self._closed_order_read_days = days
+
+    @staticmethod
+    def _projectx_time(value):
+        """Parse a ProjectX timestamp (``Z`` or offset, up to 7 decimals); naive means UTC."""
+        import re
+        from datetime import timezone
+
+        if not value:
+            return None
+        text = str(value).strip().replace("Z", "+00:00")
+        text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    def _one_order_read_start(self, midnight):
+        """Working orders and the earliest point the history read must reach, or None."""
+        try:
+            working = self.client.search_open_orders(self.account_id)
+        except Exception as exc:
+            self.logger.warning(f"ProjectX working-order read failed ({exc}); reading 30 days instead")
+            return None, None
+        times = [self._projectx_time(row.get("creationTimestamp")) for row in working if isinstance(row, dict)]
+        times += [
+            self._projectx_time(getattr(order, "broker_create_date", None))
+            for order in self.get_all_orders()
+            if order.is_active()
+        ]
+        # A minute of slack before the oldest order for clock skew; never further
+        # back than the normal read, never later than midnight.
+        earliest = min([midnight, *(t - timedelta(minutes=1) for t in times if t is not None)])
+        if self._order_read_floor is not None:
+            earliest = min(earliest, self._order_read_floor)
+        earliest = max(earliest, midnight - timedelta(days=self.order_lookback_days))
+        self._order_read_floor = earliest
+        return working, earliest.astimezone(midnight.tzinfo)
+
     def _pull_broker_all_orders(self) -> List[dict]:
         """Get all orders from broker, including recently filled ones via trades."""
         try:
             # REST-only callers defer connection until their first read, just
             # as positions and the other order-read path already do.
             if not self.account_id and not self.connect():
-                raise RuntimeError("Failed to connect for order retrieval")
+                raise RuntimeError(self._connect_failure_message("order retrieval"))
             # Get all orders from today to catch any recent activity
             end_date = datetime.now(_default_pytz()).replace(hour=23, minute=59, second=59)
-            start_date = end_date.replace(hour=0, minute=0, second=0) - timedelta(days=self.order_lookback_days)
+            midnight = end_date.replace(hour=0, minute=0, second=0)
+            start_date = midnight - timedelta(days=self.order_lookback_days)
+            working = None
+            if self._order_read_markets is not None and not self._closed_order_read_days:
+                working, one_order_start = self._one_order_read_start(midnight)
+                if one_order_start is not None:
+                    start_date = one_order_start
 
             self.logger.debug(f"Searching orders: account={self.account_id}, "
                             f"start={start_date.isoformat()}, end={end_date.isoformat()}")
@@ -1177,7 +1272,13 @@ class ProjectX(Broker):
             elif isinstance(orders, dict) and orders.get("success"):
                 order_list = orders.get("orders", [])
                 self.logger.debug(f"API returned {len(order_list)} orders")
-            
+            if working:
+                # A working order is never dropped because the history window missed it.
+                seen = {str(row.get("id")) for row in order_list if isinstance(row, dict)}
+                order_list = list(order_list) + [
+                    row for row in working if isinstance(row, dict) and str(row.get("id")) not in seen
+                ]
+
             # Recover execution totals only for orders whose original terms are known.
             # A trade alone cannot reveal the original order's size/type or final state.
             trades_by_order = {}
@@ -1190,11 +1291,27 @@ class ProjectX(Broker):
                     if not trades:
                         continue
                     quantity = sum(float(row.get("size") or 0) for row in trades)
-                    notional = sum(float(row.get("size") or 0) * float(row["price"])
-                                   for row in trades if row.get("price") is not None)
-                    if quantity > float(order.get("fillVolume") or 0):
-                        order["fillVolume"] = quantity
-                        order["filledPrice"] = notional / quantity
+                    priced_quantity = sum(
+                        float(row.get("size") or 0)
+                        for row in trades
+                        if row.get("price") is not None
+                    )
+                    notional = sum(
+                        float(row.get("size") or 0) * float(row["price"])
+                        for row in trades
+                        if row.get("price") is not None
+                    )
+                    if quantity > 0:
+                        existing_fill_vol = float(order.get("fillVolume") or 0)
+                        order["fillVolume"] = max(existing_fill_vol, quantity)
+                        if priced_quantity > 0 and (
+                            order.get("filledPrice") in (None, 0) or quantity > existing_fill_vol
+                        ):
+                            order["filledPrice"] = notional / priced_quantity
+                    if not order.get("updateTimestamp"):
+                        latest_ts = self._latest_trade_timestamp(trades)
+                        if latest_ts is not None:
+                            order["updateTimestamp"] = latest_ts
             except Exception as exc:
                 self.logger.warning(f"Execution history recovery unavailable: {type(exc).__name__}")
 
@@ -1205,7 +1322,7 @@ class ProjectX(Broker):
 
         except Exception as e:
             self.logger.error(f"Error getting all orders: {e}")
-            raise RuntimeError("ProjectX order state is unavailable") from e
+            raise RuntimeError(f"ProjectX order state is unavailable: {e}") from e
     
     def _search_recent_trades(self, start_date, end_date) -> List[dict]:
         """Search for recent trades to identify filled orders."""
@@ -1477,29 +1594,35 @@ class ProjectX(Broker):
                 symbol, asset_type, expiration = key
                 asset = Asset(symbol, asset_type=asset_type, expiration=expiration)
                 from lumibot.tools.projectx_helpers import contract_price_multiplier
-                multiplier = contract_price_multiplier(self.client.get_contract_details(contract_id))
+                multiplier = None
+                try:
+                    multiplier = contract_price_multiplier(self.client.get_contract_details(contract_id))
+                except Exception as exc:
+                    self.logger.warning(f"Could not read contract multiplier for {contract_id}: {type(exc).__name__}")
                 if multiplier is not None:
                     asset.multiplier = multiplier
-                self._asset_cache[contract_id] = asset
+                    self._asset_cache[contract_id] = asset
                 return asset
         try:
             asset = self._get_asset_from_contract_id(contract_id)
             if asset is not None:
                 self._asset_cache[contract_id] = asset
-            return asset
+                return asset
         except Exception as exc:
             self.logger.warning(f"Could not read contract metadata for {contract_id}: {type(exc).__name__}")
-            return None
+        # Fallback to contract ID pattern when contract details fail or return {} (e.g. HTTP 429).
+        # Intentionally do NOT cache this degraded fallback so a subsequent non-throttled lookup
+        # can still populate the exact exchange root and tick-based multiplier.
+        return self._extract_asset_from_contract_pattern(contract_id)
 
     def _extract_asset_from_contract_pattern(self, contract_id: str) -> Asset:
         """Extract asset symbol from common contract ID patterns to avoid API calls."""
         try:
-            # Common pattern: CON.F.US.SYMBOL.EXPIRY (e.g., CON.F.US.MES.U25)
-            if contract_id.startswith("CON.F.US."):
+            # Common pattern: CON.F.<REGION>.SYMBOL.EXPIRY (e.g., CON.F.US.MES.U25, CON.F.US.MGC.G27)
+            if contract_id.startswith("CON.F."):
                 parts = contract_id.split(".")
-                if len(parts) >= 5:
+                if len(parts) >= 5 and parts[3]:
                     symbol = parts[3]  # Extract the symbol part
-                    expiry_code = parts[4]  # Extract expiry (e.g., U25)
 
                     # For continuous futures, use the base symbol as cont_future
                     # This matches what the strategy expects
@@ -1509,7 +1632,8 @@ class ProjectX(Broker):
             # Pattern: SYMBOL-EXPIRY (e.g., MES-MAR25)
             if "-" in contract_id:
                 symbol = contract_id.split("-")[0]
-                return Asset(symbol, asset_type=Asset.AssetType.CONT_FUTURE)
+                if symbol:
+                    return Asset(symbol, asset_type=Asset.AssetType.CONT_FUTURE)
 
             return None
 

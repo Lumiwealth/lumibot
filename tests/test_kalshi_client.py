@@ -32,6 +32,27 @@ def test_unfunded_exchange_balance_is_actionable_without_exposing_provider_detai
         assert "private-" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "status, code",
+    [(503, "service_unavailable"), (500, "internal_server_error"), (504, "deadline_exceeded"),
+     (409, "order_already_exists")],
+)
+def test_documented_order_outcome_codes_are_kept_for_diagnosis(status, code):
+    # BotSpot Dev, Dec 1 2026: five Kalshi demo order writes failed "HTTP 503" and the
+    # documented Kalshi code was dropped, so nobody could tell which 503 it was.
+    def response(request):
+        return httpx.Response(status, json={"error": {"code": code, "message": "private-provider-message"}})
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as http:
+        client = KalshiClient(http_client=http)
+        with pytest.raises(KalshiAPIError) as error:
+            client.request("POST", "/portfolio/events/orders", authenticated=False, json={})
+        assert error.value.status_code == status
+        assert error.value.error_code == code
+        assert code in str(error.value)
+        assert "private-" not in str(error.value)
+
+
 @pytest.fixture(scope="module")
 def key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)

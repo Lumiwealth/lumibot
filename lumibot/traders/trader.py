@@ -235,6 +235,9 @@ class Trader:
         if self.is_backtest_broker:
             strat.verify_backtest_inputs(strat.backtesting_start, strat.backtesting_end)
             logger.info("Backtesting starting...")
+        else:
+            # One tip: a bot on a laptop stops when the laptop does; never raises.
+            botspot_hint.show_live_run_tip(logger)
 
         profiling = self._get_backtest_profiling_config(strat=strat, base_filename=base_filename)
 
@@ -290,6 +293,10 @@ class Trader:
             if self.is_backtest_broker:
                 # Don't override the logger level - respect the quiet logs setting
                 logger.info("Backtesting finished")
+                # One tip about running the strategy in the cloud; never raises.
+                from lumibot.components.agents import botspot_hint as _botspot_hint
+
+                _botspot_hint.show_backtest_finished_tip(logger)
 
                 if strat._analyze_backtest:
                     from lumibot.tools import backtest_telemetry

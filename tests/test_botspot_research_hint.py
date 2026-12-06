@@ -29,6 +29,11 @@ _QUIET_ENVS = (
     "BOTSPOT_RESEARCH_MCP_RENEW_URL",
     "LUMIBOT_HIDE_BOTSPOT_TIP",
     "BOTSPOT_API_KEY",
+    "BOTSPOT_DEPLOYMENT_ID",
+    "BOTSPOT_RUN_ID",
+    "BOTSPOT_ARTIFACT_RUN_ID",
+    "DATADOWNLOADER_SKIP_LOCAL_START",
+    "BACKTEST_CACHE_LAMBDA",
 )
 
 
@@ -170,13 +175,25 @@ class _Log:
     def __init__(self):
         self.lines = []
 
-    def warning(self, message, *args, **kwargs):
+    def info(self, message, *args, **kwargs):
         self.lines.append(message)
 
+    def warning(self, message, *args, **kwargs):
+        raise AssertionError("the startup tip is a tip, not a warning (Rob, 2026-12-05)")
 
-def test_startup_tip_says_free_and_how_to_connect_and_hide():
-    message = botspot_hint.startup_tip_message()
-    assert "BotSpot MCP is not connected" in message
+
+def test_startup_tip_says_what_it_is_why_and_how_to_connect():
+    # Rob, 2026-12-05: the old tip said "BotSpot MCP is not connected" without
+    # saying what the MCP is, why to connect it, or how. Every line must stand
+    # alone because log viewers (BotSpot's included) show each line as a row.
+    message = botspot_hint.startup_tip_message(hosted=False)
+    lines = message.split("\n")
+    assert all(line.startswith("BotSpot tip") for line in lines)
+    assert not any(set(line) == {"="} for line in lines)
+    assert "not connected" not in message
+    assert "connects your AI apps" in message
+    assert "research data" in message and "cloud backtests" in message
+    assert "https://mcp.botspot.trade/mcp" in message
     assert "free" in message.lower()
     assert "https://botspot.trade/agents?" in message
     assert "utm_source=lumibot" in message and "utm_content=startup_tip" in message
@@ -220,7 +237,7 @@ def test_startup_tip_is_silent_when_hidden_in_ci_or_connected(monkeypatch, name,
 
 def test_startup_tip_never_crashes():
     class _Broken:
-        def warning(self, *args, **kwargs):
+        def info(self, *args, **kwargs):
             raise RuntimeError("logger is broken")
 
     assert botspot_hint.show_startup_tip(_Broken()) is False
@@ -387,3 +404,25 @@ def test_device_http_helpers_speak_rfc8628_json():
         ("/mcp-api-keys/device/code", {"client_name": "LumiBot CLI", "preset": "lumibot_agent"}),
         ("/mcp-api-keys/device/token", {"device_code": "d"}),
     ]
+
+
+def test_hosted_tip_explains_reaching_botspot_from_an_ai_app(monkeypatch):
+    # On a hosted BotSpot run there is no terminal, so no CLI command; the tip
+    # explains connecting an AI app to the BotSpot account instead.
+    monkeypatch.setenv("BOTSPOT_DEPLOYMENT_ID", "dep-123")
+    monkeypatch.setenv("BOTSPOT_RESEARCH_MCP_TOKEN", "hosted_research_token")
+    log = _Log()
+    assert botspot_hint.show_startup_tip(log) is True
+    message = log.lines[0]
+    assert "lumibot connect botspot" not in message
+    assert "https://mcp.botspot.trade/mcp" in message
+    assert "utm_content=hosted_tip" in message
+    assert all(line.startswith("BotSpot tip") for line in message.split("\n"))
+
+
+def test_hosted_tip_still_respects_hide_switch(monkeypatch):
+    monkeypatch.setenv("BOTSPOT_DEPLOYMENT_ID", "dep-123")
+    monkeypatch.setenv("LUMIBOT_HIDE_BOTSPOT_TIP", "1")
+    log = _Log()
+    assert botspot_hint.show_startup_tip(log) is False
+    assert log.lines == []

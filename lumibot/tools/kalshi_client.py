@@ -22,19 +22,25 @@ class KalshiAPIError(LumibotBrokerAPIError):
     FOK_INSUFFICIENT_VOLUME = "fill_or_kill_insufficient_resting_volume"
     EXCHANGE_BALANCE_UNFUNDED = "insufficient_shard_balance"
 
+    # Kalshi's documented codes for a write whose outcome is unknown (5xx/timeout) or a duplicate
+    # client order id. Kept so a failure can be told apart afterwards (Dec 1 2026: five demo
+    # order writes failed "HTTP 503" and the code that said why was dropped).
+    OUTCOME_CODES = ("service_unavailable", "internal_server_error", "deadline_exceeded", "order_already_exists")
+
     def __init__(self, message, *, status_code=None, error_code=None):
         if error_code == self.EXCHANGE_BALANCE_UNFUNDED:
             message += (
                 ". The selected Kalshi exchange balance is unfunded or insufficient. "
                 "Use Kalshi's exchange-balance controls to fund it; LumiBot does not transfer funds automatically"
             )
+        elif error_code in self.OUTCOME_CODES:
+            message += f" ({error_code})"
         super().__init__(message)
         self.status_code = status_code
         # Preserve only explicitly recognized codes, never raw provider messages
         # or arbitrary account-specific values from the error response.
-        self.error_code = (
-            error_code if error_code in (self.FOK_INSUFFICIENT_VOLUME, self.EXCHANGE_BALANCE_UNFUNDED) else None
-        )
+        known = (self.FOK_INSUFFICIENT_VOLUME, self.EXCHANGE_BALANCE_UNFUNDED, *self.OUTCOME_CODES)
+        self.error_code = error_code if error_code in known else None
 
 
 def decimal_value(value, name="value"):

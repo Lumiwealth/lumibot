@@ -76,6 +76,152 @@ def _reset_for_tests() -> None:
     global _shown
     with _lock:
         _shown = False
+        _tips_shown.clear()
+
+
+# ---- one-time "BotSpot tip" lines at moments people get stuck ---------------
+#
+# Rob, 2026-12-05: messages that say what is missing should also say what it
+# is, why it matters and how to fix it, and point to BotSpot where that is a
+# real next step. People and their coding agents both read these logs. Tips
+# state facts only (see the module invariants). Each tip shows once per
+# process, never in CI or with LUMIBOT_HIDE_BOTSPOT_TIP / LUMIBOT_NO_BOTSPOT_HINT
+# / DO_NOT_TRACK, and BotSpot-pointing tips stay off runs hosted on BotSpot.
+
+BOTSPOT_HOME_URL = "https://botspot.trade/"
+DOCS_URL = "https://lumibot.lumiwealth.com"
+TIP_PREFIX = "BotSpot tip: "
+_tips_shown: set[str] = set()
+
+
+def tip_link(content: str, base: str = BOTSPOT_HOME_URL) -> str:
+    return f"{base}?{_UTM.format(medium='log', content=content)}"
+
+
+def botspot_tips_allowed(environ=None) -> bool:
+    """True when a BotSpot-pointing line may be added to a message."""
+    try:
+        return not hint_suppressed(environ) and not running_on_botspot(environ)
+    except Exception:
+        return False
+
+
+def emit_tip(key: str, lines, log=None, stream=None, show_on_botspot: bool = False) -> bool:
+    """Show a one-time tip. Returns True when it was shown. Never raises.
+
+    With ``stream`` the tip is printed there (CLI output). Otherwise it goes to
+    ``log`` at INFO, and is printed when INFO is hidden (quiet backtests), so
+    the tip is not lost exactly when a run ends.
+    """
+    try:
+        if hint_suppressed():
+            return False
+        if running_on_botspot() and not show_on_botspot:
+            return False
+        with _lock:
+            if key in _tips_shown:
+                return False
+            _tips_shown.add(key)
+        text = "\n".join(f"{TIP_PREFIX}{line}" for line in lines)
+        if stream is not None:
+            print(text, file=stream, flush=True)
+            return True
+        import logging
+
+        if log is None:
+            log = logging.getLogger("lumibot")
+        enabled = getattr(log, "isEnabledFor", None)
+        if callable(enabled) and not enabled(logging.INFO):
+            print(text, flush=True)
+        else:
+            log.info(text)
+        return True
+    except Exception:
+        return False
+
+
+def backtest_finished_tip_lines() -> list[str]:
+    return [
+        "this backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, as cloud backtests or as a bot on a paper or real-money broker account that keeps trading when your computer is off.",
+        f"create a free BotSpot account: {tip_link('backtest_finished')}",
+        "`lumibot connect botspot` also links BotSpot to your AI apps (Claude, ChatGPT, Cursor, Codex) and LumiBot strategy agents.",
+    ]
+
+
+def show_backtest_finished_tip(log=None, stream=None) -> bool:
+    return emit_tip("backtest_finished", backtest_finished_tip_lines(), log=log, stream=stream)
+
+
+def live_run_tip_lines() -> list[str]:
+    return [
+        "this bot is running on this computer. It stops trading if the computer sleeps, shuts down or loses its internet connection.",
+        "BotSpot runs the same LumiBot strategy in the cloud, on a schedule or around the clock, so it keeps trading when this computer is off.",
+        f"move this bot to BotSpot (free account): {tip_link('live_run_started')}",
+    ]
+
+
+def show_live_run_tip(log=None) -> bool:
+    return emit_tip("live_run_started", live_run_tip_lines(), log=log)
+
+
+def bot_crash_tip_lines() -> list[str]:
+    return [
+        "on BotSpot, an always-on bot that stops without its owner stopping it is started again automatically, and its owner is emailed.",
+        f"run this bot on BotSpot: {tip_link('bot_crash')}",
+    ]
+
+
+def show_bot_crash_tip(log=None) -> bool:
+    return emit_tip("bot_crash", bot_crash_tip_lines(), log=log)
+
+
+def tearsheet_footer_html() -> str:
+    """One quiet footer line for the local backtest report. Empty on BotSpot."""
+    if not botspot_tips_allowed():
+        return ""
+    link = f"{BOTSPOT_HOME_URL}?{_UTM.format(medium='tearsheet', content='tearsheet_footer')}"
+    return (
+        '<footer class="botspot-tip" style="max-width:960px;margin:32px auto 24px;padding:16px 20px;'
+        "border-top:1px solid #e5e7eb;text-align:center;font-family:-apple-system,BlinkMacSystemFont,"
+        "'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;line-height:1.5;color:#4b5563;\">"
+        "This backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, "
+        "as cloud backtests or as a bot on a paper or real-money account. "
+        f'<a href="{link}" target="_blank" rel="noopener" style="color:#2563eb;font-weight:600;'
+        'text-decoration:none;">Create a free BotSpot account</a>'
+        "</footer>"
+    )
+
+
+def missing_cloud_key_message() -> str:
+    """Live or paper run without LUMIWEALTH_API_KEY: say what it is and how to get it."""
+    message = (
+        "LUMIWEALTH_API_KEY is not set, so this bot's trades and performance are not sent to BotSpot. "
+        "With the key, you can follow this bot on botspot.trade (positions, orders, performance), "
+        "from your phone or your AI app. BotSpot gives you the key when you add the bot there. "
+        "Set it as the LUMIWEALTH_API_KEY environment variable or pass lumiwealth_api_key to the strategy."
+    )
+    if botspot_tips_allowed():
+        message += f" Get a key: {tip_link('lumiwealth_api_key')}"
+    return message
+
+
+def data_tip_line(content: str) -> str:
+    """One line for data errors: BotSpot cloud backtests come with market data."""
+    if not botspot_tips_allowed():
+        return ""
+    return (
+        f"{TIP_PREFIX}BotSpot cloud backtests include stock, futures and crypto market data, "
+        f"with no data key to set up: {tip_link(content)}"
+    )
+
+
+def no_broker_tip_line() -> str:
+    if not botspot_tips_allowed():
+        return ""
+    return (
+        f"{TIP_PREFIX}BotSpot runs LumiBot strategies in the cloud with market data and broker "
+        f"connections built in, so none of this setup is needed there: {tip_link('no_broker_configured')}"
+    )
 
 
 def botspot_connected(environ=None) -> bool:
@@ -83,35 +229,76 @@ def botspot_connected(environ=None) -> bool:
     return any(str(env.get(name) or "").strip() for name in _CONNECTED_ENVS)
 
 
-def startup_tip_message() -> str:
-    link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='startup_tip')}"
-    rule = "=" * 72
-    return (
-        f"\n{rule}\n"
-        "BotSpot MCP is not connected. Connect it free for research data\n"
-        "(economics, SEC filings and available news), plus permitted Community/Marketplace reads.\n"
-        f"  {link}\n"
-        "  Or run: lumibot connect botspot\n"
-        f"Hide this message: {HIDE_TIP_ENV}=1\n"
-        f"{rule}"
-    )
+MCP_SERVER_URL = "https://mcp.botspot.trade/mcp"
+# Hosted BotSpot runs set these; the tip then speaks to someone already on BotSpot.
+# Bots carry BOTSPOT_DEPLOYMENT_ID / BOTSPOT_RUN_ID / BOTSPOT_ARTIFACT_RUN_ID.
+# Managed backtests always get DATADOWNLOADER_SKIP_LOCAL_START (and usually
+# BACKTEST_CACHE_LAMBDA) from the backtest launcher.
+_HOSTED_ENVS = (
+    "BOTSPOT_DEPLOYMENT_ID",
+    "BOTSPOT_RUN_ID",
+    "BOTSPOT_ARTIFACT_RUN_ID",
+    "DATADOWNLOADER_SKIP_LOCAL_START",
+    "BACKTEST_CACHE_LAMBDA",
+)
+
+
+def running_on_botspot(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return any(str(env.get(name) or "").strip() for name in _HOSTED_ENVS)
+
+
+def startup_tip_message(hosted: bool | None = None) -> str:
+    """The startup tip: what the BotSpot MCP is, what it gives, how to connect.
+
+    Every line stands alone, because log viewers (including BotSpot's) show
+    each line as its own row. No decorative rules (Rob, 2026-12-05: the old
+    tip said "not connected" without saying what it is or how to set it up).
+    """
+    if hosted is None:
+        hosted = running_on_botspot()
+    if hosted:
+        link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='hosted_tip')}"
+        lines = [
+            "BotSpot tip: you can work with this strategy, its bots and its backtests from Claude, ChatGPT, Cursor or Codex with the free BotSpot MCP.",
+            "BotSpot tip: the BotSpot MCP connects your AI app to your BotSpot account.",
+            "BotSpot tip: then just ask your AI app to check on this strategy, read its logs, run backtests or pull research data (economic data, SEC filings, news).",
+            f"BotSpot tip: to connect, add this MCP server in your AI app's connector settings: {MCP_SERVER_URL}",
+            f"BotSpot tip: step-by-step setup guide: {link}",
+            f"BotSpot tip: to hide this tip, add the environment variable {HIDE_TIP_ENV}=1",
+        ]
+    else:
+        link = f"{AGENTS_PAGE_URL}?{_UTM.format(medium='log', content='startup_tip')}"
+        lines = [
+            "BotSpot tip (optional, free): connect the BotSpot MCP.",
+            "BotSpot tip: the BotSpot MCP connects your AI apps (Claude, ChatGPT, Cursor, Claude Code, Codex) and LumiBot strategy agents to BotSpot.",
+            "BotSpot tip: it gives them research data (economic data, SEC filings, news), cloud backtests, paper trading, and the BotSpot Marketplace and Community. Connecting is free.",
+            "BotSpot tip: to connect this computer, run this in a terminal (about one minute, creates a free account if you need one): lumibot connect botspot",
+            f"BotSpot tip: to connect an AI app, add this MCP server in its connector settings: {MCP_SERVER_URL}",
+            f"BotSpot tip: step-by-step setup guide: {link}",
+            f"BotSpot tip: to hide this tip, set {HIDE_TIP_ENV}=1",
+        ]
+    return "\n".join(lines)
 
 
 def show_startup_tip(log=None) -> bool:
-    """Log the startup tip once per run when BotSpot is not connected.
+    """Log the startup tip once per run, at INFO (it is a tip, not a problem).
 
     Called at the start of ``Trader.run_all`` (backtests and live runs). It
     shares the once-per-process claim with the agent hint, so a run shows one
-    BotSpot message at most. It never raises.
+    BotSpot message at most. On a hosted BotSpot run it explains how to reach
+    the bot from an AI app; elsewhere it is skipped once BotSpot is linked.
+    It never raises.
     """
     try:
-        if botspot_connected() or not claim_unlinked_hint():
+        hosted = running_on_botspot()
+        if (not hosted and botspot_connected()) or not claim_unlinked_hint():
             return False
         if log is None:
             import logging
 
             log = logging.getLogger("lumibot")
-        log.warning(startup_tip_message())
+        log.info(startup_tip_message(hosted=hosted))
         return True
     except Exception:
         return False

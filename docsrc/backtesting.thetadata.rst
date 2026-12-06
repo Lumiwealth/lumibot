@@ -1,16 +1,18 @@
+:seo_title: ThetaData Backtesting in LumiBot (Legacy Provider & Current Alternatives)
+
 .. _backtesting.thetadata:
 
 ThetaData Options and Stock Backtesting with LumiBot
 ====================================================
 
 .. meta::
-   :description: Backtest options, stocks, indexes, forex, and crypto with ThetaData and LumiBot using minute, hourly, or daily historical data.
+   :description: Legacy reference for ThetaData backtesting in LumiBot. For current stock and options backtesting workflows, use Alpaca, Polygon, or Databento data sources.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
-.. important::
-   
-   **Sign up at** `ThetaData <https://www.thetadata.net/>`_. **Use the promo code ``BotSpot10`` at checkout for 10% off the first order—ThetaData tracks the code so they can credit BotSpot for the referral.**
+.. note::
+
+   **Recommended current data sources:** BotSpot no longer uses ThetaData. For active stock, options, and futures backtesting workflows in LumiBot, use :doc:`Alpaca <backtesting.alpaca>`, :doc:`Polygon <backtesting.polygon>`, or :doc:`Databento <backtesting.databento>` (or :doc:`Yahoo Finance <backtesting.yahoo>` for free daily equities). The reference below remains available for developers running their own local ThetaData credentials.
 
 ThetaData backtester allows for flexible and robust backtesting. It uses the thetadata API to fetch pricing data for stocks, options, forex, and cryptocurrencies. This backtester simplifies the process of getting pricing data; simply use the thetadata DataSource and it will automatically fetch pricing data when you call `get_last_price()` or `get_historical_prices()`.
 
@@ -146,9 +148,9 @@ Here's the full code (with explicit dates):
             benchmark_asset="SPY"
         )
 
-.. important::
-   
-   **You can get a username and password at** `thetadata.net <https://www.thetadata.net/>`_. **Please use the full link to give us credit for the sale (https://www.thetadata.net), it helps support this project. You can use the coupon code 'LUMI' for 10% off.**
+.. note::
+
+   For current multi-asset backtesting without managing a local Java Theta Terminal, see :doc:`Alpaca backtesting <backtesting.alpaca>` or :doc:`Polygon backtesting <backtesting.polygon>`.
 
 Optional: Environment Variables
 -------------------------------
@@ -207,10 +209,10 @@ In summary, the ThetaData backtester is a powerful tool for fetching pricing dat
 Frequently asked questions
 --------------------------
 
-Is there a ThetaData promo code?
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+What should I use instead of ThetaData in LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use the promo code ``BotSpot10`` at checkout on `thetadata.net <https://www.thetadata.net/>`__ for 10% off the first order. ThetaData tracks the code so it can credit BotSpot for the referral.
+BotSpot no longer uses ThetaData. For current stock, options, and futures backtesting workflows in LumiBot, use :doc:`Alpaca <backtesting.alpaca>`, :doc:`Polygon <backtesting.polygon>`, or :doc:`Databento <backtesting.databento>`, or :doc:`Yahoo Finance <backtesting.yahoo>` for free daily equity history.
 
 Does ThetaData have a free plan?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

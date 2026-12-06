@@ -275,6 +275,15 @@ including separate long and short leverage where supported. The venue determines
 which operations each contract supports. For Phemex, the V2 position-mode route
 follows product metadata rather than restricting it to one settlement currency.
 
+Cancelling or amending a Phemex perpetual order works in both Hedge and One-Way
+mode. Phemex's open-order list does not always say which hedge leg (Long or
+Short) an order belongs to. When Phemex refuses a cancel or amend with 20004
+(position mode mismatch), LumiBot resends it once in the other form: the
+order's own leg in Hedge mode (an opening buy or a closing sell is Long, an
+opening sell or a closing buy is Short), or ``Merged`` in One-Way mode. Phemex
+changes nothing on the refused request, so the resend cannot cancel or amend
+twice. Any other error is raised unchanged.
+
 Phemex collateral and unrealized PnL are valued in the strategy's quote currency;
 leveraged notional is not added to account equity. A collateral currency without
 a direct or inverse conversion market is explicitly warned about and excluded

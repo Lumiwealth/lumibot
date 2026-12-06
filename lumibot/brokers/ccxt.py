@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections import OrderedDict, deque
 from copy import deepcopy
@@ -157,9 +158,11 @@ class Ccxt(Broker):
             if side is not None and str(side).lower() in ("long", "short"):
                 return str(side).lower()
         # Position index: 1 = buy-side hedge leg, 2 = sell-side hedge leg, 0 = one-way.
-        index = str(info.get("positionIdx", "")).strip()
-        if index in ("1", "2"):
-            return "long" if index == "1" else "short"
+        # Phemex order lists name the leg the same way in posSide (1 Long, 2 Short, 3 Merged).
+        for index in (info.get("positionIdx"), info.get("posSide")):
+            index = str("" if index is None else index).strip()
+            if index in ("1", "2"):
+                return "long" if index == "1" else "short"
         side = str(response.get("side") or "").lower()
         # Unified positions name their leg long/short; orders say buy/sell, which is not a leg.
         return side if response.get("hedged") and side in ("long", "short") else None
@@ -981,11 +984,44 @@ class Ccxt(Broker):
         """Cancel using the unified market identity; only confirm terminal responses."""
         pair = self.get_market(order.pair or order.asset, order.quote)["symbol"]
         params = self._position_request_params(order)
-        response = self.api.cancel_order(order.identifier, pair, **({"params": params} if params else {}))
+        response = self._with_position_mode_retry(
+            order, params,
+            lambda attempt: self.api.cancel_order(order.identifier, pair, **({"params": attempt} if attempt else {})),
+        )
         if str(response.get("id")) == str(order.identifier) and response.get("status") in ("canceled", "cancelled", "expired"):
             with self._lock:
                 self._apply_ccxt_order_observation(order, response)
         return response
+
+    _POSITION_MODE_MISMATCH = re.compile(r'"code"\s*:\s*"?20004\b|TE_ERR_INCONSISTENT_POS_MODE')
+
+    def _with_position_mode_retry(self, order, params, call):
+        """Send a cancel or amend once more in the account's other Phemex position mode.
+
+        Phemex open-order rows do not always name the hedge leg, so an order read back
+        from the exchange can reach cancel/amend with no leg. ccxt then sends
+        ``posSide="Merged"`` and a Hedge-mode account refuses it with 20004
+        (TE_ERR_INCONSISTENT_POS_MODE); a remembered leg on a One-Way account is refused
+        the same way. Phemex changed nothing on that refusal, so one resend in the other
+        form is safe. The leg comes from the order itself: an opening buy or a closing
+        sell is the Long leg. Any other error, or a second 20004, is raised unchanged.
+        """
+        try:
+            return call(params)
+        except Exception as exc:
+            if self.api.id != "phemex" or not self._POSITION_MODE_MISMATCH.search(str(exc)):
+                raise
+            if params.get("posSide") in ("Long", "Short"):
+                leg = None
+            else:
+                leg = "long" if (str(order.side).lower() == "buy") != bool(getattr(order, "reduce_only", False)) else "short"
+            retry = {key: value for key, value in params.items() if key != "posSide"}
+            retry["posSide"] = leg.capitalize() if leg else "Merged"
+            logger.info("Phemex position mode differs for order %s; resending once as %s", order.identifier,
+                        retry["posSide"])
+            response = call(retry)
+            order.position_side = leg
+            return response
 
     def _position_request_params(self, order):
         if order.position_side is None:
@@ -1022,8 +1058,12 @@ class Ccxt(Broker):
         order_type = {"stop": "market", "stop_limit": "limit", "smart_limit": "limit"}.get(
             order.order_type, order.order_type,
         )
-        response = self.api.edit_order(order.identifier, pair, order_type, order.side,
-                                       self.api.amount_to_precision(pair, order.quantity), price, params=params)
+        amount = self.api.amount_to_precision(pair, order.quantity)
+        response = self._with_position_mode_retry(
+            order, params,
+            lambda attempt: self.api.edit_order(order.identifier, pair, order_type, order.side, amount, price,
+                                                params=attempt),
+        )
         if limit_price is not None:
             order.limit_price = Decimal(str(price))
         if stop_price is not None:

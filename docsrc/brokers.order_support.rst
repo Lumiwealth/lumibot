@@ -191,3 +191,16 @@ Is it safe to run my strategy on a schedule instead of all the time?
 For native orders, yes: they keep working at the broker while the strategy is stopped.
 Simulated orders, such as ProjectX bracket exits and smart limit re-pricing, stop while
 the strategy is not running. See the restart table above.
+
+How can a platform list every order a broker supports without connecting to it?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Call the class method ``Broker.order_capabilities(execution_mode="strategy")`` on a broker
+class, for example ``ProjectX.order_capabilities()``. It makes no network calls and needs no
+credentials. It returns plain JSON: ``orderTypes``, ``orderClasses``, ``atomicMultileg``, a
+``features`` map with ``status``, ``supportedInMode`` and a plain ``reason`` for each order
+type and class, and ``byAsset`` overrides.
+
+Use ``execution_mode="single_trade"`` for a one-shot order that is sent once with no running
+strategy behind it. In that mode only native features count as supported, because simulated
+features (such as ProjectX bracket exits) need a running strategy to manage them.

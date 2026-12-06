@@ -199,6 +199,8 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
                     MCPServer(
                         name="my-data-server",
                         url="https://my-mcp-server.example.com/mcp",
+                        transport="streamable_http",
+                        exposed_tools=["get_quote"],
                         timeout_seconds=120,
                     ),
                 ],
@@ -208,7 +210,7 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
             result = self.agents["research"].run()
             self.log_message(f"[research] {result.summary}", color="yellow")
 
-Any MCP server that speaks the Model Context Protocol over HTTP or Streamable HTTP works. There are over 20,000 MCP servers available today. The ``@agent_tool`` pattern is recommended for most use cases because it gives you full control over the HTTP call and works reliably in backtests.
+This example uses Streamable HTTP. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport``. Replace ``get_quote`` with a tool offered by your server and list each tool the agent may call in ``exposed_tools``. The ``@agent_tool`` pattern is recommended for most use cases because it gives you full control over the HTTP call and works reliably in backtests.
 
 Custom Strategy Tools with ``@agent_tool``
 -------------------------------------------
@@ -347,7 +349,7 @@ Best Practices
 - **Do not list built-in tools.** They are included by default, even when you add custom tools.
 - **Use ``@agent_tool`` for external data.** Wrap REST APIs with the ``requests`` library. This is the most reliable pattern.
 - **Write docstrings with Args sections.** The AI sees the source code automatically and uses the docstring to understand parameters.
-- **MCP servers are just URLs.** No local scripts, no npm installs. Use them for live trading or when you have a compatible server.
+- **Remote MCP servers require a URL and tool names.** List at least one tool from the server in ``exposed_tools``.
 - **Log the summary.** Always log ``result.summary`` so you can understand agent decisions.
 - **Inspect traces when surprised.** The JSON trace is the source of truth for debugging agent behavior.
 

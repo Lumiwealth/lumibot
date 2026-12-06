@@ -1706,6 +1706,11 @@ class StrategyExecutor(Thread):
         """Use this lifecycle event to execute code
         when an exception is raised and the bot crashes"""
         self.strategy.log_message("Executing the on_bot_crash event method")
+        if not self.broker.IS_BACKTESTING_BROKER:
+            # One tip per run, live only; never raises.
+            from lumibot.components.agents import botspot_hint
+
+            botspot_hint.show_bot_crash_tip(self.strategy.logger)
         self.strategy.on_bot_crash(error)
 
         self.gracefully_exit()

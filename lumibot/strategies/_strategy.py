@@ -852,8 +852,13 @@ class _Strategy:
                 "ALPACA_API_KEY=your_api_key\n"
                 "ALPACA_API_SECRET=your_api_secret\n"
                 "ALPACA_IS_PAPER=true\n\n"
-                "For more information, see: http://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
+                "For more information, see: https://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
             )
+            from lumibot.components.agents import botspot_hint
+
+            _tip = botspot_hint.no_broker_tip_line()
+            if _tip:
+                error_message = f"{error_message}\n\n{_tip}"
             self.logger.error(colored(error_message, "red"))
             raise ValueError(error_message)
 
@@ -4469,10 +4474,10 @@ class _Strategy:
         if not hasattr(self, "lumiwealth_api_key") or self.lumiwealth_api_key is None or self.lumiwealth_api_key == "":
             # Log that we are not sending the update to the cloud
             if not self._logged_missing_lumiwealth_api_key:
-                self.logger.warning("LUMIWEALTH_API_KEY not set. Not sending an update to the cloud because "
-                                    "lumiwealth_api_key is not set. If you would like to be able to track your bot "
-                                    "performance on www.botspot.trade, please set the lumiwealth_api_key parameter "
-                                    "in the strategy initialization or the LUMIWEALTH_API_KEY environment variable.")
+                # A tip, not a problem: the bot runs fine without it (Rob, 2026-12-05).
+                from lumibot.components.agents import botspot_hint
+
+                self.logger.info(botspot_hint.missing_cloud_key_message())
                 self._logged_missing_lumiwealth_api_key = True
             return
 
@@ -4994,12 +4999,16 @@ class _Strategy:
                     self.logger.info(f"Last price for {position.asset} is not a number: {last_price}")
                     continue
 
-                # Calculate the value of the position
-                position_value = position.quantity * last_price
-
-                # If option, multiply % of portfolio by 100
-                if position.asset.asset_type == "option":
-                    position_value = position_value * 100
+                # Calculate the value of the position. Contract assets use their own
+                # multiplier, matching the rule used for portfolio valuation.
+                raw_asset_type = getattr(position.asset, "asset_type", "")
+                asset_type_key = str(getattr(raw_asset_type, "value", raw_asset_type)).lower()
+                if asset_type_key in {"option", "future", "cont_future"}:
+                    multiplier = getattr(position.asset, "multiplier", None) or 1
+                else:
+                    multiplier = 1
+                # Quotes may be Decimal while Position.quantity is a float.
+                position_value = position.quantity * float(last_price) * multiplier
 
                 if position_value > 0 and portfolio_value > 0:
                     # Calculate the percent of the portfolio that this position represents
@@ -5191,6 +5200,15 @@ class _Strategy:
         if isinstance(value, datetime.date):
             return {"__lumibot_type__": "date", "value": value.isoformat()}
         if isinstance(value, dict):
+            if any(not isinstance(key, (str, int, float, bool, type(None))) for key in value):
+                # JSON object keys cannot hold typed envelopes; preserve them as pairs.
+                return {
+                    "__lumibot_type__": "dict_items",
+                    "value": [
+                        [_Strategy._encode_variable_for_backup(key), _Strategy._encode_variable_for_backup(nested)]
+                        for key, nested in value.items()
+                    ],
+                }
             encoded = {key: _Strategy._encode_variable_for_backup(nested) for key, nested in value.items()}
             if set(value) == {"__lumibot_type__", "value"}:
                 # Escape literal envelopes, including this escape tag itself.
@@ -5209,6 +5227,11 @@ class _Strategy:
     def _decode_variable_from_backup(value):
         if isinstance(value, dict):
             if set(value.keys()) == {"__lumibot_type__", "value"}:
+                if value["__lumibot_type__"] == "dict_items":
+                    return {
+                        _Strategy._decode_variable_from_backup(key): _Strategy._decode_variable_from_backup(nested)
+                        for key, nested in value["value"]
+                    }
                 if value["__lumibot_type__"] == "dict":
                     return {
                         key: _Strategy._decode_variable_from_backup(nested)

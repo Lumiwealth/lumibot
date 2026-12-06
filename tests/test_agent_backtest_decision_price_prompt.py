@@ -28,15 +28,15 @@ def _prompt(*, backtesting: bool, scoped: bool) -> str:
 @pytest.mark.parametrize("scoped", [False, True])
 def test_backtest_prompt_states_decision_price_and_next_price_fill(scoped):
     prompt = _prompt(backtesting=True, scoped=scoped)
-    assert "latest completed bar is the current market" in prompt
-    assert "fills at the next available price after submission" in prompt
-    assert "Missing or failed research is a disclosed limitation, not by itself a reason to hold" in prompt
+    assert "decide and size on the last completed close" in prompt
+    assert "orders fill at the next price" in prompt
+    assert "Disclose missing research; alone it is no reason to hold" in prompt
 
 
 @pytest.mark.parametrize("scoped", [False, True])
 def test_live_prompt_has_no_backtest_decision_price_rule(scoped):
     prompt = _prompt(backtesting=False, scoped=scoped)
-    assert "latest completed bar is the current market" not in prompt
+    assert "decide and size on the last completed close" not in prompt
 
 
 def test_stock_skill_allows_last_completed_bar_as_backtest_decision_price():

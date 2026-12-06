@@ -19,13 +19,13 @@ from .skills import BUILTIN_SKILL_LOADING_INSTRUCTION
 
 # Backtest-only decision rule shared by the full and capability-scoped prompts.
 # It changes how the agent reads prices; it does not change fill timing or price.
+# Kept short on purpose: the scoped stock-trader Turn-1 prompt has a 4,500-token cap
+# (tests/test_agent_20x_engine_speedup.py). Meaning: the newest completed bar's close
+# is a valid decision and sizing price, orders fill at the next price after submission,
+# and empty research is disclosed but is not by itself a reason to hold.
 BACKTEST_DECISION_PRICE_RULE = (
-    "In a backtest the latest completed bar is the current market: the close of the newest completed bar is a valid "
-    "decision and sizing price, and an order you submit fills at the next available price after submission, like a broker. "
-    "Do not decline an authorized trade only because the newest price is a completed-bar close. An older bar stays history: "
-    "when newer bars or quotes exist, use them and do not call the older one current. "
-    "Missing or failed research is a disclosed limitation, not by itself a reason to hold: say which tools returned nothing "
-    "and apply the strategy's rules to the evidence you have, unless the strategy explicitly requires that evidence."
+    "Backtest: decide and size on the last completed close; orders fill at the next price. "
+    "Disclose missing research; alone it is no reason to hold."
 )
 from .tool_context import agent_tool_context
 from .tools import bind_callable_tool

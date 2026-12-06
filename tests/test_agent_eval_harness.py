@@ -1861,7 +1861,9 @@ def test_account_eval_fixtures_match_compact_pagination_contract():
     positions = tools["account_positions"](offset=0, limit=1, symbol="SPY")
     orders = tools["orders_open_orders"](offset=0, limit=50)
 
-    assert positions["total"] == 3  # Includes the real broker cash position.
+    # The quote-currency cash line is account cash, not a position (Dec 5 2026:
+    # counting it made agents' "no positions" read as false in 6 of 10 release evals).
+    assert positions["total"] == 2
     assert positions["matched"] == 2
     assert positions["returned"] == 1
     assert positions["omitted"] == 1

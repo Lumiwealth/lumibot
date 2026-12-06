@@ -16,6 +16,17 @@ from lumibot import LUMIBOT_CACHE_FOLDER
 
 from .schemas import AgentRunResult, AgentTraceEvent, BoundTool, MCPServer, ToolDefinition
 from .skills import BUILTIN_SKILL_LOADING_INSTRUCTION
+
+# Backtest-only decision rule shared by the full and capability-scoped prompts.
+# It changes how the agent reads prices; it does not change fill timing or price.
+# Kept short on purpose: the scoped stock-trader Turn-1 prompt has a 4,500-token cap
+# (tests/test_agent_20x_engine_speedup.py). Meaning: the newest completed bar's close
+# is a valid decision and sizing price, orders fill at the next price after submission,
+# and empty research is disclosed but is not by itself a reason to hold.
+BACKTEST_DECISION_PRICE_RULE = (
+    "Backtest: decide and size on the last completed close; orders fill at the next price. "
+    "Disclose missing research; alone it is no reason to hold."
+)
 from .tool_context import agent_tool_context
 from .tools import bind_callable_tool
 
@@ -1536,7 +1547,10 @@ class AgentHandle:
         if not hasattr(self.manager.strategy, "get_positions"):
             return [], 0, False
         try:
-            positions = self.manager.strategy.get_positions(include_cash_positions=True) or []
+            # The quote-currency cash line is account.cash, not a position (Strategy
+            # .get_positions excludes it by default). Listing it made a cash-only account
+            # read "pos=1/1" beside "positions: none" and agents report it inconsistently.
+            positions = self.manager.strategy.get_positions() or []
         except Exception:
             return [], 0, False
         _order_to_dict, _position_to_dict = _get_builtin_serializers()
@@ -1765,6 +1779,7 @@ class AgentHandle:
             lines.append(
                 "BACKTESTING SAFETY RULES: Treat current_datetime as a hard wall against look-ahead bias; always bound end/end_date/until <= current_datetime and ignore future-dated rows."
             )
+            lines.append(BACKTEST_DECISION_PRICE_RULE)
             if has_research_or_web_tools:
                 lines.append("Filter document index first public availability <= current_datetime in SQL before opening links; pass available_at and expected_sha256 to read_document.")
         lines.append("End with RESULT: <concise summary of actions and why>.")
@@ -1918,6 +1933,7 @@ class AgentHandle:
                     "CRITICAL: When calling ANY external tool with a time-range or date-filter parameter (end, end_date, time_to, observation_end, before, until, to, date, timestamp, realtime_end), ALWAYS set it to at or before the current simulated datetime, and exclude any records published after the simulated datetime.",
                     "Some backtest data sources have option trade bars but no bid/ask history. When the tools provide usable exact-contract last_trade prices and the mandate permits minute-bar simulation, use them as disclosed pricing approximations instead of declining solely because historical bid/ask is absent. Verify the actual simulation orders, limits and fills; a last-trade anchor or preview is not a fill. Preserve an explicit requirement for historical bid/ask rather than inventing it or silently substituting a proxy.",
                     "In backtests, a complete account_snapshot returned inside orders_wait_for_terminal already supplies post-fill cash, positions, and open orders without extra account_portfolio/account_positions/orders_open_orders calls.",
+                    BACKTEST_DECISION_PRICE_RULE,
                 ]
             )
         else:

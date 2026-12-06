@@ -425,8 +425,13 @@ class ProjectX(Broker):
             return False
         base = derive_base_tag(str(tag or ''))
         if len(base) == 54 and all(c in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in base):
-            from lumibot.tools.projectx_helpers import projectx_strategy_identity
-            return base[:32] == projectx_strategy_identity(strategy_name)
+            from lumibot.tools.projectx_helpers import projectx_owner_identity, projectx_strategy_identity
+            if base[:32] == projectx_strategy_identity(strategy_name):
+                return True
+            # A launcher-bound owner (stable per running bot) keeps ownership
+            # when the strategy's display name changes between code revisions.
+            owner = getattr(cls, "order_ownership_id", None)
+            return owner not in (None, "") and base[:32] == projectx_owner_identity(owner)
         name, separator, suffix = base.rpartition('-')
         if not separator:
             return False
@@ -745,7 +750,7 @@ class ProjectX(Broker):
                         or type(outcome.get('reconciliation_required', False)) is not bool
                         or outcome.get('reconciliation_required', False)):
                     raise ValueError('Prior submission requires reconciliation; no local identity reservation is available')
-            build_unique_order_tag(order)
+            build_unique_order_tag(order, owner_id=getattr(self, "order_ownership_id", None))
             if order.order_class == Order.OrderClass.BRACKET and not getattr(order, '_is_bracket_child', False):
                 order.tag, _ = normalize_bracket_entry_tag(order.tag)
             existing = self._existing_submission(order)
@@ -837,7 +842,7 @@ class ProjectX(Broker):
             # Ensure we supply a UNIQUE custom tag (ProjectX requires uniqueness per account)
             # Unique tag generation via helper (mirrors prior logic)
             previous_tag = getattr(order, 'tag', None)
-            build_unique_order_tag(order)
+            build_unique_order_tag(order, owner_id=getattr(self, "order_ownership_id", None))
             if previous_tag != getattr(order, 'tag', None):
                 self.logger.debug(f"Auto-assigned order tag {order.tag}")
 
@@ -1607,6 +1612,7 @@ class ProjectX(Broker):
             asset = self._get_asset_from_contract_id(contract_id)
             if asset is not None:
                 self._asset_cache[contract_id] = asset
+                self._learn_contract_root(contract_id, asset.symbol)
                 return asset
         except Exception as exc:
             self.logger.warning(f"Could not read contract metadata for {contract_id}: {type(exc).__name__}")
@@ -1615,6 +1621,25 @@ class ProjectX(Broker):
         # can still populate the exact exchange root and tick-based multiplier.
         return self._extract_asset_from_contract_pattern(contract_id)
 
+    # ProjectX names some products in its contract ids by an internal root that is not the
+    # exchange's (CON.F.US.EP.Z26 is ES, name "ESZ6"; CON.F.US.ENQ.H25 is NQ, name "NQH5").
+    # A full contract read gives the exchange root from the name; this table is for the
+    # degraded read (contract details throttled with HTTP 429), so a fill keeps naming the
+    # market the chart and the strategy use. Other roots are learned from full reads.
+    PROJECTX_INTERNAL_ROOTS = {"EP": "ES", "ENQ": "NQ"}
+
+    def _learn_contract_root(self, contract_id, symbol):
+        parts = str(contract_id or "").split(".")
+        if len(parts) >= 5 and parts[0] == "CON" and parts[1] == "F" and parts[3] and symbol:
+            learned = getattr(self, "_learned_contract_roots", None)
+            if learned is None:
+                learned = self._learned_contract_roots = {}
+            learned[parts[3]] = str(symbol)
+
+    def _exchange_root(self, internal_root):
+        learned = getattr(self, "_learned_contract_roots", None) or {}
+        return learned.get(internal_root) or self.PROJECTX_INTERNAL_ROOTS.get(internal_root, internal_root)
+
     def _extract_asset_from_contract_pattern(self, contract_id: str) -> Asset:
         """Extract asset symbol from common contract ID patterns to avoid API calls."""
         try:
@@ -1622,7 +1647,7 @@ class ProjectX(Broker):
             if contract_id.startswith("CON.F."):
                 parts = contract_id.split(".")
                 if len(parts) >= 5 and parts[3]:
-                    symbol = parts[3]  # Extract the symbol part
+                    symbol = self._exchange_root(parts[3])
 
                     # For continuous futures, use the base symbol as cont_future
                     # This matches what the strategy expects
@@ -2148,18 +2173,49 @@ class ProjectX(Broker):
         # Recovered tags encode the full owner, but cannot be decoded into its
         # display name until sync supplies that name. Preserve the adapter's
         # verified-tag recovery contract and never replace another owner.
+        #
+        # WHY (2026-12-05): the order search returns the whole account, and
+        # _parse_broker_order stamps the syncing strategy's name on every row
+        # that has no owner yet. Returning those rows let a bot adopt the
+        # person's own orders (placed on the broker's site or from another app)
+        # at its first account read; cancel_open_orders() on stop or restart
+        # then cancelled them. Only orders this instance already tracks, or
+        # whose tag was built from this strategy's identity, belong in its
+        # local state. Untracked foreign orders stay live at the broker and are
+        # named once in the log (same contract as Schwab).
         name = self._strategy_name_from_input(strategy)
-        orders = list(orders)
+        owned, unmanaged = [], []
         for order in orders:
-            if order.strategy or not self.strategy_tag_matches(order.tag, name):
+            tracked = self.get_tracked_order(order.identifier, use_placeholders=True)
+            if tracked is not None:
+                if tracked.strategy and tracked.strategy != name:
+                    continue  # another local strategy's order: never replace its owner
+                if not tracked.strategy and self.strategy_tag_matches(order.tag, name):
+                    tracked.strategy = name
+                if tracked.strategy:
+                    order.strategy = tracked.strategy
+                owned.append(order)
                 continue
-            tracked = self.get_tracked_order(order.identifier)
-            if tracked is not None and tracked.strategy and tracked.strategy != name:
-                continue
-            order.strategy = name
-            if tracked is not None and not tracked.strategy:
-                tracked.strategy = name
-        return orders
+            if self.strategy_tag_matches(order.tag, name):
+                order.strategy = name
+                owned.append(order)
+            elif order.is_active():
+                unmanaged.append(str(order.identifier))
+        self._warn_unmanaged_open_orders(unmanaged)
+        return owned
+
+    def _warn_unmanaged_open_orders(self, identifiers):
+        """Name, once, open account orders this strategy did not place."""
+        warned = self.__dict__.setdefault("_unmanaged_open_orders_warned", set())
+        new = [identifier for identifier in identifiers if identifier not in warned]
+        if not new:
+            return
+        warned.update(new)
+        self.logger.warning(
+            "Not managing %d open order(s) on this ProjectX account that this strategy did not place: %s. "
+            "They stay live at the broker; this strategy will not track, modify or cancel them.",
+            len(new), ", ".join(new),
+        )
 
     def sync_orders(self, strategy):
         strategy_name = self._strategy_name_from_input(strategy)

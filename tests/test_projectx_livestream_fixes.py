@@ -354,3 +354,219 @@ def test_convert_broker_order_does_not_drop_fill_when_contract_details_429(broke
     assert order.asset.symbol == "MGC"
     assert order.filled_quantity == 1
     assert order.avg_fill_price == pytest.approx(2655.4)
+
+
+# ---------------------------------------------------------------------------
+# 3. One-order reads for chart cancel/modify (TopstepX livestream speed)
+#
+# A chart cancel or modify reads the order before and after the change. The
+# full read pulls 30 days of orders and trades; a Practice account with about
+# 1,300 orders in 30 days spent seconds on each. A caller that manages one
+# order names its market with set_order_read_markets, and the read becomes:
+# every working order (Order/searchOpen) plus history since the oldest working
+# or already-read order, at least since midnight.
+# ---------------------------------------------------------------------------
+
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+
+def _working_row(order_id, created, status=1):
+    return {
+        "id": order_id,
+        "accountId": 1001,
+        "contractId": "CON.F.US.MNQ.Z26",
+        "type": 1,
+        "side": 0,
+        "size": 1,
+        "status": status,
+        "limitPrice": 27250.0,
+        "fillVolume": 0,
+        "creationTimestamp": created.strftime("%Y-%m-%dT%H:%M:%S.%f") + "+00:00",
+        "updateTimestamp": None,
+    }
+
+
+def _read_start(mock_call):
+    kwargs = mock_call.kwargs
+    value = kwargs.get("start_datetime") or kwargs.get("start_timestamp") or kwargs.get("start_date")
+    return _dt.fromisoformat(value)
+
+
+def _contract_details(broker):
+    broker.client.get_contract_details.return_value = {"id": "CON.F.US.MNQ.Z26", "symbol": "MNQ", "tickSize": 0.25}
+
+
+def test_one_order_read_reads_working_orders_and_history_only_since_the_oldest(broker):
+    _contract_details(broker)
+    created = _dt.now(_tz.utc) - _td(days=3)
+    row = _working_row(6001, created)
+    broker.client.search_open_orders.return_value = [row]
+    broker.client.order_search.return_value = [row]
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    rows = broker._pull_broker_all_orders()
+
+    assert [r["id"] for r in rows] == [6001]
+    broker.client.search_open_orders.assert_called_once_with(1001)
+    order_start = _read_start(broker.client.order_search.call_args)
+    trade_start = _read_start(broker.client.api.trade_search.call_args)
+    assert order_start == trade_start
+    # Starts at (just before) the oldest working order, not 30 days back.
+    assert _td(0) <= created - order_start <= _td(minutes=2)
+
+
+def test_one_order_read_without_old_working_orders_starts_at_midnight(broker):
+    _contract_details(broker)
+    broker.client.search_open_orders.return_value = []
+    broker.client.order_search.return_value = []
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker._pull_broker_all_orders()
+
+    start = _read_start(broker.client.order_search.call_args)
+    assert (start.hour, start.minute, start.second) == (0, 0, 0)
+    assert _dt.now(start.tzinfo) - start < _td(days=1)
+
+
+def test_one_order_read_keeps_a_working_order_the_history_window_missed(broker):
+    _contract_details(broker)
+    row = _working_row(6002, _dt.now(_tz.utc) - _td(hours=1))
+    broker.client.search_open_orders.return_value = [row]
+    broker.client.order_search.return_value = []
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    assert [r["id"] for r in broker._pull_broker_all_orders()] == [6002]
+
+
+def test_confirm_read_after_cancel_still_covers_the_cancelled_order(broker):
+    """After a cancel the order is no longer working; the read must still see it ended."""
+    _contract_details(broker)
+    created = _dt.now(_tz.utc) - _td(days=2)
+    working = _working_row(6003, created)
+    cancelled = _working_row(6003, created, status=3)
+    broker.client.search_open_orders.side_effect = [[working], []]
+    broker.client.order_search.side_effect = [[working], [cancelled]]
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker._pull_broker_all_orders()
+    first_start = _read_start(broker.client.order_search.call_args_list[0])
+    rows = broker._pull_broker_all_orders()
+    second_start = _read_start(broker.client.order_search.call_args_list[1])
+
+    assert second_start == first_start
+    assert [(r["id"], r["status"]) for r in rows] == [(6003, 3)]
+
+
+def test_normal_reads_keep_the_30_day_history(broker):
+    _contract_details(broker)
+    broker.client.order_search.return_value = []
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker.set_order_read_markets(None)
+    broker._pull_broker_all_orders()
+
+    broker.client.search_open_orders.assert_not_called()
+    start = _read_start(broker.client.order_search.call_args)
+    assert _dt.now(start.tzinfo) - start > _td(days=29)
+
+
+def test_one_order_read_falls_back_to_full_history_when_working_orders_are_unavailable(broker):
+    _contract_details(broker)
+    broker.client.search_open_orders.side_effect = RuntimeError("HTTP 500")
+    broker.client.order_search.return_value = []
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker._pull_broker_all_orders()
+
+    start = _read_start(broker.client.order_search.call_args)
+    assert _dt.now(start.tzinfo) - start > _td(days=29)
+
+
+@pytest.mark.parametrize("names", [[], [""], [None], "MNQ"])
+def test_order_read_markets_refuses_names_it_cannot_use(broker, names):
+    with pytest.raises(ValueError):
+        broker.set_order_read_markets(names)
+
+
+@pytest.mark.parametrize("write", ["order_cancel", "order_modify", "order_place", "cancel_order"])
+def test_order_read_after_an_order_write_is_fresh(client, write):
+    """The client keeps a 5 second order cache; a read right after a write must not reuse it."""
+    open_row = {"id": 1, "status": 1}
+    done_row = {"id": 1, "status": 3}
+    client.api.order_search.side_effect = [
+        {"success": True, "orders": [open_row]},
+        {"success": True, "orders": [done_row]},
+    ]
+    client.api.order_cancel.return_value = {"success": True}
+    client.api.order_modify.return_value = {"success": True}
+    client.api.order_place.return_value = {"success": True, "orderId": 2}
+
+    assert client.get_orders(1001, "2026-12-01T00:00:00", "2026-12-01T23:59:59") == [open_row]
+    if write == "order_cancel":
+        client.order_cancel(1001, 1)
+    elif write == "cancel_order":
+        client.cancel_order(1001, "1")
+    elif write == "order_modify":
+        client.order_modify(1001, 1, size=1, limit_price=10.0)
+    else:
+        try:
+            client.order_place(1001, "CON.F.US.MNQ.Z26", 1, 0, 1, limit_price=10.0)
+        except Exception:
+            pass
+    assert client.get_orders(1001, "2026-12-01T00:00:00", "2026-12-01T23:59:59") == [done_row]
+    assert client.api.order_search.call_count == 2
+
+
+def test_search_open_orders_reads_the_working_order_endpoint(client):
+    client.api.order_search_open.return_value = {"success": True, "orders": [{"id": 9}]}
+    assert client.search_open_orders(1001) == [{"id": 9}]
+    client.api.order_search_open.assert_called_once_with(1001)
+    client.api.order_search_open.return_value = {"success": False, "errorMessage": "nope"}
+    with pytest.raises(RuntimeError):
+        client.search_open_orders(1001)
+
+
+def test_one_order_sync_sees_a_cancel_of_an_order_placed_days_ago(broker):
+    """The single-order path (get_order with broker_refresh) syncs before and after the cancel."""
+    _contract_details(broker)
+    created = _dt.now(_tz.utc) - _td(days=4)
+    working = _working_row(6004, created)
+    cancelled = _working_row(6004, created, status=3)
+    broker.client.search_open_orders.side_effect = [[working], []]
+    broker.client.order_search.side_effect = [[working], [cancelled]]
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker.sync_orders("Strat")
+    order = broker.get_tracked_order("6004")
+    assert order is not None and order.is_active()
+
+    broker.sync_orders("Strat")
+    assert str(broker.get_tracked_order("6004").status) in {"canceled", "cancelled"}
+    assert broker.client.order_search.call_count == 2
+
+
+def test_chart_fill_history_keeps_the_30_day_read(broker):
+    """A chart read that asks for finished orders (fills) keeps today's full reach."""
+    _contract_details(broker)
+    broker.client.order_search.return_value = []
+    broker.client.api.trade_search.return_value = {"success": True, "trades": []}
+
+    broker.set_order_read_markets(["MNQ"])
+    broker.set_closed_order_read_window(7)
+    broker._pull_broker_all_orders()
+
+    broker.client.search_open_orders.assert_not_called()
+    start = _read_start(broker.client.order_search.call_args)
+    assert _dt.now(start.tzinfo) - start > _td(days=29)
+
+    broker.set_closed_order_read_window(None)
+    broker.client.search_open_orders.return_value = []
+    broker._pull_broker_all_orders()
+    broker.client.search_open_orders.assert_called_once_with(1001)

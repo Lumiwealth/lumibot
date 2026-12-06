@@ -526,6 +526,19 @@ class ProjectX:
             self.logger.error(f"Request error: {e}")
             return {"success": False, "error": str(e)}
     
+    def order_search_open(self, account_id: int) -> dict:
+        """Working orders of an account, whatever their age, in one request."""
+        url = f"{self.base_url}api/order/searchOpen"
+        try:
+            response = self._read_post(url, json={"accountId": account_id}, timeout=10)
+            if response.status_code == 200:
+                return response.json()
+            self.logger.error(f"API request failed: {response.status_code} {response.reason}")
+            return {"success": False, "error": self._http_error(response)}
+        except requests.exceptions.RequestException as e:
+            self.logger.error(f"Request error: {e}")
+            return {"success": False, "error": str(e)}
+
     def trade_search(self, account_id: int, start_timestamp: str, end_timestamp: str = None) -> dict:
         """Search for trades in an account - trades are ground truth for fills"""
         url = f"{self.base_url}api/trade/search"
@@ -876,7 +889,22 @@ class ProjectXClient:
         self._orders_cache = None
         self._orders_cache_time = 0
         self._orders_cache_key = None
-        self._cache_ttl = 5  # 30 seconds cache
+        self._cache_ttl = 5  # seconds
+
+    def _drop_order_cache(self):
+        # A read right after an order write must see the write, not the list
+        # cached a moment before it (a cancel confirmed against the old list
+        # still showed the order working).
+        self._orders_cache = None
+        self._orders_cache_key = None
+
+    def search_open_orders(self, account_id: int) -> List[Dict]:
+        """Working orders of the account, whatever their age (Order/searchOpen)."""
+        response = self.api.order_search_open(account_id)
+        if response and response.get("success"):
+            return list(response.get("orders") or [])
+        detail = (response or {}).get("errorMessage") or (response or {}).get("error") or response
+        raise RuntimeError(f"ProjectX working orders unavailable: {detail}")
     
     def _refresh_auth_token(self):
         with self._auth_lock:
@@ -1071,6 +1099,7 @@ class ProjectXClient:
         if side_int is None:
             raise ValueError(f"Invalid side: {side}")
         
+        self._drop_order_cache()
         response = self.api.order_place(
             account_id=account_id,
             contract_id=contract_id,
@@ -1086,6 +1115,7 @@ class ProjectXClient:
     
     def cancel_order(self, account_id: int, order_id: str) -> bool:
         """Cancel an order"""
+        self._drop_order_cache()
         response = self.api.order_cancel(account_id, int(order_id))
         return response and response.get("success", False)
     
@@ -1093,6 +1123,7 @@ class ProjectXClient:
                     limit_price: float = None, stop_price: float = None, trail_price: float = None) -> Dict:
         """Modify an existing order - definitely supported by ProjectX API"""
         # ProjectX certainly does support order modification
+        self._drop_order_cache()
         response = self.api.order_modify(
             account_id=account_id,
             order_id=order_id,
@@ -1172,6 +1203,7 @@ class ProjectXClient:
                    limit_price: float = None, stop_price: float = None, trail_price: float = None,
                    custom_tag: str = None, linked_order_id: int = None) -> dict:
         """Place an order for a contract - matches original ProjectX API"""
+        self._drop_order_cache()
         response = self.api.order_place(
             account_id=account_id,
             contract_id=contract_id,
@@ -1334,6 +1366,7 @@ class ProjectXClient:
     
     def order_cancel(self, account_id: int, order_id: int) -> dict:
         """Cancel an order via high-level client; always return dict."""
+        self._drop_order_cache()
         try:
             response = self.api.order_cancel(account_id, order_id)
             # Underlying api.order_cancel returns dict (or False); normalize

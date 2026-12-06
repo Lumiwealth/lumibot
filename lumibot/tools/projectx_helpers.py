@@ -1490,10 +1490,21 @@ def projectx_strategy_identity(strategy_name):
     return base64.urlsafe_b64encode(digest).decode('ascii')
 
 
-def build_unique_order_tag(order):
+def projectx_owner_identity(owner_id):
+    """Tag identity for a launcher-bound order owner (``Broker.order_ownership_id``).
+
+    A launcher that binds one stable instance value per running bot keeps
+    order ownership across restarts even when the strategy's display name
+    changes between code revisions.
+    """
+    return projectx_strategy_identity(f"owner:{owner_id}")
+
+
+def build_unique_order_tag(order, owner_id=None):
     """Generate (or normalize) a unique order tag.
 
-    Preserve a complete-name strategy identity and append a unique order suffix.
+    Preserve a complete-name strategy identity (or, when a launcher bound
+    ``owner_id``, that owner's identity) and append a unique order suffix.
     Explicit non-empty user tags remain unchanged.
     """
     try:
@@ -1510,7 +1521,9 @@ def build_unique_order_tag(order):
             unique_suffix = base64.urlsafe_b64encode(uuid.uuid4().bytes).decode('ascii').rstrip('=')
             # 32 owner characters + 22 random characters, plus the longest
             # BRK_ENTRY_ prefix, is exactly the provider's 64-character limit.
-            order.tag = projectx_strategy_identity(strat_part) + unique_suffix
+            identity = (projectx_owner_identity(owner_id) if owner_id not in (None, "")
+                        else projectx_strategy_identity(strat_part))
+            order.tag = identity + unique_suffix
     except Exception:
         # Silent; caller already logs on failure in original logic
         pass

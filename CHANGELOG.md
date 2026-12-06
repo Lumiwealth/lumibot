@@ -6,6 +6,7 @@
 
 - **ProjectX/TopstepX: a bot no longer takes over or cancels your own orders (`lumibot/brokers/projectx.py`, `docsrc/brokers.projectx.rst`):**
   - At its first account read a strategy adopted every order on the account, so it listed orders you placed yourself as its own and `cancel_open_orders()` on stop or restart cancelled them (a resting take-profit was cancelled when a bot was updated). Now only orders the strategy already tracks or that carry its own tag belong to it; others stay live at the broker and are named once in the log, the same contract Schwab already follows.
+  - When a launcher binds `Broker.order_ownership_id` (one stable value per running bot), new order tags carry that owner, so a restarted or revised bot finds its own resting stop and target even if its strategy name changed. Older name-based tags still match. Orders given an explicit custom `tag` are not recognized after a restart and are left live and named in the log.
 
 ## 4.6.117 - 2026-12-05
 

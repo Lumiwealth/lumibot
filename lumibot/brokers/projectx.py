@@ -425,8 +425,13 @@ class ProjectX(Broker):
             return False
         base = derive_base_tag(str(tag or ''))
         if len(base) == 54 and all(c in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in base):
-            from lumibot.tools.projectx_helpers import projectx_strategy_identity
-            return base[:32] == projectx_strategy_identity(strategy_name)
+            from lumibot.tools.projectx_helpers import projectx_owner_identity, projectx_strategy_identity
+            if base[:32] == projectx_strategy_identity(strategy_name):
+                return True
+            # A launcher-bound owner (stable per running bot) keeps ownership
+            # when the strategy's display name changes between code revisions.
+            owner = getattr(cls, "order_ownership_id", None)
+            return owner not in (None, "") and base[:32] == projectx_owner_identity(owner)
         name, separator, suffix = base.rpartition('-')
         if not separator:
             return False
@@ -745,7 +750,7 @@ class ProjectX(Broker):
                         or type(outcome.get('reconciliation_required', False)) is not bool
                         or outcome.get('reconciliation_required', False)):
                     raise ValueError('Prior submission requires reconciliation; no local identity reservation is available')
-            build_unique_order_tag(order)
+            build_unique_order_tag(order, owner_id=getattr(self, "order_ownership_id", None))
             if order.order_class == Order.OrderClass.BRACKET and not getattr(order, '_is_bracket_child', False):
                 order.tag, _ = normalize_bracket_entry_tag(order.tag)
             existing = self._existing_submission(order)
@@ -837,7 +842,7 @@ class ProjectX(Broker):
             # Ensure we supply a UNIQUE custom tag (ProjectX requires uniqueness per account)
             # Unique tag generation via helper (mirrors prior logic)
             previous_tag = getattr(order, 'tag', None)
-            build_unique_order_tag(order)
+            build_unique_order_tag(order, owner_id=getattr(self, "order_ownership_id", None))
             if previous_tag != getattr(order, 'tag', None):
                 self.logger.debug(f"Auto-assigned order tag {order.tag}")
 
@@ -2163,6 +2168,8 @@ class ProjectX(Broker):
         for order in orders:
             tracked = self.get_tracked_order(order.identifier, use_placeholders=True)
             if tracked is not None:
+                if tracked.strategy and tracked.strategy != name:
+                    continue  # another local strategy's order: never replace its owner
                 if not tracked.strategy and self.strategy_tag_matches(order.tag, name):
                     tracked.strategy = name
                 if tracked.strategy:

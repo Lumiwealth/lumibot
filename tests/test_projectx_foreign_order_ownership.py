@@ -107,3 +107,83 @@ def test_unmanaged_open_orders_are_named_once_in_the_log(account, caplog):
     warnings = [r.getMessage() for r in caplog.records if "did not place" in r.getMessage()]
     assert len(warnings) == 1
     assert "3833066084" in warnings[0] and "3833066085" in warnings[0]
+
+
+# --- Restart: a new process must still find the bot's own resting exits ------
+#
+# A launcher binds one stable value per running bot (Broker.order_ownership_id;
+# Bot Manager uses the deployment id, which stays the same across restarts and
+# code revision updates). The strategy's display name comes from its code (the
+# class name) and can change when the code is revised, so ownership after a
+# restart must not depend on it.
+
+def _fresh_broker(asset):
+    from tests.test_projectx_bracket_lifecycle_unit import broker as broker_fixture
+
+    fresh = broker_fixture.__wrapped__()
+    fresh._asset_cache[CONTRACT] = asset
+    fresh.client.get_positions = Mock(return_value=[])
+    fresh.client.trade_search = Mock(return_value=[])
+    fresh.client.order_cancel = Mock(return_value={"success": True})
+    return fresh
+
+
+@pytest.mark.parametrize("new_name", [BOT, "Supertrend Futures Scalper v2"])
+def test_restarted_bot_finds_its_own_resting_stop_and_target(monkeypatch, mes, new_name):  # noqa: F811
+    from lumibot.brokers.broker import Broker
+    from lumibot.entities import Order
+    from lumibot.strategies.strategy import Strategy
+
+    monkeypatch.setattr(Broker, "order_ownership_id", "synthetic-deployment-1", raising=False)
+
+    # First process: the bot places its protective stop and its target.
+    first = _fresh_broker(mes)
+    first.submit_order(Order(strategy=BOT, asset=mes, quantity=1, side="sell",
+                             order_type="stop", stop_price=7300.0))
+    first.submit_order(Order(strategy=BOT, asset=mes, quantity=1, side="sell",
+                             order_type="limit", limit_price=7500.0))
+    stop_row, target_row = first.client.placed
+    assert stop_row["custom_tag"] and target_row["custom_tag"]
+
+    # Second process (restart or revision update): only the broker remembers.
+    second = _fresh_broker(mes)
+    second.client.order_place = Mock(return_value={"success": True, "orderId": 9999})
+    second.client.order_search = Mock(return_value=[
+        dict(_row(stop_row["orderId"], tag=stop_row["custom_tag"]), type=4, limitPrice=None, stopPrice=7300.0),
+        _row(target_row["orderId"], tag=target_row["custom_tag"], limit=7500.0),
+        _row(3833066084, tag=None),  # the person's own order
+    ])
+    strategy = Strategy(broker=second, name=new_name, synchronize_broker_on_start=False)
+
+    own = sorted(o.identifier for o in strategy.get_orders() if o.is_active())
+    assert own == sorted([str(stop_row["orderId"]), str(target_row["orderId"])])
+    second.client.order_place.assert_not_called()  # nothing re-placed
+
+    strategy.cancel_open_orders()
+    cancelled = sorted(call.args[1] for call in second.client.order_cancel.call_args_list)
+    assert cancelled == sorted([stop_row["orderId"], target_row["orderId"]])
+
+
+def test_without_a_launcher_binding_a_renamed_strategy_does_not_claim_old_orders(monkeypatch, mes):  # noqa: F811
+    from lumibot.brokers.broker import Broker
+
+    monkeypatch.setattr(Broker, "order_ownership_id", None, raising=False)
+    account = _fresh_broker(mes)
+    account.client.order_search = Mock(return_value=[_row(3833066086, tag=_own_tag(BOT))])
+    account._first_iteration = True
+    account.sync_orders("Some Other Strategy")
+    assert account.get_tracked_orders("Some Other Strategy") == []
+
+
+def test_an_order_tracked_by_another_local_strategy_stays_with_it(account):
+    from lumibot.entities import Order
+
+    other = Order(strategy="Other Local Strategy", asset=account._asset_cache[CONTRACT], quantity=1,
+                  side="sell", order_type="limit", limit_price=7398.0, identifier="3833066084")
+    account._process_trade_event(other, account.NEW_ORDER)
+
+    observed = account._pull_all_orders(BOT, None)
+    kept = account._orders_for_strategy_sync(observed, BOT)
+
+    assert "3833066084" not in [o.identifier for o in kept]
+    assert account.get_tracked_order("3833066084").strategy == "Other Local Strategy"

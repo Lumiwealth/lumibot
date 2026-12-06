@@ -1,9 +1,11 @@
 # Changelog
 
-## 4.6.118 - Unreleased
+## 4.6.118 - 2026-12-06
 
 ### Fixed
 
+- **AI-strategy backtests no longer hold cash on every decision (`lumibot/components/agents/manager.py`, `lumibot/components/agents/skills/stock-trading/SKILL.md`):**
+  - On daily bars the trading agent treated the latest completed bar's close as a stale mark rather than a usable price, and treated empty news or macro research as a reason to hold, so many AI backtests never traded. In backtests only, the agent now decides and sizes on the last completed close, and missing research is disclosed instead of blocking a decision. Orders still fill at the next available price after they are sent, exactly as before; fill code and live prompts are unchanged. The scoped Turn-1 prompt stays under its 4,500-token cap.
 - **AI agents: account cash is no longer listed as a position (`lumibot/components/agents/manager.py`, `lumibot/components/agents/builtins.py`, `docsrc/agents_builtin_tools.rst`):**
   - The agent's account snapshot, the post-fill backtest snapshot and `account_positions` counted the quote-currency cash line (for example 100,000 USD) as a position, while the snapshot text said "positions: none". Agents then said the account had no positions and were judged wrong (6 of 10 release evals on Dec 5 2026, also on 4.6.116). Cash now appears only as account cash; holdings in other currencies are still positions.
 

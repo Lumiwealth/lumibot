@@ -25,6 +25,8 @@
 - **MetaMask/Hyperliquid prices above 99,999 (`lumibot/tools/metamask/venue.py`):** whole-number prices keep their value. (PR #1370)
 - **Phemex perpetual cancel and amend in Hedge mode (`lumibot/brokers/ccxt.py`, `docsrc/brokers.ccxt.rst`):**
   - An order read back from Phemex's open-order list carries no hedge leg, so ccxt sent `posSide="Merged"` and a Hedge-mode account refused the cancel or amend with 20004 (`TE_ERR_INCONSISTENT_POS_MODE`); the order stayed open. On 20004 LumiBot now resends once in the other form (the order's own Long/Short leg, or `Merged` for a One-Way account) and remembers the leg. Other errors are not retried. Phemex numeric `posSide` values (1 Long, 2 Short) are also read on import.
+- **Kalshi keeps its documented error code on a failed write (`lumibot/tools/kalshi_client.py`):**
+  - `service_unavailable`, `internal_server_error`, `deadline_exceeded` and `order_already_exists` are kept on `KalshiAPIError.error_code` and named in the message, so an order write that fails with HTTP 5xx says which documented case it was. Provider messages and details are still never copied.
 - **ProjectX fills no longer vanish under rate limits (`lumibot/brokers/projectx.py`, `lumibot/tools/projectx_helpers.py`):**
   - A filled order whose contract lookup failed (HTTP 429 or empty) is kept, using the `CON.F.<region>.<root>.<expiry>` contract ID pattern without caching the degraded result; fill volume, average price and timestamp are recovered from trades.
   - An empty active-account list is retried once and never cached; a missing preferred account now says whether it is inactive and lists the active account names.

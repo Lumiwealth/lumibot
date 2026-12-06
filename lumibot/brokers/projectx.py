@@ -1612,6 +1612,7 @@ class ProjectX(Broker):
             asset = self._get_asset_from_contract_id(contract_id)
             if asset is not None:
                 self._asset_cache[contract_id] = asset
+                self._learn_contract_root(contract_id, asset.symbol)
                 return asset
         except Exception as exc:
             self.logger.warning(f"Could not read contract metadata for {contract_id}: {type(exc).__name__}")
@@ -1620,6 +1621,25 @@ class ProjectX(Broker):
         # can still populate the exact exchange root and tick-based multiplier.
         return self._extract_asset_from_contract_pattern(contract_id)
 
+    # ProjectX names some products in its contract ids by an internal root that is not the
+    # exchange's (CON.F.US.EP.Z26 is ES, name "ESZ6"; CON.F.US.ENQ.H25 is NQ, name "NQH5").
+    # A full contract read gives the exchange root from the name; this table is for the
+    # degraded read (contract details throttled with HTTP 429), so a fill keeps naming the
+    # market the chart and the strategy use. Other roots are learned from full reads.
+    PROJECTX_INTERNAL_ROOTS = {"EP": "ES", "ENQ": "NQ"}
+
+    def _learn_contract_root(self, contract_id, symbol):
+        parts = str(contract_id or "").split(".")
+        if len(parts) >= 5 and parts[0] == "CON" and parts[1] == "F" and parts[3] and symbol:
+            learned = getattr(self, "_learned_contract_roots", None)
+            if learned is None:
+                learned = self._learned_contract_roots = {}
+            learned[parts[3]] = str(symbol)
+
+    def _exchange_root(self, internal_root):
+        learned = getattr(self, "_learned_contract_roots", None) or {}
+        return learned.get(internal_root) or self.PROJECTX_INTERNAL_ROOTS.get(internal_root, internal_root)
+
     def _extract_asset_from_contract_pattern(self, contract_id: str) -> Asset:
         """Extract asset symbol from common contract ID patterns to avoid API calls."""
         try:
@@ -1627,7 +1647,7 @@ class ProjectX(Broker):
             if contract_id.startswith("CON.F."):
                 parts = contract_id.split(".")
                 if len(parts) >= 5 and parts[3]:
-                    symbol = parts[3]  # Extract the symbol part
+                    symbol = self._exchange_root(parts[3])
 
                     # For continuous futures, use the base symbol as cont_future
                     # This matches what the strategy expects

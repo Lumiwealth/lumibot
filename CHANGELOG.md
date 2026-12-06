@@ -1,9 +1,13 @@
 # Changelog
 
-## 4.6.117 - Unreleased
+## 4.6.117 - 2026-12-05
 
 ### Added
 
+- **BotSpot tips in local runs (`lumibot/components/agents/botspot_hint.py`, `lumibot/traders/trader.py`, `lumibot/strategies/strategy_executor.py`, `lumibot/cli.py`, `lumibot/tools/indicators.py`):**
+  - One-time tips where people get stuck on their own computer: what the BotSpot MCP is and how to connect it at startup, a tip when a live bot starts or crashes, a short summary after a CLI backtest, and one quiet footer line on the local tearsheet. Tips never show on BotSpot itself, in CI, or when opted out, and they never raise.
+  - The crash tip says only what is true today: an always-on bot on BotSpot that stops without its owner stopping it is started again automatically and its owner is emailed.
+  - Clearer setup messages: the missing BotSpot cloud key is an info tip instead of a warning, and the OpenAI Decisions API error says where to create a key.
 - **Broker order capabilities without a connection (`lumibot/brokers/broker.py`, `docsrc/brokers.order_support.rst`):**
   - Added `Broker.order_capabilities(execution_mode=...)`, a class method that lists a broker's order types, order classes, multi-leg support and plain reasons with zero network calls. A platform can now tell before sending whether a broker supports an order, for example that TopstepX/ProjectX cannot hold an OCO bracket for a one-shot trade.
   - Declared order support for Kalshi and Polymarket (market and limit only) and multi-leg limits for Bitunix and MetaMask.
@@ -12,6 +16,13 @@
 
 ### Fixed
 
+- **TopstepX/ProjectX cancel and modify read one order, not 30 days (`lumibot/brokers/projectx.py`, `docsrc/brokers.projectx.rst`):**
+  - `ProjectX.set_order_read_markets(names)` makes each order read use the working orders plus history only since the oldest working or already-read order, and the confirm read after a cancel or modify is a fresh read. Before, a chart cancel or modify read 30 days of orders and trades twice (7 to 8 seconds on a busy Practice account). If the working-order read fails it falls back to the 30-day read.
+- **Discord account summary values (`lumibot/strategies/_strategy.py`):** position values apply the contract multiplier for options and futures and accept Decimal quotes. (PR #1345)
+- **Scheduled-state backup with date keys (`lumibot/strategies/_strategy.py`):** backing up `self.vars` no longer crashes on Timestamp or date dictionary keys. (PR #1211)
+- **Tradier and Schwab option symbols (`lumibot/tools/helpers.py`):** option strikes are rounded when building OCC symbols. (PR #1328)
+- **Polars detection in backtests (`lumibot/backtesting/backtesting_broker.py`):** a pandas frame is no longer mistaken for a polars frame on pandas versions that add `DataFrame.select`. (PR #1279)
+- **MetaMask/Hyperliquid prices above 99,999 (`lumibot/tools/metamask/venue.py`):** whole-number prices keep their value. (PR #1370)
 - **Phemex perpetual cancel and amend in Hedge mode (`lumibot/brokers/ccxt.py`, `docsrc/brokers.ccxt.rst`):**
   - An order read back from Phemex's open-order list carries no hedge leg, so ccxt sent `posSide="Merged"` and a Hedge-mode account refused the cancel or amend with 20004 (`TE_ERR_INCONSISTENT_POS_MODE`); the order stayed open. On 20004 LumiBot now resends once in the other form (the order's own Long/Short leg, or `Merged` for a One-Way account) and remembers the leg. Other errors are not retried. Phemex numeric `posSide` values (1 Long, 2 Short) are also read on import.
 - **ProjectX fills no longer vanish under rate limits (`lumibot/brokers/projectx.py`, `lumibot/tools/projectx_helpers.py`):**
@@ -21,6 +32,10 @@
   - Preserve held option contract multipliers in drift valuation, preventing spurious drift and incorrect standard-contract resize orders. (PR #1225)
 - **Percentage trailing stops in backtests: corrected docs and regression tests (`docsrc/entities.order.rst`, `docs/BROKER_ORDER_SEMANTICS.md`, `tests/test_percentage_trailing_stop_ratcheting.py`):**
   - Correct the backtesting 2% example to use `trail_percent=0.02` and document the directional rule: buy stops follow price decreases and sell stops retain their threshold on pullbacks. Regression tests cover every order side and both quote and OHLC fills; the ratchet fix itself shipped in an earlier release. (PR #1224)
+
+### Not in this release
+
+- The backtest decision-price prompt rule (15cd7005c) is held for 4.6.118 so it ships with its own real-model eval run. 4.6.117 has no agent prompt, skill or tool change.
 
 ## 4.6.116 - 2026-12-02
 

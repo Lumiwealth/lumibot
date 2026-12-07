@@ -1,5 +1,7 @@
 # Changelog
 
+## 4.6.120 - Unreleased
+
 ## 4.6.119 - 2026-12-07
 
 ### Fixed

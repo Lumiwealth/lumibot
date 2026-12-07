@@ -1,6 +1,22 @@
 # Changelog
 
-## 4.6.120 - Unreleased
+## 4.6.120 - 2026-12-07
+
+### Fixed
+
+- **Live trading startup rate-limit storm & crash-to-zombie exit (`lumibot/strategies/_strategy.py`, `lumibot/data_sources/schwab_data.py`, `lumibot/strategies/strategy_executor.py`, `lumibot/traders/trader.py`):**
+  - `_update_cash_with_dividends()` now returns immediately in live trading (`not self.is_backtesting`) because live brokers credit dividends natively, eliminating the startup per-symbol historical-price HTTP storm across open equity positions (e.g. 100+ stock holdings exhausting Schwab's per-minute budget before iteration 1). `SchwabData.get_yesterday_dividends()` also returns an empty `AssetsMapping({})` with zero HTTP requests. Backtesting dividend accounting is unchanged.
+  - Unhandled live `on_trading_iteration` crashes (`_on_bot_crash()` -> `gracefully_exit()`) now set `stop_event`, record `executor.exception`, shut down APScheduler safely without self-joining the crashing worker thread, exit `_run_trading_session()` immediately instead of falling into a multi-hour `await_market_to_close()` zombie wait, and propagate the exception from `Trader._join_pool()` so process supervisors detect the failure cleanly.
+  - Live persistent-state backup now snapshots mutable `dict`/`set`/`list` containers and retries transient concurrent-mutation errors when async order callbacks update `self.vars` during an iteration backup.
+- **Order status `StrEnum` fidelity & multi-order cancel error surfacing (`lumibot/entities/order.py`, `lumibot/brokers/broker.py`):**
+  - `Order.status` now normalizes known status values (including plain strings such as `Broker.FILLED_ORDER`) into canonical `Order.OrderStatus` `StrEnum` members, preserving `.name` while remaining 100% backwards-compatible with string equality (`order.status == "fill"`), `str()`, `is_filled()`, and JSON serialization.
+  - `Broker.cancel_orders()` now waits for every cancel future, cancels all remaining orders even if one fails, logs per-order errors, and raises the resulting failure instead of silently swallowing broker HTTP errors.
+- **Schwab order lifecycle, cancel reconciliation, and market-data hardening (`lumibot/brokers/schwab.py`, `lumibot/data_sources/schwab_data.py`):**
+  - Added a staleness escape hatch for orders stuck in local `CANCELLING` when Schwab continues reporting `WORKING` across consecutive polls (`>= 3` polls or `>= 30s` with no `PENDING_CANCEL`/`CANCELED`), reverting local status to `NEW` (or `PARTIALLY_FILLED` when fills exist) with a warning so strategies can safely retry cancellation.
+  - Terminal `FILLED` snapshots whose full quantity was previously booked via `PARTIALLY_FILLED` snapshots now dispatch `on_filled_order` once without adding duplicate transactions or double-firing on repeated `FILLED` polls.
+  - `Schwab.cancel_order()` now reconciles authoritative `EXPIRED` and `REJECTED` snapshots on HTTP 400/409 responses (alongside `FILLED` and `CANCELED`) instead of leaving terminal orders stuck in `_new_orders`.
+  - `_reduce_schwab_order_snapshot()` now preserves terminal `Order.OrderStatus.EXPIRED` status instead of overwriting it to `ERROR`, and `_pull_broker_all_orders()` guards non-list HTTP 200 JSON payloads and returns `[]` with a warning.
+  - `SchwabData` now filters non-finite (`NaN`/`Inf`) numeric fields to `None` in `get_quote()`, `get_last_price()`, and `get_last_prices()`, and returns a falsy empty `Chains({})` (without caching it for 900s) when `callExpDateMap` and `putExpDateMap` are missing or empty.
 
 ## 4.6.119 - 2026-12-07
 

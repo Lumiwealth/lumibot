@@ -259,6 +259,7 @@ class Order:
     _ORDER_CLASS_BY_VALUE = {oc.value: oc for oc in OrderClass}
     _ORDER_CLASS_VALUES_STR = ", ".join(oc.value for oc in OrderClass)
     _ORDER_TYPE_VALUES_STR = ", ".join(ot.value for ot in OrderType)
+    _ORDER_STATUS_BY_VALUE = {status.value: status for status in OrderStatus}
 
     def __init__(
         self,
@@ -517,7 +518,7 @@ class Order:
         self.symbol = self.asset.symbol if self.asset else None
         self.identifier = identifier if identifier else _uuid4_hex()
         self.parent_identifier = None
-        self._status = "unprocessed"
+        self._status = Order.OrderStatus.UNPROCESSED
         self._date_created = date_created
         self.side = None
         self.time_in_force = time_in_force
@@ -1190,13 +1191,19 @@ class Order:
             self.status_updated_at = datetime.datetime.now(datetime.timezone.utc)
 
     def _set_status_value(self, value):
+        if isinstance(value, Order.OrderStatus):
+            self._status = value
+            return
         if value and isinstance(value, str):
-            if value.lower() in STATUS_ALIAS_MAP:
-                self._status = STATUS_ALIAS_MAP[value.lower()]
-            elif value.lower() in VALID_STATUS:
-                self._status = value.lower()
+            normalized = value.lower()
+            canonical = STATUS_ALIAS_MAP.get(normalized, normalized)
+            enum_member = Order._ORDER_STATUS_BY_VALUE.get(canonical)
+            if enum_member is not None:
+                self._status = enum_member
+            elif canonical in VALID_STATUS:
+                self._status = canonical
             else:
-                self._status = value.lower()
+                self._status = canonical
                 # Log an error
                 logger.error(f"Invalid order status: {value}")
 

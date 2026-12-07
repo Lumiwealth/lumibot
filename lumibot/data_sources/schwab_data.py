@@ -385,7 +385,11 @@ class SchwabData(DataSource):
                     return False
 
                 option_dates = data[map_key]
+                if not isinstance(option_dates, dict):
+                    return False
                 for exp_date_str, strikes_data in option_dates.items():
+                    if not isinstance(strikes_data, dict):
+                        continue
                     # Format the expiration date (assumed format: YYYY-MM-DD:days_to_expiry)
                     exp_date = exp_date_str.split(':')[0]  # Extract just the date part
 
@@ -436,6 +440,7 @@ class SchwabData(DataSource):
 
             if not success:
                 logger.error(colored(f"No option data found for {asset.symbol}", "red"))
+                return _get_chains_class()({})
 
             # Wrap into Chains entity for richer interface (backwards-compatible: Chains inherits dict)
             try:
@@ -783,6 +788,38 @@ class SchwabData(DataSource):
             logger.error(colored(f"Error getting historical prices for {asset.symbol}: {str(e)}", "red"))
             return None
 
+    def get_yesterday_dividends(self, assets, quote=None):
+        """Return empty dividend mapping for Schwab live data without issuing per-symbol HTTP calls.
+
+        Schwab price-history candles do not include dividend fields and live Schwab accounts
+        credit dividends directly to account cash.
+        """
+        from lumibot.entities import AssetsMapping
+
+        return AssetsMapping({})
+
+    @staticmethod
+    def _finite_float_or_none(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        return numeric if math.isfinite(numeric) else None
+
+    @staticmethod
+    def _finite_size_or_none(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(numeric) else None
+
     def get_last_price(self, asset, quote=None, exchange=None) -> Union[float, Decimal, None]:
         """
         Get the last price of an asset from Schwab API.
@@ -803,9 +840,11 @@ class SchwabData(DataSource):
             # Get the quote for the asset
             asset_quote = self.get_quote(asset, quote, exchange)
 
-            # If we have a valid quote with a price, return it
+            # If we have a valid quote with a finite price, return it
             if asset_quote and asset_quote.price is not None:
-                return float(asset_quote.price)
+                price_val = self._finite_float_or_none(asset_quote.price)
+                if price_val is not None:
+                    return price_val
 
             logger.warning(colored(f"Could not find last price for {asset.symbol}", "yellow"))
             return None
@@ -837,13 +876,17 @@ class SchwabData(DataSource):
         times = [value for value in (quote_time, bid_time, ask_time) if value is not None]
         timestamp = max(times) if times else datetime.datetime.now(datetime.timezone.utc)
         return _get_quote_class()(
-            asset=asset, price=quote_info.get("lastPrice"),
-            bid=quote_info.get("bidPrice"), ask=quote_info.get("askPrice"),
-            volume=quote_info.get("totalVolume"), timestamp=timestamp,
+            asset=asset,
+            price=self._finite_float_or_none(quote_info.get("lastPrice")),
+            bid=self._finite_float_or_none(quote_info.get("bidPrice")),
+            ask=self._finite_float_or_none(quote_info.get("askPrice")),
+            volume=self._finite_size_or_none(quote_info.get("totalVolume")),
+            timestamp=timestamp,
             quote_time=quote_time, bid_time=bid_time, ask_time=ask_time,
-            bid_size=quote_info.get("bidSize"), ask_size=quote_info.get("askSize"),
-            change=quote_info.get("netChange"),
-            percent_change=quote_info.get("netPercentChangeInDouble"),
+            bid_size=self._finite_size_or_none(quote_info.get("bidSize")),
+            ask_size=self._finite_size_or_none(quote_info.get("askSize")),
+            change=self._finite_float_or_none(quote_info.get("netChange")),
+            percent_change=self._finite_float_or_none(quote_info.get("netPercentChangeInDouble")),
             raw_data=asset_quote, symbol_used=symbol,
         )
 
@@ -1114,7 +1157,9 @@ class SchwabData(DataSource):
         for asset in supported:
             asset_quote = quotes.get(asset)
             if asset_quote is not None and asset_quote.price is not None:
-                result[asset] = float(asset_quote.price)
+                price_val = self._finite_float_or_none(asset_quote.price)
+                if price_val is not None:
+                    result[asset] = price_val
         return AssetsMapping(result)
 
     def get_quote(self, asset, quote=None, exchange=None) -> Quote:

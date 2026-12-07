@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 from queue import Empty, Queue
-from threading import Event, Lock, RLock, Thread
+from threading import Event, Lock, RLock, Thread, current_thread
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
@@ -1678,6 +1678,7 @@ class StrategyExecutor(Thread):
                 self.exception = e
                 raise
 
+            self.exception = e
             self._on_bot_crash(e)
 
     @lifecycle_method
@@ -1733,6 +1734,13 @@ class StrategyExecutor(Thread):
 
 
     def gracefully_exit(self):
+        # Signal stop_event FIRST so any live trading loop or market wait exits
+        # cleanly instead of recreating the scheduler or falling into a multi-hour
+        # await_market_to_close() zombie wait after a crash or shutdown.
+        stop_event = getattr(self, "stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+
         # Shutdown APScheduler FIRST to prevent infinite error loops during exit
         if hasattr(self, 'scheduler') and self.scheduler is not None:
             try:
@@ -1745,7 +1753,9 @@ class StrategyExecutor(Thread):
                     self.scheduler.shutdown(wait=False)
                 job_executor = getattr(self, "_scheduler_job_executor", None)
                 if job_executor is not None:
-                    job_executor.shutdown(wait=True)
+                    pool_threads = getattr(getattr(job_executor, "_pool", None), "_threads", None)
+                    in_worker_thread = bool(pool_threads and current_thread() in pool_threads)
+                    job_executor.shutdown(wait=not in_worker_thread)
                     self._scheduler_job_executor = None
                 # Set scheduler to None to prevent reuse
                 self.scheduler = None
@@ -2578,7 +2588,7 @@ class StrategyExecutor(Thread):
 
                 # Get the current jobs from the scheduler (may be None if gracefully exited previously)
                 if self.scheduler is None:
-                    if not self.should_continue:
+                    if not self.should_continue or self.exception is not None:
                         break
                     self.strategy.log_message("⚠️ Scheduler is None, attempting to recreate", color="yellow")
                     # Attempt to re-create and start the scheduler
@@ -2599,7 +2609,13 @@ class StrategyExecutor(Thread):
                 # Handle LifeCycle methods
                 self._handle_lifecycle_methods()
 
-                time.sleep(1)  # Sleep to save CPU
+                self.stop_event.wait(1)  # Interruptible sleep to save CPU
+
+            # If the live loop exited because the strategy stopped, crashed (gracefully_exit),
+            # or the broker signaled shutdown, return immediately instead of falling into
+            # await_market_to_close() in a zombie state with no active scheduler.
+            if not self.should_continue or not self.broker.should_continue() or self.exception is not None:
+                return
 
         #####
         # The main loop for backtesting if strategy is 24 hours
@@ -2927,6 +2943,10 @@ class StrategyExecutor(Thread):
                             raise e  # Re-raise original exception to preserve error message for tests
 
                     # Different logic for continuous vs non-continuous markets
+                    if not self.should_continue or not self.broker.should_continue():
+                        break
+                    if not self.strategy.is_backtesting and self.exception is not None:
+                        break
                     if self._is_pandas_daily_data_source():
                         # Pandas daily backtests advance via ``_process_pandas_daily_data`` (date-index driven),
                         # so we must NOT also advance via the exchange trading calendar.
@@ -2942,6 +2962,10 @@ class StrategyExecutor(Thread):
                         if not self._advance_to_next_trading_day():
                             # Can't advance to next day (end of backtest period)
                             break
+            if not self.strategy.is_backtesting and self.exception is not None:
+                self.result = self.strategy._analysis if hasattr(self.strategy, "_analysis") else {}
+                return False
+
             try:
                 # In backtesting we sometimes use ``stop_event`` as an internal sentinel to end the
                 # simulation loop (e.g., the pure Pandas daily fast-path sets it when the data index

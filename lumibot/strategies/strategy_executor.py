@@ -169,6 +169,8 @@ class StrategyExecutor(Thread):
         self.priority_queue = Queue()
         self._event_drain_lock = RLock()
         self._smart_limit_lock = RLock()
+        self._graceful_exit_lock = RLock()
+        self._exiting = False
         self._smart_limit_pending_replacements = {}
         self._live_iteration_callbacks_ready = False
 
@@ -1678,8 +1680,22 @@ class StrategyExecutor(Thread):
                 self.exception = e
                 raise
 
-            self.exception = e
-            self._on_bot_crash(e)
+            # Hold _graceful_exit_lock across crash handling + gracefully_exit so
+            # StrategyExecutor.run() never returns before on_bot_crash, broker
+            # disconnect, and self.vars backup finish on this worker thread.
+            exit_lock = getattr(self, "_graceful_exit_lock", None)
+            if exit_lock is not None:
+                exit_lock.acquire()
+            try:
+                self._exiting = True
+                self.exception = e
+                self._on_bot_crash(e)
+            finally:
+                stop_event = getattr(self, "stop_event", None)
+                if stop_event is not None:
+                    stop_event.set()
+                if exit_lock is not None:
+                    exit_lock.release()
 
     @lifecycle_method
     @trace_stats
@@ -1734,50 +1750,57 @@ class StrategyExecutor(Thread):
 
 
     def gracefully_exit(self):
-        # Signal stop_event FIRST so any live trading loop or market wait exits
-        # cleanly instead of recreating the scheduler or falling into a multi-hour
-        # await_market_to_close() zombie wait after a crash or shutdown.
-        stop_event = getattr(self, "stop_event", None)
-        if stop_event is not None:
-            stop_event.set()
+        exit_lock = getattr(self, "_graceful_exit_lock", None)
+        if exit_lock is not None:
+            exit_lock.acquire()
+        try:
+            self._exiting = True
 
-        # Shutdown APScheduler FIRST to prevent infinite error loops during exit
-        if hasattr(self, 'scheduler') and self.scheduler is not None:
-            try:
-                if self.scheduler.running:
-                    # Remove all jobs first to prevent new scheduling
-                    self.scheduler.remove_all_jobs()
-                    # APScheduler holds its jobs lock while shutting down executors.
-                    # A running iteration can need that lock to read its next run.
-                    # Stop dispatch first, then join our workers outside scheduler locks.
-                    self.scheduler.shutdown(wait=False)
-                job_executor = getattr(self, "_scheduler_job_executor", None)
-                if job_executor is not None:
-                    pool_threads = getattr(getattr(job_executor, "_pool", None), "_threads", None)
-                    in_worker_thread = bool(pool_threads and current_thread() in pool_threads)
-                    job_executor.shutdown(wait=not in_worker_thread)
-                    self._scheduler_job_executor = None
-                # Set scheduler to None to prevent reuse
-                self.scheduler = None
-            except Exception as e:
-                # Log but don't let scheduler shutdown errors prevent graceful exit
-                print(f"Warning: Error shutting down scheduler: {e}")
-                # Force set to None even if shutdown failed
-                self.scheduler = None
-        
-        if self.broker.IS_BACKTESTING_BROKER:
-            self.strategy._dump_stats()
+            # Shutdown APScheduler FIRST to prevent infinite error loops during exit
+            if hasattr(self, 'scheduler') and self.scheduler is not None:
+                try:
+                    if self.scheduler.running:
+                        # Remove all jobs first to prevent new scheduling
+                        self.scheduler.remove_all_jobs()
+                        # APScheduler holds its jobs lock while shutting down executors.
+                        # A running iteration can need that lock to read its next run.
+                        # Stop dispatch first, then join our workers outside scheduler locks.
+                        self.scheduler.shutdown(wait=False)
+                    job_executor = getattr(self, "_scheduler_job_executor", None)
+                    if job_executor is not None:
+                        pool_threads = getattr(getattr(job_executor, "_pool", None), "_threads", None)
+                        in_worker_thread = bool(pool_threads and current_thread() in pool_threads)
+                        job_executor.shutdown(wait=not in_worker_thread)
+                        self._scheduler_job_executor = None
+                    # Set scheduler to None to prevent reuse
+                    self.scheduler = None
+                except Exception as e:
+                    # Log but don't let scheduler shutdown errors prevent graceful exit
+                    print(f"Warning: Error shutting down scheduler: {e}")
+                    # Force set to None even if shutdown failed
+                    self.scheduler = None
 
-        if self.strategy.broker is not None and hasattr(self.strategy.broker, '_close_connection'):
-            self.strategy.broker._close_connection()
+            if self.broker.IS_BACKTESTING_BROKER:
+                self.strategy._dump_stats()
 
-        # Stop and cleanup check_queue thread
-        self.check_queue_stop_event.set()
-        if hasattr(self, 'check_queue_thread') and self.check_queue_thread is not None:
-            if self.check_queue_thread.is_alive():
-                self.check_queue_thread.join(timeout=5.0)
+            if self.strategy.broker is not None and hasattr(self.strategy.broker, '_close_connection'):
+                self.strategy.broker._close_connection()
 
-        self.strategy.backup_variables_to_db()
+            # Stop and cleanup check_queue thread
+            self.check_queue_stop_event.set()
+            if hasattr(self, 'check_queue_thread') and self.check_queue_thread is not None:
+                if self.check_queue_thread.is_alive():
+                    self.check_queue_thread.join(timeout=5.0)
+
+            self.strategy.backup_variables_to_db()
+        finally:
+            # Signal stop_event AFTER broker disconnect & variable backup finish so
+            # StrategyExecutor.run() never exits before graceful cleanup completes.
+            stop_event = getattr(self, "stop_event", None)
+            if stop_event is not None:
+                stop_event.set()
+            if exit_lock is not None:
+                exit_lock.release()
 
     def __del__(self):
         """Destructor to ensure scheduler is shut down when executor is garbage collected"""
@@ -2588,7 +2611,7 @@ class StrategyExecutor(Thread):
 
                 # Get the current jobs from the scheduler (may be None if gracefully exited previously)
                 if self.scheduler is None:
-                    if not self.should_continue or self.exception is not None:
+                    if not self.should_continue or getattr(self, "_exiting", False) or self.exception is not None:
                         break
                     self.strategy.log_message("⚠️ Scheduler is None, attempting to recreate", color="yellow")
                     # Attempt to re-create and start the scheduler
@@ -2612,9 +2635,18 @@ class StrategyExecutor(Thread):
                 self.stop_event.wait(1)  # Interruptible sleep to save CPU
 
             # If the live loop exited because the strategy stopped, crashed (gracefully_exit),
-            # or the broker signaled shutdown, return immediately instead of falling into
-            # await_market_to_close() in a zombie state with no active scheduler.
-            if not self.should_continue or not self.broker.should_continue() or self.exception is not None:
+            # or the broker signaled shutdown, wait for any in-flight graceful cleanup to finish
+            # and return immediately instead of falling into await_market_to_close().
+            if (
+                not self.should_continue
+                or not self.broker.should_continue()
+                or getattr(self, "_exiting", False)
+                or self.exception is not None
+            ):
+                exit_lock = getattr(self, "_graceful_exit_lock", None)
+                if exit_lock is not None:
+                    with exit_lock:
+                        pass
                 return
 
         #####
@@ -2943,7 +2975,11 @@ class StrategyExecutor(Thread):
                             raise e  # Re-raise original exception to preserve error message for tests
 
                     # Different logic for continuous vs non-continuous markets
-                    if not self.should_continue or not self.broker.should_continue():
+                    if (
+                        not self.should_continue
+                        or not self.broker.should_continue()
+                        or getattr(self, "_exiting", False)
+                    ):
                         break
                     if not self.strategy.is_backtesting and self.exception is not None:
                         break
@@ -2962,6 +2998,10 @@ class StrategyExecutor(Thread):
                         if not self._advance_to_next_trading_day():
                             # Can't advance to next day (end of backtest period)
                             break
+            exit_lock = getattr(self, "_graceful_exit_lock", None)
+            if exit_lock is not None:
+                with exit_lock:
+                    pass
             if not self.strategy.is_backtesting and self.exception is not None:
                 self.result = self.strategy._analysis if hasattr(self.strategy, "_analysis") else {}
                 return False

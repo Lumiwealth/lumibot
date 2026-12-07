@@ -250,6 +250,7 @@ class _FakeLiveBroker(Broker):
         return None
 
     def _close_connection(self):
+        time.sleep(0.05)
         self.closed = True
 
     def cancel_order(self, order):
@@ -311,7 +312,13 @@ def test_bug2_live_crash_exits_cleanly_without_sleeping_until_market_close():
     strat.is_backtesting = False
     strat.send_update_to_cloud = lambda: True
     strat.send_account_summary_to_discord = lambda: None
-    strat.backup_variables_to_db = lambda: None
+    vars_backed_up = []
+
+    def _slow_backup():
+        time.sleep(0.05)
+        vars_backed_up.append(True)
+
+    strat.backup_variables_to_db = _slow_backup
     strat.load_variables_from_db = lambda: None
 
     trader = Trader(logfile="", backtest=False)
@@ -338,6 +345,7 @@ def test_bug2_live_crash_exits_cleanly_without_sleeping_until_market_close():
     assert elapsed < 4.0, f"Crashed live strategy stalled for {elapsed:.2f}s"
     assert broker.await_close_calls == 0, "Zombie bug: crashed live strategy entered await_market_to_close()"
     assert broker.closed is True
+    assert vars_backed_up == [True]
     assert crash_callbacks == ["boom_in_live_iteration"]
     assert strat._executor.stop_event.is_set()
     assert isinstance(strat._executor.exception, RuntimeError)

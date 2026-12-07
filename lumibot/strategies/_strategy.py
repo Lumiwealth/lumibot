@@ -1067,6 +1067,8 @@ class _Strategy:
         self.should_backup_variables_to_database = should_backup_variables_to_database
         self.should_send_summary_to_discord = should_send_summary_to_discord
         self._last_backup_state = None
+        self._scheduled_state_loaded_once = False
+        self._scheduled_state_lock = threading.RLock()
         self.vars = Vars()
         self.agents = _lazy_strategy_component("lumibot.components.agents", "AgentManager", self)
         self.indicators = _lazy_strategy_component("lumibot.indicators", "Indicators", self)
@@ -5190,6 +5192,18 @@ class _Strategy:
         return bool(os.environ.get("LUMIBOT_SCHEDULED_STATE_FILE"))
 
     @staticmethod
+    def _chains_cls():
+        from lumibot.entities.chains import Chains
+        return Chains
+
+    def _get_scheduled_state_lock(self):
+        lock = getattr(self, "_scheduled_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._scheduled_state_lock = lock
+        return lock
+
+    @staticmethod
     def _encode_variable_for_backup(value):
         if isinstance(value, Asset):
             # Plain to_dict JSON loses the type required by position/chart APIs.
@@ -5200,6 +5214,12 @@ class _Strategy:
         if isinstance(value, datetime.date):
             return {"__lumibot_type__": "date", "value": value.isoformat()}
         if isinstance(value, dict):
+            chains_cls = _Strategy._chains_cls()
+            if isinstance(value, chains_cls):
+                return {
+                    "__lumibot_type__": "Chains",
+                    "value": {key: _Strategy._encode_variable_for_backup(nested) for key, nested in value.items()},
+                }
             if any(not isinstance(key, (str, int, float, bool, type(None))) for key in value):
                 # JSON object keys cannot hold typed envelopes; preserve them as pairs.
                 return {
@@ -5219,7 +5239,18 @@ class _Strategy:
                 "__lumibot_type__": "tuple",
                 "value": [_Strategy._encode_variable_for_backup(nested) for nested in value],
             }
-        if isinstance(value, (list, set)):
+        if isinstance(value, set):
+            # Preserve existing contract for Asset sets (tested as list containers across restarts)
+            # while keeping standard identifier/primitive sets intact so .add() never crashes.
+            if any(isinstance(nested, Asset) for nested in value):
+                return [_Strategy._encode_variable_for_backup(nested) for nested in value]
+            encoded_items = [_Strategy._encode_variable_for_backup(nested) for nested in value]
+            encoded_items.sort(key=lambda item: _json_dumps(item, sort_keys=True, cls=_safe_json_encoder_class()))
+            return {
+                "__lumibot_type__": "set",
+                "value": encoded_items,
+            }
+        if isinstance(value, list):
             return [_Strategy._encode_variable_for_backup(nested) for nested in value]
         return value
 
@@ -5237,6 +5268,14 @@ class _Strategy:
                         key: _Strategy._decode_variable_from_backup(nested)
                         for key, nested in value["value"].items()
                     }
+                if value["__lumibot_type__"] == "Chains":
+                    chains_cls = _Strategy._chains_cls()
+                    return chains_cls(
+                        {
+                            key: _Strategy._decode_variable_from_backup(nested)
+                            for key, nested in value["value"].items()
+                        }
+                    )
                 if value["__lumibot_type__"] == "Asset":
                     return Asset.from_dict(value["value"])
                 if value["__lumibot_type__"] == "datetime":
@@ -5245,6 +5284,8 @@ class _Strategy:
                     return datetime.datetime.strptime(value["value"], "%Y-%m-%d").date()
                 if value["__lumibot_type__"] == "tuple":
                     return tuple(_Strategy._decode_variable_from_backup(nested) for nested in value["value"])
+                if value["__lumibot_type__"] == "set":
+                    return {_Strategy._decode_variable_from_backup(nested) for nested in value["value"]}
             return {key: _Strategy._decode_variable_from_backup(nested) for key, nested in value.items()}
         if isinstance(value, list):
             return [_Strategy._decode_variable_from_backup(nested) for nested in value]
@@ -5278,6 +5319,8 @@ class _Strategy:
             return Asset.from_dict(saved)
         if isinstance(saved, dict) and isinstance(initialized, dict):
             return {key: cls._restore_legacy_assets(value, initialized.get(key)) for key, value in saved.items()}
+        if isinstance(initialized, set) and isinstance(saved, list):
+            return {cls._restore_legacy_assets(value, None) for value in saved}
         if isinstance(saved, (list, tuple)) and isinstance(initialized, (list, tuple)):
             restored = [cls._restore_legacy_assets(value, initialized[index] if index < len(initialized) else None)
                         for index, value in enumerate(saved)]
@@ -5319,81 +5362,91 @@ class _Strategy:
         if not state_file:
             return
 
-        try:
-            with open(state_file, "r", encoding="utf-8") as f:
-                original_json = f.read()
-            decoded = self._deserialize_variables_from_backup(original_json)
-            data = self._restore_legacy_assets(decoded, self.vars.all())
-            if self._serialize_variables_for_backup(decoded) != self._serialize_variables_for_backup(data):
-                # Preserve original bytes before any variable or state write.
-                digest = hashlib.sha256(original_json.encode("utf-8")).hexdigest()
-                backup_path = f"{state_file}.legacy-{digest}.bak"
-                try:
-                    fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                except FileExistsError:
-                    with open(backup_path, "r", encoding="utf-8") as backup:
-                        if backup.read() != original_json:
-                            raise ValueError("Legacy state backup does not match original bytes")
-                else:
-                    with os.fdopen(fd, "w", encoding="utf-8") as backup:
-                        backup.write(original_json)
-        except FileNotFoundError:
-            self.logger.info("Scheduled state file does not exist yet. Not restoring variables.")
-            return
+        with _Strategy._get_scheduled_state_lock(self):
+            # A resident live process owns in-memory self.vars after its initial boot restore.
+            # Reloading the local disk snapshot on later iterations overwrites mutations written
+            # by async order callbacks (such as on_filled_order hedge guards) between iterations.
+            if getattr(self, "_scheduled_state_loaded_once", False):
+                return
 
-        for key, value in data.items():
-            self.vars.set(key, value)
+            try:
+                with open(state_file, "r", encoding="utf-8") as f:
+                    original_json = f.read()
+                decoded = self._deserialize_variables_from_backup(original_json)
+                data = self._restore_legacy_assets(decoded, self.vars.all())
+                if self._serialize_variables_for_backup(decoded) != self._serialize_variables_for_backup(data):
+                    # Preserve original bytes before any variable or state write.
+                    digest = hashlib.sha256(original_json.encode("utf-8")).hexdigest()
+                    backup_path = f"{state_file}.legacy-{digest}.bak"
+                    try:
+                        fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    except FileExistsError:
+                        with open(backup_path, "r", encoding="utf-8") as backup:
+                            if backup.read() != original_json:
+                                raise ValueError("Legacy state backup does not match original bytes")
+                    else:
+                        with os.fdopen(fd, "w", encoding="utf-8") as backup:
+                            backup.write(original_json)
+            except FileNotFoundError:
+                self._scheduled_state_loaded_once = True
+                self.logger.info("Scheduled state file does not exist yet. Not restoring variables.")
+                return
 
-        self._restore_order_ownership()
-        self._last_backup_state = self._serialize_variables_for_backup(self.vars.all())
-        self.logger.info("Variables loaded successfully from scheduled state file")
+            for key, value in data.items():
+                self.vars.set(key, value)
+
+            self._restore_order_ownership()
+            self._last_backup_state = self._serialize_variables_for_backup(self.vars.all())
+            self._scheduled_state_loaded_once = True
+            self.logger.info("Variables loaded successfully from scheduled state file")
 
     def _backup_variables_to_scheduled_state_file(self):
         state_file = os.environ.get("LUMIBOT_SCHEDULED_STATE_FILE")
         if not state_file:
             return
 
-        vars_payload = dict(self.vars.all())
-        # Prune orphan `_agent_runtime_state` when the current strategy revision registers no
-        # AI agents (prevents stale multi-hundred-KB agent history blobs from persisting across
-        # strategy revisions after agents are removed).
-        if "_agent_runtime_state" in vars_payload:
-            agents_mgr = getattr(self, "_agents_manager", None) or getattr(self, "_agents", None)
-            registered_agents = getattr(agents_mgr, "_agents", None) if agents_mgr is not None else None
-            if not registered_agents:
-                vars_payload.pop("_agent_runtime_state", None)
-                try:
-                    self.vars.delete("_agent_runtime_state")
-                except Exception:
+        with _Strategy._get_scheduled_state_lock(self):
+            vars_payload = dict(self.vars.all())
+            # Prune orphan `_agent_runtime_state` when the current strategy revision registers no
+            # AI agents (prevents stale multi-hundred-KB agent history blobs from persisting across
+            # strategy revisions after agents are removed).
+            if "_agent_runtime_state" in vars_payload:
+                agents_mgr = getattr(self, "_agents_manager", None) or getattr(self, "_agents", None)
+                registered_agents = getattr(agents_mgr, "_agents", None) if agents_mgr is not None else None
+                if not registered_agents:
+                    vars_payload.pop("_agent_runtime_state", None)
                     try:
-                        del self.vars._data["_agent_runtime_state"]
+                        self.vars.delete("_agent_runtime_state")
                     except Exception:
-                        pass
+                        try:
+                            del self.vars._data["_agent_runtime_state"]
+                        except Exception:
+                            pass
 
-        state_json = self._serialize_variables_for_backup(vars_payload)
-        if state_json == self._last_backup_state:
-            self.logger.info("No variables changed. Not backing up scheduled state.")
-            return
+            state_json = self._serialize_variables_for_backup(vars_payload)
+            if state_json == self._last_backup_state:
+                self.logger.info("No variables changed. Not backing up scheduled state.")
+                return
 
-        state_dir = os.path.dirname(state_file)
-        if state_dir:
-            os.makedirs(state_dir, exist_ok=True)
-        tmp_path = f"{state_file}.{os.getpid()}.{_uuid4().hex}.tmp"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(state_json)
-            os.replace(tmp_path, state_file)
-            os.chmod(state_file, 0o600)
-        except Exception:
+            state_dir = os.path.dirname(state_file)
+            if state_dir:
+                os.makedirs(state_dir, exist_ok=True)
+            tmp_path = f"{state_file}.{os.getpid()}.{_uuid4().hex}.tmp"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                os.unlink(tmp_path)
-            except FileNotFoundError:
-                pass
-            raise
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(state_json)
+                os.replace(tmp_path, state_file)
+                os.chmod(state_file, 0o600)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except FileNotFoundError:
+                    pass
+                raise
 
-        self._last_backup_state = state_json
-        self.logger.info("Variables backed up successfully to scheduled state file")
+            self._last_backup_state = state_json
+            self.logger.info("Variables backed up successfully to scheduled state file")
 
     def backup_variables_to_db(self):
         if self.is_backtesting:

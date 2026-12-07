@@ -300,7 +300,7 @@ class SchwabData(DataSource):
         """
         if self.client is None:
             logger.error(colored("No Schwab client available for get_chains", "red"))
-            return {}
+            return _get_chains_class()({})
 
         # Initialize chains structure
         chains = {
@@ -373,7 +373,7 @@ class SchwabData(DataSource):
 
             data = fetch_chain_data()
             if data is None:
-                return {}
+                return _get_chains_class()({})
 
             # Extract option data for both call and put types
             success = False
@@ -414,7 +414,7 @@ class SchwabData(DataSource):
                 params["strike_range"] = self.client.Options.StrikeRange.ALL
                 data = fetch_chain_data()
                 if data is None:
-                    return {}
+                    return _get_chains_class()({})
                 chains["Chains"] = {"CALL": {}, "PUT": {}}
                 call_success = extract_option_data("CALL")
                 put_success = extract_option_data("PUT")
@@ -445,7 +445,7 @@ class SchwabData(DataSource):
 
         except Exception as e:
             logger.error(colored(f"Error getting option chains for {asset.symbol}: {str(e)}", "red"))
-            return {}
+            return _get_chains_class()({})
 
     def get_chain_full_info(
         self, asset: Asset, expiry, chains=None, underlying_price=None,

@@ -1,6 +1,14 @@
 # Changelog
 
-## 4.6.119 - Unreleased
+## 4.6.119 - 2026-12-07
+
+### Fixed
+
+- **Live persistent state no longer rewinds `self.vars` between iterations or drops `set`/`Chains` types (`lumibot/strategies/_strategy.py`, `lumibot/strategies/strategy_executor.py`):**
+  - Resident always-on live bots with persistent state enabled (`LUMIBOT_PERSISTENT_STATE_ENABLED=true`) previously reloaded `LUMIBOT_SCHEDULED_STATE_FILE` at the start of every `on_trading_iteration`, overwriting in-memory mutations written by `on_filled_order` / `on_partially_filled_order` / `on_canceled_order` / `on_error_order` between iterations (which could reset hedge guards and submit duplicate hedge orders for the same fill). State is now restored once per resident process at startup, order lifecycle callbacks immediately flush `self.vars` to persistent state under a re-entrant lock, Python identifier `set`s and `Chains` objects round-trip without degrading to `list`/`dict`, and legacy list-encoded sets auto-heal on restore when initialized as `set()`.
+- **Schwab option chains and `CANCELLING`-after-fill order reconciliation (`lumibot/data_sources/schwab_data.py`, `lumibot/brokers/schwab.py`):**
+  - `SchwabData.get_chains()` now returns an empty `Chains({})` instance (which remains equal to `{}` while providing `.calls()` and `.puts()`) on empty, rate-limited, or error paths instead of a plain `dict`.
+  - `_reduce_schwab_order_snapshot()` now restores terminal `FILLED` state and clears active order trackers when an order in `CANCELLING` or `PARTIALLY_FILLED` state already has its full quantity recorded and Schwab reports `FILLED`, and `cancel_order()` guards its `CANCELLING` status transition under the broker lock.
 
 ## 4.6.118 - 2026-12-06
 

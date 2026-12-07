@@ -122,6 +122,41 @@ def test_option_chain_429_starts_a_cooldown_for_all_market_data():
     assert client.calls == ["get_option_chain", "get_option_chain"]
 
 
+def test_get_chains_error_and_empty_paths_return_chains_instance_with_calls_and_puts():
+    """Regression: SchwabData.get_chains must return a Chains instance even on empty/error/429 paths."""
+    from lumibot.entities import Chains
+
+    no_client_data = SchwabData(client=None, auto_create_client=False)
+    empty_no_client = no_client_data.get_chains(Asset("LWA"))
+    assert empty_no_client == {}
+    assert isinstance(empty_no_client, Chains)
+    assert empty_no_client.calls() == {}
+    assert empty_no_client.puts() == {}
+
+    client = _MarketDataClient(
+        get_option_chain=[_resp(429, {}, {"Retry-After": "5"})],
+        get_quotes=[_resp(200, {})],
+        get_price_history_every_day=[_resp(200, CANDLES)],
+    )
+    data, _clock = _source(client)
+    rate_limited = data.get_chains(Asset("LWA"))
+    assert rate_limited == {}
+    assert isinstance(rate_limited, Chains)
+    assert rate_limited.calls() == {}
+    assert rate_limited.puts() == {}
+
+    class _ExplodingClient(_MarketDataClient):
+        def get_option_chain(self, **kwargs):
+            raise RuntimeError("boom")
+
+    exploding_data, _ = _source(_ExplodingClient())
+    errored = exploding_data.get_chains(Asset("LWA"))
+    assert errored == {}
+    assert isinstance(errored, Chains)
+    assert errored.calls() == {}
+    assert errored.puts() == {}
+
+
 def test_price_history_429_starts_the_shared_market_data_cooldown():
     client = _MarketDataClient(
         get_price_history_every_day=[_resp(429, {}, {"Retry-After": "4"}), _resp(200, CANDLES)],

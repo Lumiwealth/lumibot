@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "3b2f854d3e32de29a8d73e909e7b27a0123ccce0f7b0b9c2f4facbfc9327b229",
+    "candidate_runtime_fingerprint": "808d9a66c7a45aebb850c9793b64bcb45b55e484f42a48179c5ded5cb5d746fb",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "Author review for 4.6.119 (Dec 7 2026): live-only persistent state restore-once and order-callback backup (guarded by is_backtesting/IS_BACKTESTING_BROKER), set/Chains serialization preservation, SchwabData.get_chains empty Chains({}) return, and Schwab._reduce_schwab_order_snapshot CANCELLING-to-FILLED recovery. No agent prompt, skill, tool schema, model wrapper, options helper, or Pandas backtest fixture changed. Verified by 352 passing targeted deterministic tests ($0 API spend); retaining immutable v4.6.118 single-option receipt without claiming new model runs."
+    "reason": "Author review for 4.6.120 (Dec 7 2026): live-only dividend-storm skip and crash-to-zombie exit fixes, Order.OrderStatus StrEnum normalization, Broker.cancel_orders exception surfacing, concurrent live state backup safety, and Schwab cancel/lifecycle/quote/chain hardening. No agent prompt, skill, tool schema, model wrapper, options helper, or Pandas backtest fixture changed. Verified by 1,187 passing targeted deterministic tests + 18/18 stress checks ($0 API spend); retaining immutable v4.6.118 single-option receipt without claiming new model runs."
   }
 }

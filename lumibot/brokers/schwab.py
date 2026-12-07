@@ -407,6 +407,13 @@ class Schwab(Broker):
         "stop_limit_leg": ORDER_NATIVE,
     }
 
+    # If Schwab keeps reporting WORKING/NEW across this many consecutive polls
+    # (or for this many seconds) after a local cancel request without moving to
+    # PENDING_CANCEL/CANCELED, treat the local CANCELLING state as stale and
+    # revert to NEW/PARTIALLY_FILLED so strategies can safely retry cancellation.
+    _SCHWAB_CANCELLING_STALE_POLLS = 3
+    _SCHWAB_CANCELLING_STALE_SECONDS = 30.0
+
 
     NAME = "Schwab"
     CASH_FUNDING_TRANSACTION_TYPES = {
@@ -1839,8 +1846,15 @@ class Schwab(Broker):
 
             self._clear_schwab_rate_limit("order_history")
             schwab_orders = response.json()
-            if isinstance(schwab_orders, list):
-                self._note_orders_list_ok(epoch_before)
+            if not isinstance(schwab_orders, list):
+                logger.warning(
+                    colored(
+                        f"Unexpected non-list orders payload from Schwab (type={type(schwab_orders).__name__}); returning empty list.",
+                        "yellow",
+                    )
+                )
+                return []
+            self._note_orders_list_ok(epoch_before)
 
             return schwab_orders
 
@@ -2637,18 +2651,45 @@ class Schwab(Broker):
 
         if Order.is_equivalent_status(observed_status, self.NEW_ORDER):
             # Never regress a local/broker cancel-pending order back to NEW when
-            # an older snapshot arrives out of order. An order with recorded
-            # fills stays partially filled: a list read taken before the fill
-            # can arrive late, and fills never un-happen.
+            # a single older snapshot arrives out of order. However, if Schwab
+            # repeatedly reports WORKING across polls or past the staleness window
+            # with no PENDING_CANCEL/CANCELED progress, revert local status so
+            # strategies can detect the live unfilled order and retry canceling it.
+            # An order with recorded fills stays partially filled: a list read
+            # taken before the fill can arrive late, and fills never un-happen.
             has_fills = bool(stored_order.transactions) or float(
                 self._schwab_observed_fill_quantities.get(identifier, 0.0) or 0
             ) > 0
-            if not has_fills and not Order.is_equivalent_status(stored_order.status, Order.OrderStatus.CANCELLING):
+            if Order.is_equivalent_status(stored_order.status, Order.OrderStatus.CANCELLING):
+                now_mono = time.monotonic()
+                since = getattr(stored_order, "_schwab_cancelling_since", None)
+                if since is None:
+                    since = now_mono
+                    stored_order._schwab_cancelling_since = since
+                working_polls = int(getattr(stored_order, "_schwab_cancelling_working_polls", 0) or 0) + 1
+                stored_order._schwab_cancelling_working_polls = working_polls
+                elapsed = max(0.0, now_mono - since)
+                if (
+                    working_polls >= self._SCHWAB_CANCELLING_STALE_POLLS
+                    or elapsed >= self._SCHWAB_CANCELLING_STALE_SECONDS
+                ):
+                    reverted_status = Order.OrderStatus.PARTIALLY_FILLED if has_fills else Order.OrderStatus.NEW
+                    logger.warning(
+                        "[SchwabLifecycle] event=order.cancelling.stale_reverted "
+                        f"order_ref={self._schwab_order_ref(identifier)} working_polls={working_polls} "
+                        f"elapsed_s={elapsed:.1f} reverted_status={reverted_status}"
+                    )
+                    stored_order.status = reverted_status
+                    stored_order._schwab_cancelling_working_polls = 0
+                    stored_order._schwab_cancelling_since = None
+            elif not has_fills:
                 stored_order.status = Order.OrderStatus.NEW
             return
 
         if Order.is_equivalent_status(observed_status, Order.OrderStatus.CANCELLING):
             stored_order.status = Order.OrderStatus.CANCELLING
+            stored_order._schwab_cancelling_working_polls = 0
+            stored_order._schwab_cancelling_since = time.monotonic()
             return
 
         terminal_after_fill = any(Order.is_equivalent_status(observed_status, status) for status in (
@@ -2674,20 +2715,68 @@ class Schwab(Broker):
                         and Order.is_equivalent_status(observed_status, self.FILLED_ORDER)
                         and float(stored_order.quantity or 0) > 0
                         and recorded_filled >= float(stored_order.quantity)):
-                    # The fill was already delivered before a local ERROR,
-                    # PARTIALLY_FILLED, or CANCELLING state left this object
-                    # out of the filled bucket. Restore confirmed terminal
-                    # state without a zero-quantity/fabricated fill.
+                    # All quantity was already recorded on stored_order.transactions
+                    # (e.g., Schwab reported PARTIALLY_FILLED with filledQuantity == quantity
+                    # before reporting FILLED, or a racing local ERROR/CANCELLING left this
+                    # object out of _filled_orders). Restore confirmed terminal FILLED state
+                    # without fabricating a duplicate transaction, and dispatch on_filled_order
+                    # once if it has not been delivered yet.
+                    fill_terminal_key = (identifier, self.FILLED_ORDER)
+                    already_emitted_fill = fill_terminal_key in self._schwab_terminal_observations
+                    self._schwab_terminal_observations.add(fill_terminal_key)
+                    cumulative_average = (
+                        getattr(observed_order, "_schwab_average_fill_price", None)
+                        or getattr(observed_order, "avg_fill_price", None)
+                    )
+                    price_reported = cumulative_average is not None and getattr(
+                        observed_order, "_schwab_average_fill_price_reported", True
+                    )
                     with self._lock:
                         self._error_orders.remove(identifier, key="identifier")
                         self._canceled_orders.remove(identifier, key="identifier")
                         self._partially_filled_orders.remove(identifier, key="identifier")
                         self._new_orders.remove(identifier, key="identifier")
                         self._unprocessed_orders.remove(identifier, key="identifier")
-                        stored_order.status = self.FILLED_ORDER
+                        stored_order.status = Order.OrderStatus.FILLED
                         stored_order.set_filled()
+                        stored_order.filled_quantity = recorded_filled
+                        if price_reported:
+                            stored_order.avg_fill_price = cumulative_average
                         if stored_order not in self._filled_orders:
                             self._filled_orders.append(stored_order)
+                    if not already_emitted_fill:
+                        fill_price = (
+                            stored_order.get_fill_price()
+                            or cumulative_average
+                            or getattr(observed_order, "limit_price", None)
+                            or 0.0
+                        )
+                        multiplier = getattr(getattr(stored_order, "asset", None), "multiplier", 1) or 1
+                        if stored_order.order_class == Order.OrderClass.MULTILEG:
+                            position = None
+                        else:
+                            position = self._position_for_order(stored_order)
+                            if position is None:
+                                position = stored_order.to_position(recorded_filled)
+                        if position or stored_order.order_class == Order.OrderClass.MULTILEG:
+                            self._on_filled_order(
+                                position,
+                                stored_order,
+                                float(fill_price),
+                                float(recorded_filled),
+                                multiplier,
+                            )
+                        self._log_schwab_lifecycle_event(
+                            "order.lifecycle.callback",
+                            stored_order,
+                            callback=self.FILLED_ORDER,
+                            event_quantity=0.0,
+                            cumulative_quantity=recorded_filled,
+                            broker_filled_quantity=getattr(stored_order, "_broker_reported_filled_quantity", None),
+                            source=getattr(stored_order, "_observation_source", "rest_order_read"),
+                            broker_status=observed_status,
+                            local_status=stored_order.status,
+                        )
                 return
             fill_delta = cumulative_filled - prior_filled
             cumulative_average = (
@@ -2737,6 +2826,8 @@ class Schwab(Broker):
                         or (terminal_after_fill and cumulative_filled == float(stored_order.quantity)))
                     else self.PARTIALLY_FILLED_ORDER
                 )
+                if event == self.FILLED_ORDER:
+                    self._schwab_terminal_observations.add((identifier, self.FILLED_ORDER))
                 # One atomic native bucket move; no I/O or Strategy execution.
                 with self._lock:
                     if was_terminal:
@@ -2815,11 +2906,16 @@ class Schwab(Broker):
                 message = f"Schwab order became terminal: {raw_status}"
                 if isinstance(description, str) and description.strip():
                     message += f" ({description.strip()})"
-                self._process_trade_event(
-                    stored_order,
-                    self.ERROR_ORDER,
-                    error=LumibotBrokerAPIError(message),
-                )
+                with self._lock:
+                    self._process_trade_event(
+                        stored_order,
+                        self.ERROR_ORDER,
+                        error=LumibotBrokerAPIError(message),
+                    )
+                    if Order.is_equivalent_status(observed_status, Order.OrderStatus.EXPIRED):
+                        # Expiry uses the same terminal bucket/event as errors;
+                        # retain terminal EXPIRED status instead of overwriting to ERROR.
+                        stored_order.status = Order.OrderStatus.EXPIRED
                 self._log_schwab_lifecycle_event(
                     "order.lifecycle.callback",
                     stored_order,
@@ -4307,7 +4403,12 @@ class Schwab(Broker):
                 observed = self._parse_broker_order(raw_order, order.strategy) if raw_order else None
                 if observed is not None and any(
                     Order.is_equivalent_status(observed.status, status)
-                    for status in (self.FILLED_ORDER, self.CANCELED_ORDER)
+                    for status in (
+                        self.FILLED_ORDER,
+                        self.CANCELED_ORDER,
+                        self.ERROR_ORDER,
+                        Order.OrderStatus.EXPIRED,
+                    )
                 ):
                     self._process_schwab_order_snapshot(observed)
                     return
@@ -4337,6 +4438,8 @@ class Schwab(Broker):
                 and not Order.is_equivalent_status(order.status, Order.OrderStatus.EXPIRED)
             ):
                 order.status = Order.OrderStatus.CANCELLING
+                order._schwab_cancelling_since = time.monotonic()
+                order._schwab_cancelling_working_polls = 0
         finally:
             if lock is not None:
                 lock.release()

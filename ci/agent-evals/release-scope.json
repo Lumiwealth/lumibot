@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.119",
+  "package_version": "4.6.120",
   "cases": [],
-  "no_cases_reason": "4.6.119 touches only live scheduled-state restore/backup in _strategy.py and live order-callback persistence in strategy_executor.py (both disabled in backtesting), SchwabData.get_chains empty-return type in schwab_data.py, and Schwab._reduce_schwab_order_snapshot/cancel_order in schwab.py. No agent prompts, skills, tool schemas, model wrappers, BacktestingBroker paths, or eval fixtures changed; verified with 352 passing targeted deterministic tests ($0 API spend)."
+  "no_cases_reason": "4.6.120 hardens live-only trading execution, OrderStatus StrEnum normalization, Broker.cancel_orders exception surfacing, and Schwab broker/data-source edge cases without changing any AI agent prompt, skill, tool schema, model wrapper, BacktestingBroker path, or eval fixture. Verified with 1,187 passing targeted deterministic tests + 18/18 stress checks ($0 API spend)."
 }

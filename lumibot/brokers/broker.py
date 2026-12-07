@@ -4223,13 +4223,47 @@ class Broker(ABC):
             order.wait_to_be_closed()
 
     def cancel_orders(self, orders):
-        """cancel orders"""
+        """Cancel multiple orders concurrently, preserving cancellation of all
+        remaining orders if one fails and surfacing any errors afterward."""
         from concurrent.futures import ThreadPoolExecutor
 
+        order_list = list(orders or ())
+        if not order_list:
+            return []
+
+        errors = []
+        results = []
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            tasks = []
-            for order in orders:
-                tasks.append(executor.submit(self.cancel_order, order))
+            tasks = [(order, executor.submit(self.cancel_order, order)) for order in order_list]
+            for order, future in tasks:
+                try:
+                    results.append(future.result())
+                except Exception as exc:
+                    order_id = (
+                        getattr(order, "identifier", None)
+                        or getattr(order, "id", None)
+                        or getattr(order, "order_id", None)
+                    )
+                    self.logger.error(
+                        "Failed to cancel order %s during cancel_orders: %s",
+                        order_id,
+                        exc,
+                    )
+                    errors.append((order_id, exc))
+
+        if errors:
+            if len(errors) == 1:
+                raise errors[0][1]
+            summary = "; ".join(f"{oid}: {exc}" for oid, exc in errors)
+            first_exc = errors[0][1]
+            if any(isinstance(exc, LumibotBrokerAPIError) for _, exc in errors):
+                raise LumibotBrokerAPIError(
+                    f"Failed to cancel {len(errors)} of {len(order_list)} orders: {summary}"
+                ) from first_exc
+            raise RuntimeError(
+                f"Failed to cancel {len(errors)} of {len(order_list)} orders: {summary}"
+            ) from first_exc
+        return results
 
     def cancel_open_orders(self, strategy, orders: list[Order] | None = None):
         """Cancel all open orders for a given strategy.

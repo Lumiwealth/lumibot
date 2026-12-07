@@ -2316,6 +2316,16 @@ class _Strategy:
             return self.cash # Return the updated cash by calling the property again
 
     def _update_cash_with_dividends(self):
+        if not self.is_backtesting:
+            # Live brokers natively credit cash for dividends into the brokerage account.
+            # Skipping simulated dividend lookups avoids an expensive startup historical-prices
+            # HTTP storm across all open equity positions before iteration 1 (e.g. Schwab).
+            cash_position = self._get_cash_position()
+            return (
+                float(cash_position.quantity)
+                if cash_position is not None and cash_position.quantity is not None
+                else 0.0
+            )
         with self._executor.lock:
             # IDEMPOTENCY CHECK: Track which (date, asset) combinations have already had dividends applied.
             # This prevents double/multiple dividend application when this method is called multiple times
@@ -5214,23 +5224,24 @@ class _Strategy:
         if isinstance(value, datetime.date):
             return {"__lumibot_type__": "date", "value": value.isoformat()}
         if isinstance(value, dict):
+            items = list(value.items())
             chains_cls = _Strategy._chains_cls()
             if isinstance(value, chains_cls):
                 return {
                     "__lumibot_type__": "Chains",
-                    "value": {key: _Strategy._encode_variable_for_backup(nested) for key, nested in value.items()},
+                    "value": {key: _Strategy._encode_variable_for_backup(nested) for key, nested in items},
                 }
-            if any(not isinstance(key, (str, int, float, bool, type(None))) for key in value):
+            if any(not isinstance(key, (str, int, float, bool, type(None))) for key, _ in items):
                 # JSON object keys cannot hold typed envelopes; preserve them as pairs.
                 return {
                     "__lumibot_type__": "dict_items",
                     "value": [
                         [_Strategy._encode_variable_for_backup(key), _Strategy._encode_variable_for_backup(nested)]
-                        for key, nested in value.items()
+                        for key, nested in items
                     ],
                 }
-            encoded = {key: _Strategy._encode_variable_for_backup(nested) for key, nested in value.items()}
-            if set(value) == {"__lumibot_type__", "value"}:
+            encoded = {key: _Strategy._encode_variable_for_backup(nested) for key, nested in items}
+            if {key for key, _ in items} == {"__lumibot_type__", "value"}:
                 # Escape literal envelopes, including this escape tag itself.
                 return {"__lumibot_type__": "dict", "value": encoded}
             return encoded
@@ -5240,18 +5251,20 @@ class _Strategy:
                 "value": [_Strategy._encode_variable_for_backup(nested) for nested in value],
             }
         if isinstance(value, set):
+            # Snapshot set members to tolerate concurrent in-place mutations from async order callbacks.
+            members = list(value)
             # Preserve existing contract for Asset sets (tested as list containers across restarts)
             # while keeping standard identifier/primitive sets intact so .add() never crashes.
-            if any(isinstance(nested, Asset) for nested in value):
-                return [_Strategy._encode_variable_for_backup(nested) for nested in value]
-            encoded_items = [_Strategy._encode_variable_for_backup(nested) for nested in value]
+            if any(isinstance(nested, Asset) for nested in members):
+                return [_Strategy._encode_variable_for_backup(nested) for nested in members]
+            encoded_items = [_Strategy._encode_variable_for_backup(nested) for nested in members]
             encoded_items.sort(key=lambda item: _json_dumps(item, sort_keys=True, cls=_safe_json_encoder_class()))
             return {
                 "__lumibot_type__": "set",
                 "value": encoded_items,
             }
         if isinstance(value, list):
-            return [_Strategy._encode_variable_for_backup(nested) for nested in value]
+            return [_Strategy._encode_variable_for_backup(nested) for nested in list(value)]
         return value
 
     @staticmethod
@@ -5423,7 +5436,16 @@ class _Strategy:
                         except Exception:
                             pass
 
-            state_json = self._serialize_variables_for_backup(vars_payload)
+            state_json = None
+            for attempt in range(5):
+                try:
+                    state_json = self._serialize_variables_for_backup(vars_payload)
+                    break
+                except RuntimeError as exc:
+                    if "changed size during iteration" in str(exc) and attempt < 4:
+                        vars_payload = dict(self.vars.all())
+                        continue
+                    raise
             if state_json == self._last_backup_state:
                 self.logger.info("No variables changed. Not backing up scheduled state.")
                 return

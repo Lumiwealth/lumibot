@@ -1,42 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.118",
-  "cases": [
-    {
-      "id": "crypto_fractional_quantity_sizing",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "decisions_api_fast_gate_routing",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "futures_cont_future_order_and_sizing",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "futures_topstepx_es_tick_multiplier_sizing",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "live_order_approval_awaiting_staging_no_duplicate",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "live_order_approval_backtest_bypass_normal_fill",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "options_unequal_call_ratio_atomic_open",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "prediction_kalshi_discover_quote_order",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    },
-    {
-      "id": "stock_diversification_sector_and_position_cap",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    }
-  ]
+  "package_version": "4.6.119",
+  "cases": [],
+  "no_cases_reason": "4.6.119 touches only live scheduled-state restore/backup in _strategy.py and live order-callback persistence in strategy_executor.py (both disabled in backtesting), SchwabData.get_chains empty-return type in schwab_data.py, and Schwab._reduce_schwab_order_snapshot/cancel_order in schwab.py. No agent prompts, skills, tool schemas, model wrappers, BacktestingBroker paths, or eval fixtures changed; verified with 352 passing targeted deterministic tests ($0 API spend)."
 }

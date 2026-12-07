@@ -404,3 +404,31 @@ def test_strategy_get_order_pending_cancel_then_fill_retains_native_cancel_reque
     assert sum(item.quantity for item in current.transactions) == 100
     assert len([call for call in transport.calls if call["method"] == "cancel_order"]) == 1
     assert [name for name, payload in callbacks(queues)] == [broker.FILLED_ORDER]
+
+
+def test_cancelling_order_with_full_recorded_fill_transitions_to_filled_and_clears_active_trackers():
+    """Regression: a CANCELLING order whose full quantity already filled must transition to FILLED on broker FILLED snapshot."""
+    transport, broker, queues, current = submitted(quantity=100)
+    # Broker reports 100/100 via PARTIALLY_FILLED before transitioning to FILLED, then cancel marks it CANCELLING.
+    transport.queue_order_reads(
+        current.identifier,
+        {"status": "PARTIALLY_FILLED", "filledQuantity": 100, "averagePrice": 10},
+        {"status": "FILLED", "filledQuantity": 100, "averagePrice": 10},
+    )
+    refresh(broker, current)
+    assert sum(tx.quantity for tx in current.transactions) == 100
+
+    # In-flight cancel succeeds or PENDING_CANCEL leaves status=CANCELLING while 100/100 is already filled.
+    broker.cancel_order(current)
+    assert current.status == Order.OrderStatus.CANCELLING
+
+    # Authoritative broker FILLED snapshot arrives (or HTTP 400 cancel reconciles to FILLED):
+    # must restore terminal FILLED status and clear active order trackers without fabricating fills.
+    refresh(broker, current)
+    assert current.is_filled()
+    assert current.status == Order.OrderStatus.FILLED
+    assert sum(tx.quantity for tx in current.transactions) == 100
+    assert current in broker._filled_orders
+    assert current not in broker._new_orders
+    assert current not in broker._unprocessed_orders
+    assert current not in broker._partially_filled_orders

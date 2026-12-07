@@ -1,10 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.118",
-  "cases": [
-    {
-      "id": "options_unequal_call_ratio_atomic_open",
-      "reason": "Changed in 4.6.118: the agent snapshot no longer lists the quote-currency cash line as a position (5b652ab5b), and the backtest prompt gains the last-completed-bar decision-price rule (ff7ef6233, shortened in 598c827a5). This release case reads the account snapshot and/or runs in backtest mode, so its answer can change."
-    }
-  ]
+  "package_version": "4.6.119",
+  "cases": [],
+  "no_cases_reason": "4.6.119 touches only live scheduled-state restore/backup in _strategy.py and live order-callback persistence in strategy_executor.py (disabled in backtests), SchwabData.get_chains empty-return type in schwab_data.py, and Schwab._reduce_schwab_order_snapshot/cancel_order in schwab.py. No agent prompts, skills, tool schemas, options helper, or Pandas backtest fixtures changed; verified with 352 passing targeted deterministic tests ($0 API spend)."
 }

@@ -1789,11 +1789,22 @@ class StrategyExecutor(Thread):
             return
         self.strategy.on_new_order(order)
 
+    def _persist_variables_after_order_event(self):
+        if self.broker.IS_BACKTESTING_BROKER:
+            return
+        backup = getattr(self.strategy, "backup_variables_to_db", None)
+        if callable(backup):
+            try:
+                backup()
+            except Exception:
+                self.strategy.logger.error("Error backing up variables after order callback", exc_info=True)
+
     @event_method
     def _on_canceled_order(self, order):
         if not self._owns_order_event(order):
             return
         self.strategy.on_canceled_order(order)
+        self._persist_variables_after_order_event()
 
     def _owns_order_event(self, order):
         owned = self.broker.IS_BACKTESTING_BROKER or self.broker.order_belongs_to_local_strategy(
@@ -1858,6 +1869,7 @@ class StrategyExecutor(Thread):
             self.broker._record_fill_callback_entry()
         callback_started = time.monotonic()
         self.strategy.on_partially_filled_order(position, order, price, quantity, multiplier)
+        self._persist_variables_after_order_event()
         self._record_fill_callback_time(callback_started)
         self._wake_iteration_after_fill(partial=True)
 
@@ -1881,6 +1893,7 @@ class StrategyExecutor(Thread):
             self.broker._record_fill_callback_entry()
         callback_started = time.monotonic()
         self.strategy.on_filled_order(position, order, price, quantity, multiplier)
+        self._persist_variables_after_order_event()
         self._record_fill_callback_time(callback_started)
         self._wake_iteration_after_fill()
 
@@ -1955,6 +1968,7 @@ class StrategyExecutor(Thread):
                     self.strategy.on_error_order(order)
                 except Exception:
                     self.strategy.logger.error("Error in on_error_order handler", exc_info=True)
+            self._persist_variables_after_order_event()
         else:
             # no user handler defined—just log the error
             self.strategy.logger.error(f"Unhandled order error: {order}, error: {error}")

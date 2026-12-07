@@ -2670,15 +2670,20 @@ class Schwab(Broker):
                 recorded_filled,
             )
             if cumulative_filled <= prior_filled and not terminal_after_fill:
-                if (was_terminal and Order.is_equivalent_status(observed_status, self.FILLED_ORDER)
-                        and recorded_filled == float(stored_order.quantity)):
-                    # The fill was already delivered before a local ERROR
-                    # moved this object to the error bucket. Restore confirmed
-                    # terminal state without a zero-quantity/fabricated fill.
+                if (not stored_order.is_filled()
+                        and Order.is_equivalent_status(observed_status, self.FILLED_ORDER)
+                        and float(stored_order.quantity or 0) > 0
+                        and recorded_filled >= float(stored_order.quantity)):
+                    # The fill was already delivered before a local ERROR,
+                    # PARTIALLY_FILLED, or CANCELLING state left this object
+                    # out of the filled bucket. Restore confirmed terminal
+                    # state without a zero-quantity/fabricated fill.
                     with self._lock:
                         self._error_orders.remove(identifier, key="identifier")
                         self._canceled_orders.remove(identifier, key="identifier")
                         self._partially_filled_orders.remove(identifier, key="identifier")
+                        self._new_orders.remove(identifier, key="identifier")
+                        self._unprocessed_orders.remove(identifier, key="identifier")
                         stored_order.status = self.FILLED_ORDER
                         stored_order.set_filled()
                         if stored_order not in self._filled_orders:
@@ -4321,13 +4326,20 @@ class Schwab(Broker):
         # A successful DELETE means Schwab accepted the request, not that the
         # order is terminal.  Preserve cancel-pending state and let a later
         # broker snapshot/stream observation emit CANCELED_ORDER or FILLED_ORDER.
-        if (
-            not order.is_filled()
-            and not order.is_canceled()
-            and not Order.is_equivalent_status(order.status, self.ERROR_ORDER)
-            and not Order.is_equivalent_status(order.status, Order.OrderStatus.EXPIRED)
-        ):
-            order.status = Order.OrderStatus.CANCELLING
+        lock = getattr(self, "_lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            if (
+                not order.is_filled()
+                and not order.is_canceled()
+                and not Order.is_equivalent_status(order.status, self.ERROR_ORDER)
+                and not Order.is_equivalent_status(order.status, Order.OrderStatus.EXPIRED)
+            ):
+                order.status = Order.OrderStatus.CANCELLING
+        finally:
+            if lock is not None:
+                lock.release()
         return None
 
     def _log_cancel_direct_read(self, order_id: str, context: str) -> None:

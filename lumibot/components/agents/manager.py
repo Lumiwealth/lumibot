@@ -8,6 +8,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1339,6 +1340,19 @@ def _provider_prompt_cache_key(
     return f"lumibot:{agent_name}:{digest[:32]}"
 
 
+def _is_failed_cached_tool_result_payload(payload: Any) -> bool:
+    """Return True when a cached tool_result payload indicates pre-execution or execution failure."""
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("tool_error") is True:
+        return True
+    if payload.get("ok") is False:
+        return True
+    if bool(payload.get("error")) and payload.get("ok") is not True:
+        return True
+    return False
+
+
 class AgentHandle:
     def __init__(
         self,
@@ -2504,9 +2518,33 @@ class AgentHandle:
             "tool_journal_callback": self._tool_journal_callback(result.cache_key),
         }
         is_backtesting = bool(getattr(self.manager.strategy, "is_backtesting", False))
+        results_by_call_id: dict[str, AgentTraceEvent] = {}
+        results_by_name_no_id: dict[str, deque[AgentTraceEvent]] = {}
+        for res_event in result.tool_results:
+            if res_event.call_id:
+                results_by_call_id[res_event.call_id] = res_event
+            elif res_event.tool_name:
+                results_by_name_no_id.setdefault(res_event.tool_name, deque()).append(res_event)
+
+        def _paired_tool_result(call_event: AgentTraceEvent) -> AgentTraceEvent | None:
+            if call_event.call_id:
+                matched = results_by_call_id.get(call_event.call_id)
+                if matched is not None or results_by_call_id:
+                    return matched
+            if call_event.tool_name and call_event.tool_name in results_by_name_no_id:
+                queue = results_by_name_no_id[call_event.tool_name]
+                if queue:
+                    return queue.popleft()
+            return None
+
         for event in result.tool_calls:
             tool_name = event.tool_name
             if not tool_name:
+                continue
+            paired_result = _paired_tool_result(event)
+            if paired_result is not None and _is_failed_cached_tool_result_payload(paired_result.payload):
+                # Skip cold-run calls whose paired tool_result indicates pre-execution
+                # validation rejection (e.g. missing mandatory agent_purpose) or tool error.
                 continue
             if tool_name == "orders_wait_for_terminal" and is_backtesting:
                 # Preserve exact sell-fill-before-buy ordering during warm backtest

@@ -68,6 +68,179 @@ def test_cached_agent_tools_preserve_domain_arguments_and_private_purpose(tmp_pa
     assert all(row["agent_name"] == "researcher" and row["model_call_id"] == "cached-call" for row in rows)
 
 
+@pytest.mark.parametrize("use_call_ids", [True, False])
+def test_cached_replay_skips_failed_validation_tool_call_and_replays_self_corrected_call(tmp_path, use_call_ids):
+    """Warm replay must skip cold-run rejected tool calls (e.g. missing agent_purpose) and replay only succeeded calls."""
+    from types import SimpleNamespace
+
+    from lumibot.components.agents import AgentTraceEvent
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+    from lumibot.components.memory import MemoryStore
+
+    strategy = SimpleNamespace(
+        name="Hybrid Replay Fix",
+        is_backtesting=True,
+        get_datetime=lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    strategy.memory = MemoryStore(strategy, root_dir=tmp_path)
+    executed = []
+
+    def submit_orders(orders: list[dict]):
+        executed.append(orders)
+        return {"ok": True, "order_ids": ["ord-1"]}
+
+    tool = BoundTool(
+        name="orders_submit_orders",
+        description="Submit batch orders.",
+        function=submit_orders,
+        source="builtin",
+        metadata={"replay_on_cache": True},
+    )
+    handle = object.__new__(AgentHandle)
+    handle.name = "portfolio_trader"
+    handle.manager = SimpleNamespace(strategy=strategy)
+    handle._ensure_bound_tools = lambda: [tool]
+
+    cid_fail_1 = "call_6" if use_call_ids else None
+    cid_fail_2 = "call_6b" if use_call_ids else None
+    cid_ok = "call_7" if use_call_ids else None
+
+    result = AgentRunResult(
+        summary="Submitted order after self-correction.",
+        model="chatgpt/gpt-6-luna",
+        cache_key="cached-hybrid-call",
+        cache_hit=True,
+        payload={"agent_tool_contract": "private-purpose-audit-v1"},
+        events=[
+            # Attempt 1: ADK rejected missing mandatory agent_purpose before tool execution
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_1,
+                payload={"orders": [{"symbol": "SPY", "qty": 10, "side": "buy"}]},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_1,
+                payload={
+                    "error": (
+                        "Invoking `orders_submit_orders()` failed as the following mandatory "
+                        "input parameters are not present:\n agent_purpose"
+                    )
+                },
+                timestamp=_utc_iso_timestamp(),
+            ),
+            # Attempt 2: Tool returned structured tool_error=True
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_2,
+                payload={"orders": [{"symbol": "BAD", "qty": 1, "side": "buy"}], "agent_purpose": "Bad attempt."},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_2,
+                payload={"ok": False, "tool_error": True, "error": {"type": "ValidationError", "message": "Invalid symbol"}},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            # Attempt 3: Self-corrected call WITH agent_purpose that succeeded
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_ok,
+                payload={
+                    "orders": [{"symbol": "SPY", "qty": 10, "side": "buy"}],
+                    "agent_purpose": "Open approved SPY long position after decision gate escalation.",
+                },
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_ok,
+                payload={"ok": True, "order_ids": ["ord-1"]},
+                timestamp=_utc_iso_timestamp(),
+            ),
+        ],
+    )
+
+    handle._replay_cached_side_effects(result)
+    assert executed == [[{"symbol": "SPY", "qty": 10, "side": "buy"}]]
+
+
+@pytest.mark.parametrize("result_payload", [None, {"ok": True, "order_ids": ["ord-1"]}])
+def test_cached_replay_still_rejects_executed_call_missing_private_purpose(tmp_path, result_payload):
+    """Security invariant: non-failed cached calls under private-purpose-audit-v1 MUST still carry agent_purpose."""
+    from types import SimpleNamespace
+
+    from lumibot.components.agents import AgentTraceEvent
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+    from lumibot.components.memory import MemoryStore
+
+    strategy = SimpleNamespace(
+        name="Purpose Guard",
+        is_backtesting=True,
+        get_datetime=lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    strategy.memory = MemoryStore(strategy, root_dir=tmp_path)
+    executed = []
+
+    def submit_orders(orders: list[dict]):
+        executed.append(orders)
+        return {"ok": True}
+
+    tool = BoundTool(
+        name="orders_submit_orders",
+        description="Submit batch orders.",
+        function=submit_orders,
+        source="builtin",
+        metadata={"replay_on_cache": True},
+    )
+    handle = object.__new__(AgentHandle)
+    handle.name = "portfolio_trader"
+    handle.manager = SimpleNamespace(strategy=strategy)
+    handle._ensure_bound_tools = lambda: [tool]
+
+    events = [
+        AgentTraceEvent(
+            kind="tool_call",
+            tool_name="orders_submit_orders",
+            call_id="call_1",
+            payload={"orders": [{"symbol": "SPY", "qty": 5, "side": "buy"}]},
+            timestamp=_utc_iso_timestamp(),
+        )
+    ]
+    if result_payload is not None:
+        events.append(
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id="call_1",
+                payload=result_payload,
+                timestamp=_utc_iso_timestamp(),
+            )
+        )
+
+    result = AgentRunResult(
+        summary="Missing purpose.",
+        model="chatgpt/gpt-6-luna",
+        cache_key="cached-missing-purpose",
+        cache_hit=True,
+        payload={"agent_tool_contract": "private-purpose-audit-v1"},
+        events=events,
+    )
+
+    with pytest.raises(RuntimeError, match="missing its private purpose"):
+        handle._replay_cached_side_effects(result)
+    assert executed == []
+
+
 @pytest.mark.parametrize("uninspectable", [False, True])
 def test_cached_programmatic_tools_preserve_variadic_purpose_and_uninspectable_callable(uninspectable):
     from types import SimpleNamespace

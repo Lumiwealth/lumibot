@@ -117,6 +117,8 @@ class PolymarketCLOBStream(CustomStream):
         self._websocket_threads: list[threading.Thread] = []
         self._seen_user_event_keys: set[tuple[str, str, str]] = set()
         self._matched_qty_by_order: dict[str, Decimal] = {}
+        self._trade_fills_by_order: dict[str, dict[str, Decimal]] = {}
+        self._trade_stub_orders: set[str] = set()
         self._orders_by_id: dict[str, Order] = {}
         self.enqueue_timeout: float = 0.25
 
@@ -141,7 +143,47 @@ class PolymarketCLOBStream(CustomStream):
             self.broker.logger.warning(f"Polymarket user stream queue full, deferring state commit for {event}")
             return False
 
-    def _resolve_target_order(self, parsed: Order) -> Order:
+    def _is_known_order_id(self, order_id: str) -> bool:
+        if not order_id:
+            return False
+        if (
+            order_id in self._orders_by_id
+            or order_id in self._matched_qty_by_order
+            or order_id in self.broker._recent_order_cache
+        ):
+            return True
+        if hasattr(self.broker, "get_tracked_order"):
+            return self.broker.get_tracked_order(order_id, use_placeholders=True) is not None
+        return False
+
+    def _known_order_total_decimal(
+        self,
+        order_id: str,
+        target_order: Order,
+        payload: dict,
+        *,
+        is_trade: bool = False,
+    ) -> Decimal | None:
+        raw_orig = self.broker._first_present(payload, "original_size", "originalSize")
+        if raw_orig is not None and not (isinstance(raw_orig, str) and not raw_orig.strip()):
+            orig_dec = self.broker._decimal(raw_orig)
+            if orig_dec > 0:
+                return orig_dec
+        if is_trade and order_id in self._trade_stub_orders:
+            return None
+        if target_order.quantity is not None:
+            qty_dec = self.broker._decimal(target_order.quantity)
+            if qty_dec > 0:
+                return qty_dec
+        return None
+
+    def _resolve_target_order(
+        self,
+        parsed: Order,
+        *,
+        payload: dict | None = None,
+        is_trade: bool = False,
+    ) -> Order:
         order_id = parsed.identifier
         if not order_id:
             return parsed
@@ -159,22 +201,214 @@ class PolymarketCLOBStream(CustomStream):
             existing._avg_fill_price = parsed.avg_fill_price
         if (existing.asset is None or existing.asset.symbol == "UNKNOWN") and parsed.asset is not None:
             existing.asset = parsed.asset
+        has_explicit_orig = (
+            payload is not None
+            and self.broker._first_present(payload, "original_size", "originalSize") is not None
+        )
         if not existing.quantity and parsed.quantity:
             existing.quantity = parsed.quantity
+        elif parsed.quantity and (order_id in self._trade_stub_orders or (not is_trade and has_explicit_orig)):
+            existing.quantity = parsed.quantity
+            self._trade_stub_orders.discard(order_id)
         if existing.side == Order.OrderSide.UNKNOWN and parsed.side != Order.OrderSide.UNKNOWN:
             existing.side = parsed.side
         return existing
 
+    def _extract_trade_legs(self, payload: dict) -> list[tuple[str, dict]]:
+        trade_id = str(
+            self.broker._first_present(
+                payload,
+                "trade_id",
+                "tradeId",
+                "id",
+                "transactionHash",
+                "transaction_hash",
+            )
+            or ""
+        )
+        trader_side = str(self.broker._first_present(payload, "trader_side", "traderSide") or "").strip().upper()
+        raw_makers = self.broker._first_present(payload, "maker_orders", "makerOrders")
+        maker_list = (
+            [PolymarketData._model_to_dict(item) or {} for item in raw_makers]
+            if isinstance(raw_makers, (list, tuple))
+            else []
+        )
+        known_addrs = {addr.lower() for addr in self.broker._position_query_addresses() if addr}
+
+        legs: list[tuple[str, dict]] = []
+        for idx, maker in enumerate(maker_list):
+            if not isinstance(maker, dict):
+                continue
+            maker_oid = str(self.broker._first_present(maker, "order_id", "orderId", "orderID", "id") or "")
+            if not maker_oid:
+                continue
+            maker_addr = str(
+                self.broker._first_present(maker, "maker_address", "makerAddress", "owner") or ""
+            ).lower()
+            matches_maker = (
+                self._is_known_order_id(maker_oid)
+                or bool(maker_addr and known_addrs and maker_addr in known_addrs)
+                or (trader_side == "MAKER" and (not known_addrs or not maker_addr or maker_addr in known_addrs))
+            )
+            if not matches_maker:
+                continue
+            leg_payload = dict(payload)
+            leg_payload.pop("taker_order_id", None)
+            leg_payload.pop("takerOrderId", None)
+            leg_payload.pop("maker_orders", None)
+            leg_payload.pop("makerOrders", None)
+            leg_payload["order_id"] = maker_oid
+            maker_asset = self.broker._first_present(maker, "asset_id", "assetId", "token_id", "tokenId", "asset")
+            if maker_asset is not None:
+                leg_payload["asset_id"] = maker_asset
+            maker_side = self.broker._first_present(maker, "side", "direction")
+            if maker_side is not None:
+                leg_payload["side"] = maker_side
+            maker_price = self.broker._first_present(maker, "price", "limitPrice")
+            if maker_price is not None:
+                leg_payload["price"] = maker_price
+            maker_size = self.broker._first_present(
+                maker,
+                "matched_amount",
+                "matchedAmount",
+                "size",
+                "shares",
+                "quantity",
+            )
+            if maker_size is not None:
+                leg_payload["size"] = maker_size
+            leg_key = f"{trade_id or maker_oid}:maker:{maker_oid}:{idx}"
+            legs.append((leg_key, leg_payload))
+
+        taker_oid = str(
+            self.broker._first_present(
+                payload,
+                "taker_order_id",
+                "takerOrderId",
+                "order_id",
+                "orderId",
+                "orderID",
+            )
+            or ""
+        )
+        include_taker = bool(taker_oid) and (
+            trader_side == "TAKER"
+            or self._is_known_order_id(taker_oid)
+            or (trader_side != "MAKER" and not legs)
+        )
+        if include_taker:
+            leg_payload = dict(payload)
+            leg_payload["order_id"] = taker_oid
+            leg_key = f"{trade_id or taker_oid}:taker:{taker_oid}"
+            legs.append((leg_key, leg_payload))
+        elif not legs:
+            fallback_oid = self.broker._resolve_order_identifier(payload)
+            leg_payload = dict(payload)
+            if fallback_oid:
+                leg_payload["order_id"] = fallback_oid
+            leg_key = f"{trade_id or fallback_oid}:trade"
+            legs.append((leg_key, leg_payload))
+        return legs
+
+    def _handle_trade_user_event(self, payload: dict, event_key: tuple[str, str, str]) -> None:
+        legs = self._extract_trade_legs(payload)
+        if not legs:
+            return
+        raw_status = str(self.broker._first_present(payload, "status", "state") or "").strip().lower()
+        if raw_status in {"failed", "error", "rejected"}:
+            for _, leg_payload in legs:
+                parsed = self.broker._parse_broker_order(leg_payload, self.broker._strategy_name or "")
+                target_order = self._resolve_target_order(parsed, payload=leg_payload, is_trade=True)
+                if not self._enqueue_user_event(self.broker.ERROR_ORDER, order=target_order):
+                    return
+                if parsed.identifier:
+                    self._orders_by_id[parsed.identifier] = target_order
+            self._seen_user_event_keys.add(event_key)
+            return
+        if raw_status not in {
+            "matched",
+            "mined",
+            "confirmed",
+            "retrying",
+            "filled",
+            "fill",
+            "partially_filled",
+            "partial_fill",
+            "partially matched",
+            "partial",
+        }:
+            return
+
+        for leg_key, leg_payload in legs:
+            order_id = self.broker._resolve_order_identifier(leg_payload)
+            had_known_order = self._is_known_order_id(order_id)
+            parsed = self.broker._parse_broker_order(leg_payload, self.broker._strategy_name or "")
+            target_order = self._resolve_target_order(parsed, payload=leg_payload, is_trade=True)
+            if (
+                order_id
+                and not had_known_order
+                and self.broker._first_present(leg_payload, "original_size", "originalSize") is None
+            ):
+                self._trade_stub_orders.add(order_id)
+
+            leg_qty = self.broker._matched_quantity_decimal(leg_payload)
+            if leg_qty is None and parsed.quantity is not None:
+                leg_qty = self.broker._decimal(parsed.quantity)
+            if leg_qty is None or leg_qty <= 0:
+                continue
+
+            if order_id:
+                candidate_trades = dict(self._trade_fills_by_order.get(order_id, {}))
+                candidate_trades[leg_key] = leg_qty
+                trade_cumulative = sum(candidate_trades.values(), Decimal("0"))
+                prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
+            else:
+                trade_cumulative = leg_qty
+                prior = Decimal("0")
+
+            delta = trade_cumulative - prior
+            if delta <= 0:
+                if order_id:
+                    self._trade_fills_by_order.setdefault(order_id, {})[leg_key] = leg_qty
+                    self._orders_by_id[order_id] = target_order
+                continue
+
+            order_total = self._known_order_total_decimal(order_id, target_order, leg_payload, is_trade=True)
+            fill_event = (
+                self.broker.PARTIALLY_FILLED_ORDER
+                if (order_total is not None and trade_cumulative < order_total)
+                else self.broker.FILLED_ORDER
+            )
+            fill_price = parsed.avg_fill_price if parsed.avg_fill_price is not None else target_order.avg_fill_price
+            fill_qty = float(delta)
+            if not self._enqueue_user_event(
+                fill_event,
+                order=target_order,
+                price=fill_price,
+                quantity=fill_qty,
+                filled_quantity=fill_qty,
+            ):
+                return
+            if order_id:
+                self._trade_fills_by_order.setdefault(order_id, {})[leg_key] = leg_qty
+                self._matched_qty_by_order[order_id] = trade_cumulative
+                self._orders_by_id[order_id] = target_order
+
+        self._seen_user_event_keys.add(event_key)
+
     def handle_user_event(self, event: Any) -> None:
-        payload = PolymarketData._model_to_dict(event)
+        payload = PolymarketData._model_to_dict(event) or {}
         event_key = self._user_event_key(payload)
         if event_key in self._seen_user_event_keys:
+            return
+        if self.broker._is_trade_payload(payload):
+            self._handle_trade_user_event(payload, event_key)
             return
         parsed = self.broker._parse_broker_order(payload, self.broker._strategy_name or "")
         status = parsed.status
         matched_decimal = self.broker._matched_quantity_decimal(payload)
         order_id = parsed.identifier
-        target_order = self._resolve_target_order(parsed)
+        target_order = self._resolve_target_order(parsed, payload=payload)
         fill_price = parsed.avg_fill_price if parsed.avg_fill_price is not None else target_order.avg_fill_price
 
         if status == Order.OrderStatus.FILLED:
@@ -187,6 +421,8 @@ class PolymarketCLOBStream(CustomStream):
                 prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
                 delta = total_filled - prior
                 if delta <= 0 and prior > 0:
+                    self._seen_user_event_keys.add(event_key)
+                    self._orders_by_id[order_id] = target_order
                     return
                 if delta > 0:
                     fill_qty = float(delta)
@@ -211,6 +447,8 @@ class PolymarketCLOBStream(CustomStream):
                 prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
                 delta = matched_decimal - prior
                 if delta <= 0:
+                    self._seen_user_event_keys.add(event_key)
+                    self._orders_by_id[order_id] = target_order
                     return
                 fill_qty = float(delta)
                 next_matched = matched_decimal
@@ -228,6 +466,27 @@ class PolymarketCLOBStream(CustomStream):
                 if next_matched is not None:
                     self._matched_qty_by_order[order_id] = next_matched
         elif status == Order.OrderStatus.CANCELED:
+            if order_id and matched_decimal is not None and matched_decimal > 0:
+                prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
+                delta = matched_decimal - prior
+                if delta > 0:
+                    order_total = self._known_order_total_decimal(order_id, target_order, payload)
+                    fill_event = (
+                        self.broker.FILLED_ORDER
+                        if (order_total is not None and matched_decimal >= order_total)
+                        else self.broker.PARTIALLY_FILLED_ORDER
+                    )
+                    fill_qty = float(delta)
+                    if not self._enqueue_user_event(
+                        fill_event,
+                        order=target_order,
+                        price=fill_price,
+                        quantity=fill_qty,
+                        filled_quantity=fill_qty,
+                    ):
+                        return
+                    self._orders_by_id[order_id] = target_order
+                    self._matched_qty_by_order[order_id] = matched_decimal
             if not self._enqueue_user_event(self.broker.CANCELED_ORDER, order=target_order):
                 return
             self._seen_user_event_keys.add(event_key)
@@ -383,17 +642,20 @@ class PolymarketCLOBStream(CustomStream):
     @staticmethod
     def _user_event_key(payload: dict) -> tuple[str, str, str]:
         payload = PolymarketData._model_to_dict(payload) or {}
-        identifier = Polymarket._first_present(
+        is_trade = Polymarket._is_trade_payload(payload)
+        order_id = Polymarket._resolve_order_identifier(payload)
+        trade_id = Polymarket._first_present(
             payload,
-            "id",
-            "order_id",
-            "orderId",
-            "orderID",
             "trade_id",
             "tradeId",
+            "id",
             "transactionHash",
             "transaction_hash",
         )
+        if is_trade:
+            identifier = f"trade:{order_id}:{trade_id or ''}" if (order_id or trade_id) else None
+        else:
+            identifier = order_id or trade_id
         side = Polymarket._map_side(Polymarket._first_present(payload, "side", "direction"))
         raw_quantity = Polymarket._order_quantity(payload, side)
         matched_decimal = Polymarket._matched_quantity_decimal(payload)
@@ -403,15 +665,21 @@ class PolymarketCLOBStream(CustomStream):
             matched_decimal=matched_decimal,
         )
         raw_status = Polymarket._first_present(payload, "status", "state", "type", "event_type", "eventType")
-        status_key = (
-            str(resolved_status)
-            if resolved_status != Order.OrderStatus.UNKNOWN
-            else str(raw_status or "")
-        )
+        if is_trade and str(raw_status or "").strip().lower() == "retrying":
+            status_key = str(Order.OrderStatus.FILLED)
+        else:
+            status_key = (
+                str(resolved_status)
+                if resolved_status != Order.OrderStatus.UNKNOWN
+                else str(raw_status or "")
+            )
         progress = ""
         if matched_decimal is not None:
             progress = format(matched_decimal.normalize(), "f")
-        elif resolved_status == Order.OrderStatus.FILLED and raw_quantity is not None:
+        elif (
+            resolved_status == Order.OrderStatus.FILLED
+            or (is_trade and status_key == str(Order.OrderStatus.FILLED))
+        ) and raw_quantity is not None:
             progress = format(Polymarket._decimal(raw_quantity).normalize(), "f")
         if identifier is not None:
             return str(identifier), status_key, progress
@@ -763,7 +1031,7 @@ class Polymarket(Broker):
             side=side,
             limit_price=price if order_type == Order.OrderType.LIMIT else None,
             order_type=order_type,
-            identifier=str(self._first_present(payload, "id", "order_id", "orderId", "orderID") or ""),
+            identifier=self._resolve_order_identifier(payload),
             status=status,
             avg_fill_price=avg_fill_price,
             time_in_force=str(self._first_present(payload, "time_in_force", "timeInForce", "tif") or "gtc").lower(),
@@ -1421,6 +1689,36 @@ class Polymarket(Broker):
         if order_type in {"limit", "gtc", "gtd"}:
             return Order.OrderType.LIMIT
         return Order.OrderType.UNKNOWN
+
+    @classmethod
+    def _is_trade_payload(cls, payload: dict) -> bool:
+        ev_type = str(cls._first_present(payload, "event_type", "eventType", "type") or "").strip().lower()
+        if ev_type == "trade":
+            return True
+        return any(
+            cls._first_present(payload, key) is not None
+            for key in ("taker_order_id", "takerOrderId", "maker_orders", "makerOrders", "trade_id", "tradeId")
+        )
+
+    @classmethod
+    def _resolve_order_identifier(cls, payload: dict) -> str:
+        if cls._is_trade_payload(payload):
+            direct = cls._first_present(
+                payload,
+                "order_id",
+                "orderId",
+                "orderID",
+                "taker_order_id",
+                "takerOrderId",
+            )
+            if direct is not None and str(direct):
+                return str(direct)
+            raw_makers = cls._first_present(payload, "maker_orders", "makerOrders")
+            if isinstance(raw_makers, (list, tuple)) and len(raw_makers) == 1:
+                maker_oid = cls._first_present(raw_makers[0], "order_id", "orderId", "orderID", "id")
+                if maker_oid is not None and str(maker_oid):
+                    return str(maker_oid)
+        return str(cls._first_present(payload, "order_id", "orderId", "orderID", "id") or "")
 
     @staticmethod
     def _map_status(value: Any):

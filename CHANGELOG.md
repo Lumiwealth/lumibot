@@ -2,6 +2,12 @@
 
 ## 4.6.122 - Unreleased
 
+### Fixed
+
+- **Schwab internal cash `JOURNAL` transfer classification & sanitized sync observability (`lumibot/brokers/schwab.py`):**
+  - `Schwab._normalize_transaction_to_cash_event()` now classifies unambiguous pure-currency account-to-account cash `JOURNAL` transfers (such as `INTERNAL TRANSFER`, `ONLINE TRANSFER`, `CASH TRANSFER`, `JOURNALED FUNDS`, `JOURNAL TO/FROM ...`, `TRANSFER FUNDS TO/FROM ...`, `MONEYLINK`, and IRA/Roth contributions, distributions, rollovers, and conversions) as external cash flows (`deposit` / `withdrawal`, `is_external_cash_flow=True`) and recognizes state IRA tax withholding (`STATE INC TAX WHLD IRA` / `ST INC TAX WHLD IRA`) alongside `FED INC TAX WHLD IRA`, while keeping all strict safety rejections for unknown descriptions, in-kind security journals, non-`VALID` statuses, and corrections.
+  - `Schwab._read_cash_events(..., audit=True)` now logs a single PII-free warning with digit-redacted description signatures when unresolved transactions are skipped, instead of failing silently.
+
 ## 4.6.121 - 2026-12-08
 
 ### Added

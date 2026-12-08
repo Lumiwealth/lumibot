@@ -695,3 +695,85 @@ def test_sdk_wire_overlap_includes_start_and_excludes_requested_end():
     result = broker.get_cash_event_sync(since=start)
     assert result.state == "complete"
     assert [event.event_id for event in result.events] == ["schwab:at-start"]
+
+
+@pytest.mark.parametrize(
+    "description,amount,expected_type",
+    [
+        ("INTERNAL TRANSFER", -5000, "withdrawal"),
+        ("INTERNAL TRANSFER", 5000, "deposit"),
+        ("Internal Cash Transfer", -250.5, "withdrawal"),
+        ("ONLINE TRANSFER", 1200, "deposit"),
+        ("CASH TRANSFER", -400, "withdrawal"),
+        ("ACCOUNT TRANSFER", 800, "deposit"),
+        ("CLIENT TRANSFER", -300, "withdrawal"),
+        ("SCHWAB BANK TRANSFER", 1000, "deposit"),
+        ("MONEYLINK TRANSFER", -750, "withdrawal"),
+        ("MONEYLINK", 750, "deposit"),
+        ("JOURNALED FUNDS", -10686.45, "withdrawal"),
+        ("JOURNALED FUNDS", 5048.58, "deposit"),
+        ("CASH JOURNAL", -100, "withdrawal"),
+        ("JOURNAL TRANSFER", 100, "deposit"),
+        ("JOURNAL TO ACCOUNT 1234", -500, "withdrawal"),
+        ("JOURNAL FROM ACCOUNT 5678", 500, "deposit"),
+        ("JRNL TO 1234", -200, "withdrawal"),
+        ("JRNL FRM 5678", 200, "deposit"),
+        ("TRANSFER FUNDS TO 9999", -300, "withdrawal"),
+        ("TRF FDS FRM 1234", 300, "deposit"),
+        ("IRA DISTRIBUTION", -1000, "withdrawal"),
+        ("IRA CONTRIBUTION", 1000, "deposit"),
+        ("IRA CONVERSION", -500, "withdrawal"),
+        ("ROTH CONVERSION", -500, "withdrawal"),
+        ("IRA ROLLOVER", 2500, "deposit"),
+    ],
+)
+def test_schwab_account_to_account_cash_journals_are_external_cash_flows(description, amount, expected_type):
+    broker, _ = broker_for([transaction(kind="JOURNAL", amount=amount, description=description)])
+    (event,) = broker.get_cash_events()
+    assert event.event_type == expected_type
+    assert event.amount == amount
+    assert event.is_external_cash_flow is True
+    assert event.raw_type == "JOURNAL"
+    assert event.description == description
+
+
+def test_schwab_internal_transfer_with_security_still_requires_valuation():
+    row = transaction(
+        kind="JOURNAL",
+        amount=0,
+        description="INTERNAL TRANSFER",
+        transferItems=[{"instrument": {"assetType": "EQUITY", "symbol": "SYNTH"}}],
+    )
+    broker, _ = broker_for([row])
+    with pytest.raises(ValueError, match="in-kind transfer"):
+        broker.get_cash_events()
+
+
+@pytest.mark.parametrize("description", ["FED INC TAX WHLD IRA", "STATE INC TAX WHLD IRA", "ST INC TAX WHLD IRA"])
+def test_schwab_federal_and_state_ira_tax_withholding_are_external_tax(description):
+    broker, _ = broker_for([transaction(kind="JOURNAL", amount=-200, description=description)])
+    (event,) = broker.get_cash_events()
+    assert event.event_type == "tax"
+    assert event.amount == -200
+    assert event.is_external_cash_flow is True
+
+
+def test_schwab_funding_sync_logs_sanitized_warning_for_unresolved_rows(caplog):
+    import logging
+
+    unresolved = transaction(
+        identifier="secret-activity-999",
+        kind="JOURNAL",
+        amount=-12345.67,
+        description="UNRECOGNIZED TRANSFER 98765432",
+    )
+    broker, _ = broker_for([unresolved])
+    with caplog.at_level(logging.WARNING, logger="lumibot.brokers.schwab"):
+        result = broker.get_cash_event_sync()
+    assert result.state == "partial"
+    assert result.reason_code == "unresolved_transaction"
+    warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert any("UNRECOGNIZED TRANSFER ########" in msg for msg in warnings)
+    combined = "\n".join(warnings)
+    for sensitive in ("98765432", "12345.67", "secret-activity-999", "synthetic-account-hash"):
+        assert sensitive not in combined

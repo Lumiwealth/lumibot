@@ -1189,8 +1189,12 @@ class Schwab(Broker):
             raise ValueError("Invalid Schwab transaction description")
         funding_types = Schwab.CASH_FUNDING_TRANSACTION_TYPES
         journal_type = None
+        journal_external_transfer = False
         if kind == "JOURNAL":
             description = transaction.get("description")
+            normalized_description = (
+                " ".join(description.upper().split()) if isinstance(description, str) else ""
+            )
             internal_labels = {
                 "BANK SWEEP TO BROKERAGE", "BROKERAGE SWEEP FR BANK",
                 "BANK SWEEP FR BROKERAGE", "BROKERAGE SWEEP TO BANK",
@@ -1199,11 +1203,49 @@ class Schwab(Broker):
                 description in internal_labels or re.fullmatch(r"TRF FDS (?:TO|FRM) TYPE [0-9]+", description)
             ):
                 journal_type = "journal"
-            elif description == "FED INC TAX WHLD IRA":
+            elif re.fullmatch(r"(?:FED|STATE|ST) INC TAX WHLD IRA", normalized_description):
                 # Withholding is part of an IRA distribution leaving the
                 # account, distinct from tax on investment income.
                 journal_type = "tax"
-        if kind not in funding_types | {"DIVIDEND_OR_INTEREST"} and journal_type is None:
+            elif normalized_description and (
+                normalized_description in {
+                    "INTERNAL TRANSFER",
+                    "INTERNAL CASH TRANSFER",
+                    "ONLINE TRANSFER",
+                    "CASH TRANSFER",
+                    "ACCOUNT TRANSFER",
+                    "CLIENT TRANSFER",
+                    "JOURNALED FUNDS",
+                    "CASH JOURNAL",
+                    "JOURNAL TRANSFER",
+                    "MONEYLINK",
+                    "MONEYLINK TRANSFER",
+                }
+                or re.fullmatch(
+                    r"(?:INTERNAL|ONLINE|CASH|ACCOUNT|CLIENT|SCHWAB(?: BANK)?|MONEYLINK)"
+                    r" (?:CASH )?(?:TRANSFER|TFR|TRF)(?: .+)?",
+                    normalized_description,
+                )
+                or re.fullmatch(
+                    r"(?:TRANSFER|TFR|TRF)(?: FUNDS| FDS)? (?:TO|FROM|FRM) (?!TYPE\b).+",
+                    normalized_description,
+                )
+                or re.fullmatch(
+                    r"JOURNAL(?:ED)? (?:FUNDS|CASH|TRANSFER|(?:TO|FROM|FRM) .+)",
+                    normalized_description,
+                )
+                or re.fullmatch(r"JRNL (?:TO|FROM|FRM) .+", normalized_description)
+                or re.fullmatch(
+                    r"(?:(?:IRA|ROTH) )?(?:CONTRIBUTION|DISTRIBUTION|ROLLOVER|CONVERSION)(?: .+)?",
+                    normalized_description,
+                )
+            ):
+                # Unambiguous account-to-account or IRA cash transfers leave or
+                # enter this brokerage account and must be excluded from trading
+                # return calculations. Security-bearing journals are still
+                # rejected below because transferItems must be pure currency.
+                journal_external_transfer = True
+        if kind not in funding_types | {"DIVIDEND_OR_INTEREST"} and journal_type is None and not journal_external_transfer:
             raise ValueError("Schwab transaction requires cash-flow classification")
         if transaction.get("status") != "VALID":
             raise ValueError("Schwab transaction status requires reconciliation")
@@ -1254,7 +1296,7 @@ class Schwab(Broker):
             currencies.add(symbol.removeprefix("CURRENCY_"))
         if len(currencies) != 1:
             raise ValueError("Schwab transaction requires currency-conversion classification")
-        external = kind in funding_types or journal_type == "tax"
+        external = kind in funding_types or journal_type == "tax" or journal_external_transfer
         event_type = journal_type or (("deposit" if amount >= 0 else "withdrawal") if external else "other_cash")
         return CashEvent(
             broker_name="schwab",
@@ -1349,6 +1391,7 @@ class Schwab(Broker):
             windows = [(start, end)]
         events = {}
         unresolved = False
+        unresolved_signatures = []
         # Request cash categories explicitly: neither trade cash nor a
         # security transfer's zero netAmount measures external cash funding.
         cash_types = self.CASH_FUNDING_TRANSACTION_TYPES | {"JOURNAL", "DIVIDEND_OR_INTEREST"}
@@ -1412,6 +1455,10 @@ class Schwab(Broker):
                     if not audit:
                         raise
                     unresolved = True
+                    if len(unresolved_signatures) < 5:
+                        sig = self._summarize_unresolved_transaction(row)
+                        if sig not in unresolved_signatures:
+                            unresolved_signatures.append(sig)
                     continue
                 if event is None or not start <= event.occurred_at <= end:
                     continue
@@ -1423,7 +1470,36 @@ class Schwab(Broker):
                 events[event.event_id] = event
                 if limit is not None and len(events) > limit:
                     raise ValueError("Schwab cash-event limit would discard funding events")
+        if audit and unresolved_signatures:
+            logger.warning(
+                "Schwab cash-event sync skipped unresolved transaction classification(s): %s",
+                "; ".join(unresolved_signatures),
+            )
         return sorted(events.values(), key=lambda event: (event.occurred_at, event.event_id)), unresolved
+
+    @staticmethod
+    def _summarize_unresolved_transaction(row):
+        """Build a PII-free signature for an unresolved Schwab transaction row."""
+        if not isinstance(row, dict):
+            return f"non_dict({type(row).__name__})"
+        kind = row.get("type") if isinstance(row.get("type"), str) else "invalid_type"
+        action = row.get("activityType") if isinstance(row.get("activityType"), str) else "none"
+        status = row.get("status") if isinstance(row.get("status"), str) else "none"
+        raw_desc = row.get("description")
+        if isinstance(raw_desc, str) and raw_desc.strip():
+            redacted = re.sub(r"[0-9]", "#", " ".join(raw_desc.split()))[:64]
+        else:
+            redacted = "<none>"
+        items = row.get("transferItems")
+        asset_types = []
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and isinstance(item.get("instrument"), dict):
+                    asset_type = item["instrument"].get("assetType")
+                    if isinstance(asset_type, str) and asset_type not in asset_types:
+                        asset_types.append(asset_type)
+        assets_label = ",".join(sorted(asset_types)) or "none"
+        return f"type={kind} action={action} status={status} assets={assets_label} desc={redacted!r}"
 
     def _get_balances_at_broker(self, quote_asset: Asset, strategy) -> tuple:
         """

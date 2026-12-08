@@ -116,6 +116,7 @@ class PolymarketCLOBStream(CustomStream):
         self.websocket_factory = websocket_factory
         self._websocket_threads: list[threading.Thread] = []
         self._seen_user_event_keys: set[tuple[str, str, str]] = set()
+        self._matched_qty_by_order: dict[str, Decimal] = {}
 
     def subscribe_market_assets(self, token_ids: list[str] | tuple[str, ...] | set[str]) -> None:
         for token_id in token_ids or []:
@@ -133,10 +134,44 @@ class PolymarketCLOBStream(CustomStream):
         self._seen_user_event_keys.add(event_key)
         parsed = self.broker._parse_broker_order(payload, self.broker._strategy_name or "")
         status = parsed.status
+        matched_decimal = self.broker._matched_quantity_decimal(payload)
+        order_id = parsed.identifier
         if status == Order.OrderStatus.FILLED:
-            self.dispatch(self.broker.FILLED_ORDER, order=parsed, price=parsed.avg_fill_price, quantity=parsed.quantity)
+            total_filled = matched_decimal
+            if total_filled is None and parsed.quantity is not None:
+                total_filled = self.broker._decimal(parsed.quantity)
+            fill_qty = parsed.quantity
+            if order_id and total_filled is not None:
+                prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
+                delta = total_filled - prior
+                if delta <= 0 and prior > 0:
+                    return
+                if delta > 0:
+                    fill_qty = float(delta)
+                self._matched_qty_by_order[order_id] = max(prior, total_filled)
+            self.dispatch(
+                self.broker.FILLED_ORDER,
+                order=parsed,
+                price=parsed.avg_fill_price,
+                quantity=fill_qty,
+                filled_quantity=fill_qty,
+            )
         elif status == Order.OrderStatus.PARTIALLY_FILLED:
-            self.dispatch(self.broker.PARTIALLY_FILLED_ORDER, order=parsed)
+            fill_qty = float(matched_decimal) if matched_decimal is not None else parsed.quantity
+            if order_id and matched_decimal is not None:
+                prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
+                delta = matched_decimal - prior
+                if delta <= 0:
+                    return
+                fill_qty = float(delta)
+                self._matched_qty_by_order[order_id] = matched_decimal
+            self.dispatch(
+                self.broker.PARTIALLY_FILLED_ORDER,
+                order=parsed,
+                price=parsed.avg_fill_price,
+                quantity=fill_qty,
+                filled_quantity=fill_qty,
+            )
         elif status == Order.OrderStatus.CANCELED:
             self.dispatch(self.broker.CANCELED_ORDER, order=parsed)
         elif status in (Order.OrderStatus.ERROR, Order.OrderStatus.REJECTED):
@@ -292,11 +327,29 @@ class PolymarketCLOBStream(CustomStream):
             "transactionHash",
             "transaction_hash",
         )
-        status = Polymarket._first_present(payload, "status", "state", "event_type", "eventType", "type")
+        side = Polymarket._map_side(Polymarket._first_present(payload, "side", "direction"))
+        raw_quantity = Polymarket._order_quantity(payload, side)
+        matched_decimal = Polymarket._matched_quantity_decimal(payload)
+        resolved_status = Polymarket._resolve_order_status(
+            payload,
+            quantity=raw_quantity,
+            matched_decimal=matched_decimal,
+        )
+        raw_status = Polymarket._first_present(payload, "status", "state", "type", "event_type", "eventType")
+        status_key = (
+            str(resolved_status)
+            if resolved_status != Order.OrderStatus.UNKNOWN
+            else str(raw_status or "")
+        )
+        progress = ""
+        if matched_decimal is not None:
+            progress = format(matched_decimal.normalize(), "f")
+        elif resolved_status == Order.OrderStatus.FILLED and raw_quantity is not None:
+            progress = format(Polymarket._decimal(raw_quantity).normalize(), "f")
         if identifier is not None:
-            return str(identifier), str(status or ""), ""
+            return str(identifier), status_key, progress
         updated = Polymarket._first_present(payload, "updated_at", "updatedAt", "timestamp", "created_at", "createdAt")
-        return str(identifier or ""), str(status or ""), str(updated or "")
+        return "", status_key, str(updated or progress)
 
 
 class Polymarket(Broker):
@@ -628,11 +681,14 @@ class Polymarket(Broker):
         side = self._map_side(self._first_present(payload, "side", "direction"))
         price = self._optional_float(self._first_present(payload, "price", "limitPrice", "average_price", "avgPrice"))
         avg_fill_price = self._average_fill_price(payload, side=side, fallback=price)
-        quantity = self._order_quantity(payload, side)
+        raw_quantity = self._order_quantity(payload, side)
+        matched_decimal = self._matched_quantity_decimal(payload)
+        quantity = raw_quantity
         if quantity is None:
-            quantity = self._optional_float(self._first_present(payload, "matched_size", "matchedSize")) or 0.0
+            quantity = float(matched_decimal) if matched_decimal is not None else 0.0
 
         order_type = self._map_order_type(self._first_present(payload, "order_type", "orderType", "type"))
+        status = self._resolve_order_status(payload, quantity=raw_quantity, matched_decimal=matched_decimal)
         order = Order(
             strategy_name,
             asset=asset,
@@ -641,7 +697,7 @@ class Polymarket(Broker):
             limit_price=price if order_type == Order.OrderType.LIMIT else None,
             order_type=order_type,
             identifier=str(self._first_present(payload, "id", "order_id", "orderId", "orderID") or ""),
-            status=self._map_status(self._first_present(payload, "status", "state", "event_type", "eventType", "type")),
+            status=status,
             avg_fill_price=avg_fill_price,
             time_in_force=str(self._first_present(payload, "time_in_force", "timeInForce", "tif") or "gtc").lower(),
         )
@@ -989,11 +1045,17 @@ class Polymarket(Broker):
         if len(orders) > 15:
             raise ValueError("Polymarket batch order submission supports at most 15 orders")
         try:
-            from py_clob_client_v2.clob_types import OrderArgs, OrderType, PostOrdersArgs
+            from py_clob_client_v2 import clob_types as _clob_types
+
+            OrderArgs = _clob_types.OrderArgs
+            OrderType = _clob_types.OrderType
+            post_orders_v2_cls = getattr(_clob_types, "PostOrdersV2Args", None) or _clob_types.PostOrdersArgs
+            post_orders_v1_cls = getattr(_clob_types, "PostOrdersV1Args", post_orders_v2_cls)
         except Exception as exc:
             raise LumibotBrokerAPIError("py-clob-client-v2 is required for Polymarket batch orders") from exc
 
         post_args = []
+        approved_sell_tokens: set[str] = set()
         for order in orders:
             self._validate_order(order)
             if order.order_type != Order.OrderType.LIMIT:
@@ -1004,22 +1066,44 @@ class Polymarket(Broker):
             tif = str(order.time_in_force or params.get("time_in_force") or "GTC").upper()
             if tif == "DAY":
                 tif = "GTC"
+            if tif not in {"GTC", "GTD"}:
+                raise ValueError("Polymarket limit orders support GTC or GTD")
             expiration = self._resolve_gtd_expiration(order, params, tif)
+            side = str(order.side).upper()
+            if side == "SELL" and token_id not in approved_sell_tokens:
+                self._ensure_sell_token_allowance(token_id)
+                approved_sell_tokens.add(token_id)
             order_kwargs = {
                 "token_id": token_id,
                 "price": float(order.limit_price),
                 "size": float(order.quantity),
-                "side": str(order.side).upper(),
+                "side": side,
             }
             if expiration:
                 order_kwargs["expiration"] = expiration
-            signed_order = secure_client.create_order(OrderArgs(**order_kwargs), options=self._create_order_options(token_id))
-            post_args.append(PostOrdersArgs(order=signed_order, order_type=getattr(OrderType, tif)))
-        response = secure_client.post_orders(
-            post_args,
-            post_only=any(self._truthy((order.custom_params or {}).get("post_only")) for order in orders),
-        )
-        return [self._order_from_submit_response(item, original) for item, original in zip(self._listify(response), orders)]
+            if self.credentials.builder_code:
+                order_kwargs["builder_code"] = self.credentials.builder_code
+            signed_order = secure_client.create_order(
+                OrderArgs(**order_kwargs),
+                options=self._create_order_options(token_id),
+            )
+            args_cls = (
+                post_orders_v1_cls
+                if type(signed_order).__name__.endswith("V1")
+                else post_orders_v2_cls
+            )
+            post_args.append(args_cls(order=signed_order, orderType=getattr(OrderType, tif)))
+        try:
+            response = secure_client.post_orders(
+                post_args,
+                post_only=any(self._truthy((order.custom_params or {}).get("post_only")) for order in orders),
+            )
+        except Exception as exc:
+            self._raise_order_error(exc)
+        return [
+            self._order_from_submit_response(item, original)
+            for item, original in zip(self._listify(response), orders)
+        ]
 
     def _create_order_options(self, token_id: str):
         try:
@@ -1274,7 +1358,7 @@ class Polymarket(Broker):
     @staticmethod
     def _map_status(value: Any):
         status = str(value or "").lower()
-        if status in {"placement", "placed", "submitted", "live", "open"}:
+        if status in {"placement", "placed", "submitted", "live", "open", "update"}:
             return Order.OrderStatus.OPEN
         if status in {"partially_filled", "partial_fill", "partially matched", "partial"}:
             return Order.OrderStatus.PARTIALLY_FILLED
@@ -1287,6 +1371,53 @@ class Polymarket(Broker):
         if status in {"failed", "error", "rejected"}:
             return Order.OrderStatus.ERROR
         return Order.OrderStatus.UNKNOWN
+
+    @classmethod
+    def _matched_quantity_decimal(cls, payload: dict) -> Decimal | None:
+        raw = cls._first_present(
+            payload,
+            "size_matched",
+            "sizeMatched",
+            "matched_size",
+            "matchedSize",
+            "filled_size",
+            "filledSize",
+        )
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return None
+        return cls._decimal(raw)
+
+    @classmethod
+    def _resolve_order_status(
+        cls,
+        payload: dict,
+        *,
+        quantity: float | None = None,
+        matched_decimal: Decimal | None = None,
+    ):
+        status = Order.OrderStatus.UNKNOWN
+        for key in ("status", "state", "type", "event_type", "eventType"):
+            candidate = cls._first_present(payload, key)
+            if candidate is None:
+                continue
+            mapped = cls._map_status(candidate)
+            if mapped != Order.OrderStatus.UNKNOWN:
+                status = mapped
+                break
+        if status in {
+            Order.OrderStatus.CANCELED,
+            Order.OrderStatus.EXPIRED,
+            Order.OrderStatus.ERROR,
+            Order.OrderStatus.REJECTED,
+        }:
+            return status
+        if matched_decimal is not None and matched_decimal > 0:
+            total_decimal = cls._decimal(quantity) if (quantity is not None and quantity > 0) else None
+            if total_decimal is not None and matched_decimal >= total_decimal:
+                return Order.OrderStatus.FILLED
+            if status in {Order.OrderStatus.OPEN, Order.OrderStatus.UNKNOWN}:
+                return Order.OrderStatus.PARTIALLY_FILLED
+        return status
 
     @staticmethod
     def _first_present(mapping: Any, *keys: str) -> Any:

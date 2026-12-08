@@ -51,6 +51,8 @@ class FakeSecureClient:
         self.cancel_all_called = False
         self.cancel_market_payloads = []
         self.balance_allowance_updates = []
+        self.created_orders = []
+        self.posted_batches = []
 
     def get_balance_allowance(self, *args, **kwargs):
         return {"balance": "12.34"}
@@ -140,6 +142,20 @@ class FakeSecureClient:
     def cancel_market_orders(self, payload):
         self.cancel_market_payloads.append(payload)
         return {"canceled": ["market"], "not_canceled": {}}
+
+    def create_order(self, order_args, options=None):
+        self.created_orders.append((order_args, options))
+        return {"order_args": order_args, "options": options}
+
+    def post_orders(self, post_args, post_only=False):
+        self.posted_batches.append((post_args, post_only))
+        return [
+            {
+                "orderID": f"batch-{idx}",
+                "status": "live",
+            }
+            for idx, _ in enumerate(post_args, start=1)
+        ]
 
 
 def _broker(monkeypatch):
@@ -718,3 +734,157 @@ def test_polymarket_stream_subscription_payloads():
     assert market_payload == {"assets_ids": ["111", "222"], "type": "market", "custom_feature_enabled": True}
     assert user_payload["type"] == "user"
     assert user_payload["auth"]["apiKey"] == "key"
+
+
+def test_polymarket_stream_incremental_partial_fills_and_cancellation(monkeypatch):
+    broker = _broker(monkeypatch)
+    stream = PolymarketCLOBStream(broker, use_websocket=False)
+    broker.stream = stream
+    seen = []
+
+    def fake_process_trade_event(order, event, **kwargs):
+        seen.append((order.identifier, event, kwargs.get("price"), kwargs.get("filled_quantity")))
+
+    broker._process_trade_event = fake_process_trade_event
+    broker._register_stream_events()
+    try:
+        events = [
+            {
+                "event_type": "order",
+                "type": "PLACEMENT",
+                "id": "ord-1",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "0",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-1",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "0.4",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-1",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "0.7",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-1",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "1.0",
+            },
+            {
+                "event_type": "order",
+                "type": "CANCELLATION",
+                "id": "ord-2",
+                "asset_id": "111",
+                "side": "SELL",
+                "price": "0.55",
+                "original_size": "10",
+                "size_matched": "3",
+            },
+        ]
+        for ev in events:
+            stream.handle_user_event(ev)
+
+        while not stream._queue.empty():
+            queued_event, payload = stream._queue.get_nowait()
+            stream._process_queue_event(queued_event, payload)
+            stream._queue.task_done()
+
+        assert seen == [
+            ("ord-1", broker.NEW_ORDER, None, None),
+            ("ord-1", broker.PARTIALLY_FILLED_ORDER, 0.42, 0.4),
+            ("ord-1", broker.PARTIALLY_FILLED_ORDER, 0.42, 0.3),
+            ("ord-1", broker.FILLED_ORDER, 0.42, 0.3),
+            ("ord-2", broker.CANCELED_ORDER, None, None),
+        ]
+    finally:
+        broker.cleanup_streams()
+
+
+def test_polymarket_stream_deduplicates_matched_mined_confirmed_lifecycle(monkeypatch):
+    broker = _broker(monkeypatch)
+    stream = PolymarketCLOBStream(broker, use_websocket=False)
+    broker.stream = stream
+    seen = []
+
+    def fake_process_trade_event(order, event, **kwargs):
+        seen.append((order.identifier, event, kwargs.get("price"), kwargs.get("filled_quantity")))
+
+    broker._process_trade_event = fake_process_trade_event
+    broker._register_stream_events()
+    try:
+        for stage in ("MATCHED", "MINED", "CONFIRMED"):
+            stream.handle_user_event(
+                {
+                    "id": "ord-settle-1",
+                    "asset_id": "111",
+                    "side": "BUY",
+                    "status": stage,
+                    "price": "0.42",
+                    "size": "5",
+                }
+            )
+
+        while not stream._queue.empty():
+            queued_event, payload = stream._queue.get_nowait()
+            stream._process_queue_event(queued_event, payload)
+            stream._queue.task_done()
+
+        assert seen == [("ord-settle-1", broker.FILLED_ORDER, 0.42, 5.0)]
+    finally:
+        broker.cleanup_streams()
+
+
+def test_polymarket_batch_limit_orders_sync_sell_allowance_and_builder_code(monkeypatch):
+    monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
+    broker = Polymarket(
+        {
+            "WALLET_ADDRESS": "0xwallet",
+            "BUILDER_CODE": "builder-xyz",
+        },
+        data_source=PolymarketData(client=FakeMarketDataClient()),
+        secure_client=FakeSecureClient(),
+        data_api_client=FakeDataClient(),
+        connect_stream=False,
+    )
+    asset = Asset("111", asset_type=Asset.AssetType.PREDICTION_CONTRACT)
+    orders = [
+        Order("unit", asset, quantity=2, side=Order.OrderSide.SELL, limit_price=0.45, order_type=Order.OrderType.LIMIT),
+        Order("unit", asset, quantity=3, side=Order.OrderSide.SELL, limit_price=0.46, order_type=Order.OrderType.LIMIT),
+        Order("unit", asset, quantity=4, side=Order.OrderSide.BUY, limit_price=0.40, order_type=Order.OrderType.LIMIT),
+    ]
+    try:
+        submitted = broker.submit_orders(orders, batch=True)
+
+        assert [o.identifier for o in submitted] == ["batch-1", "batch-2", "batch-3"]
+        assert len(broker._secure_client.balance_allowance_updates) == 1
+        assert broker._secure_client.balance_allowance_updates[0].asset_type == "CONDITIONAL"
+        assert broker._secure_client.balance_allowance_updates[0].token_id == "111"
+        assert all(
+            getattr(created_args, "builder_code", None) == "builder-xyz"
+            for created_args, _ in broker._secure_client.created_orders
+        )
+        posted_args, post_only = broker._secure_client.posted_batches[0]
+        assert post_only is False
+        assert len(posted_args) == 3
+        assert all(str(arg.orderType).upper().endswith("GTC") for arg in posted_args)
+    finally:
+        broker.cleanup_streams()

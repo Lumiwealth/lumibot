@@ -551,7 +551,7 @@ class PolymarketData(DataSource):
                 raw_data=payload,
             )
         if event_type == "tick_size_change":
-            tick_size = self._first_present(payload, "tick_size", "tickSize")
+            tick_size = self._first_present(payload, "new_tick_size", "newTickSize", "tick_size", "tickSize")
             if tick_size is not None:
                 self._tick_size_cache[token_id] = self._decimal(tick_size)
 

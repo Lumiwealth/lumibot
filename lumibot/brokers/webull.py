@@ -550,8 +550,34 @@ class Webull(Broker):
                     self._process_new_order(child)
 
     def cancel_order(self, order):
-        return request_json("cancellation", self.trading_client.order_v3.cancel_order,
-                            self._selected_account(), str(order.identifier))
+        if Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR) and not (
+            isinstance(getattr(order, "_raw", None), dict) and order._raw.get("order_id")
+        ):
+            return None
+        client_id = _client_identifier(order.identifier)
+        try:
+            return request_json(
+                "cancellation",
+                self.trading_client.order_v3.cancel_order,
+                self._selected_account(),
+                client_id,
+            )
+        except WebullAPIError as error:
+            if error.status in (400, 409, 417) or error.code == "OPENAPI_ORDER_CAN_NOT_BE_CANCEL":
+                try:
+                    observed = self._pull_order(client_id, order.strategy)
+                except Exception:
+                    observed = None
+                if observed is not None and (
+                    observed.is_filled()
+                    or observed.is_canceled()
+                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.EXPIRED)
+                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.ERROR)
+                ):
+                    with self._lock:
+                        self._apply_direct_order_observation(order, observed)
+                    return None
+            raise
 
     def _modify_order(self, order, limit_price=None, stop_price=None, *, quantity=None):
         params = order.custom_params or {}

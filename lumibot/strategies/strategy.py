@@ -2478,9 +2478,22 @@ class Strategy(_Strategy):
                 if order.order_class == Order.OrderClass.MULTILEG and order.child_orders:
                     return self._submit_multileg_smart_limit(order)
 
+                params = order.custom_params or {}
+                is_extended_hours = (
+                    str(params.get("support_trading_session") or "").upper() in {"ALL", "NIGHT"}
+                    or bool(params.get("extended_hours"))
+                )
                 try:
                     quote = self.get_quote(order.asset, quote=order.quote, exchange=order.exchange)
                 except Exception as exc:
+                    if is_extended_hours:
+                        self.log_message(
+                            f"[SMART_LIMIT] Quote fetch failed for {order.asset} during extended hours ({exc}); "
+                            "refusing forbidden extended-hours market downgrade.",
+                            color="red",
+                        )
+                        order.set_error(f"SMART_LIMIT extended-hours quote fetch failed: {exc}")
+                        return order
                     self.log_message(
                         f"[SMART_LIMIT] Quote fetch failed for {order.asset} ({exc}); downgrading to market.",
                         color="yellow",
@@ -2491,6 +2504,39 @@ class Strategy(_Strategy):
                 bid = getattr(quote, "bid", None)
                 ask = getattr(quote, "ask", None)
                 if bid is None or ask is None or bid < 0 or ask <= 0:
+                    last_px = getattr(quote, "price", None)
+                    if is_extended_hours:
+                        if last_px is not None and float(last_px) > 0:
+                            side = "buy" if order.is_buy_order() else "sell"
+                            tick = infer_tick_size(float(last_px), float(last_px))
+                            initial_price = round_to_tick(float(last_px), tick, side=side)
+                            self.log_message(
+                                f"[SMART_LIMIT] Missing bid/ask for {order.asset} during extended hours; "
+                                f"seeding limit at last price {initial_price}.",
+                                color="yellow",
+                            )
+                            order.limit_price = initial_price
+                            order._smart_limit_state = {
+                                "created_at": time.monotonic(),
+                                "step_index": 0,
+                                "steps": max(1, order.smart_limit.get_step_count()),
+                                "step_seconds": max(1, order.smart_limit.get_step_seconds()),
+                                "final_hold_seconds": order.smart_limit.get_final_hold_seconds(),
+                            }
+                            original_type = order.order_type
+                            order.order_type = Order.OrderType.LIMIT
+                            try:
+                                submitted = self.broker.submit_order(order)
+                            finally:
+                                order.order_type = original_type
+                            return submitted
+                        self.log_message(
+                            f"[SMART_LIMIT] Missing bid/ask and last price for {order.asset} during extended hours; "
+                            "refusing forbidden extended-hours market downgrade.",
+                            color="red",
+                        )
+                        order.set_error("SMART_LIMIT extended-hours order has no valid quote price")
+                        return order
                     self.log_message(
                         f"[SMART_LIMIT] Missing bid/ask for {order.asset}; downgrading to market.",
                         color="yellow",
@@ -2856,8 +2902,16 @@ class Strategy(_Strategy):
 
         """
         reference = self._journal_order_action(order, operation="cancel", reason=reason, evidence=evidence)
-        # Set the status to CANCELLING
-        order.status = Order.OrderStatus.CANCELLING
+        # Preserve already-terminal local states (rejected ERROR, EXPIRED, FILLED, CANCELED)
+        # so calling cancel_order on a rejected or completed order never turns it into a
+        # ghost CANCELLING active order.
+        if (
+            not order.is_filled()
+            and not order.is_canceled()
+            and not Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR)
+            and not Order.is_equivalent_status(order.status, Order.OrderStatus.EXPIRED)
+        ):
+            order.status = Order.OrderStatus.CANCELLING
 
         # Cancel the order
         return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))

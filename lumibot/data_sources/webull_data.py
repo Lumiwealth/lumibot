@@ -1,12 +1,21 @@
 """Non-display Webull OpenAPI market data."""
-from datetime import timedelta
+import logging
+import math
+import os
+import time
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from threading import Lock
 
 import pandas as pd
+from zoneinfo import ZoneInfo
 
 from lumibot.data_sources.data_source import DataSource
-from lumibot.entities import Asset, Bars, Quote
+from lumibot.entities import Asset, AssetsMapping, Bars, Chains, Quote
 from lumibot.tools.webull_helpers import WebullAPIError, make_client, paper_mode, read_json, require_number
+
+logger = logging.getLogger(__name__)
+_NY_TZ = ZoneInfo("America/New_York")
 
 
 class WebullData(DataSource):
@@ -23,6 +32,63 @@ class WebullData(DataSource):
         self._market_stream = None
         self._futures_terms = {}
         self._option_symbols = {}
+        self._chains_lock = Lock()
+        self._chains_cache = {}
+
+    @staticmethod
+    def _env_float(name: str, default: float) -> float:
+        raw = os.environ.get(name)
+        if raw is None or not str(raw).strip():
+            return default
+        try:
+            value = float(str(raw).strip())
+            return value if math.isfinite(value) else default
+        except (TypeError, ValueError):
+            return default
+
+    def _cache_clock(self) -> float:
+        return time.monotonic()
+
+    def _new_york_now(self) -> datetime:
+        clock = getattr(self, "_new_york_clock", None)
+        if callable(clock):
+            now = clock()
+            return now.astimezone(_NY_TZ) if now.tzinfo is not None else now.replace(tzinfo=_NY_TZ)
+        return datetime.now(_NY_TZ)
+
+    def _chain_copy(self, chains: Chains, *, drop_ended: bool) -> Chains:
+        if not chains:
+            return Chains({})
+        cutoff = None
+        if drop_ended:
+            now_ny = self._new_york_now()
+            if (now_ny.hour, now_ny.minute) >= (16, 0):
+                cutoff = now_ny.date().isoformat()
+        raw_chains = chains.get("Chains") or {}
+        copied_chains = {}
+        has_any = False
+        for right, terms in raw_chains.items():
+            copied_terms = {}
+            for expiry, strikes in (terms or {}).items():
+                if cutoff is not None and str(expiry) <= cutoff:
+                    continue
+                if strikes:
+                    copied_terms[expiry] = list(strikes)
+                    has_any = True
+            copied_chains[right] = copied_terms
+        if not has_any:
+            return Chains({})
+        return Chains(
+            {
+                "Multiplier": chains.get("Multiplier"),
+                "Chains": copied_chains,
+                "Exchange": chains.get("Exchange", "SMART"),
+            }
+        )
+
+    def get_yesterday_dividends(self, assets, quote=None):
+        """Webull OpenAPI has no dividend history endpoint; avoid live historical bar storms."""
+        return AssetsMapping({})
 
     @property
     def client(self):
@@ -112,22 +178,130 @@ class WebullData(DataSource):
             self._option_symbols[terms] = matches[0]["symbol"]
         return self._option_symbols[terms]
 
-    def get_chains(self, asset, quote=None):
-        chains = {"CALL": {}, "PUT": {}}
+    def get_chains(
+        self,
+        asset,
+        quote=None,
+        *,
+        start_date=None,
+        end_date=None,
+        option_type=None,
+        strike_price_gte=None,
+        strike_price_lte=None,
+        strike_window_pct=None,
+    ):
+        if isinstance(asset, str):
+            asset = Asset(asset)
+
+        filters = {}
+        if start_date is not None:
+            filters["start_date"] = str(start_date)
+        if end_date is not None:
+            filters["end_date"] = str(end_date)
+        if option_type is not None:
+            filters["option_type"] = str(option_type).upper()
+        if strike_price_gte is not None:
+            filters["strike_price_gte"] = str(strike_price_gte)
+        if strike_price_lte is not None:
+            filters["strike_price_lte"] = str(strike_price_lte)
+
+        # Bound default unbounded scans around spot price (matching Schwab's default
+        # strike_count=100) so high-density chains like SPY do not paginate 55+ pages
+        # and hit Webull's 30 req/min PaperTrade rate limit. Set
+        # LUMIBOT_WEBULL_CHAINS_STRIKE_WINDOW_PCT=0 (or pass strike_window_pct=0)
+        # to request the full unfiltered universe.
+        window_pct = (
+            float(strike_window_pct)
+            if strike_window_pct is not None
+            else self._env_float("LUMIBOT_WEBULL_CHAINS_STRIKE_WINDOW_PCT", 0.20)
+        )
+        if (
+            "strike_price_gte" not in filters
+            and "strike_price_lte" not in filters
+            and window_pct > 0
+            and asset.asset_type == Asset.AssetType.STOCK
+        ):
+            try:
+                spot = self.get_quote(asset, quote=quote).price
+            except Exception:
+                spot = None
+            if spot is not None and math.isfinite(float(spot)) and float(spot) > 0:
+                spot_f = float(spot)
+                span = max(spot_f * window_pct, 10.0)
+                low = max(0.01, round(spot_f - span, 2))
+                high = round(spot_f + span, 2)
+                filters["strike_price_gte"] = f"{low:.2f}"
+                filters["strike_price_lte"] = f"{high:.2f}"
+
+        ttl = self._env_float("LUMIBOT_CHAINS_CACHE_SECONDS", 900.0)
+        cache_key = (asset.symbol, tuple(sorted(filters.items())))
+        if ttl > 0:
+            now = self._cache_clock()
+            with self._chains_lock:
+                hit = self._chains_cache.get(cache_key)
+            if hit is not None and 0 <= now - hit[0] < ttl:
+                return self._chain_copy(hit[1], drop_ended=True)
+
+        rows = self.option_contracts(asset, root_symbol=asset.symbol, **filters)
+        if not rows:
+            return Chains({})
+
+        parsed_rows = []
         multipliers = set()
-        for row in self.option_contracts(asset, root_symbol=asset.symbol):
-            right = row["option_type"]
-            expiry = row["expiration_date"]
-            chains[right].setdefault(expiry, set()).add(float(require_number(row["strike_price"], "strike")))
-            multipliers.add(require_number(row["multiplier"], "option multiplier"))
-        if len(multipliers) > 1:
+        for row in rows:
+            right = str(row.get("option_type") or "").upper()
+            expiry = row.get("expiration_date")
+            if right not in ("CALL", "PUT") or not expiry:
+                continue
+            strike_dec = require_number(row["strike_price"], "strike")
+            mult_dec = require_number(row["multiplier"], "option multiplier")
+            multipliers.add(mult_dec)
+            parsed_rows.append((row, right, expiry, strike_dec, mult_dec))
+
+        if not parsed_rows:
+            return Chains({})
+
+        selected_multiplier = None
+        if len(multipliers) == 1:
+            selected_multiplier = next(iter(multipliers))
+        elif Decimal("100") in multipliers:
+            selected_multiplier = Decimal("100")
+            logger.warning(
+                "Webull option chain for %s included adjusted contract multipliers (%s); keeping standard 100-multiplier contracts.",
+                asset.symbol,
+                sorted(str(m) for m in multipliers),
+            )
+            parsed_rows = [item for item in parsed_rows if item[4] == selected_multiplier]
+        else:
             raise ValueError("Webull returned mixed option contract multipliers for the selected root")
-        return {
-            "Multiplier": next(iter(multipliers), None),
-            "Chains": {right: {expiry: sorted(strikes) for expiry, strikes in terms.items()}
-                       for right, terms in chains.items()},
-            "Exchange": "SMART",
-        }
+
+        chains_map = {"CALL": {}, "PUT": {}}
+        for row, right, expiry, strike_dec, _ in parsed_rows:
+            chains_map[right].setdefault(expiry, set()).add(float(strike_dec))
+            wire_symbol = row.get("symbol")
+            if wire_symbol:
+                self._option_symbols[(asset.symbol, expiry, right, strike_dec)] = wire_symbol
+
+        mult_value = (
+            int(selected_multiplier)
+            if selected_multiplier == selected_multiplier.to_integral_value()
+            else float(selected_multiplier)
+        )
+        result = Chains(
+            {
+                "Multiplier": mult_value,
+                "Chains": {
+                    right: {expiry: sorted(strikes) for expiry, strikes in terms.items()}
+                    for right, terms in chains_map.items()
+                },
+                "Exchange": "SMART",
+            }
+        )
+        if ttl > 0 and result:
+            with self._chains_lock:
+                self._chains_cache[cache_key] = (self._cache_clock(), result)
+            return self._chain_copy(result, drop_ended=False)
+        return result
 
     def futures_contract(self, symbol):
         symbol = symbol.upper()
@@ -181,6 +355,16 @@ class WebullData(DataSource):
         return self._quote_from_snapshot(asset, row)
 
     @staticmethod
+    def _optional_finite_float(value, field):
+        try:
+            parsed = Decimal(str(value))
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"Webull did not supply a valid {field}") from None
+        if not parsed.is_finite():
+            return None
+        return float(parsed)
+
+    @staticmethod
     def _quote_from_snapshot(asset, row):
         if row is None:
             raise ValueError("Webull did not return a snapshot for the requested symbol")
@@ -188,9 +372,12 @@ class WebullData(DataSource):
         timestamp = _timestamp(row.get("last_trade_time")) or quote_time
         if timestamp is None:
             raise ValueError("Webull did not provide a snapshot timestamp")
-        prices = {field: float(require_number(row[field], field))
-                  for field in ("price", "bid", "ask", "bid_size", "ask_size", "volume")
-                  if row.get(field) not in (None, "")}
+        prices = {}
+        for field in ("price", "bid", "ask", "bid_size", "ask_size", "volume"):
+            if row.get(field) not in (None, ""):
+                val = WebullData._optional_finite_float(row[field], field)
+                if val is not None:
+                    prices[field] = val
         return Quote(asset, timestamp=timestamp, quote_time=quote_time, **prices)
 
     def get_last_price(self, asset, quote=None, exchange=None):

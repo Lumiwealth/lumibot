@@ -36,7 +36,7 @@ Parallel tool calls retain their exact completed provider arguments even when
 the stream supplies no incremental argument events.
 
 Choose your ChatGPT usage policy
--------------------------------
+--------------------------------
 
 Your ChatGPT connection can use included plan allowance and, when you allow
 it, your existing ChatGPT credit balance. Both use the same OAuth connection;
@@ -86,7 +86,7 @@ identity remain so reconnection can reuse them. Refresh rotation is serialized
 across local processes.
 
 Headless and self-hosted use
----------------------------
+----------------------------
 
 ``login --no-browser`` starts the same bounded loopback listener and writes a
 private ``pending-browser.json`` link. Forward the host's loopback callback

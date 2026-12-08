@@ -65,6 +65,26 @@ PAGES = {
     "agents_example_kalshi_prediction_bot": (
         "Kalshi AI Prediction Market Trading Bot", "ai_kalshi_prediction_bot.py"
     ),
+    "agents_example_fast_decision_stock_momentum_bot": (
+        "Fast Decision Stock and ETF Momentum Bot (SPY / QQQ)",
+        "ai_fast_decision_stock_momentum_bot.py",
+    ),
+    "agents_example_fast_decision_options_credit_spread_bot": (
+        "Fast Decision Options Put Credit Spread Gate (SPY)",
+        "ai_fast_decision_options_credit_spread_bot.py",
+    ),
+    "agents_example_fast_decision_news_catalyst_bot": (
+        "Fast Decision News and Catalyst Stock Trader",
+        "ai_fast_decision_news_catalyst_bot.py",
+    ),
+    "agents_example_fast_decision_hybrid_agent_gate_bot": (
+        "Hybrid Two-Tier AI Bot (Fast Decision Gate + Full Agent Team)",
+        "ai_fast_decision_hybrid_agent_gate_bot.py",
+    ),
+    "agents_example_fast_decision_kalshi_prediction_market_bot": (
+        "Fast Decision Kalshi Prediction Market Bot (24/7)",
+        "ai_fast_decision_kalshi_prediction_market_bot.py",
+    ),
     "agents_example_fast_decision_crypto_futures_bot": (
         "Fast Decision-Model 24/7 Crypto and Futures Bot", "ai_fast_decision_crypto_futures_bot.py"
     ),
@@ -96,6 +116,11 @@ TEAR_SHEET_PENDING = {
     "agents_example_weekly_investor_views_vidiq",
     "agents_example_model_arena",
     "agents_example_kalshi_prediction_bot",
+    "agents_example_fast_decision_stock_momentum_bot",
+    "agents_example_fast_decision_options_credit_spread_bot",
+    "agents_example_fast_decision_news_catalyst_bot",
+    "agents_example_fast_decision_hybrid_agent_gate_bot",
+    "agents_example_fast_decision_kalshi_prediction_market_bot",
     "agents_example_fast_decision_crypto_futures_bot",
     "agents_example_fast_decision_topstepx_futures_bot",
 }

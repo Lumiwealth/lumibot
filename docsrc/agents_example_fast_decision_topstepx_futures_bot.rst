@@ -24,10 +24,12 @@ Trading full-size CME E-mini S&P 500 (``ES``) and E-mini Nasdaq-100 (``NQ``) fut
 How it works
 ------------
 
-Every five minutes during the ``us_futures`` session, Python computes compact intraday features and invokes a single forward-pass decision call:
+Every five minutes during the ``us_futures`` session, Python computes compact
+intraday features, plots ``SMA5`` and ``SMA20``, and skips quiet mid-range or
+cooldown bars before invoking a single forward-pass decision call:
 
-1. **Feature builder and decision agent** fetches the last 30 one-minute continuous futures bars (``Asset("ES", Asset.AssetType.CONT_FUTURE)`` or ``NQ``), calculates 5-bar and 20-bar moving averages, 5-minute and 20-minute returns, and 20-minute range location, and calls ``self.agents.decide()`` with three typed questions: a discrete ``action`` choice (``BUY``, ``SHORT``, ``HOLD``, or ``EXIT``), a calibrated ``high_conviction`` predicate probability, and a ``trend_strength`` rubric score (``choppy`` / ``moderate`` / ``strong``, normalized ``0.0`` to ``1.0``).
-2. **Execution layer** applies deterministic prop-firm risk guardrails: it flattens open positions immediately on ``EXIT``, and only opens ``max_contracts`` (default ``1`` contract) when flat and both ``conviction >= 0.68`` and ``trend_strength >= 0.65`` are satisfied.
+1. **Fast Python pre-filter and decision agent** fetches the last 30 one-minute continuous futures bars (``Asset("ES", Asset.AssetType.CONT_FUTURE)`` or ``NQ``), calculates 5-bar and 20-bar moving averages, 5-minute and 20-minute returns, and 20-minute range location, and wakes ``self.agents.decide()`` only when a breakout/breakdown setup or open-position exit trigger fires outside ``cooldown_bars``. Each call asks three typed questions: a discrete ``action`` choice (``BUY``, ``SHORT``, ``HOLD``, or ``EXIT``), a calibrated ``high_conviction`` predicate probability, and a ``trend_strength`` rubric score (``choppy`` / ``moderate`` / ``strong``).
+2. **Execution layer** applies deterministic prop-firm risk guardrails: it flattens open positions immediately on ``EXIT``, opens ``max_contracts`` (default ``1`` contract) only when flat and both ``conviction >= 0.68`` and ``trend_strength >= 0.65`` pass, and logs trade markers via ``self.add_marker()``.
 
 Switch between regular E-mini S&P 500 (``ES``, $50/point) and E-mini Nasdaq-100 (``NQ``, $20/point) by changing ``symbol`` in ``parameters``, and swap ``decision_model`` between ``openai/gpt-6-luna`` and ``google/gemini-decision-1``.
 
@@ -41,7 +43,9 @@ Building custom TopstepX fast-decision bots with Claude, ChatGPT, Codex, or Curs
 The code
 --------
 
-The complete hybrid futures strategy is under 110 lines of Python and demonstrates all three typed decision question types (``choice``, ``predicate``, and ``score``) on continuous futures.
+The complete hybrid futures strategy demonstrates a breakout/breakdown Python
+pre-filter, bar cooldown, chart overlays, and all three typed decision question
+types (``choice``, ``predicate``, and ``score``) on continuous futures.
 
 .. literalinclude:: ../lumibot/example_strategies/ai_fast_decision_topstepx_futures_bot.py
    :language: python

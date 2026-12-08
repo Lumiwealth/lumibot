@@ -908,31 +908,68 @@ class Alpaca(Broker):
             side_value = getattr(position_intent_value, "value", position_intent_value)
 
         # Determine order and class types
-        order_type_value = getattr(response, 'order_type', None) or resp_raw.get('type')
+        order_type_value = resp_raw.get('type') if isinstance(resp_raw, dict) else None
+        if order_type_value is None:
+            raw_type_attr = getattr(response, 'type', None)
+            if isinstance(raw_type_attr, str):
+                order_type_value = raw_type_attr
+        if order_type_value is None:
+            order_type_value = getattr(response, 'order_type', None)
+        order_type_normalized = getattr(order_type_value, 'value', order_type_value)
+        if isinstance(order_type_normalized, str):
+            order_type_normalized = order_type_normalized.strip().lower() or None
         order_class_raw = getattr(response, 'order_class', None) or resp_raw.get('order_class')
+        order_class_normalized = getattr(order_class_raw, 'value', order_class_raw)
+        if isinstance(order_class_normalized, str):
+            order_class_normalized = order_class_normalized.strip().lower() or None
         legs_raw = resp_raw.get("legs") if isinstance(resp_raw, dict) else None
         if legs_raw is None:
             legs_raw = getattr(response, "legs", None)
-        # Default to simple order class if none was found
-        if order_class_raw is None:
-            order_class_value = Order.OrderClass.SIMPLE
-        elif order_class_raw == "mleg":
-            # Alpaca also labels each leaf option leg "mleg". Only the
-            # container with actual child legs is a package; treating a leaf
-            # as another package discards its option identity and breaks quotes.
-            order_class_value = (
-                Order.OrderClass.MULTILEG if isinstance(legs_raw, list) and legs_raw
-                else Order.OrderClass.SIMPLE
-            )
-        else:
-            order_class_value = order_class_raw
 
         # Prices and limits
         limit_price_value = getattr(response, 'limit_price', None) or resp_raw.get('limit_price')
         stop_price_value = getattr(response, 'stop_price', None) or resp_raw.get('stop_price')
         trail_price_value = getattr(response, 'trail_price', None) or resp_raw.get('trail_price')
         trail_percent_value = getattr(response, 'trail_percent', None) or resp_raw.get('trail_percent')
-        stop_limit_price = limit_price_value if order_type_value == Order.OrderType.STOP_LIMIT or order_type_value == "stop_limit" else None
+        stop_limit_price = limit_price_value if order_type_normalized == "stop_limit" else None
+
+        def _extract_nested_price(container, field):
+            if isinstance(container, dict):
+                return container.get(field)
+            return getattr(container, field, None)
+
+        take_profit_raw = (
+            resp_raw.get('take_profit') if isinstance(resp_raw, dict) else None
+        )
+        if take_profit_raw is None:
+            take_profit_raw = getattr(response, 'take_profit', None)
+        stop_loss_raw = (
+            resp_raw.get('stop_loss') if isinstance(resp_raw, dict) else None
+        )
+        if stop_loss_raw is None:
+            stop_loss_raw = getattr(response, 'stop_loss', None)
+        secondary_limit_price = (
+            _extract_nested_price(take_profit_raw, 'limit_price')
+            if isinstance(take_profit_raw, dict) or (take_profit_raw is not None and not isinstance(take_profit_raw, (str, bytes)))
+            else None
+        )
+        secondary_stop_price = (
+            _extract_nested_price(stop_loss_raw, 'stop_price')
+            if isinstance(stop_loss_raw, dict) or (stop_loss_raw is not None and not isinstance(stop_loss_raw, (str, bytes)))
+            else None
+        )
+        secondary_stop_limit_price = (
+            _extract_nested_price(stop_loss_raw, 'limit_price')
+            if isinstance(stop_loss_raw, dict) or (stop_loss_raw is not None and not isinstance(stop_loss_raw, (str, bytes)))
+            else None
+        )
+        # Guard against MagicMock attributes returning mock objects instead of real numeric prices.
+        if not isinstance(secondary_limit_price, (int, float, Decimal, str)):
+            secondary_limit_price = None
+        if not isinstance(secondary_stop_price, (int, float, Decimal, str)):
+            secondary_stop_price = None
+        if not isinstance(secondary_stop_limit_price, (int, float, Decimal, str)):
+            secondary_stop_limit_price = None
         # Average fill price: prefer raw dict first, support both Alpaca field names,
         # then fall back to explicit attributes on the response object
         avg_fill_price_value = (
@@ -965,6 +1002,41 @@ class Alpaca(Broker):
             child for leg in legs_raw or []
             if (child := self._parse_broker_order(leg, strategy_name, strategy_object=strategy_object)) is not None
         ] if isinstance(legs_raw, list) else []
+
+        # Resolve order_class AFTER parsing child_orders. Alpaca labels both
+        # container orders AND individual leaf legs (or un-nested/canceled/filled
+        # historical orders without legs) with "mleg", "bracket", "oto", or "oco".
+        # Constructing an Order with BRACKET/OTO/OCO when the broker returned no
+        # linked exit legs or exit prices raises ValueError in Order.__init__.
+        has_secondary_exit = secondary_limit_price is not None or secondary_stop_price is not None
+        if order_class_normalized is None or order_class_normalized == "simple":
+            order_class_value = Order.OrderClass.SIMPLE
+        elif order_class_normalized in ("mleg", "multileg"):
+            order_class_value = Order.OrderClass.MULTILEG if child_orders else Order.OrderClass.SIMPLE
+        elif order_class_normalized == "bracket":
+            order_class_value = (
+                Order.OrderClass.BRACKET if (child_orders or has_secondary_exit)
+                else Order.OrderClass.SIMPLE
+            )
+        elif order_class_normalized == "oto":
+            if len(child_orders) == 1 or (
+                not child_orders and (secondary_limit_price is not None) != (secondary_stop_price is not None)
+            ):
+                order_class_value = Order.OrderClass.OTO
+            elif len(child_orders) > 1:
+                order_class_value = Order.OrderClass.BRACKET
+            else:
+                order_class_value = Order.OrderClass.SIMPLE
+        elif order_class_normalized == "oco":
+            if len(child_orders) == 2 or (
+                not child_orders and limit_price_value is not None and stop_price_value is not None
+            ):
+                order_class_value = Order.OrderClass.OCO
+            else:
+                order_class_value = Order.OrderClass.SIMPLE
+        else:
+            order_class_value = order_class_raw
+
         if order_class_value == Order.OrderClass.MULTILEG:
             underlying = child_orders[0].asset.symbol if child_orders else symbol
             asset = Asset(underlying, asset_type=Asset.AssetType.MULTILEG)
@@ -973,6 +1045,11 @@ class Alpaca(Broker):
         else:
             asset = Asset(symbol=symbol, asset_type=mapped_asset_type)
 
+        use_secondary_prices = (
+            order_class_value in (Order.OrderClass.BRACKET, Order.OrderClass.OTO)
+            and not child_orders
+        )
+
         # Construct Order object
         order = Order(
             strategy_name,
@@ -980,15 +1057,18 @@ class Alpaca(Broker):
             quantity=Decimal(str(qty_value)),
             side=side_value,
             avg_fill_price=avg_fill_price_value,
-            limit_price=limit_price_value if order_type_value != Order.OrderType.STOP_LIMIT else None,
+            limit_price=limit_price_value if order_type_normalized != "stop_limit" else None,
             stop_price=stop_price_value,
             stop_limit_price=stop_limit_price,
             trail_price=trail_price_value if trail_price_value else None,
             trail_percent=trail_percent_value if trail_percent_value else None,
+            secondary_limit_price=secondary_limit_price if use_secondary_prices else None,
+            secondary_stop_price=secondary_stop_price if use_secondary_prices else None,
+            secondary_stop_limit_price=secondary_stop_limit_price if use_secondary_prices else None,
             time_in_force=time_in_force_value,
             order_class=order_class_value,
             child_orders=child_orders,
-            order_type=order_type_value if order_type_value != "trailing_stop" else Order.OrderType.TRAIL,
+            order_type=Order.OrderType.TRAIL if order_type_normalized == "trailing_stop" else order_type_value,
             # Prefer raw first to avoid MagicMock traps
             date_created=(resp_raw.get('created_at') if isinstance(resp_raw, dict) else None) or getattr(response, 'created_at', None),
             # TODO: remove hardcoding in case Alpaca allows crypto to crypto trading

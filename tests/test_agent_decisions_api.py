@@ -199,18 +199,140 @@ def test_gemini_decisions_api_translates_questions_and_parses_noul_choice_score(
     assert url == "https://generativelanguage.googleapis.com/v1beta/decisions"
     assert headers["x-goog-api-key"] == "test-google-key"
     assert body["model"] == "models/gemini-decision-1"
+    assert body["input"] == '{"cpi_yoy":2.4,"headline":"Fed signals 25bps rate cut"}'
     assert body["questions"]["has_catalyst"]["type"] == "noul"
     assert body["questions"]["regime"]["type"] == "choice"
     assert set(body["questions"]["regime"]["criteria"].keys()) == {"risk_on", "neutral", "risk_off"}
     assert body["questions"]["urgency"]["type"] == "score"
-    assert body["questions"]["urgency"]["legend"] == {"0": "low", "1": "medium", "2": "high"}
+    assert body["questions"]["urgency"]["criteria"] == ["low", "medium", "high"]
+    assert "legend" not in body["questions"]["urgency"]
 
     assert res.probability("has_catalyst") == pytest.approx(0.94)
     assert res["has_catalyst"].type == "predicate"
     assert res["has_catalyst"].confidence == pytest.approx(0.96)
     assert res.choice("regime") == "risk_on"
     assert res.score("urgency") == pytest.approx(1.65)
+    assert res["urgency"].probabilities == {
+        "low": pytest.approx(0.05),
+        "medium": pytest.approx(0.25),
+        "high": pytest.approx(0.70),
+    }
+    assert res.usage["total_input_tokens"] == 180
     assert res.usage["total_output_tokens"] == 0
+    assert res.usage["total_tokens"] == 180
+
+
+def test_gemini_decisions_api_multimodal_interactions_blocks_and_score_criteria(tmp_path, monkeypatch):
+    """Gemini /v1beta/decisions requires Interactions-style typed parts and score criteria list."""
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(
+            200,
+            json={
+                "answers": {
+                    "chart_breakout": {"type": "noul", "noul": 0.89, "confidence": 0.89},
+                    "action": {
+                        "type": "choice",
+                        "choice": "BUY",
+                        "probabilities": {"BUY": 0.85, "HOLD": 0.15},
+                        "confidence": 0.85,
+                    },
+                    "setup_quality": {
+                        "type": "score",
+                        "score": 1.82,
+                        "probabilities": {"0": 0.04, "1": 0.10, "2": 0.86},
+                        "legend": {"0": "Weak setup", "1": "Moderate setup", "2": "Strong breakout"},
+                        "confidence": 0.86,
+                    },
+                },
+                "usage": {"total_input_tokens": 312, "total_tokens": 312},
+            },
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=False))
+    png_data_uri = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    res = mgr.decide(
+        model="google/gemini-decision-1",
+        evidence={
+            "text": "SPY 15-minute breakout chart and indicators.",
+            "json": {"symbol": "SPY", "rsi_14": 63.2, "ema9_above_ema21": True},
+            "images": [png_data_uri, "https://example.com/spy-chart.png"],
+        },
+        questions=[
+            {"type": "predicate", "name": "chart_breakout", "instructions": "Is the breakout confirmed?"},
+            {
+                "type": "choice",
+                "name": "action",
+                "instructions": "Select trade action.",
+                "choices": [
+                    {"value": "BUY", "description": "Enter long."},
+                    {"value": "HOLD", "description": "Wait for a better setup."},
+                ],
+            },
+            {
+                "type": "score",
+                "name": "setup_quality",
+                "instructions": "Score the breakout setup from weak to strong.",
+                "levels": [
+                    {"label": "weak", "description": "Weak setup"},
+                    {"label": "moderate", "description": "Moderate setup"},
+                    {"label": "strong", "description": "Strong breakout"},
+                ],
+            },
+        ],
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == "https://generativelanguage.googleapis.com/v1beta/decisions"
+    assert headers["x-goog-api-key"] == "test-gemini-key"
+    assert body["model"] == "models/gemini-decision-1"
+
+    # Gemini /v1beta/decisions typed content blocks ("text" and "image" with data+mime_type or uri)
+    parts = body["input"]
+    assert isinstance(parts, list) and len(parts) == 4
+    assert parts[0] == {"type": "text", "text": "SPY 15-minute breakout chart and indicators."}
+    assert parts[1] == {
+        "type": "text",
+        "text": '{"ema9_above_ema21":true,"rsi_14":63.2,"symbol":"SPY"}',
+    }
+    assert parts[2] == {
+        "type": "image",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "mime_type": "image/png",
+    }
+    assert parts[3] == {"type": "image", "uri": "https://example.com/spy-chart.png"}
+
+    # Score request uses ordered criteria list, never legend
+    assert body["questions"]["setup_quality"] == {
+        "type": "score",
+        "instructions": "Score the breakout setup from weak to strong.",
+        "criteria": ["Weak setup", "Moderate setup", "Strong breakout"],
+    }
+    assert "legend" not in body["questions"]["setup_quality"]
+
+    # Parsed answers and usage
+    assert res.probability("chart_breakout") == pytest.approx(0.89)
+    assert res.choice("action") == "BUY"
+    assert res.score("setup_quality") == pytest.approx(1.82)
+    assert res["setup_quality"].probabilities == {
+        "Weak setup": pytest.approx(0.04),
+        "Moderate setup": pytest.approx(0.10),
+        "Strong breakout": pytest.approx(0.86),
+    }
+    assert res.usage["total_input_tokens"] == 312
+    assert res.usage["total_output_tokens"] == 0
+    assert res.usage["total_tokens"] == 312
 
 
 def test_decisions_replay_cache_hits_deterministically_in_sub_millisecond(tmp_path, monkeypatch):
@@ -308,6 +430,51 @@ def test_decisions_does_not_cache_http_errors_and_handles_refusal(tmp_path, monk
     assert res["unsafe_q"].type == "refusal"
     assert res["unsafe_q"].refused is True
     assert res["unsafe_q"].value is None
+    assert res.has_refusal is True
+    with pytest.raises(ValueError, match="predicate probability"):
+        res.probability("unsafe_q")
+    assert res.probability("unsafe_q", default=0.0) == 0.0
+    assert res.choice("unsafe_q", default="HOLD") == "HOLD"
+    assert res.score("unsafe_q", default=0.0) == 0.0
+    assert res.probability("missing_q", default=0.5) == 0.5
+
+
+def test_decision_result_partial_refusal_in_multi_question_response(tmp_path, monkeypatch):
+    """OpenAI /v1/decisions can refuse one question while answering siblings."""
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "answers": [
+                    {"type": "choice", "name": "action", "choice": "BUY", "confidence": 0.8},
+                    {"type": "refusal", "name": "setup_valid", "refusal": "Insufficient evidence"},
+                    {"type": "score", "name": "conviction", "score": 1.4, "confidence": 0.75},
+                ]
+            },
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=False))
+    res = mgr.decide(
+        model="openai/gpt-6-luna",
+        evidence={"symbol": "BTC", "ret_5m_pct": 0.4},
+        questions=[
+            {"name": "action", "type": "choice", "instructions": "Pick action.", "choices": ["BUY", "HOLD"]},
+            {"name": "setup_valid", "type": "predicate", "instructions": "Valid setup?"},
+            {"name": "conviction", "type": "score", "instructions": "Rate conviction.", "levels": ["low", "mid", "high"]},
+        ],
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    assert res.has_refusal is True
+    assert res.choice("action") == "BUY"
+    assert res.score("conviction") == pytest.approx(1.4)
+    assert res["setup_valid"].refused is True
+    with pytest.raises(ValueError, match="refusal"):
+        res.probability("setup_valid")
+    assert res.probability("setup_valid", default=0.0) == 0.0
 
 
 def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
@@ -318,6 +485,8 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN", raising=False)
     monkeypatch.setenv("BOTSPOT_AI_GATEWAY_URL", "https://api.botspot.trade/ai-gateway")
     monkeypatch.setenv("BOTSPOT_AI_GATEWAY_TOKEN", "test-capability-token")
 
@@ -355,6 +524,8 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
 def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN", raising=False)
     monkeypatch.delenv("BOTSPOT_AI_GATEWAY_URL", raising=False)
     monkeypatch.delenv("BOTSPOT_AI_GATEWAY_TOKEN", raising=False)
 

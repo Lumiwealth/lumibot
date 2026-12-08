@@ -10,6 +10,14 @@ class used by conventional LumiBot strategies.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. tip:: Want sub-second intraday or scalping AI decisions instead?
+
+   This quickstart builds a full multi-turn researcher and trading agent team
+   (``self.agents.create()`` / ``.run()``). If your strategy already computes
+   prices, indicators, or headlines in Python and needs millisecond ``choice``,
+   ``predicate``, or ``score`` decisions with zero output tokens, see
+   :doc:`agents_decisions`.
+
 This example's file starts a historical backtest when run directly. **The
 strategy class can stay the same; the code that starts it must select a
 backtest or a broker run.** See :doc:`strategy_run_modes` before adapting it

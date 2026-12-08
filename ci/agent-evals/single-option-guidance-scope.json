@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.120",
+  "package_version": "4.6.121",
   "cases": [],
-  "no_cases_reason": "4.6.120 hardens live-only trading execution, OrderStatus StrEnum normalization, Broker.cancel_orders exception surfacing, and Schwab broker/data-source edge cases without changing any AI agent prompt, skill, tool schema, model wrapper, options helper, or Pandas backtest fixture. Verified with 1,187 passing targeted deterministic tests + 18/18 stress checks ($0 API spend)."
+  "no_cases_reason": "4.6.121 changes only Alpaca REST broker order parsing (alpaca.py), Google Gemini /v1beta/decisions REST wire formatting (ordered score criteria and typed text/image blocks) plus 5 Fast Decision examples/docs (decisions.py), and warm-cache replay skipping of failed cold-run tool calls (manager.py). No agent prompt, skill, tool schema, options helper, or Pandas backtest fixture changed. Verified with targeted deterministic tests ($0 API spend)."
 }

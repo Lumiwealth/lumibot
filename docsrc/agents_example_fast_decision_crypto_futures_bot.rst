@@ -24,10 +24,12 @@ Full multi-turn agent loops are ideal for deep research, but fast intraday crypt
 How it works
 ------------
 
-Every five minutes, deterministic Python computes clean price features and hands them to a single sub-second agent decision call:
+Every five minutes, deterministic Python computes clean price features, plots
+``SMA5`` and ``SMA20`` with ``self.add_line()``, and skips flat or cooldown bars
+before handing candidate setups to a single sub-second decision call:
 
-1. **Feature builder and decision agent** fetches the last 30 one-minute bars, calculates 5-bar and 20-bar simple moving averages plus 5-minute and 20-minute returns, and calls ``self.agents.decide()`` with structured evidence and two typed questions: a discrete ``action`` choice (``BUY``, ``HOLD``, or ``EXIT``) and a calibrated ``high_conviction`` probability predicate.
-2. **Execution layer** inspects the returned choice and probability score. When the decision agent selects ``BUY`` with ``conviction >= 0.65`` and the strategy is flat, Python submits a sized buy order (percentage of cash for 24/7 crypto on Alpaca, or 1 contract for ``MNQ`` continuous futures on TopstepX); when it selects ``EXIT`` while long, Python closes the position immediately.
+1. **Fast Python pre-filter and decision agent** fetches the last 30 one-minute bars, calculates 5-bar and 20-bar simple moving averages plus 5-minute and 20-minute returns, and wakes ``self.agents.decide()`` only when flat with a positive momentum setup (``sma5 > sma20`` and ``ret_5m_pct >= min_setup_ret_pct``) or when long with a momentum fade/exit trigger (subject to ``cooldown_bars``). Each woken call asks two typed questions: a discrete ``action`` choice (``BUY``, ``HOLD``, or ``EXIT``) and a calibrated ``high_conviction`` probability predicate.
+2. **Execution layer** inspects the returned choice and probability score. When the decision agent selects ``BUY`` with ``conviction >= 0.65`` and the strategy is flat, Python submits a sized buy order (percentage of cash for 24/7 crypto on Alpaca, or 1 contract for ``MNQ`` continuous futures on TopstepX) and adds a chart marker via ``self.add_marker()``; when it selects ``EXIT`` while long, Python closes the position immediately.
 
 Switch between 24/7 Bitcoin and TopstepX Micro Nasdaq futures by changing ``symbol`` and ``asset_type`` in ``parameters`` (``"crypto"`` or ``"cont_future"``), and swap ``decision_model`` between ``openai/gpt-6-luna`` and ``google/gemini-decision-1``.
 
@@ -41,7 +43,9 @@ Building custom fast-decision strategies with Claude, ChatGPT, Codex, or Cursor?
 The code
 --------
 
-The complete hybrid strategy is under 100 lines of Python and demonstrates typed ``choice`` and ``predicate`` probability outputs from ``self.agents.decide()``.
+The complete hybrid strategy demonstrates a Python setup pre-filter, cooldown
+gating, chart overlays, and typed ``choice`` and ``predicate`` probability
+outputs from ``self.agents.decide()``.
 
 .. literalinclude:: ../lumibot/example_strategies/ai_fast_decision_crypto_futures_bot.py
    :language: python
@@ -66,7 +70,7 @@ Good to know
 ------------
 
 * ``self.agents.decide()`` requires a LumiBot runtime version that includes the decision-model API. Confirm your installed version and provider credentials before running live.
-* Running every five minutes around the clock triggers up to 288 decision calls per day; test a short historical window (one to two days) first to verify fill behavior, trading fees, and decision latency.
+* Calling ``decide()`` unconditionally every five minutes around the clock would trigger 288 calls per day; the built-in Python momentum pre-filter and ``cooldown_bars=3`` cut backtest calls by ~10x while keeping entry and exit responsiveness sharp.
 * Crypto and leveraged futures carry rapid price swings and fee drag on high-frequency entries and exits. Backtests verify mechanics and fee accounting, not profitability.
 
 See :doc:`agents_examples` for more AI trading bots and :doc:`strategy_run_modes` for backtest and live runners.

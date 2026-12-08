@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.120",
+  "package_version": "4.6.121",
   "cases": [],
-  "no_cases_reason": "4.6.120 hardens live-only trading execution, OrderStatus StrEnum normalization, Broker.cancel_orders exception surfacing, and Schwab broker/data-source edge cases without changing any AI agent prompt, skill, tool schema, model wrapper, BacktestingBroker path, or eval fixture. Verified with 1,187 passing targeted deterministic tests + 18/18 stress checks ($0 API spend)."
+  "no_cases_reason": "4.6.121 fixes (1) Alpaca broker REST order parsing in lumibot/brokers/alpaca.py for legless/nested bracket/OTO/OCO/mleg orders and stop_limit legs (never exercised by PandasDataBacktesting), (2) Google Gemini /v1beta/decisions REST wire serialization in lumibot/components/agents/decisions.py plus 4 Fast Decision example strategies and Sphinx docs (OpenAI/ChatGPT eval path unchanged), and (3) warm-cache replay skipping of failed/rejected cold-run tool calls in lumibot/components/agents/manager.py (cold inference, prompts, skills, tool schemas, and BacktestingBroker unchanged). Verified with 364 passing targeted deterministic tests (163 Alpaca + 201 agent/decisions/example/docs tests, 0 failures, $0 API spend)."
 }

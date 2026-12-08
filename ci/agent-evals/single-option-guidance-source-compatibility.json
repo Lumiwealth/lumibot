@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "808d9a66c7a45aebb850c9793b64bcb45b55e484f42a48179c5ded5cb5d746fb",
+    "candidate_runtime_fingerprint": "826e60deaa2ec7c6ff530b517892afd4fc7f466ceee211238cda4afbe2819a97",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "Author review for 4.6.120 (Dec 7 2026): live-only dividend-storm skip and crash-to-zombie exit fixes, Order.OrderStatus StrEnum normalization, Broker.cancel_orders exception surfacing, concurrent live state backup safety, and Schwab cancel/lifecycle/quote/chain hardening. No agent prompt, skill, tool schema, model wrapper, options helper, or Pandas backtest fixture changed. Verified by 1,187 passing targeted deterministic tests + 18/18 stress checks ($0 API spend); retaining immutable v4.6.118 single-option receipt without claiming new model runs."
+    "reason": "Author review for 4.6.121 (Dec 8 2026): Alpaca REST broker bracket/OTO/OCO order-reading fix, Google Gemini /v1beta/decisions wire format plus Fast Decision examples/docs, and warm-cache replay skipping of failed cold-run tool calls. No agent prompt, skill, tool schema, options helper, or Pandas backtest fixture changed. Verified by 364 passing targeted deterministic tests ($0 API spend); retaining immutable v4.6.118 single-option receipt without claiming new model runs."
   }
 }

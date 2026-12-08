@@ -407,3 +407,153 @@ def test_cancel_order_reconciles_fill_on_400_and_409(broker, venue, http_status)
     assert broker.cancel_order(placed) is None
     assert placed.is_filled()
 
+
+# ---------------------------------------------------------------------------
+# 6. SMART_LIMIT final-hold cancel storm backoff + streamless fill refresh
+#    (caught live during 9:35 AM ET regular-hours SPY option QA!)
+# ---------------------------------------------------------------------------
+
+
+def test_smart_limit_cancel_failure_refreshes_and_backs_off_without_spinning(broker, venue, monkeypatch):
+    from lumibot.strategies.strategy_executor import StrategyExecutor
+
+    strategy = Strategy(
+        broker=broker,
+        name="strat",
+        risk_free_rate=0,
+        synchronize_broker_on_start=False,
+        should_backup_variables_to_database=False,
+        should_send_summary_to_discord=False,
+    )
+    executor = StrategyExecutor(strategy)
+
+    order = Order(
+        "strat",
+        Asset("SPY"),
+        1,
+        "buy",
+        order_type=Order.OrderType.LIMIT,
+        limit_price=721.10,
+        time_in_force="day",
+    )
+    broker.submit_order(order)
+    order.order_type = Order.OrderType.SMART_LIMIT
+    order.smart_limit = SmartLimitConfig(preset=SmartLimitPreset.FAST, step_seconds=5, final_hold_seconds=10)
+    # Expired past final hold already
+    order._smart_limit_state = {
+        "created_at": 0.0,
+        "step_index": 2,
+        "steps": 3,
+        "step_seconds": 5,
+        "final_hold_seconds": 10,
+    }
+
+    # Case A: cancel raises 429 while order is still WORKING -> must back off instead of tight-spinning!
+    broker.polling_interval = 5
+    venue.order_v3.cancel_order.side_effect = _http_error(429, "TOO_MANY_REQUESTS")
+    venue.order_v3.get_order_detail.return_value = _reply(_detail(order.identifier, status="WORKING"))
+
+    now = [100.0]
+    monkeypatch.setattr("lumibot.strategies.strategy_executor.time.monotonic", lambda: now[0])
+
+    # Rapid 100ms ticks over 1 second must NOT spam cancel_order!
+    for step in range(10):
+        now[0] = 100.0 + step * 0.1
+        executor._process_smart_limit_orders()
+
+    assert venue.order_v3.cancel_order.call_count == 1
+
+    # Case B: after backoff elapses, cancel raises 417 while broker detail shows FILLED ->
+    # SMART_LIMIT refreshes immediately and transitions order to FILLED with zero further retries!
+    now[0] = 110.0
+    venue.order_v3.cancel_order.side_effect = _http_error(417, "OPENAPI_ORDER_CAN_NOT_BE_CANCEL")
+    venue.order_v3.get_order_detail.return_value = _reply(
+        _detail(order.identifier, status="FILLED", filled_quantity="1", filled_price="721.13")
+    )
+    executor._process_smart_limit_orders()
+    assert order.is_filled()
+    calls_after_fill = venue.order_v3.cancel_order.call_count
+    now[0] = 200.0
+    executor._process_smart_limit_orders()
+    assert venue.order_v3.cancel_order.call_count == calls_after_fill
+
+
+def test_smart_limit_refreshes_fill_status_when_stream_disabled(broker, venue, monkeypatch):
+    from lumibot.strategies.strategy_executor import StrategyExecutor
+
+    strategy = Strategy(
+        broker=broker,
+        name="strat",
+        risk_free_rate=0,
+        synchronize_broker_on_start=False,
+        should_backup_variables_to_database=False,
+        should_send_summary_to_discord=False,
+    )
+    executor = StrategyExecutor(strategy)
+    broker.polling_interval = 5
+    broker.order_event_state = "disabled"
+
+    order = Order(
+        "strat",
+        Asset("SPY"),
+        1,
+        "buy",
+        order_type=Order.OrderType.LIMIT,
+        limit_price=721.10,
+        time_in_force="day",
+    )
+    broker.submit_order(order)
+    order.order_type = Order.OrderType.SMART_LIMIT
+    order.smart_limit = SmartLimitConfig(preset=SmartLimitPreset.FAST, step_seconds=5, final_hold_seconds=30)
+    order._smart_limit_state = {
+        "created_at": 100.0,
+        "step_index": 2,
+        "steps": 3,
+        "step_seconds": 5,
+        "final_hold_seconds": 30,
+    }
+
+    # Still within final_hold (t=116s < 140s), order already filled on broker while stream is disabled
+    venue.order_v3.get_order_detail.return_value = _reply(
+        _detail(order.identifier, status="FILLED", filled_quantity="1", filled_price="721.10")
+    )
+    monkeypatch.setattr("lumibot.strategies.strategy_executor.time.monotonic", lambda: 116.0)
+    executor._process_smart_limit_orders()
+
+    assert order.is_filled()
+    venue.order_v3.cancel_order.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# 7. Terminal order cancel safety: never corrupt ERROR/FILLED to CANCELLING
+# ---------------------------------------------------------------------------
+
+
+def test_strategy_cancel_order_never_corrupts_rejected_error_order_to_cancelling(broker, venue):
+    strategy = Strategy(
+        broker=broker,
+        name="strat",
+        risk_free_rate=0,
+        synchronize_broker_on_start=False,
+        should_backup_variables_to_database=False,
+        should_send_summary_to_discord=False,
+    )
+    venue.order_v3.place_order.side_effect = None
+    venue.order_v3.place_order.return_value = _reply(
+        {"error_code": "OPENAPI_OPTION_LEVEL_BELOW_STRATEGY_MIN_REQUIREMENT"}
+    )
+    rejected = strategy.create_order(
+        Asset("SPY", asset_type="option", expiration=date(2026, 12, 18), strike=723.0, right="CALL"),
+        1,
+        "buy_to_open",
+        order_type=Order.OrderType.LIMIT,
+        limit_price=1.00,
+    )
+    strategy.submit_order(rejected)
+    assert rejected.status == Order.OrderStatus.ERROR
+
+    strategy.cancel_order(rejected)
+    assert rejected.status == Order.OrderStatus.ERROR
+    venue.order_v3.cancel_order.assert_not_called()
+
+

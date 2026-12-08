@@ -550,6 +550,10 @@ class Webull(Broker):
                     self._process_new_order(child)
 
     def cancel_order(self, order):
+        if Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR) and not (
+            isinstance(getattr(order, "_raw", None), dict) and order._raw.get("order_id")
+        ):
+            return None
         client_id = _client_identifier(order.identifier)
         try:
             return request_json(

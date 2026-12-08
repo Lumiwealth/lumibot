@@ -2902,8 +2902,16 @@ class Strategy(_Strategy):
 
         """
         reference = self._journal_order_action(order, operation="cancel", reason=reason, evidence=evidence)
-        # Set the status to CANCELLING
-        order.status = Order.OrderStatus.CANCELLING
+        # Preserve already-terminal local states (rejected ERROR, EXPIRED, FILLED, CANCELED)
+        # so calling cancel_order on a rejected or completed order never turns it into a
+        # ghost CANCELLING active order.
+        if (
+            not order.is_filled()
+            and not order.is_canceled()
+            and not Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR)
+            and not Order.is_equivalent_status(order.status, Order.OrderStatus.EXPIRED)
+        ):
+            order.status = Order.OrderStatus.CANCELLING
 
         # Cancel the order
         return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))

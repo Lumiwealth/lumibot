@@ -1144,18 +1144,42 @@ class StrategyExecutor(Thread):
             elapsed = now - state["created_at"]
             step_index = min(state["steps"] - 1, int(elapsed // state["step_seconds"]))
             final_hold_start = state["step_seconds"] * (state["steps"] - 1)
+            interval = getattr(self.broker, "polling_interval", 5)
+            interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
 
             if step_index == state["steps"] - 1 and elapsed >= final_hold_start + state["final_hold_seconds"]:
+                if now < state.get("cancel_retry_at", float("-inf")):
+                    continue
                 try:
                     self.broker.cancel_order(order)
                     state["cancel_requested"] = True
                     state["cancel_refresh_at"] = now
+                    state.pop("cancel_failures", None)
+                    state.pop("cancel_retry_at", None)
                     self._refresh_smart_limit_order(order)
                 except Exception as exc:
                     self.strategy.logger.error(f"SMART_LIMIT cancel failed for {order.identifier}: {exc}")
+                    # A fill or prior terminal state may have beaten cancel; refresh
+                    # immediately before scheduling any retry, and apply bounded
+                    # exponential backoff so SMART_LIMIT can never spin on failures.
+                    self._refresh_smart_limit_order(order)
+                    if order.is_active() and not order.is_filled() and not order.is_canceled():
+                        failures = int(state.get("cancel_failures", 0)) + 1
+                        state["cancel_failures"] = failures
+                        backoff = min(60.0, interval * (2 ** min(failures - 1, 4)))
+                        state["cancel_retry_at"] = now + backoff
                 continue
 
             if step_index == state["step_index"]:
+                # On scheduled/streamless runs, live push events are disabled; poll
+                # bounded order status so fills are detected without waiting for final_hold.
+                stream_disabled = (
+                    not getattr(self.broker, "connect_stream", True)
+                    or getattr(self.broker, "order_event_state", None) in {"disabled", "polling"}
+                )
+                if stream_disabled and now - state.get("status_refresh_at", float("-inf")) >= interval:
+                    state["status_refresh_at"] = now
+                    self._refresh_smart_limit_order(order)
                 continue
 
             state["step_index"] = step_index

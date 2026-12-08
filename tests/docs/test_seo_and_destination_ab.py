@@ -126,6 +126,10 @@ AUTHORED_LINKS = {
         "https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs"
         "&utm_campaign=lumibot_ai_trading&utm_content=bootcamp"
     ),
+    "courses": (
+        "https://botspot.trade/courses?utm_source=documentation&utm_medium=docs"
+        "&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_courses"
+    ),
     "challenge": (
         "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs"
         "&utm_campaign=lumibot_ai_trading&utm_content=free_challenge"
@@ -436,6 +440,7 @@ def test_destination_ab_v1_still_runs_when_challenge_flag_returns_nothing(challe
         "sales": v1(AUTHORED_LINKS["sales"]),
         "sales_sample": v1(AUTHORED_LINKS["sales_sample"]),
         "bootcamp": v1(AUTHORED_LINKS["bootcamp"]),
+        "courses": AUTHORED_LINKS["courses"],
         "challenge": AUTHORED_LINKS["challenge"],
         "marketplace": AUTHORED_LINKS["marketplace"],
         "lookalike": AUTHORED_LINKS["lookalike"],
@@ -468,6 +473,9 @@ def test_challenge_arm_sends_sales_and_bootcamp_links_to_the_free_challenge(path
         "bootcamp": tagged(
             f"{challenges}&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp",
             CHALLENGE_FLAG, "challenge"),
+        "courses": tagged(
+            f"{challenges}&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_courses",
+            CHALLENGE_FLAG, "challenge"),
         "challenge": AUTHORED_LINKS["challenge"],
         "marketplace": AUTHORED_LINKS["marketplace"],
         "lookalike": AUTHORED_LINKS["lookalike"],
@@ -489,15 +497,35 @@ def test_challenge_experiment_never_falls_back_to_v1_on_the_same_page():
     assert len(result["trailers"]) == 1
 
 
-def test_challenge_control_arm_keeps_authored_links_and_tags_them():
-    result = run_docs_experiment({CHALLENGE_FLAG: "control", DESTINATION_FLAG: "test"}, flag_callbacks=2)
+@pytest.mark.parametrize(
+    "path, expected_dest",
+    [
+        ("/brokers.ccxt.okx.html", "/agents"),
+        ("/agents_example_citadel_sector_pods.html", "/marketplace"),
+    ],
+)
+def test_challenge_control_arm_routes_to_winning_agents_and_marketplace(path, expected_dest):
+    """Control keeps the #663530 winning arm (/agents or /marketplace) so retired /sales never returns."""
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: "control", DESTINATION_FLAG: "test"}, path=path, flag_callbacks=2
+    )
 
     assert DESTINATION_FLAG not in [call["key"] for call in result["flagCalls"]]
     assert {"key": CHALLENGE_FLAG, "options": None} in result["flagCalls"]
+
+    def winner(url):
+        url = url.replace("https://botspot.trade/sales?", f"https://botspot.trade{expected_dest}?")
+        url = url.replace(
+            "https://botspot.trade/courses/ai-trading-bootcamp?",
+            f"https://botspot.trade{expected_dest}?",
+        )
+        return tagged(url, CHALLENGE_FLAG, "control")
+
     assert result["links"] == {
-        "sales": tagged(AUTHORED_LINKS["sales"], CHALLENGE_FLAG, "control"),
-        "sales_sample": tagged(AUTHORED_LINKS["sales_sample"], CHALLENGE_FLAG, "control"),
-        "bootcamp": tagged(AUTHORED_LINKS["bootcamp"], CHALLENGE_FLAG, "control"),
+        "sales": winner(AUTHORED_LINKS["sales"]),
+        "sales_sample": winner(AUTHORED_LINKS["sales_sample"]),
+        "bootcamp": winner(AUTHORED_LINKS["bootcamp"]),
+        "courses": AUTHORED_LINKS["courses"],
         "challenge": AUTHORED_LINKS["challenge"],
         "marketplace": AUTHORED_LINKS["marketplace"],
         "lookalike": AUTHORED_LINKS["lookalike"],

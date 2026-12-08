@@ -125,6 +125,9 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
+      if (anchor.getAttribute("data-trailer-link") === "1") {
+        continue;
+      }
       if (!anchor.getAttribute("data-orig-href")) {
         anchor.setAttribute("data-orig-href", anchor.href);
       }
@@ -180,7 +183,7 @@
     return parsed.toString();
   }
 
-  function rewriteChallengeDestinationUrl(href, arm) {
+  function rewriteChallengeDestinationUrl(href, arm, pagePathname) {
     if (!href) {
       return href;
     }
@@ -193,10 +196,13 @@
       var targetPath = parsed.pathname || "/";
       var isSales = targetPath === "/sales" || targetPath.indexOf("/sales/") === 0;
       var isBootcamp = targetPath === "/courses/ai-trading-bootcamp" || targetPath.indexOf("/courses/ai-trading-bootcamp/") === 0;
-      if (!isSales && !isBootcamp) {
+      var isCoursesIndex = targetPath === "/courses" || targetPath === "/courses/";
+      if (!isSales && !isBootcamp && !(normalizedArm === "challenge" && isCoursesIndex)) {
         return href;
       }
       if (normalizedArm === "control") {
+        // Keep the #663530 winning arm (/agents or /marketplace) so retired /sales never returns.
+        parsed.pathname = isAiExamplePage(pagePathname) ? "/marketplace" : "/agents";
         return tagChallengeExperiment(parsed, normalizedArm);
       }
       // Keep only campaign tags: sales-page parameters such as showLogin,
@@ -219,11 +225,14 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
+      if (anchor.getAttribute("data-trailer-link") === "1") {
+        continue;
+      }
       if (!anchor.getAttribute("data-orig-href")) {
         anchor.setAttribute("data-orig-href", anchor.href);
       }
       var originalHref = anchor.getAttribute("data-orig-href") || anchor.href;
-      var updatedHref = rewriteChallengeDestinationUrl(originalHref, arm);
+      var updatedHref = rewriteChallengeDestinationUrl(originalHref, arm, window.location.pathname);
       if (updatedHref && updatedHref !== anchor.href) {
         anchor.href = updatedHref;
       }
@@ -254,6 +263,7 @@
     linkUrl.searchParams.set("utm_campaign", "lumibot_ai_trading");
     linkUrl.searchParams.set("utm_content", "trailer");
     var link = document.createElement("a");
+    link.setAttribute("data-trailer-link", "1");
     link.href = tagChallengeExperiment(linkUrl, arm);
     link.textContent = copy.link;
 

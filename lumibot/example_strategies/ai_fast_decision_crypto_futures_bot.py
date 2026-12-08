@@ -103,6 +103,8 @@ class FastDecisionCryptoFuturesBot(Strategy):
                 },
             ],
         )
+        if getattr(decision, "has_refusal", False):
+            return
         action = decision.choice("action")
         conviction = float(decision.probability("high_conviction"))
         self.log_message(

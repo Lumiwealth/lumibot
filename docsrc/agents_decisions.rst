@@ -157,9 +157,9 @@ Typed Return Objects and Common Pitfalls
 ``name -> DecisionAnswer`` (both exported from ``lumibot.components.agents``):
 
 - ``DecisionResult`` attributes: ``model``, ``provider``, ``answers``,
-  ``usage``, ``cache_hit``, ``cache_key``, ``latency_ms``, ``raw``.
-- ``DecisionResult`` helpers: ``result.choice("name")``,
-  ``result.probability("name")``, ``result.score("name")``,
+  ``has_refusal``, ``usage``, ``cache_hit``, ``cache_key``, ``latency_ms``, ``raw``.
+- ``DecisionResult`` helpers: ``result.choice("name", default=...)``,
+  ``result.probability("name", default=...)``, ``result.score("name", default=...)``,
   ``result.get("name", default)``, ``result["name"]``, ``result.to_dict()``,
   ``DecisionResult.from_dict(...)``.
 - ``DecisionAnswer`` attributes: ``name``, ``type`` (``"predicate"``,
@@ -179,6 +179,15 @@ Typed Return Objects and Common Pitfalls
      or ``decision["action"].confidence``.
    * **Always supply ``levels`` on ``score`` questions:** passing ``type="score"``
      without at least two ordered ``levels`` raises ``ValueError``.
+   * **Guard against partial question refusals:** OpenAI's ``/v1/decisions`` can
+     occasionally return ``type="refusal"`` (``ans.refused=True``) on one question
+     inside a multi-question call. Calling ``decision.probability("name")``,
+     ``decision.choice("name")``, or ``decision.score("name")`` without a default
+     raises ``ValueError`` on a refusal answer. Check ``if decision.has_refusal: return``
+     or pass an explicit ``default=`` (for example,
+     ``decision.choice("action", default="HOLD")``,
+     ``decision.probability("setup_valid", default=0.0)``,
+     ``decision.score("conviction", default=0.0)``).
    * **``replay_scope`` differs between ``decide()`` and ``create()``:**
      ``self.agents.decide(..., replay_scope="my_gate_v1")`` accepts any cache
      namespace string, whereas ``self.agents.create(..., replay_scope=...)``

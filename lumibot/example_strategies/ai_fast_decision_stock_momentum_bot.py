@@ -86,6 +86,8 @@ class FastDecisionStockMomentumBot(Strategy):
                 {"name": "conviction", "type": "score", "instructions": "Score setup quality.", "levels": ["weak", "moderate", "strong"]},
             ],
         )
+        if getattr(decision, "has_refusal", False):
+            return
         action, prob, score = decision.choice("action"), float(decision.probability("setup_valid")), float(decision.score("conviction"))
         self.log_message(f"Momentum Decision {symbol}: action={action} prob={prob:.2f} score={score:.2f} price={last:.2f}")
 

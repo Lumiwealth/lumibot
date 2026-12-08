@@ -81,12 +81,13 @@ class FastDecisionKalshiPredictionMarketBot(Strategy):
                     {"name": "action", "type": "choice", "instructions": "Choose BUY_YES, BUY_NO, or SKIP based on edge over implied odds.", "choices": ["BUY_YES", "BUY_NO", "SKIP"]},
                 ],
             )
+            if getattr(decision, "has_refusal", False):
+                continue
             model_prob, clarity, action = float(decision.probability("yes_true_prob")), float(decision.score("resolution_clarity")), decision.choice("action")
             edge = model_prob - implied_yes
             if hasattr(self, "_chart_lines_list"):
                 self.add_line("Model YES Prob", model_prob, color="green", asset=yes_asset)
             self.log_message(f"Kalshi Decision {ticker}: action={action} implied={implied_yes:.2f} model={model_prob:.2f} edge={edge:+.2f} clarity={clarity:.2f}")
-
             min_edge = float(self.parameters["min_edge"])
             if abs(edge) < min_edge or clarity < float(self.parameters["min_clarity"]) or action == "SKIP":
                 continue

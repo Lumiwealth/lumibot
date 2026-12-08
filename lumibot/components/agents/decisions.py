@@ -89,6 +89,9 @@ class DecisionAnswer:
         )
 
 
+_UNSET: Any = object()
+
+
 @dataclass
 class DecisionResult:
     """Typed response from a fast decision-model call."""
@@ -102,27 +105,50 @@ class DecisionResult:
     latency_ms: int | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def has_refusal(self) -> bool:
+        """True if any answer in this decision result was refused by the provider."""
+        return any(ans.refused or ans.type == "refusal" for ans in self.answers.values())
+
     def __getitem__(self, name: str) -> DecisionAnswer:
         return self.answers[name]
 
     def get(self, name: str, default: Any = None) -> DecisionAnswer | Any:
         return self.answers.get(name, default)
 
-    def probability(self, name: str) -> float:
-        ans = self.answers[name]
+    def probability(self, name: str, default: Any = _UNSET) -> Any:
+        ans = self.answers.get(name)
+        if ans is None:
+            if default is not _UNSET:
+                return default
+            raise KeyError(name)
         if ans.probability is None:
+            if default is not _UNSET:
+                return default
             raise ValueError(f"Decision answer {name!r} (type={ans.type!r}) does not carry a predicate probability.")
         return ans.probability
 
-    def choice(self, name: str) -> Any:
-        ans = self.answers[name]
+    def choice(self, name: str, default: Any = _UNSET) -> Any:
+        ans = self.answers.get(name)
+        if ans is None:
+            if default is not _UNSET:
+                return default
+            raise KeyError(name)
         if ans.type != "choice":
+            if default is not _UNSET:
+                return default
             raise ValueError(f"Decision answer {name!r} (type={ans.type!r}) is not a choice answer.")
         return ans.choice
 
-    def score(self, name: str) -> float:
-        ans = self.answers[name]
+    def score(self, name: str, default: Any = _UNSET) -> Any:
+        ans = self.answers.get(name)
+        if ans is None:
+            if default is not _UNSET:
+                return default
+            raise KeyError(name)
         if ans.score is None:
+            if default is not _UNSET:
+                return default
             raise ValueError(f"Decision answer {name!r} (type={ans.type!r}) does not carry a score.")
         return ans.score
 

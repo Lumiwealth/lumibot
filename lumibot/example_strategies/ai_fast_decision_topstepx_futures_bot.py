@@ -121,6 +121,8 @@ class FastDecisionTopstepXFuturesBot(Strategy):
             ],
         )
 
+        if getattr(decision, "has_refusal", False):
+            return
         action = decision.choice("action")
         conviction = float(decision.probability("high_conviction"))
         trend_score = float(decision.score("trend_strength"))

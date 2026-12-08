@@ -11,8 +11,9 @@
 
 - **Alpaca bracket/OTO/OCO order reading (`lumibot/brokers/alpaca.py`):**
   - `_parse_broker_order()` now parses nested `legs` before finalizing `order_class`, reads Alpaca's canonical `type` field before the deprecated `order_type` alias (fixing `stop_limit` leg parsing and eliminating deprecation warnings), extracts optional `take_profit`/`stop_loss` exit prices when present, and safely downgrades legless or single-sibling `bracket`, `oto`, `oco`, and `mleg` broker responses (including leaf exit legs and un-nested historical orders) to `Order.OrderClass.SIMPLE` instead of raising `ValueError` in `Order.__init__`. Strategy-constructed bracket orders still require exit legs or exit prices.
-- **Gemini `/v1beta/decisions` wire format (`lumibot/components/agents/decisions.py`):**
+- **Gemini `/v1beta/decisions` wire format & refusal-safe `DecisionResult` accessors (`lumibot/components/agents/decisions.py`):**
   - Updated `_build_gemini_request()` and `_parse_gemini_response()` to send ordered `criteria` lists on score questions and Gemini `/v1beta/decisions` typed content blocks (`{"type": "text", ...}`, `{"type": "image", "data": ..., "mime_type": ...}`, and `{"type": "image", "uri": ...}`), and normalized Gemini response `usage` and score `legend`/`probabilities` parsing.
+  - Added `DecisionResult.has_refusal` and an optional `default=` fallback argument on `DecisionResult.probability()`, `choice()`, and `score()` (preserving existing `ValueError`/`KeyError` behavior when omitted) so strategies do not crash when OpenAI `/v1/decisions` returns a partial `type="refusal"` answer on one question in a multi-question call, and added refusal guards across all 7 Fast Decision examples.
 - **AI agent warm-cache replay safety (`lumibot/components/agents/manager.py`):**
   - Paired cached cold-run `tool_call` entries with their matching `tool_result` (by `call_id` or FIFO by `tool_name`) inside `AgentHandle._replay_cached_side_effects()` and skipped replaying calls whose result indicates pre-execution validation rejection or structured tool error while preserving the `private-purpose-audit-v1` invariant.
 

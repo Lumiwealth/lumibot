@@ -86,6 +86,8 @@ class FastDecisionHybridAgentGateBot(Strategy):
                 {"name": "urgency", "type": "score", "instructions": "Rate escalation urgency.", "levels": ["low", "elevated", "high"]},
             ],
         )
+        if getattr(gate, "has_refusal", False):
+            return
         route, shift_prob, urgency = gate.choice("route"), float(gate.probability("regime_shift")), float(gate.score("urgency"))
         self.log_message(f"Hybrid Gate {symbol}: route={route} shift_prob={shift_prob:.2f} urgency={urgency:.2f}")
         if route == "STAY_QUIET" or shift_prob < float(self.parameters["wake_threshold_prob"]) or urgency < float(self.parameters["wake_threshold_score"]):

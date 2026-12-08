@@ -88,6 +88,8 @@ class FastDecisionNewsCatalystBot(Strategy):
                 {"name": "catalyst_strength", "type": "score", "instructions": "Rate catalyst magnitude.", "levels": ["noise", "moderate", "major"]},
             ],
         )
+        if getattr(decision, "has_refusal", False):
+            return
         action, prob, strength = decision.choice("action"), float(decision.probability("material_catalyst")), float(decision.score("catalyst_strength"))
         self.log_message(f"News Decision {symbol}: action={action} prob={prob:.2f} strength={strength:.2f} fresh={len(fresh)}")
 

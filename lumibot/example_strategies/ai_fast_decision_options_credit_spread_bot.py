@@ -97,6 +97,8 @@ class FastDecisionOptionsCreditSpreadBot(Strategy):
                 {"name": "setup_quality", "type": "score", "instructions": "Rate credit spread risk-reward quality.", "levels": ["poor", "acceptable", "strong"]},
             ],
         )
+        if getattr(decision, "has_refusal", False):
+            return
         action, safe_prob, quality = decision.choice("action"), float(decision.probability("trend_safe")), float(decision.score("setup_quality"))
         self.log_message(f"Credit Spread Gate {symbol}: action={action} safe={safe_prob:.2f} quality={quality:.2f}")
 

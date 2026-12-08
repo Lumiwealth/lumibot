@@ -430,6 +430,51 @@ def test_decisions_does_not_cache_http_errors_and_handles_refusal(tmp_path, monk
     assert res["unsafe_q"].type == "refusal"
     assert res["unsafe_q"].refused is True
     assert res["unsafe_q"].value is None
+    assert res.has_refusal is True
+    with pytest.raises(ValueError, match="predicate probability"):
+        res.probability("unsafe_q")
+    assert res.probability("unsafe_q", default=0.0) == 0.0
+    assert res.choice("unsafe_q", default="HOLD") == "HOLD"
+    assert res.score("unsafe_q", default=0.0) == 0.0
+    assert res.probability("missing_q", default=0.5) == 0.5
+
+
+def test_decision_result_partial_refusal_in_multi_question_response(tmp_path, monkeypatch):
+    """OpenAI /v1/decisions can refuse one question while answering siblings."""
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "answers": [
+                    {"type": "choice", "name": "action", "choice": "BUY", "confidence": 0.8},
+                    {"type": "refusal", "name": "setup_valid", "refusal": "Insufficient evidence"},
+                    {"type": "score", "name": "conviction", "score": 1.4, "confidence": 0.75},
+                ]
+            },
+        )
+
+    mgr = AgentManager(_make_strategy(is_backtesting=False))
+    res = mgr.decide(
+        model="openai/gpt-6-luna",
+        evidence={"symbol": "BTC", "ret_5m_pct": 0.4},
+        questions=[
+            {"name": "action", "type": "choice", "instructions": "Pick action.", "choices": ["BUY", "HOLD"]},
+            {"name": "setup_valid", "type": "predicate", "instructions": "Valid setup?"},
+            {"name": "conviction", "type": "score", "instructions": "Rate conviction.", "levels": ["low", "mid", "high"]},
+        ],
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    assert res.has_refusal is True
+    assert res.choice("action") == "BUY"
+    assert res.score("conviction") == pytest.approx(1.4)
+    assert res["setup_valid"].refused is True
+    with pytest.raises(ValueError, match="refusal"):
+        res.probability("setup_valid")
+    assert res.probability("setup_valid", default=0.0) == 0.0
 
 
 def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):

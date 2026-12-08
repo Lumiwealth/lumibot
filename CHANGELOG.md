@@ -2,6 +2,11 @@
 
 ## 4.6.121 - Unreleased
 
+### Fixed
+
+- **Alpaca bracket/OTO/OCO order reading (`lumibot/brokers/alpaca.py`):**
+  - `_parse_broker_order()` now parses nested `legs` before finalizing `order_class`, reads Alpaca's canonical `type` field before the deprecated `order_type` alias (fixing `stop_limit` leg parsing and eliminating deprecation warnings), extracts optional `take_profit`/`stop_loss` exit prices when present, and safely downgrades legless or single-sibling `bracket`, `oto`, `oco`, and `mleg` broker responses (including leaf exit legs and un-nested historical orders) to `Order.OrderClass.SIMPLE` instead of raising `ValueError` in `Order.__init__`. Strategy-constructed bracket orders still require exit legs or exit prices.
+
 ## 4.6.120 - 2026-12-07
 
 ### Fixed

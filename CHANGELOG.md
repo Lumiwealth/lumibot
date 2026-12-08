@@ -5,14 +5,14 @@
 ### Added
 
 - **Fast Decision AI example strategies & Sphinx documentation (`lumibot/example_strategies/`, `docsrc/`):**
-  - Added 4 concise Fast Decision AI example strategies (`ai_fast_decision_stock_momentum_bot.py`, `ai_fast_decision_options_credit_spread_bot.py`, `ai_fast_decision_news_catalyst_bot.py`, and `ai_fast_decision_hybrid_agent_gate_bot.py`), speed-optimized the crypto and TopstepX futures Fast Decision examples with Python setup pre-filters, bar cooldowns, and chart lines/markers, and expanded Sphinx documentation (`agents.rst`, `agents_decisions.rst`, `agents_examples.rst`, `agents_quickstart.rst`, and example pages).
+  - Added 5 concise Fast Decision AI example strategies (`ai_fast_decision_stock_momentum_bot.py`, `ai_fast_decision_options_credit_spread_bot.py`, `ai_fast_decision_news_catalyst_bot.py`, `ai_fast_decision_hybrid_agent_gate_bot.py`, and `ai_fast_decision_kalshi_prediction_market_bot.py`), speed-optimized the crypto and TopstepX futures Fast Decision examples with Python setup pre-filters, bar cooldowns, and chart lines/markers, and expanded Sphinx documentation (`agents.rst`, `agents_decisions.rst`, `agents_examples.rst`, `agents_quickstart.rst`, `strategy_run_modes.rst`, and example pages).
 
 ### Fixed
 
 - **Alpaca bracket/OTO/OCO order reading (`lumibot/brokers/alpaca.py`):**
   - `_parse_broker_order()` now parses nested `legs` before finalizing `order_class`, reads Alpaca's canonical `type` field before the deprecated `order_type` alias (fixing `stop_limit` leg parsing and eliminating deprecation warnings), extracts optional `take_profit`/`stop_loss` exit prices when present, and safely downgrades legless or single-sibling `bracket`, `oto`, `oco`, and `mleg` broker responses (including leaf exit legs and un-nested historical orders) to `Order.OrderClass.SIMPLE` instead of raising `ValueError` in `Order.__init__`. Strategy-constructed bracket orders still require exit legs or exit prices.
 - **Gemini `/v1beta/decisions` wire format (`lumibot/components/agents/decisions.py`):**
-  - Updated `_build_gemini_request()` and `_parse_gemini_response()` to send ordered `criteria` lists on score questions and Interactions-style typed input blocks (`type`, `inline_data`, `file_data`), and normalized Gemini response `usage` and score `legend`/`probabilities` parsing.
+  - Updated `_build_gemini_request()` and `_parse_gemini_response()` to send ordered `criteria` lists on score questions and Gemini `/v1beta/decisions` typed content blocks (`{"type": "text", ...}`, `{"type": "image", "data": ..., "mime_type": ...}`, and `{"type": "image", "uri": ...}`), and normalized Gemini response `usage` and score `legend`/`probabilities` parsing.
 - **AI agent warm-cache replay safety (`lumibot/components/agents/manager.py`):**
   - Paired cached cold-run `tool_call` entries with their matching `tool_result` (by `call_id` or FIFO by `tool_name`) inside `AgentHandle._replay_cached_side_effects()` and skipped replaying calls whose result indicates pre-execution validation rejection or structured tool error while preserving the `private-purpose-audit-v1` invariant.
 

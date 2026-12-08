@@ -298,7 +298,7 @@ def test_gemini_decisions_api_multimodal_interactions_blocks_and_score_criteria(
     assert headers["x-goog-api-key"] == "test-gemini-key"
     assert body["model"] == "models/gemini-decision-1"
 
-    # Interactions-style typed blocks (NOT bare {"text": ...} or {"inline_data": {...}})
+    # Gemini /v1beta/decisions typed content blocks ("text" and "image" with data+mime_type or uri)
     parts = body["input"]
     assert isinstance(parts, list) and len(parts) == 4
     assert parts[0] == {"type": "text", "text": "SPY 15-minute breakout chart and indicators."}
@@ -307,11 +307,11 @@ def test_gemini_decisions_api_multimodal_interactions_blocks_and_score_criteria(
         "text": '{"ema9_above_ema21":true,"rsi_14":63.2,"symbol":"SPY"}',
     }
     assert parts[2] == {
-        "type": "inline_data",
-        "mime_type": "image/png",
+        "type": "image",
         "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "mime_type": "image/png",
     }
-    assert parts[3] == {"type": "file_data", "file_uri": "https://example.com/spy-chart.png"}
+    assert parts[3] == {"type": "image", "uri": "https://example.com/spy-chart.png"}
 
     # Score request uses ordered criteria list, never legend
     assert body["questions"]["setup_quality"] == {

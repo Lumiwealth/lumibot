@@ -45,12 +45,13 @@ Fast Decision AI Bots (Sub-Second ``self.agents.decide()``)
 
 Need millisecond trading decisions over bars, indicators, option chains, or news
 without a multi-turn tool loop? See :doc:`agents_decisions` for the full API
-reference and backtest speed guide, or start with any of these six runnable bots:
+reference and backtest speed guide, or start with any of these seven runnable bots:
 
 * :doc:`agents_example_fast_decision_stock_momentum_bot`: computes EMA 9/21, RSI 14, and breakout/pullback pre-filters on SPY or QQQ, calls ``self.agents.decide()`` only on candidate setups, scales size by ``score``, and applies stop-loss/take-profit rules.
 * :doc:`agents_example_fast_decision_options_credit_spread_bot`: builds a delta-targeted SPY put credit spread with ``OptionsHelper`` and uses a millisecond ``self.agents.decide()`` gate (``SELL_SPREAD`` / ``SKIP``) before placing the multi-leg order.
 * :doc:`agents_example_fast_decision_news_catalyst_bot`: fetches point-in-time Alpaca/Benzinga headlines clamped to ``self.get_datetime()`` for zero look-ahead and classifies fresh catalysts in one single forward pass.
 * :doc:`agents_example_fast_decision_hybrid_agent_gate_bot`: pairs both LumiBot AI engines: ``self.agents.decide()`` screens every candidate bar in milliseconds and wakes full multi-turn ``analyst`` and ``trader`` agents only on high-conviction regime shifts.
+* :doc:`agents_example_fast_decision_kalshi_prediction_market_bot`: compares 24/7 Kalshi event-contract implied YES probabilities against calibrated ``self.agents.decide()`` probability and resolution-clarity scores with odds-move cooldowns and probability plotting.
 * :doc:`agents_example_fast_decision_crypto_futures_bot`: combines a fast Python pre-filter and bar cooldown with ``self.agents.decide()`` to trade 24/7 Alpaca crypto (BTC/USD) or TopstepX MNQ futures.
 * :doc:`agents_example_fast_decision_topstepx_futures_bot`: uses a breakout/breakdown pre-filter plus ``self.agents.decide()`` (``choice``, ``predicate``, and ``score``) with strict single-contract caps on TopstepX CME E-mini ``ES`` or ``NQ`` futures.
 
@@ -109,6 +110,7 @@ not affiliated with or endorsed by the people or firms they are named after.
    agents_example_fast_decision_options_credit_spread_bot
    agents_example_fast_decision_news_catalyst_bot
    agents_example_fast_decision_hybrid_agent_gate_bot
+   agents_example_fast_decision_kalshi_prediction_market_bot
    agents_example_fast_decision_crypto_futures_bot
    agents_example_fast_decision_topstepx_futures_bot
    agents_example_fear_and_greed_index_trading_bot

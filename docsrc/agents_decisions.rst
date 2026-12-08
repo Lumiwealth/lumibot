@@ -120,8 +120,9 @@ Evidence Shapes
    Each image can be a ``pathlib.Path``, raw ``bytes``, a ``data:image/...;base64,...``
    URI, an HTTPS URL, or a dict with ``image_url`` / ``bytes`` / ``path``.
    LumiBot automatically formats OpenAI ``input_text`` / ``input_json`` / ``input_image``
-   blocks and Gemini Interactions-style ``{"type": "text", ...}`` /
-   ``{"type": "inline_data", ...}`` / ``{"type": "file_data", ...}`` blocks.
+   blocks and Gemini ``/v1beta/decisions`` typed ``{"type": "text", ...}`` /
+   ``{"type": "image", "data": ..., "mime_type": ...}`` /
+   ``{"type": "image", "uri": ...}`` blocks.
 4. **Explicit input parts list**: list of ``{"type": "input_text", "text": ...}``,
    ``{"type": "input_json", "data": ...}``, and ``{"type": "input_image", ...}``.
 5. **Chat messages list**: list of ``{"role": ..., "content": ...}`` objects.
@@ -314,9 +315,10 @@ Walkthrough 2: Google Gemini Multimodal Chart Image + Telemetry
 ---------------------------------------------------------------
 
 Pass a chart image alongside structured JSON indicators to Google Gemini's
-``/v1beta/decisions`` endpoint. LumiBot automatically sends Interactions-style
-typed blocks (``text``, ``inline_data``, ``file_data``) and translates ``score``
-``levels`` into Gemini's ordered ``criteria`` list:
+``/v1beta/decisions`` endpoint. LumiBot automatically sends typed content blocks
+(``{"type": "text", ...}`` and ``{"type": "image", "data": ..., "mime_type": ...}``
+or ``{"type": "image", "uri": ...}``) and translates ``score`` ``levels`` into
+Gemini's ordered ``criteria`` list:
 
 .. code-block:: python
 
@@ -415,12 +417,13 @@ trading agents only when conviction crosses your threshold:
 Complete Fast Decision AI Example Bots
 --------------------------------------
 
-Explore all six runnable Fast Decision AI strategies in LumiBot:
+Explore all seven runnable Fast Decision AI strategies in LumiBot:
 
 * :doc:`agents_example_fast_decision_stock_momentum_bot` (SPY/QQQ momentum with EMA/RSI pre-filter, score-based sizing, and stops)
 * :doc:`agents_example_fast_decision_options_credit_spread_bot` (SPY delta-targeted put credit spread gate using ``OptionsHelper``)
 * :doc:`agents_example_fast_decision_news_catalyst_bot` (point-in-time Alpaca/Benzinga headline catalyst classifier with zero look-ahead)
 * :doc:`agents_example_fast_decision_hybrid_agent_gate_bot` (two-tier hybrid: fast ``decide()`` screener waking full ``analyst`` + ``trader`` agents)
+* :doc:`agents_example_fast_decision_kalshi_prediction_market_bot` (24/7 Kalshi event-contract edge & resolution-clarity evaluator with odds-move cooldown and probability plots)
 * :doc:`agents_example_fast_decision_crypto_futures_bot` (24/7 Alpaca BTC/USD crypto and TopstepX MNQ futures with pre-filter + cooldown)
 * :doc:`agents_example_fast_decision_topstepx_futures_bot` (TopstepX regular CME E-mini ES/NQ futures with single-contract risk caps)
 

@@ -509,13 +509,13 @@ def _build_gemini_request(
                 if part.get("data_base64"):
                     parts.append(
                         {
-                            "type": "inline_data",
-                            "mime_type": part.get("mime_type") or "image/png",
+                            "type": "image",
                             "data": part["data_base64"],
+                            "mime_type": part.get("mime_type") or "image/png",
                         }
                     )
                 else:
-                    parts.append({"type": "file_data", "file_uri": part["image_url"]})
+                    parts.append({"type": "image", "uri": part["image_url"]})
         wire_input = parts
 
     wire_questions: dict[str, Any] = {}

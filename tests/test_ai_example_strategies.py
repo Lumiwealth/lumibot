@@ -772,6 +772,102 @@ def test_fast_decision_hybrid_agent_gate_bot_only_wakes_team_on_escalation():
             assert team_calls == []
 
 
+def test_fast_decision_kalshi_prediction_market_bot_evaluates_edge_clarity_and_cooldown():
+    from lumibot.entities import Asset
+    from lumibot.example_strategies.ai_fast_decision_kalshi_prediction_market_bot import (
+        FastDecisionKalshiPredictionMarketBot,
+    )
+
+    ticker = "KXHIGHNY-26DEC08-T60"
+    strategy = object.__new__(FastDecisionKalshiPredictionMarketBot)
+    strategy.__dict__["parameters"] = {
+        **FastDecisionKalshiPredictionMarketBot.parameters,
+        "tickers": [ticker],
+        "max_bet_usd": 20.0,
+        "min_edge": 0.08,
+        "min_clarity": 1.2,
+        "min_odds_move": 0.04,
+        "cooldown_bars": 4,
+    }
+    decide_calls = []
+    orders = []
+    lines = []
+    markers = []
+    quote_state = {"yes_bid": 0.44, "yes_ask": 0.46, "no_ask": 0.56}
+    decision_state = {"prob": 0.62, "clarity": 1.8, "action": "BUY_YES"}
+
+    class _Res:
+        def probability(self, name):
+            assert name == "yes_true_prob"
+            return decision_state["prob"]
+
+        def score(self, name):
+            assert name == "resolution_clarity"
+            return decision_state["clarity"]
+
+        def choice(self, name):
+            assert name == "action"
+            return decision_state["action"]
+
+    class _FastAgents:
+        def decide(self, **kwargs):
+            decide_calls.append(kwargs)
+            return _Res()
+
+    class _FakeDS:
+        def get_market_metadata(self, asset):
+            return {"title": "NYC high temp above 60F", "rules_primary": "NWS Central Park daily high."}
+
+    strategy._agents_for_test = _FastAgents()
+    strategy.data_source = _FakeDS()
+    strategy._chart_lines_list = []
+    strategy._chart_markers_list = []
+    strategy.get_datetime = lambda: datetime(2026, 12, 8, 15, 0, tzinfo=ZoneInfo("UTC"))
+    strategy.get_position = lambda asset: None
+    quote_calls = []
+    strategy.get_quote = lambda asset: (
+        quote_calls.append(asset.outcome)
+        or (
+            SimpleNamespace(bid=quote_state["yes_bid"], ask=quote_state["yes_ask"], price=quote_state["yes_ask"])
+            if asset.outcome == "yes"
+            else SimpleNamespace(bid=None, ask=quote_state["no_ask"], price=quote_state["no_ask"])
+        )
+    )
+    strategy.add_line = lambda name, value, **kwargs: lines.append((name, value, kwargs))
+    strategy.add_marker = lambda name, **kwargs: markers.append((name, kwargs))
+    strategy.log_message = lambda *args, **kwargs: None
+    strategy.create_order = lambda asset, qty, side, **kwargs: (asset, qty, side, kwargs)
+    strategy.submit_order = lambda order: orders.append(order)
+    type(strategy).agents = property(lambda self: self._agents_for_test)
+    type(strategy).cash = property(lambda self: 100.0)
+    try:
+        # Bar 1: first evaluation wakes decide(), trades BUY_YES, plots implied + model lines & marker.
+        strategy.on_trading_iteration()
+        # Bar 2: flat odds inside cooldown -> skips decide() completely.
+        strategy.on_trading_iteration()
+        # Bar 3: odds move >= min_odds_move (0.45 -> 0.65) -> wakes decide() again and buys NO.
+        quote_state.update({"yes_bid": 0.64, "yes_ask": 0.66, "no_ask": 0.36})
+        decision_state.update({"prob": 0.45, "clarity": 1.6, "action": "BUY_NO"})
+        strategy.on_trading_iteration()
+    finally:
+        del type(strategy).agents
+        del type(strategy).cash
+
+    assert len(decide_calls) == 2
+    assert quote_calls == ["yes", "yes", "yes", "no"]
+    assert {q["type"] for q in decide_calls[0]["questions"]} == {"predicate", "score", "choice"}
+    assert len(orders) == 2
+    assert orders[0][0].asset_type == Asset.AssetType.PREDICTION_CONTRACT
+    assert orders[0][0].outcome == "yes"
+    assert orders[0][1] >= 1 and orders[0][2] == "buy"
+    assert orders[1][0].asset_type == Asset.AssetType.PREDICTION_CONTRACT
+    assert orders[1][0].outcome == "no"
+    assert orders[1][1] >= 1 and orders[1][2] == "buy"
+    assert any(name == "Implied YES Prob" for name, _, _ in lines)
+    assert any(name == "Model YES Prob" for name, _, _ in lines)
+    assert [name for name, _ in markers] == ["BUY_YES", "BUY_NO"]
+
+
 def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_ctas():
     docs = Path(__file__).resolve().parents[1] / "docsrc"
     slugs = (
@@ -783,6 +879,7 @@ def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_cta
         "agents_example_fast_decision_options_credit_spread_bot",
         "agents_example_fast_decision_news_catalyst_bot",
         "agents_example_fast_decision_hybrid_agent_gate_bot",
+        "agents_example_fast_decision_kalshi_prediction_market_bot",
         "agents_example_fast_decision_crypto_futures_bot",
         "agents_example_fast_decision_topstepx_futures_bot",
         "agents_example_nancy_pelosi_copy_trading_bot",

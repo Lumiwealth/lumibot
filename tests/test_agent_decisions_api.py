@@ -440,6 +440,8 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN", raising=False)
     monkeypatch.setenv("BOTSPOT_AI_GATEWAY_URL", "https://api.botspot.trade/ai-gateway")
     monkeypatch.setenv("BOTSPOT_AI_GATEWAY_TOKEN", "test-capability-token")
 
@@ -477,6 +479,8 @@ def test_decide_routes_to_botspot_managed_gateway_when_no_byok_key(monkeypatch):
 def test_chatgpt_subscription_decisions_via_responses_api_and_replay_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN", raising=False)
     monkeypatch.delenv("BOTSPOT_AI_GATEWAY_URL", raising=False)
     monkeypatch.delenv("BOTSPOT_AI_GATEWAY_TOKEN", raising=False)
 

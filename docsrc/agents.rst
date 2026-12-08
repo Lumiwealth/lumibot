@@ -23,6 +23,66 @@ Compare prerequisites and evidence in :doc:`agents_examples` before choosing a
 strategy. Start with regular stocks or ETFs; leveraged instruments and short-dated
 options are advanced examples.
 
+Two Kinds of AI in LumiBot: Regular LLM Agents vs. Fast Decision AIs (and Hybrid)
+---------------------------------------------------------------------------------
+
+LumiBot gives you two complementary AI engines inside the same ``Strategy`` class,
+and you can combine them into a **Hybrid** workflow:
+
+1. **Regular LLM Agents (``self.agents.create()`` / ``.run()``):** Full multi-turn
+   agents that call tools, read SEC filings, browse the web, check option chains,
+   reason step by step, and place broker orders autonomously.
+2. **Fast Decision AIs (``self.agents.decide()``):** Single-pass decision models
+   (Google ``google/gemini-decision-1`` or OpenAI ``openai/gpt-6-luna``) that
+   evaluate evidence Python already gathered and return typed ``choice``,
+   ``predicate`` probability, and ``score`` answers in milliseconds with zero
+   output tokens.
+3. **Hybrid (Decision Gate + Full Agent Team):** Python pre-filters quiet bars,
+   ``self.agents.decide()`` screens candidate bars in milliseconds, and only
+   high-conviction alerts wake ``self.agents["analyst"].run()`` and
+   ``self.agents["trader"].run()``.
+
+.. list-table:: Comparing Regular LLM Agents, Fast Decision AIs, and Hybrid bots
+   :header-rows: 1
+   :widths: 16 28 28 28
+
+   * - Dimension
+     - Regular LLM Agents (``create()`` / ``run()``)
+     - Fast Decision AIs (``decide()``)
+     - Hybrid (``decide()`` Gate + ``run()`` Team)
+   * - Execution shape
+     - Multi-turn reasoning loop with 90+ built-in, custom, and MCP tools
+     - Single forward pass over Python-gathered evidence (text, JSON, images)
+     - Tier 1 Python filter -> Tier 2 ``decide()`` gate -> Tier 3 ``run()`` team on alerts
+   * - Typical latency
+     - Seconds to tens of seconds per turn
+     - Sub-second (e.g. ~465 ms on ``google/gemini-decision-1``)
+     - Sub-second on most bars; multi-second only when escalated
+   * - Output tokens
+     - Full reasoning + tool calls + narrative summary
+     - **Zero output tokens** (typed probabilities, choices, scores)
+     - Zero output tokens on quiet/skipped bars; full output only on wakeups
+   * - Cost profile
+     - Higher per decision (multi-turn context + output tokens)
+     - Ultra-low (e.g. ~$0.10/1M input tokens, $0.00 output on Gemini Decisions; $0 local via ``chatgpt/gpt-6-luna``)
+     - Lowest cost for deep research bots (skips 80%+ of noise bars)
+   * - Best use cases
+     - Open-ended stock discovery, SEC/FRED/web research, debate teams, discretionary multi-leg options
+     - Intraday momentum, futures/crypto scalping, options credit-spread gating, headline catalyst triage, chart scoring
+     - Regime-shift monitors, event-driven research teams, high-frequency screening with deep execution review
+   * - Backtest speed
+     - Best on daily, weekly, or event-driven schedules
+     - 10x to 50x faster with Python setup pre-filters + sub-millisecond ``AgentReplayCache``
+     - Fast across multi-month windows because deep agents wake only on high-conviction setups
+   * - Order ownership
+     - Trading agent places and reconciles orders via built-in order tools
+     - Strictly read-only: deterministic Python owns sizing, stops, and ``self.submit_order()``
+     - Trading agent owns execution when woken; Python owns hard risk guardrails
+
+Start with :doc:`agents_decisions` for the full Fast Decision AI guide and
+speed best practices, or browse runnable strategies for all three styles in
+:doc:`agents_examples`.
+
 Run a hosted example
 --------------------
 
@@ -263,7 +323,7 @@ categorical choices, or rubric scores without a multi-turn tool loop, call
         questions={
             "risk_on": {"type": "predicate", "instructions": "Does this evidence support a long entry?"},
             "action": {"type": "choice", "instructions": "Choose action.", "choices": ["buy", "hold"]},
-            "score": {"type": "score", "instructions": "Rate conviction from 1 to 10."},
+            "score": {"type": "score", "instructions": "Rate conviction.", "levels": ["weak", "moderate", "strong"]},
         },
     )
     prob = decision.probability("risk_on")

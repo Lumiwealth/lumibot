@@ -5,10 +5,13 @@ AI Trading Bot Examples
    :description: Free Python AI trading bot examples: open-ended turnaround discovery, Kalshi prediction markets, fast crypto/futures decisions, vidIQ MCP, model arena, and Pelosi copy bots.
 
 Pick a bot, read how it works, and run it. Each bot is a short Python file driven
-by plain-English prompts. The agents fit the strategy: a sub-second decision model
-for fast 24/7 markets, a researcher and a trader for most bots, and a debate or
-multi-pod team where that is the point. Every page shows the full runnable code
-and setup steps.
+by plain-English prompts. LumiBot supports **Regular LLM Agent Bots**
+(``self.agents.create()`` / ``.run()`` for deep multi-turn research, web/SEC/FRED
+tools, and autonomous execution), **Fast Decision AI Bots**
+(``self.agents.decide()`` for sub-second, zero-output-token trading classification
+and scoring), and **Hybrid Bots** (a fast decision gate that wakes a full
+research-and-trading team only on high-conviction alerts). Every page shows the
+full runnable code and setup steps.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
@@ -37,12 +40,24 @@ Open-ended discovery and model benchmarks
 * :doc:`agents_example_diamonds_in_the_rough`: scans the entire US stock market with zero hardcoded tickers for turnaround catalysts and builds a diversified 5 to 10 stock portfolio capped at 20% each.
 * :doc:`agents_example_model_arena`: pits GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 head-to-head with one identical prompt across stocks, ETFs, options, and crypto.
 
-24/7 prediction markets, crypto, and futures
---------------------------------------------
+Fast Decision AI Bots (Sub-Second ``self.agents.decide()``)
+-----------------------------------------------------------
+
+Need millisecond trading decisions over bars, indicators, option chains, or news
+without a multi-turn tool loop? See :doc:`agents_decisions` for the full API
+reference and backtest speed guide, or start with any of these six runnable bots:
+
+* :doc:`agents_example_fast_decision_stock_momentum_bot`: computes EMA 9/21, RSI 14, and breakout/pullback pre-filters on SPY or QQQ, calls ``self.agents.decide()`` only on candidate setups, scales size by ``score``, and applies stop-loss/take-profit rules.
+* :doc:`agents_example_fast_decision_options_credit_spread_bot`: builds a delta-targeted SPY put credit spread with ``OptionsHelper`` and uses a millisecond ``self.agents.decide()`` gate (``SELL_SPREAD`` / ``SKIP``) before placing the multi-leg order.
+* :doc:`agents_example_fast_decision_news_catalyst_bot`: fetches point-in-time Alpaca/Benzinga headlines clamped to ``self.get_datetime()`` for zero look-ahead and classifies fresh catalysts in one single forward pass.
+* :doc:`agents_example_fast_decision_hybrid_agent_gate_bot`: pairs both LumiBot AI engines: ``self.agents.decide()`` screens every candidate bar in milliseconds and wakes full multi-turn ``analyst`` and ``trader`` agents only on high-conviction regime shifts.
+* :doc:`agents_example_fast_decision_crypto_futures_bot`: combines a fast Python pre-filter and bar cooldown with ``self.agents.decide()`` to trade 24/7 Alpaca crypto (BTC/USD) or TopstepX MNQ futures.
+* :doc:`agents_example_fast_decision_topstepx_futures_bot`: uses a breakout/breakdown pre-filter plus ``self.agents.decide()`` (``choice``, ``predicate``, and ``score``) with strict single-contract caps on TopstepX CME E-mini ``ES`` or ``NQ`` futures.
+
+24/7 prediction markets
+-----------------------
 
 * :doc:`agents_example_kalshi_prediction_bot`: compares live news against Kalshi implied YES/NO probabilities around the clock and places risk-capped orders on mispriced event contracts.
-* :doc:`agents_example_fast_decision_crypto_futures_bot`: uses sub-second ``self.agents.decide()`` with OpenAI ``gpt-6-luna`` or Google ``gemini-decision-1`` to trade 24/7 Alpaca crypto (BTC/USD) or TopstepX MNQ futures.
-* :doc:`agents_example_fast_decision_topstepx_futures_bot`: uses sub-second ``self.agents.decide()`` (`choice`, `predicate`, and `score`) with strict single-contract caps to trade regular CME E-mini ``ES`` or ``NQ`` futures on TopstepX.
 
 Read the web with a real browser
 --------------------------------
@@ -90,6 +105,10 @@ not affiliated with or endorsed by the people or firms they are named after.
    agents_example_diamonds_in_the_rough
    agents_example_model_arena
    agents_example_kalshi_prediction_bot
+   agents_example_fast_decision_stock_momentum_bot
+   agents_example_fast_decision_options_credit_spread_bot
+   agents_example_fast_decision_news_catalyst_bot
+   agents_example_fast_decision_hybrid_agent_gate_bot
    agents_example_fast_decision_crypto_futures_bot
    agents_example_fast_decision_topstepx_futures_bot
    agents_example_fear_and_greed_index_trading_bot

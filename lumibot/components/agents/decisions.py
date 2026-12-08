@@ -325,7 +325,11 @@ def _normalize_questions(questions: list[dict[str, Any]] | dict[str, dict[str, A
                 raise ValueError(f"Choice question {name!r} requires at least 2 choices.")
             entry["choices"] = choices
         elif qtype == "score":
-            raw_levels = spec.get("levels") if spec.get("levels") is not None else spec.get("legend")
+            raw_levels = (
+                spec.get("levels")
+                if spec.get("levels") is not None
+                else (spec.get("criteria") if spec.get("criteria") is not None else spec.get("legend"))
+            )
             levels: list[dict[str, Any]] = []
             if isinstance(raw_levels, dict):
                 for key, label in sorted(raw_levels.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else str(kv[0])):
@@ -493,21 +497,25 @@ def _build_gemini_request(
         for part in normalized_evidence["parts"]:
             ptype = part["type"]
             if ptype == "input_text":
-                parts.append({"text": part["text"]})
+                parts.append({"type": "text", "text": part["text"]})
             elif ptype == "input_json":
-                parts.append({"text": _json.dumps(part["data"], sort_keys=True, separators=(",", ":"))})
+                parts.append(
+                    {
+                        "type": "text",
+                        "text": _json.dumps(part["data"], sort_keys=True, separators=(",", ":")),
+                    }
+                )
             elif ptype == "input_image":
                 if part.get("data_base64"):
                     parts.append(
                         {
-                            "inline_data": {
-                                "mime_type": part.get("mime_type") or "image/png",
-                                "data": part["data_base64"],
-                            }
+                            "type": "inline_data",
+                            "mime_type": part.get("mime_type") or "image/png",
+                            "data": part["data_base64"],
                         }
                     )
                 else:
-                    parts.append({"file_data": {"file_uri": part["image_url"]}})
+                    parts.append({"type": "file_data", "file_uri": part["image_url"]})
         wire_input = parts
 
     wire_questions: dict[str, Any] = {}
@@ -534,14 +542,16 @@ def _build_gemini_request(
                 "criteria": criteria,
             }
         elif q["type"] == "score":
-            legend = {
-                str(idx): str(level.get("label") or level.get("description") or idx)
+            # Google /v1beta/decisions expects an ordered `criteria` list on score requests;
+            # `legend` is only returned in the response payload.
+            criteria_list = [
+                str(level.get("description") or level.get("label") or idx)
                 for idx, level in enumerate(q["levels"])
-            }
+            ]
             wire_questions[name] = {
                 "type": "score",
                 "instructions": instructions,
-                "legend": legend,
+                "criteria": criteria_list,
             }
 
     wire_model = model if model.startswith("models/") else f"models/{model}"
@@ -593,12 +603,30 @@ def _parse_gemini_response(model: str, payload: dict[str, Any]) -> DecisionResul
         elif atype == "score":
             score_val = float(item["score"])
             raw_probs = item.get("probabilities") or {}
-            legend = item.get("legend") or {}
+            legend = item.get("legend")
             probs: dict[str, float] = {}
             if isinstance(raw_probs, dict):
                 for k, v in raw_probs.items():
-                    label = str(legend.get(str(k), k))
+                    if isinstance(legend, dict):
+                        label = str(legend.get(str(k), k))
+                    elif isinstance(legend, list) and str(k).isdigit() and int(str(k)) < len(legend):
+                        label = str(legend[int(str(k))])
+                    else:
+                        label = str(k)
                     probs[label] = float(v)
+            elif isinstance(raw_probs, list):
+                for idx, entry in enumerate(raw_probs):
+                    if isinstance(entry, dict) and "probability" in entry:
+                        key = str(entry.get("label") if entry.get("label") is not None else entry.get("value", idx))
+                        probs[key] = float(entry["probability"])
+                    else:
+                        if isinstance(legend, dict):
+                            label = str(legend.get(str(idx), idx))
+                        elif isinstance(legend, list) and idx < len(legend):
+                            label = str(legend[idx])
+                        else:
+                            label = str(idx)
+                        probs[label] = float(entry)
             answers[name] = DecisionAnswer(
                 name=name,
                 type="score",
@@ -617,11 +645,30 @@ def _parse_gemini_response(model: str, payload: dict[str, Any]) -> DecisionResul
                 refusal_reason=str(item.get("refusal") or item.get("reason") or "refused"),
                 raw=dict(item),
             )
+
+    raw_usage = payload.get("usage")
+    usage: dict[str, Any] | None = None
+    if isinstance(raw_usage, dict):
+        usage = dict(raw_usage)
+        in_tok = usage.get("total_input_tokens", usage.get("input_tokens", usage.get("inputTokens")))
+        out_tok = usage.get("total_output_tokens", usage.get("output_tokens", usage.get("outputTokens")))
+        tot_tok = usage.get("total_tokens", usage.get("totalTokens"))
+        if in_tok is not None:
+            usage.setdefault("total_input_tokens", int(in_tok))
+        if out_tok is not None:
+            usage.setdefault("total_output_tokens", int(out_tok))
+        elif in_tok is not None and tot_tok is not None:
+            usage.setdefault("total_output_tokens", max(int(tot_tok) - int(in_tok), 0))
+        if tot_tok is not None:
+            usage.setdefault("total_tokens", int(tot_tok))
+        elif in_tok is not None and usage.get("total_output_tokens") is not None:
+            usage.setdefault("total_tokens", int(in_tok) + int(usage["total_output_tokens"]))
+
     return DecisionResult(
         model=model,
         provider="google",
         answers=answers,
-        usage=payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+        usage=usage,
         raw=dict(payload),
     )
 

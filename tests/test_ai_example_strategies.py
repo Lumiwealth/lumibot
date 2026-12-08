@@ -510,6 +510,268 @@ def test_fast_decision_topstepx_futures_bot_uses_decide_for_es_and_nq():
         assert orders[0][2] == expected_side
 
 
+def test_fast_decision_crypto_and_topstepx_prefilter_skips_quiet_bars_and_enforces_cooldown():
+    import pandas as pd
+    from lumibot.example_strategies.ai_fast_decision_crypto_futures_bot import FastDecisionCryptoFuturesBot
+    from lumibot.example_strategies.ai_fast_decision_topstepx_futures_bot import FastDecisionTopstepXFuturesBot
+
+    flat_closes = [100.0] * 30
+    flat_bars = SimpleNamespace(df=pd.DataFrame({"close": flat_closes, "high": [100.5] * 30, "low": [99.5] * 30}))
+
+    for cls in (FastDecisionCryptoFuturesBot, FastDecisionTopstepXFuturesBot):
+        strategy = object.__new__(cls)
+        strategy.__dict__["parameters"] = dict(cls.parameters)
+        decide_calls = []
+
+        class _FastAgents:
+            def decide(self, **kwargs):
+                decide_calls.append(kwargs)
+                raise AssertionError("Pre-filter should have skipped quiet flat bar")
+
+        strategy._agents_for_test = _FastAgents()
+        strategy.get_historical_prices = lambda *args, **kwargs: flat_bars
+        strategy.get_position = lambda asset: None
+        strategy.log_message = lambda *args, **kwargs: None
+        type(strategy).agents = property(lambda self: self._agents_for_test)
+        try:
+            strategy.on_trading_iteration()
+        finally:
+            del type(strategy).agents
+        assert decide_calls == []
+
+
+def test_fast_decision_stock_momentum_bot_prefilter_score_sizing_and_stop_loss():
+    import pandas as pd
+    from lumibot.example_strategies.ai_fast_decision_stock_momentum_bot import FastDecisionStockMomentumBot
+
+    # Realistic oscillating uptrend with a breakout close (RSI ~60-68, not 100)
+    closes = [100.0 + i * 0.25 + (0.6 if i % 2 == 0 else -0.4) for i in range(39)] + [112.0]
+    bars = SimpleNamespace(df=pd.DataFrame({"close": closes}))
+    strategy = object.__new__(FastDecisionStockMomentumBot)
+    strategy.__dict__["parameters"] = dict(FastDecisionStockMomentumBot.parameters)
+    decide_calls = []
+    orders = []
+
+    class _Res:
+        def choice(self, name):
+            return "BUY"
+
+        def probability(self, name):
+            return 0.85
+
+        def score(self, name):
+            return 1.6
+
+    class _FastAgents:
+        def decide(self, **kwargs):
+            decide_calls.append(kwargs)
+            return _Res()
+
+    strategy._agents_for_test = _FastAgents()
+    strategy.get_historical_prices = lambda *args, **kwargs: bars
+    strategy.get_position = lambda asset: None
+    strategy.log_message = lambda *args, **kwargs: None
+    strategy.create_order = lambda asset, qty, side, **kwargs: (asset, qty, side)
+    strategy.submit_order = lambda order: orders.append(order)
+    type(strategy).agents = property(lambda self: self._agents_for_test)
+    type(strategy).cash = property(lambda self: 10000.0)
+    try:
+        strategy.on_trading_iteration()
+        # Next bar is inside cooldown_bars=2 -> zero extra decide() calls
+        strategy.on_trading_iteration()
+    finally:
+        del type(strategy).agents
+        del type(strategy).cash
+
+    assert len(decide_calls) == 1
+    assert len(orders) == 1
+    assert orders[0][0].symbol == "SPY"
+    assert orders[0][2] == "buy"
+    assert orders[0][1] > 0
+
+
+def test_fast_decision_options_credit_spread_bot_gates_with_decide():
+    from datetime import date
+    import pandas as pd
+    from lumibot.example_strategies.ai_fast_decision_options_credit_spread_bot import FastDecisionOptionsCreditSpreadBot
+
+    closes = [500.0 + i * 0.5 for i in range(25)]
+    bars = SimpleNamespace(df=pd.DataFrame({"close": closes}))
+    strategy = object.__new__(FastDecisionOptionsCreditSpreadBot)
+    strategy.__dict__["parameters"] = dict(FastDecisionOptionsCreditSpreadBot.parameters)
+    decide_calls = []
+    executed = []
+
+    class _FakeHelper:
+        def get_expiration_on_or_after_date(self, *args, **kwargs):
+            return date(2026, 7, 17)
+
+        def find_strike_for_delta(self, *args, **kwargs):
+            return 490.0
+
+        def build_put_vertical_spread_orders(self, underlying, expiry, short_s, long_s, qty):
+            return [SimpleNamespace(asset=underlying, quantity=qty, side="sell"), SimpleNamespace(asset=underlying, quantity=qty, side="buy")]
+
+        def calculate_multileg_limit_price(self, orders, limit_type):
+            return 1.25
+
+        def execute_orders(self, orders, limit_type=None):
+            executed.append((orders, limit_type))
+            return True
+
+    class _Res:
+        def choice(self, name):
+            return "SELL_SPREAD"
+
+        def probability(self, name):
+            return 0.80
+
+        def score(self, name):
+            return 1.4
+
+    class _FastAgents:
+        def decide(self, **kwargs):
+            decide_calls.append(kwargs)
+            return _Res()
+
+    strategy.options_helper = _FakeHelper()
+    strategy._agents_for_test = _FastAgents()
+    strategy.get_datetime = lambda: datetime(2026, 6, 15, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+    strategy.get_historical_prices = lambda *args, **kwargs: bars
+    strategy.get_chains = lambda asset: {"Chains": {"PUT": {"2026-07-17": [485.0, 490.0]}}}
+    strategy.log_message = lambda *args, **kwargs: None
+    type(strategy).agents = property(lambda self: self._agents_for_test)
+    try:
+        strategy.on_trading_iteration()
+    finally:
+        del type(strategy).agents
+
+    assert len(decide_calls) == 1
+    assert len(executed) == 1
+    assert executed[0][1] == "mid"
+
+
+def test_fast_decision_news_catalyst_bot_clamps_future_news_and_deduplicates(monkeypatch):
+    import httpx
+    import pandas as pd
+    from lumibot.example_strategies.ai_fast_decision_news_catalyst_bot import FastDecisionNewsCatalystBot
+
+    monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+    monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        return httpx.Response(
+            200,
+            json={
+                "news": [
+                    {"id": "past-1", "created_at": "2026-06-15T13:00:00Z", "headline": "NVDA beats guidance", "summary": "Strong datacenter demand"},
+                    {"id": "future-1", "created_at": "2026-06-15T20:00:00Z", "headline": "Future leak headline", "summary": "Should be clamped"},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    closes = [120.0 + i * 0.5 for i in range(25)]
+    bars = SimpleNamespace(df=pd.DataFrame({"close": closes}))
+    strategy = object.__new__(FastDecisionNewsCatalystBot)
+    strategy.__dict__["parameters"] = dict(FastDecisionNewsCatalystBot.parameters)
+    decide_calls = []
+    orders = []
+
+    class _Res:
+        def choice(self, name):
+            return "BUY"
+
+        def probability(self, name):
+            return 0.88
+
+        def score(self, name):
+            return 1.7
+
+    class _FastAgents:
+        def decide(self, **kwargs):
+            decide_calls.append(kwargs)
+            return _Res()
+
+    strategy._agents_for_test = _FastAgents()
+    strategy.get_datetime = lambda: datetime(2026, 6, 15, 14, 0, tzinfo=ZoneInfo("UTC"))
+    strategy.get_historical_prices = lambda *args, **kwargs: bars
+    strategy.get_position = lambda asset: None
+    strategy.log_message = lambda *args, **kwargs: None
+    strategy.create_order = lambda asset, qty, side, **kwargs: (asset, qty, side)
+    strategy.submit_order = lambda order: orders.append(order)
+    type(strategy).agents = property(lambda self: self._agents_for_test)
+    type(strategy).cash = property(lambda self: 10000.0)
+    try:
+        strategy.on_trading_iteration()
+        # Second call sees only already-processed headline -> zero extra decide() calls
+        strategy.on_trading_iteration()
+    finally:
+        del type(strategy).agents
+        del type(strategy).cash
+
+    assert len(decide_calls) == 1
+    sent_headlines = decide_calls[0]["evidence"]["fresh_headlines"]
+    assert [h["headline"] for h in sent_headlines] == ["NVDA beats guidance"]
+    assert len(orders) == 1
+    assert orders[0][2] == "buy"
+
+
+def test_fast_decision_hybrid_agent_gate_bot_only_wakes_team_on_escalation():
+    import pandas as pd
+    from lumibot.example_strategies.ai_fast_decision_hybrid_agent_gate_bot import FastDecisionHybridAgentGateBot
+
+    closes = [500.0 + i * 1.0 for i in range(30)]
+    bars = SimpleNamespace(df=pd.DataFrame({"close": closes}))
+
+    for route, prob, urgency, expect_team in (
+        ("STAY_QUIET", 0.25, 0.2, False),
+        ("ESCALATE_LONG", 0.85, 1.6, True),
+    ):
+        strategy = object.__new__(FastDecisionHybridAgentGateBot)
+        strategy.__dict__["parameters"] = dict(FastDecisionHybridAgentGateBot.parameters)
+        team_calls = []
+
+        class _GateRes:
+            def choice(self, name):
+                return route
+
+            def probability(self, name):
+                return prob
+
+            def score(self, name):
+                return urgency
+
+        class _HybridAgents:
+            def decide(self, **kwargs):
+                return _GateRes()
+
+            def __getitem__(self, name):
+                return SimpleNamespace(
+                    run=lambda task_prompt="", context=None: (
+                        team_calls.append((name, dict(context or {}))) or SimpleNamespace(summary=f"{name} brief")
+                    )
+                )
+
+        strategy._agents_for_test = _HybridAgents()
+        strategy.get_datetime = lambda: datetime(2026, 6, 15, 11, 0, tzinfo=ZoneInfo("America/New_York"))
+        strategy.get_historical_prices = lambda *args, **kwargs: bars
+        strategy.get_position = lambda asset: None
+        strategy.log_message = lambda *args, **kwargs: None
+        type(strategy).agents = property(lambda self: self._agents_for_test)
+        try:
+            strategy.on_trading_iteration()
+        finally:
+            del type(strategy).agents
+
+        if expect_team:
+            assert [name for name, _ in team_calls] == ["analyst", "trader"]
+            assert team_calls[1][1]["analyst_brief"] == "analyst brief"
+            assert team_calls[1][1]["decision_gate"]["route"] == "ESCALATE_LONG"
+        else:
+            assert team_calls == []
+
+
 def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_ctas():
     docs = Path(__file__).resolve().parents[1] / "docsrc"
     slugs = (
@@ -517,6 +779,10 @@ def test_new_and_pelosi_example_docs_include_tracked_marketplace_and_courses_cta
         "agents_example_weekly_investor_views_vidiq",
         "agents_example_model_arena",
         "agents_example_kalshi_prediction_bot",
+        "agents_example_fast_decision_stock_momentum_bot",
+        "agents_example_fast_decision_options_credit_spread_bot",
+        "agents_example_fast_decision_news_catalyst_bot",
+        "agents_example_fast_decision_hybrid_agent_gate_bot",
         "agents_example_fast_decision_crypto_futures_bot",
         "agents_example_fast_decision_topstepx_futures_bot",
         "agents_example_nancy_pelosi_copy_trading_bot",

@@ -888,3 +888,87 @@ def test_polymarket_batch_limit_orders_sync_sell_allowance_and_builder_code(monk
         assert all(str(arg.orderType).upper().endswith("GTC") for arg in posted_args)
     finally:
         broker.cleanup_streams()
+
+
+def test_polymarket_stream_accumulates_transactions_on_tracked_order_and_handles_full_queue(monkeypatch):
+    import queue as queue_mod
+
+    import pytest
+
+    broker = _broker(monkeypatch)
+    broker.set_strategy_name("unit")
+    stream = PolymarketCLOBStream(broker, use_websocket=False)
+    stream._queue = queue_mod.Queue(maxsize=1)
+    stream.enqueue_timeout = 0.0
+    broker.stream = stream
+    broker._register_stream_events()
+    try:
+        placement = {
+            "event_type": "order",
+            "type": "PLACEMENT",
+            "id": "ord-track-1",
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "0",
+        }
+        partial_1 = {
+            "event_type": "order",
+            "type": "UPDATE",
+            "id": "ord-track-1",
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "0.4",
+        }
+        partial_2 = {
+            "event_type": "order",
+            "type": "UPDATE",
+            "id": "ord-track-1",
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "0.7",
+        }
+        final_fill = {
+            "event_type": "order",
+            "type": "UPDATE",
+            "id": "ord-track-1",
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "1.0",
+        }
+
+        # Enqueue placement (fills maxsize=1), then attempt partial_1 while queue is full:
+        # partial_1 must NOT commit matched progress or dedupe key while rejected by full queue.
+        stream.handle_user_event(placement)
+        stream.handle_user_event(partial_1)
+        assert "ord-track-1" not in stream._matched_qty_by_order
+
+        # Drain placement through REAL Broker._process_trade_event, then retry partial_1 -> partial_2 -> final_fill
+        ev, payload = stream._queue.get_nowait()
+        stream._process_queue_event(ev, payload)
+        stream._queue.task_done()
+
+        for frame in (partial_1, partial_2, final_fill):
+            stream.handle_user_event(frame)
+            ev, payload = stream._queue.get_nowait()
+            stream._process_queue_event(ev, payload)
+            stream._queue.task_done()
+
+        tracked = broker.get_tracked_order("ord-track-1")
+        assert tracked is not None
+        assert len(tracked.transactions) == 3
+        assert [t.quantity for t in tracked.transactions] == [
+            pytest.approx(0.4),
+            pytest.approx(0.3),
+            pytest.approx(0.3),
+        ]
+        assert sum(t.quantity for t in tracked.transactions) == pytest.approx(1.0)
+    finally:
+        broker.cleanup_streams()

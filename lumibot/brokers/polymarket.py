@@ -117,6 +117,8 @@ class PolymarketCLOBStream(CustomStream):
         self._websocket_threads: list[threading.Thread] = []
         self._seen_user_event_keys: set[tuple[str, str, str]] = set()
         self._matched_qty_by_order: dict[str, Decimal] = {}
+        self._orders_by_id: dict[str, Order] = {}
+        self.enqueue_timeout: float = 0.25
 
     def subscribe_market_assets(self, token_ids: list[str] | tuple[str, ...] | set[str]) -> None:
         for token_id in token_ids or []:
@@ -126,21 +128,61 @@ class PolymarketCLOBStream(CustomStream):
     def handle_market_event(self, event: Any) -> None:
         self.broker.data_source.apply_market_event(event)
 
+    def _enqueue_user_event(self, event: str, **payload: Any) -> bool:
+        if self._stop_event.is_set():
+            return False
+        try:
+            if self.enqueue_timeout and self.enqueue_timeout > 0:
+                self._queue.put((event, payload), block=True, timeout=self.enqueue_timeout)
+            else:
+                self._queue.put_nowait((event, payload))
+            return True
+        except queue.Full:
+            self.broker.logger.warning(f"Polymarket user stream queue full, deferring state commit for {event}")
+            return False
+
+    def _resolve_target_order(self, parsed: Order) -> Order:
+        order_id = parsed.identifier
+        if not order_id:
+            return parsed
+        existing = None
+        if hasattr(self.broker, "get_tracked_order"):
+            existing = self.broker.get_tracked_order(order_id, use_placeholders=True)
+        if existing is None:
+            existing = self._orders_by_id.get(order_id)
+        if existing is None:
+            return parsed
+        existing._raw = getattr(parsed, "_raw", None)
+        if getattr(parsed, "broker_update_date", None):
+            existing.broker_update_date = parsed.broker_update_date
+        if parsed.avg_fill_price is not None:
+            existing._avg_fill_price = parsed.avg_fill_price
+        if (existing.asset is None or existing.asset.symbol == "UNKNOWN") and parsed.asset is not None:
+            existing.asset = parsed.asset
+        if not existing.quantity and parsed.quantity:
+            existing.quantity = parsed.quantity
+        if existing.side == Order.OrderSide.UNKNOWN and parsed.side != Order.OrderSide.UNKNOWN:
+            existing.side = parsed.side
+        return existing
+
     def handle_user_event(self, event: Any) -> None:
         payload = PolymarketData._model_to_dict(event)
         event_key = self._user_event_key(payload)
         if event_key in self._seen_user_event_keys:
             return
-        self._seen_user_event_keys.add(event_key)
         parsed = self.broker._parse_broker_order(payload, self.broker._strategy_name or "")
         status = parsed.status
         matched_decimal = self.broker._matched_quantity_decimal(payload)
         order_id = parsed.identifier
+        target_order = self._resolve_target_order(parsed)
+        fill_price = parsed.avg_fill_price if parsed.avg_fill_price is not None else target_order.avg_fill_price
+
         if status == Order.OrderStatus.FILLED:
             total_filled = matched_decimal
             if total_filled is None and parsed.quantity is not None:
                 total_filled = self.broker._decimal(parsed.quantity)
             fill_qty = parsed.quantity
+            next_matched = None
             if order_id and total_filled is not None:
                 prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
                 delta = total_filled - prior
@@ -148,36 +190,61 @@ class PolymarketCLOBStream(CustomStream):
                     return
                 if delta > 0:
                     fill_qty = float(delta)
-                self._matched_qty_by_order[order_id] = max(prior, total_filled)
-            self.dispatch(
+                next_matched = max(prior, total_filled)
+            if not self._enqueue_user_event(
                 self.broker.FILLED_ORDER,
-                order=parsed,
-                price=parsed.avg_fill_price,
+                order=target_order,
+                price=fill_price,
                 quantity=fill_qty,
                 filled_quantity=fill_qty,
-            )
+            ):
+                return
+            self._seen_user_event_keys.add(event_key)
+            if order_id:
+                self._orders_by_id[order_id] = target_order
+                if next_matched is not None:
+                    self._matched_qty_by_order[order_id] = next_matched
         elif status == Order.OrderStatus.PARTIALLY_FILLED:
             fill_qty = float(matched_decimal) if matched_decimal is not None else parsed.quantity
+            next_matched = None
             if order_id and matched_decimal is not None:
                 prior = self._matched_qty_by_order.get(order_id, Decimal("0"))
                 delta = matched_decimal - prior
                 if delta <= 0:
                     return
                 fill_qty = float(delta)
-                self._matched_qty_by_order[order_id] = matched_decimal
-            self.dispatch(
+                next_matched = matched_decimal
+            if not self._enqueue_user_event(
                 self.broker.PARTIALLY_FILLED_ORDER,
-                order=parsed,
-                price=parsed.avg_fill_price,
+                order=target_order,
+                price=fill_price,
                 quantity=fill_qty,
                 filled_quantity=fill_qty,
-            )
+            ):
+                return
+            self._seen_user_event_keys.add(event_key)
+            if order_id:
+                self._orders_by_id[order_id] = target_order
+                if next_matched is not None:
+                    self._matched_qty_by_order[order_id] = next_matched
         elif status == Order.OrderStatus.CANCELED:
-            self.dispatch(self.broker.CANCELED_ORDER, order=parsed)
+            if not self._enqueue_user_event(self.broker.CANCELED_ORDER, order=target_order):
+                return
+            self._seen_user_event_keys.add(event_key)
+            if order_id:
+                self._orders_by_id[order_id] = target_order
         elif status in (Order.OrderStatus.ERROR, Order.OrderStatus.REJECTED):
-            self.dispatch(self.broker.ERROR_ORDER, order=parsed)
+            if not self._enqueue_user_event(self.broker.ERROR_ORDER, order=target_order):
+                return
+            self._seen_user_event_keys.add(event_key)
+            if order_id:
+                self._orders_by_id[order_id] = target_order
         else:
-            self.dispatch(self.broker.NEW_ORDER, order=parsed)
+            if not self._enqueue_user_event(self.broker.NEW_ORDER, order=target_order):
+                return
+            self._seen_user_event_keys.add(event_key)
+            if order_id:
+                self._orders_by_id[order_id] = target_order
 
     def _run(self):
         if self.use_websocket:

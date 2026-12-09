@@ -995,6 +995,15 @@ def test_polymarket_stream_reconciles_trade_and_order_events_under_one_execution
     broker.stream = stream
     broker._register_stream_events()
     try:
+        broker._secure_client.get_order = lambda oid: {
+            "id": oid,
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "0.4",
+            "status": "live",
+        }
         events = [
             {
                 "event_type": "order",
@@ -1507,6 +1516,7 @@ def test_polymarket_stream_failed_trade_does_not_reject_still_live_order(monkeyp
         assert tracked.status != broker.ERROR_ORDER
         assert tracked not in broker._error_orders.get_list()
         assert stream._matched_qty_by_order["ord-live-10"] == broker._decimal("0")
+        assert tracked.transactions == []
 
         # Replacement trade for 2.0 shares is counted rather than suppressed by the rolled-back failed trade.
         stream.handle_user_event(
@@ -1523,7 +1533,66 @@ def test_polymarket_stream_failed_trade_does_not_reject_still_live_order(monkeyp
         )
         _drain()
         assert stream._matched_qty_by_order["ord-live-10"] == broker._decimal("2.0")
-        assert tracked.transactions[-1].quantity == pytest.approx(2.0)
+        assert [t.quantity for t in tracked.transactions] == [pytest.approx(2.0)]
+
+        # If a failed trade coincides with get_order() reporting 3.0 shares matched from another trade B,
+        # the stream must enqueue the 3.0 fill before advancing _matched_qty_by_order so B's UPDATE isn't lost.
+        broker._secure_client.get_order = lambda oid: {
+            "id": oid,
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "10.0",
+            "size_matched": "3.0",
+            "status": "live",
+        }
+        for frame in (
+            {
+                "event_type": "order",
+                "type": "PLACEMENT",
+                "id": "ord-fail-remote-b",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "10.0",
+                "size_matched": "0",
+            },
+            {
+                "event_type": "trade",
+                "id": "T-fail-a",
+                "taker_order_id": "ord-fail-remote-b",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "size": "2.0",
+                "status": "MATCHED",
+            },
+            {
+                "event_type": "trade",
+                "id": "T-fail-a",
+                "taker_order_id": "ord-fail-remote-b",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "size": "2.0",
+                "status": "FAILED",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-fail-remote-b",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "10.0",
+                "size_matched": "3.0",
+            },
+        ):
+            stream.handle_user_event(frame)
+            _drain()
+        remote_b = broker.get_tracked_order("ord-fail-remote-b")
+        assert remote_b is not None
+        assert [t.quantity for t in remote_b.transactions] == [pytest.approx(3.0)]
 
         # Actual order-level rejection still emits ERROR_ORDER.
         stream.handle_user_event(
@@ -1674,6 +1743,210 @@ def test_polymarket_stream_counts_distinct_trade_after_missed_trade_and_order_up
         assert [t.quantity for t in assoc_order.transactions] == [
             pytest.approx(0.4),
             pytest.approx(0.4),
+        ]
+
+        # Order 3 (no associate_trades on UPDATE, UPDATE's trade never arrives, distinct equal-size 0.4 trade follows):
+        # applied progress must reach 0.8 instead of dropping the equal-sized trade.
+        broker._secure_client.get_order = lambda oid: {
+            "id": oid,
+            "asset_id": "111",
+            "side": "BUY",
+            "price": "0.42",
+            "original_size": "1.0",
+            "size_matched": "0.8" if oid == "ord-gap-unattrib-eq" else "2.0",
+            "status": "live",
+        }
+        for frame in (
+            {
+                "event_type": "order",
+                "type": "PLACEMENT",
+                "id": "ord-gap-unattrib-eq",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "0",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-gap-unattrib-eq",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "1.0",
+                "size_matched": "0.4",
+            },
+            {
+                "event_type": "trade",
+                "id": "T-distinct-04",
+                "taker_order_id": "ord-gap-unattrib-eq",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "size": "0.4",
+                "status": "MATCHED",
+            },
+        ):
+            stream.handle_user_event(frame)
+            _drain()
+
+        eq_unattrib = broker.get_tracked_order("ord-gap-unattrib-eq")
+        assert eq_unattrib is not None
+        assert stream._matched_qty_by_order["ord-gap-unattrib-eq"] == broker._decimal("0.8")
+        assert [t.quantity for t in eq_unattrib.transactions] == [
+            pytest.approx(0.4),
+            pytest.approx(0.4),
+        ]
+
+        # Order 4 (empty associate_trades=[] treated identically to missing attribution):
+        # same 2.0-share execution confirmed by authoritative size_matched=2.0 must not double-count to 4.0.
+        for frame in (
+            {
+                "event_type": "order",
+                "type": "PLACEMENT",
+                "id": "ord-empty-assoc",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "5.0",
+                "size_matched": "0",
+            },
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "ord-empty-assoc",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "original_size": "5.0",
+                "size_matched": "2.0",
+                "associate_trades": [],
+            },
+            {
+                "event_type": "trade",
+                "id": "T-same-2",
+                "taker_order_id": "ord-empty-assoc",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.42",
+                "size": "2.0",
+                "status": "MATCHED",
+            },
+        ):
+            stream.handle_user_event(frame)
+            _drain()
+
+        empty_assoc = broker.get_tracked_order("ord-empty-assoc")
+        assert empty_assoc is not None
+        assert [t.quantity for t in empty_assoc.transactions] == [pytest.approx(2.0)]
+    finally:
+        broker.cleanup_streams()
+
+
+def test_polymarket_batch_cache_hit_keeps_trade_partial_and_unconfirmed_subbatch_stays_unclosed(monkeypatch):
+    import pytest
+
+    broker = _broker(monkeypatch)
+    broker.set_strategy_name("unit")
+    stream = PolymarketCLOBStream(broker, use_websocket=False)
+    broker.stream = stream
+    broker._register_stream_events()
+    asset = Asset("111", asset_type=Asset.AssetType.PREDICTION_CONTRACT)
+    orders = [
+        Order("unit", asset, quantity=5, side=Order.OrderSide.BUY, limit_price=0.40, order_type=Order.OrderType.LIMIT),
+        Order("unit", asset, quantity=4, side=Order.OrderSide.BUY, limit_price=0.41, order_type=Order.OrderType.LIMIT),
+        Order(
+            "unit",
+            asset,
+            quantity=3,
+            side=Order.OrderSide.BUY,
+            limit_price=0.42,
+            order_type=Order.OrderType.LIMIT,
+            custom_params={"post_only": True},
+        ),
+    ]
+
+    def fake_post_orders(post_args, post_only=False):
+        broker._secure_client.posted_batches.append((post_args, post_only))
+        if not post_only:
+            # Return only the first accepted row (omitting the second row).
+            return [{"success": True, "errorMsg": "", "orderID": "batch-cached-5", "status": "live"}]
+        raise TimeoutError("Read timed out waiting for Polymarket post_orders")
+
+    broker._secure_client.post_orders = fake_post_orders
+    try:
+        submitted = broker.submit_orders(orders, batch=True)
+        assert len(submitted) == 3
+        assert submitted[0].identifier == "batch-cached-5"
+        assert submitted[0].status == Order.OrderStatus.OPEN
+        # Omitted row and timed-out second sub-batch must NOT be marked as clean refusals or terminal ERROR.
+        assert submitted[1].status == Order.OrderStatus.UNKNOWN
+        assert getattr(submitted[1], "_submit_cleanly_refused", False) is False
+        assert not submitted[1]._closed_event.is_set()
+        assert submitted[2].status == Order.OrderStatus.UNKNOWN
+        assert getattr(submitted[2], "_submit_cleanly_refused", False) is False
+        assert not submitted[2]._closed_event.is_set()
+        assert len(broker._unconfirmed_batch_orders) == 2
+
+        # A 2-share trade arriving for batch-cached-5 BEFORE PLACEMENT must stay PARTIALLY_FILLED, not FILLED.
+        assert "batch-cached-5" in broker._recent_order_cache
+        stream.handle_user_event(
+            {
+                "event_type": "trade",
+                "id": "T-pre-place-2",
+                "taker_order_id": "batch-cached-5",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.40",
+                "size": "2.0",
+                "status": "MATCHED",
+            }
+        )
+        while not stream._queue.empty():
+            q_ev, q_payload = stream._queue.get_nowait()
+            stream._process_queue_event(q_ev, q_payload)
+            stream._queue.task_done()
+
+        tracked = broker.get_tracked_order("batch-cached-5")
+        assert tracked is not None
+        assert not tracked.is_filled()
+        assert [t.quantity for t in tracked.transactions] == [pytest.approx(2.0)]
+
+        # PLACEMENT supplies authoritative original_size=5.0, then final 3.0-share trade closes it at 5.0.
+        for frame in (
+            {
+                "event_type": "order",
+                "type": "UPDATE",
+                "id": "batch-cached-5",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.40",
+                "original_size": "5.0",
+                "size_matched": "2.0",
+                "associate_trades": ["T-pre-place-2"],
+            },
+            {
+                "event_type": "trade",
+                "id": "T-finish-3",
+                "taker_order_id": "batch-cached-5",
+                "asset_id": "111",
+                "side": "BUY",
+                "price": "0.40",
+                "size": "3.0",
+                "status": "CONFIRMED",
+            },
+        ):
+            stream.handle_user_event(frame)
+            while not stream._queue.empty():
+                q_ev, q_payload = stream._queue.get_nowait()
+                stream._process_queue_event(q_ev, q_payload)
+                stream._queue.task_done()
+
+        assert tracked.is_filled()
+        assert [t.quantity for t in tracked.transactions] == [
+            pytest.approx(2.0),
+            pytest.approx(3.0),
         ]
     finally:
         broker.cleanup_streams()

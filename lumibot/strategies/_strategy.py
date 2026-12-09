@@ -720,6 +720,9 @@ class _Strategy:
         # initialize cash variables
         self._position_value = None
         self._portfolio_value = None
+        self.liquidate_on_bankruptcy = True
+        self._is_bankrupt = False
+        self._bankruptcy_datetime = None
         self._cash_deposits_total = 0.0
         self._cash_withdrawals_total = 0.0
         self._cash_adjustments_net_total = 0.0

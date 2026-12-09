@@ -6188,8 +6188,19 @@ class BacktestingBroker(Broker):
 
     def _last_real_trade(self, asset, quote, before_now: bool = True, allow_extend_history: bool = False):
         timestep = str(getattr(self.data_source, "_timestep", "minute"))
+        source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
+        is_alpaca_minute_option = (
+            source_name == "ALPACA"
+            and timestep != "day"
+            and str(getattr(asset, "asset_type", "") or "").lower() == "option"
+        )
         if timestep == "day":
             lookbacks = (self.OPTION_IV_FIRST_LOOK_DAY_BARS, self.OPTION_IV_LOOKBACK_DAY_BARS)
+        elif is_alpaca_minute_option:
+            # Alpaca minute option frames store sparse real trade prints only (never reindexed or
+            # zero-filled), so probing 2 bars first returns the latest print before `now` without
+            # forcing a multi-month backfill whenever an option has < 60 prints in the lookup month.
+            lookbacks = (2, self.OPTION_IV_FIRST_LOOK_MINUTE_BARS, self.OPTION_IV_LOOKBACK_MINUTE_BARS)
         else:
             lookbacks = (self.OPTION_IV_FIRST_LOOK_MINUTE_BARS, self.OPTION_IV_LOOKBACK_MINUTE_BARS)
         for lookback in sorted(set(int(n) for n in lookbacks if n)):

@@ -489,3 +489,33 @@ def test_normal_projectx_backtest_executes_long_and_short_with_fees(projectx_dat
     assert len(fills) == 4
     assert not [p for p in strategy.get_positions() if p.asset.asset_type == 'cont_future' and p.quantity]
     assert result is not None
+
+
+def test_projectx_data_propagates_inactive_account_error(projectx_data_source):
+    from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
+
+    projectx_data_source.client.find_contract_by_symbol.side_effect = ProjectXAccountInactiveError(
+        "Preferred account 'PRAC-V2-123' is inactive or not tradable on ProjectX (canTrade=False); active accounts: []."
+    )
+    asset = Asset(symbol="MNQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    with pytest.raises(ProjectXAccountInactiveError, match="canTrade=False"):
+        projectx_data_source.get_historical_prices(asset, 10, "hour")
+
+
+def test_projectx_data_passes_matched_contract_live_flag_to_history(projectx_data_source):
+    projectx_data_source._get_contract_id_from_asset = MagicMock(return_value="CON.F.US.MNQ.Z26")
+    projectx_data_source.client.get_contract_live_flag = MagicMock(return_value=True)
+    mock_df = pd.DataFrame({
+        "time": pd.date_range("2026-12-08 14:00:00", periods=2, freq="1min"),
+        "open": [21000.0, 21001.0],
+        "high": [21005.0, 21006.0],
+        "low": [20995.0, 20999.0],
+        "close": [21002.0, 21004.0],
+        "volume": [100, 120],
+    })
+    projectx_data_source.client.history_retrieve_bars = MagicMock(return_value=mock_df)
+    asset = Asset(symbol="MNQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    bars = projectx_data_source.get_historical_prices(asset, 2, "minute")
+    assert bars is not None
+    assert projectx_data_source.client.history_retrieve_bars.call_args.kwargs["live"] is True
+

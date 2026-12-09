@@ -914,3 +914,59 @@ def test_history_bars_accept_timestamps_with_and_without_fractional_seconds(mock
             unit_number=1,
         )
     assert len(frame) == 3
+
+
+def test_find_contract_by_symbol_retries_live_flag_when_default_search_empty(mock_client):
+    """Live-only ProjectX accounts can return empty contracts for live=False and succeed for live=True."""
+    live_contract = {
+        "id": "CON.F.US.MNQ.Z26",
+        "name": "MNQZ26",
+        "activeContract": True,
+    }
+
+    def contract_search(search_text, live=False):
+        if search_text == "MNQ" and live is True:
+            return {"success": True, "contracts": [live_contract]}
+        return {"success": True, "contracts": []}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contract_id = mock_client.find_contract_by_symbol("MNQ")
+    assert contract_id == "CON.F.US.MNQ.Z26"
+    assert mock_client.get_contract_live_flag(contract_id) is True
+
+
+def test_find_contract_by_symbol_raises_inactive_account_error_when_no_active_accounts(mock_projectx_config):
+    """When TopstepX/ProjectX has zero active tradable accounts, contract search returns [].
+    Surface an actionable account-inactive error instead of silently returning empty bars."""
+    from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
+
+    config = {**mock_projectx_config, "firm": "TOPSTEPX", "preferred_account_name": "PRAC-V2-123"}
+    with patch.object(ProjectXAuth, "get_auth_token", return_value="test_token"):
+        client = ProjectXClient(config)
+    client.api = MagicMock()
+    client.api.contract_search.return_value = {"success": True, "contracts": []}
+
+    def account_search(only_active_accounts=True):
+        if only_active_accounts:
+            return {"success": True, "accounts": []}
+        return {
+            "success": True,
+            "accounts": [{"id": 99, "name": "PRAC-V2-123", "canTrade": False}],
+        }
+
+    client.api.account_search.side_effect = account_search
+
+    with pytest.raises(ProjectXAccountInactiveError, match="canTrade=False"):
+        client.find_contract_by_symbol("MNQ")
+
+
+def test_find_contract_by_symbol_returns_empty_for_unknown_symbol_when_account_is_active(mock_client):
+    """If the user has an active ProjectX account and searches a nonexistent symbol, keep returning ''."""
+    mock_client.api.contract_search.return_value = {"success": True, "contracts": []}
+    mock_client.api.account_search.return_value = {
+        "success": True,
+        "accounts": [{"id": 1, "name": "TestAccount", "canTrade": True}],
+    }
+    assert mock_client.find_contract_by_symbol("ZZZZ") == ""
+

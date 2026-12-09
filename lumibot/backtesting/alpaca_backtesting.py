@@ -539,6 +539,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
 
         if self._is_option(asset):
+            self._upgrade_auto_daily_timestep_for_options()
             return self._get_option_last_price(asset, quote)
 
         timestep = self._timestep
@@ -843,6 +844,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
             quote = self.LUMIBOT_DEFAULT_QUOTE_ASSET
 
         if self._is_option(asset):
+            if timestep is None or timestep == self._timestep:
+                self._upgrade_auto_daily_timestep_for_options()
+                timestep = self._timestep
+                source_timestep, resample_rule = self._normalize_timestep_for_source(timestep)
             return self._get_option_historical_prices(
                 asset,
                 length,
@@ -2004,6 +2009,21 @@ class AlpacaBacktesting(DataSourceBacktesting):
         }
         return Chains(copied)
 
+    def _upgrade_auto_daily_timestep_for_options(self) -> None:
+        """Upgrade an auto-primed daily Alpaca backtest to minute bars once options are accessed.
+
+        Daily option bars from Alpaca are midnight-stamped aggregates across the 6.5-hour
+        session whose open/close occur at arbitrary intraday minutes per contract, which
+        leaks future prints into 9:30 AM opens and creates asynchronous leg inversions on
+        multi-leg spreads. Stock-only daily strategies never call this helper and stay on
+        daily bars. Explicit ``timestep="day"`` callers keep their chosen timestep.
+        """
+        if self.__dict__.get("_timestep") == "day" and not self.__dict__.get("_timestep_explicit", False):
+            self._timestep = "minute"
+            if hasattr(self, "_effective_day_mode"):
+                self._effective_day_mode = False
+            logger.info("Switched auto-primed daily Alpaca backtest to minute bars for option pricing accuracy.")
+
     def get_chains(self, asset, quote=None):
         """Return the option chain for ``asset`` as of the simulated date.
 
@@ -2025,6 +2045,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
         """
         if isinstance(asset, str):
             asset = Asset(asset)
+        self._upgrade_auto_daily_timestep_for_options()
         symbol = str(getattr(asset, "symbol", "") or "").upper()
         current_date = self.get_datetime().date()
 
@@ -2132,6 +2153,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
         ``loaded_option_minute_frames`` ignores them until explicitly read, preventing
         speculative neighbor prefetches from altering volatility-smile model selection.
         """
+        if any(self._is_option(a) and self._other_source_for(a) is None for a in (assets or ())):
+            self._upgrade_auto_daily_timestep_for_options()
         timestep = timestep or self.__dict__.get("_timestep") or "minute"
         source_timestep, _ = self._normalize_timestep_for_source(timestep)
         if quote is None:

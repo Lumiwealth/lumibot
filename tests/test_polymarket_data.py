@@ -201,3 +201,20 @@ def test_polymarket_market_stream_nested_price_changes_update_quote_cache():
     assert cached.bid == 0.42
     assert cached.ask == 0.45
     assert cached.price == 0.42
+
+
+def test_polymarket_market_stream_tick_size_change_honors_new_tick_size():
+    from decimal import Decimal
+
+    data = PolymarketData(client=FakeHttpClient())
+
+    data.apply_market_event(
+        {
+            "event_type": "tick_size_change",
+            "asset_id": "111",
+            "old_tick_size": "0.01",
+            "new_tick_size": "0.001",
+        }
+    )
+
+    assert data.get_tick_size("111") == Decimal("0.001")

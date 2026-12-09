@@ -440,6 +440,10 @@ def cash_flow_adjusted_returns(
 
     previous_values = numeric_values.shift(1)
     returns = (numeric_values - previous_values - external_period) / previous_values
+    # An already-bankrupt account staying at <= $0 with no external cash flows has 0.0%
+    # period return rather than NaN/inf from 0.0 / 0.0.
+    zero_to_zero = (previous_values <= 0) & (numeric_values <= 0) & (external_period == 0)
+    returns = returns.mask(zero_to_zero, 0.0)
     returns = returns.where(previous_values.notna())
     returns.name = "return"
     return returns.astype(float)
@@ -478,6 +482,10 @@ def cagr(_df):
         return 0
     if period_years == 0:
         return 0
+    if pd.isna(total_ret):
+        return 0
+    if total_ret <= 0:
+        return -1.0
     CAGR = (total_ret) ** (1 / period_years) - 1
     return CAGR
 

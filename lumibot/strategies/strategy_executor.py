@@ -1323,6 +1323,7 @@ class StrategyExecutor(Thread):
             if func_input.__name__ == "_on_trading_iteration":
                 self.strategy._apply_daily_cash_financing_if_needed()
                 self.strategy._update_portfolio_value()
+                self._enforce_backtest_bankruptcy_guard(record_stats=False)
             self._trace_stats(self._strategy_context, snapshot_before)
             return result
 
@@ -1532,7 +1533,156 @@ class StrategyExecutor(Thread):
             except Exception as exc:
                 self.strategy.logger.warning(f"Quote prefetch failed; quotes are asked for one by one: {exc}")
 
+    def _enforce_backtest_bankruptcy_guard(self, record_stats: bool = True) -> bool:
+        """Forcibly liquidate open positions and halt a backtest if net equity drops to <= $0.
+
+        Normal margin borrowing (``cash < 0`` with ``portfolio_value > 0``) is unaffected.
+        Only total account insolvency (``portfolio_value <= 0`` on a funded backtest) triggers
+        liquidation so an account cannot dip below -100% and zombie-recover on later bars.
+        """
+        if not (
+            getattr(self.strategy, "is_backtesting", False)
+            and getattr(self.broker, "IS_BACKTESTING_BROKER", False)
+            and getattr(self.strategy, "liquidate_on_bankruptcy", True)
+        ):
+            return False
+
+        if getattr(self.strategy, "_is_bankrupt", False):
+            return True
+
+        initial_budget = getattr(self.strategy, "_initial_budget", None)
+        if initial_budget is not None:
+            try:
+                if float(initial_budget) <= 0.0:
+                    return False
+            except (TypeError, ValueError):
+                pass
+
+        # Drain any queued trade fill events before computing mark-to-market equity so cash
+        # reflects filled positions (e.g., short-sale proceeds) before checking insolvency.
+        if not getattr(self.strategy, "_first_iteration", True) and not getattr(
+            self.broker, "_first_iteration", True
+        ):
+            try:
+                self.process_queue()
+            except Exception:
+                pass
+
+        # Invalidate valuation cache before checking so mark-to-market uses the current bar.
+        self.strategy._portfolio_value_cache_key = None
+        self.strategy._portfolio_value_cache_value = None
+        pv = self.strategy._update_portfolio_value()
+        if pv is None:
+            return False
+        try:
+            pv_float = float(pv)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(pv_float) or pv_float > 0.0:
+            return False
+
+        now = self.strategy.get_datetime()
+        self.strategy._is_bankrupt = True
+        self.strategy._bankruptcy_datetime = now
+
+        # 1. Cancel all open orders so no pending orders can fill after liquidation.
+        try:
+            self.broker.cancel_open_orders(self.strategy)
+        except Exception as exc:
+            self.strategy.logger.warning(f"[LIQUIDATION] Failed canceling open orders: {exc}")
+
+        # 2. Forcibly close all open non-cash positions at current mark price.
+        quote_asset = getattr(self.strategy, "quote_asset", None)
+        try:
+            tracked_positions = list(self.broker.get_tracked_positions(self.strategy._name))
+        except Exception:
+            tracked_positions = []
+
+        open_positions = [
+            pos
+            for pos in tracked_positions
+            if getattr(pos, "asset", None) != quote_asset and float(getattr(pos, "quantity", 0) or 0) != 0.0
+        ]
+        last_known_prices = getattr(self.strategy, "_last_known_prices", None) or {}
+        for pos in open_positions:
+            try:
+                qty_float = float(pos.quantity)
+                abs_qty = abs(qty_float)
+                if abs_qty <= 0.0:
+                    continue
+                side = Order.OrderSide.SELL if qty_float > 0 else Order.OrderSide.BUY
+                mark_price = None
+                try:
+                    mark_price = self.strategy.get_last_price(pos.asset, quote=getattr(pos, "quote", None))
+                except Exception:
+                    mark_price = None
+                if mark_price is None or not math.isfinite(float(mark_price)):
+                    mark_price = last_known_prices.get(pos.asset)
+                if mark_price is None or not math.isfinite(float(mark_price)):
+                    mark_price = getattr(pos, "avg_fill_price", None)
+                if mark_price is None or not math.isfinite(float(mark_price)):
+                    mark_price = 0.0
+
+                liq_order = self.strategy.create_order(
+                    pos.asset,
+                    abs_qty,
+                    side,
+                    quote=getattr(pos, "quote", None),
+                    custom_params={"liquidation": True},
+                )
+                liq_order._price_source = "liquidation"
+                self.broker._process_new_order(liq_order)
+                self.broker._execute_filled_order(
+                    liq_order,
+                    float(mark_price),
+                    Decimal(str(abs_qty)),
+                    self.strategy,
+                )
+            except Exception as exc:
+                self.strategy.logger.warning(
+                    f"[LIQUIDATION] Could not fill closing order for {getattr(pos, 'asset', pos)}: {exc}"
+                )
+
+        try:
+            self.process_queue(skip_first_iteration_events=False)
+        except Exception:
+            pass
+
+        # Ensure zero residual non-cash positions remain even if an exotic contract failed to fill.
+        filled_positions = getattr(self.broker, "_filled_positions", None)
+        if filled_positions is not None:
+            for pos in list(self.broker.get_tracked_positions(self.strategy._name)):
+                if getattr(pos, "asset", None) != quote_asset and float(getattr(pos, "quantity", 0) or 0) != 0.0:
+                    try:
+                        filled_positions.remove(pos)
+                    except Exception:
+                        pass
+
+        # 3. Floor account cash and net equity at $0.00 (-100.00%).
+        self.strategy._set_cash_position(0.0)
+        self.strategy._position_value = 0.0
+        self.strategy._portfolio_value = 0.0
+        self.strategy._portfolio_value_cache_key = None
+        self.strategy._portfolio_value_cache_value = None
+
+        msg = (
+            f"[LIQUIDATION] Backtest account bankrupt at {now} "
+            f"(pre-liquidation equity: ${pv_float:,.2f}). "
+            "Canceled open orders, liquidated positions, floored equity at $0.00 (-100.00%), and halted trading."
+        )
+        self.strategy.log_message(msg, color="red")
+        self.strategy.logger.warning(msg)
+
+        if record_stats:
+            self._trace_stats(context=None, snapshot_before=None)
+
+        if hasattr(self, "stop_event") and self.stop_event is not None:
+            self.stop_event.set()
+        return True
+
     def _on_trading_iteration_body(self):
+        if self.strategy.is_backtesting and getattr(self.strategy, "_is_bankrupt", False):
+            return
         self._in_trading_iteration = True
 
         # If we are running live, we need to check if it's time to execute the trading iteration.
@@ -1700,12 +1850,16 @@ class StrategyExecutor(Thread):
     @lifecycle_method
     @trace_stats
     def _before_market_closes(self):
+        if self.strategy.is_backtesting and getattr(self.strategy, "_is_bankrupt", False):
+            return
         self.strategy.logger.debug("Executing the before_market_closes lifecycle method")
         self.strategy.before_market_closes()
 
     @lifecycle_method
     @trace_stats
     def _after_market_closes(self):
+        if self.strategy.is_backtesting and getattr(self.strategy, "_is_bankrupt", False):
+            return
         self.strategy.logger.debug("Executing the after_market_closes lifecycle method")
         self.strategy.after_market_closes()
 
@@ -2343,10 +2497,17 @@ class StrategyExecutor(Thread):
             update_splits()
         self.strategy._update_cash_with_dividends()
 
+        if self._enforce_backtest_bankruptcy_guard(record_stats=True):
+            return
+
         self._on_trading_iteration()
+        if getattr(self.strategy, "_is_bankrupt", False):
+            return
 
         if self.broker.IS_BACKTESTING_BROKER:
             self.broker.process_pending_orders(strategy=self.strategy)
+            if self._enforce_backtest_bankruptcy_guard(record_stats=True):
+                return
 
     def _should_continue_trading_loop(self, jobs, is_continuous_market, should_we_stop):
         """Determine if the trading loop should continue based on various conditions"""
@@ -2524,10 +2685,17 @@ class StrategyExecutor(Thread):
                     update_splits()
                 self.strategy._update_cash_with_dividends()
 
+            if self._enforce_backtest_bankruptcy_guard(record_stats=True):
+                break
+
             self._on_trading_iteration()
+            if getattr(self.strategy, "_is_bankrupt", False):
+                break
 
             if self.broker.IS_BACKTESTING_BROKER:
                 self.broker.process_pending_orders(strategy=self.strategy)
+                if self._enforce_backtest_bankruptcy_guard(record_stats=True):
+                    break
 
             # Sleep until the next trading iteration
             sleep_result = self._strategy_sleep()
@@ -2656,6 +2824,9 @@ class StrategyExecutor(Thread):
 
         if self.strategy.is_backtesting:
             self._run_backtesting_loop(is_continuous_market, time_to_close)
+
+            if getattr(self.strategy, "_is_bankrupt", False):
+                return
 
             # If the backtest ended because we advanced past the configured end bound, do not
             # advance the clock to "market close". This is especially important for futures

@@ -5591,13 +5591,11 @@ class BacktestingBroker(Broker):
             _, ratios = get_multileg_quantity_units(leg.quantity for leg in order.child_orders)
             if audit_enabled:
                 legs_audit = []
-            for leg, ratio in zip(order.child_orders, ratios):
-                try:
-                    quote = self.get_quote(leg.asset, quote=leg.quote)
-                except Exception:
-                    quote = None
-                leg_bid = self._coerce_price(getattr(quote, "bid", None)) if quote is not None else None
-                leg_ask = self._coerce_price(getattr(quote, "ask", None)) if quote is not None else None
+            resolved_legs = self._resolve_multileg_smart_limit_leg_quotes(order)
+            for leg_entry, ratio in zip(resolved_legs, ratios):
+                leg = leg_entry["order"]
+                leg_bid = leg_entry["bid"]
+                leg_ask = leg_entry["ask"]
                 if legs_audit is not None:
                     legs_audit.append(
                         {
@@ -5738,6 +5736,90 @@ class BacktestingBroker(Broker):
             self._audit_merge(order, self._audit_underlying_quote_fields(order), overwrite=False)
         return fill_price, False
 
+    def _resolve_multileg_smart_limit_leg_quotes(self, order: Order) -> list[dict[str, Any]]:
+        """Resolve per-leg (bid, ask, mid, source) for a SMART_LIMIT multileg package and
+        enforce option sibling IV calibration + vertical-spread no-arbitrage bounds.
+
+        Used by both ``_smart_limit_backtest_price`` and ``_fill_multileg_smart_limit_children``
+        so parent net pricing and child leg fills share identical arbitrage-free quotes.
+        """
+        entries: list[dict[str, Any]] = []
+        all_valid = True
+        option_count = 0
+        for leg in order.child_orders:
+            try:
+                quote = self.get_quote(leg.asset, quote=leg.quote)
+            except Exception:
+                quote = None
+            bid = self._coerce_price(getattr(quote, "bid", None)) if quote is not None else None
+            ask = self._coerce_price(getattr(quote, "ask", None)) if quote is not None else None
+            raw_data = getattr(quote, "raw_data", None) if quote is not None else None
+            is_synth = bool(isinstance(raw_data, dict) and raw_data.get("synthetic_quote") is True)
+            raw_src = raw_data.get("price_source") if isinstance(raw_data, dict) else None
+            if is_synth and raw_src in ("estimated", "trade", "trade_bar"):
+                src = "estimated" if raw_src == "estimated" else "trade"
+            elif bid is not None and ask is not None:
+                src = "quote"
+            else:
+                src = None
+            mid = round(compute_mid(bid, ask), 6) if (bid is not None and ask is not None) else None
+            if bid is None or ask is None or self._is_invalid_price(bid) or self._is_invalid_price(ask):
+                all_valid = False
+            if self._is_option_asset(getattr(leg, "asset", None)):
+                option_count += 1
+            entries.append(
+                {
+                    "order": leg,
+                    "bid": bid,
+                    "ask": ask,
+                    "mid": mid,
+                    "source": src,
+                    "is_synthetic": is_synth,
+                }
+            )
+
+        if not all_valid or option_count < 2:
+            return entries
+
+        legs = [e["order"] for e in entries]
+        mids = [float(e["mid"]) for e in entries]
+        orig_mids = list(mids)
+        sources = [e["source"] for e in entries]
+        self._calibrate_and_harmonize_option_package_legs(legs, mids, sources, apply_penalty=False)
+
+        synth_fn = None
+        now_dt = None
+        for idx, entry in enumerate(entries):
+            if abs(float(mids[idx]) - orig_mids[idx]) <= 1e-6:
+                continue
+            if synth_fn is None:
+                synth_fn = getattr(self, "_synthetic_option_bid_ask_fn", None)
+                if synth_fn is None:
+                    from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+
+                    synth_fn = synthetic_option_bid_ask
+                    self._synthetic_option_bid_ask_fn = synth_fn
+                now_dt = self.__dict__.get("_datetime") or getattr(self, "datetime", None)
+            leg = entry["order"]
+            dte_days = 0.0
+            try:
+                years = self._option_years_to_expiry(leg.asset, now_dt)
+                if years is not None and math.isfinite(years) and years > 0:
+                    dte_days = float(years) * 365.0
+            except Exception:
+                dte_days = 0.0
+            new_bid, new_ask = synth_fn(
+                float(mids[idx]),
+                dte_days=dte_days,
+                symbol=getattr(leg.asset, "symbol", None),
+            )
+            entry["bid"] = new_bid
+            entry["ask"] = new_ask
+            entry["mid"] = round(compute_mid(new_bid, new_ask), 6)
+            entry["source"] = sources[idx]
+            entry["is_synthetic"] = True
+        return entries
+
     def _fill_multileg_smart_limit_children(self, order: Order, strategy, net_fill_price: float) -> bool:
         """Fill SMART_LIMIT multileg child orders atomically using mid+slippage semantics.
 
@@ -5761,14 +5843,12 @@ class BacktestingBroker(Broker):
         total_slack = 0.0
         net_mid = 0.0
         _, leg_ratios = get_multileg_quantity_units(leg.quantity for leg in order.child_orders)
+        resolved_legs = self._resolve_multileg_smart_limit_leg_quotes(order)
 
-        for leg, leg_ratio in zip(order.child_orders, leg_ratios):
-            try:
-                quote = self.get_quote(leg.asset, quote=leg.quote)
-            except Exception:
-                quote = None
-            bid = self._coerce_price(getattr(quote, "bid", None)) if quote is not None else None
-            ask = self._coerce_price(getattr(quote, "ask", None)) if quote is not None else None
+        for leg_entry, leg_ratio in zip(resolved_legs, leg_ratios):
+            leg = leg_entry["order"]
+            bid = leg_entry["bid"]
+            ask = leg_entry["ask"]
             if bid is None or ask is None or self._is_invalid_price(bid) or self._is_invalid_price(ask):
                 return False
 
@@ -6865,7 +6945,17 @@ class BacktestingBroker(Broker):
             if trade_only_option_source:
                 raw_quote = self.data_source.get_quote(asset, quote, exchange)
             raw_price = self._coerce_price(getattr(raw_quote, "price", None)) if raw_quote is not None else None
-            if raw_price is not None and raw_price > 0:
+            raw_ts = getattr(raw_quote, "timestamp", None) if raw_quote is not None else None
+            raw_ts_fresh = True
+            if raw_ts is not None:
+                try:
+                    raw_ts_fresh = bool(
+                        self._bar_matches_now(raw_ts)
+                        and not self._is_midnight_daily_trade_only_option_bar(asset, raw_ts)
+                    )
+                except Exception:
+                    raw_ts_fresh = False
+            if raw_price is not None and raw_price > 0 and raw_ts_fresh:
                 mid_val = raw_price
                 price_source = price_source or "trade_bar"
             else:
@@ -7073,6 +7163,7 @@ class BacktestingBroker(Broker):
         black_scholes_forward_price, implied_volatility_forward = fns
 
         marks = {}
+        real_marks = {}
         daily = str(getattr(self.data_source, "_timestep", "minute")) == "day"
         now_ns = None if daily else self._current_broker_datetime_ns()
         if now_ns is not None:
@@ -7128,9 +7219,18 @@ class BacktestingBroker(Broker):
                         and phase == "closed"
                         and not self._is_midnight_daily_trade_only_option_bar(asset, last_ts)
                     ):
+                        real_val = self._coerce_price(frame["close"].iloc[-1])
+                        if real_val is not None and not self._is_invalid_price(real_val) and float(real_val) > 0:
+                            real_marks[asset] = float(real_val)
                         self._count_option_valuation_mark("real")
                         continue
                 elif last_bar_now if last_bar_now is not None else self._bar_matches_now(last_ts):
+                    if arrays is not None:
+                        real_val = self._coerce_price(closes[-1].item())
+                    else:
+                        real_val = self._coerce_price(frame["close"].iloc[-1])
+                    if real_val is not None and not self._is_invalid_price(real_val) and float(real_val) > 0:
+                        real_marks[asset] = float(real_val)
                     self._count_option_valuation_mark("real")
                     continue
                 if now is None:
@@ -7138,11 +7238,12 @@ class BacktestingBroker(Broker):
                 # A source whose quotes never carry a bid or ask (trade-bar sources) cannot
                 # answer this check; asking costs a full quote lookup per leg per bar.
                 quotes_have_bid_ask = getattr(self.data_source, "quotes_have_bid_ask", None)
-                if (not callable(quotes_have_bid_ask) or quotes_have_bid_ask(asset)) and (
-                    self._quote_price_now(self._MarkProbe(asset, quote)) is not None
-                ):
-                    self._count_option_valuation_mark("real")
-                    continue
+                if not callable(quotes_have_bid_ask) or quotes_have_bid_ask(asset):
+                    real_quote_px = self._quote_price_now(self._MarkProbe(asset, quote))
+                    if real_quote_px is not None:
+                        real_marks[asset] = float(real_quote_px)
+                        self._count_option_valuation_mark("real")
+                        continue
 
                 if arrays is None:
                     earlier = earlier_rows(frame)
@@ -7174,6 +7275,9 @@ class BacktestingBroker(Broker):
                         and pd.Timestamp(earlier.index[-1]).date() == pd.Timestamp(sessions.index[-1]).date()
                         and not self._is_midnight_daily_trade_only_option_bar(asset, earlier.index[-1])
                     ):
+                        real_val = self._coerce_price(earlier["close"].iloc[-1])
+                        if real_val is not None and not self._is_invalid_price(real_val) and float(real_val) > 0:
+                            real_marks[asset] = float(real_val)
                         self._count_option_valuation_mark("real")
                         continue
 
@@ -7247,51 +7351,108 @@ class BacktestingBroker(Broker):
                 self._count_option_valuation_mark("estimated")
             except Exception:
                 logger.debug("Option valuation estimate unavailable for %s; keeping its last trade", asset, exc_info=True)
-        # Keep estimated sibling legs of the same (symbol, expiration, right) arbitrage-consistent
-        # so independent single-contract IVs (e.g., one leg clamped to intrinsic floor 1e-4 while
-        # the adjacent strike uses high IV) cannot make a vertical spread appear worth more than
-        # its strike width or invert strikes during portfolio valuation.
-        if len(marks) >= 2:
-            val_groups = {}
+        # Keep sibling legs of the same (symbol, expiration, right) arbitrage-consistent across
+        # estimated-vs-estimated, mixed real-vs-estimated, and volatile same-bar real-vs-real
+        # marks so portfolio valuation cannot show an impossible >100% spread drawdown or spike.
+        # Valid non-violating real marks are never touched.
+        if len(marks) + len(real_marks) >= 2:
+            val_groups: dict[tuple[Any, Any, str], list[tuple[Any, float, bool]]] = {}
+            for asset, px in real_marks.items():
+                if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
+                    continue
+                key = (asset.symbol, asset.expiration, str(asset.right).lower())
+                val_groups.setdefault(key, []).append((asset, float(px), True))
             for asset, px in marks.items():
                 if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
                     continue
                 key = (asset.symbol, asset.expiration, str(asset.right).lower())
-                val_groups.setdefault(key, []).append((asset, float(px)))
+                val_groups.setdefault(key, []).append((asset, float(px), False))
+
+            def _group_violated(ordered_items: list[tuple[Any, float, bool]], is_call_flag: bool) -> bool:
+                for a, b in zip(ordered_items, ordered_items[1:]):
+                    dk = float(b[0].strike) - float(a[0].strike)
+                    if dk <= 0:
+                        continue
+                    diff = (a[1] - b[1]) if is_call_flag else (b[1] - a[1])
+                    if diff < -1e-6 or diff > dk + 1e-4:
+                        return True
+                return False
+
             for (_sym, _exp, right_str), members in val_groups.items():
                 if len(members) < 2:
                     continue
                 ordered = sorted(members, key=lambda m: float(m[0].strike))
                 is_call = right_str.startswith("c")
-                violated = False
-                for a, b in zip(ordered, ordered[1:]):
-                    dk = float(b[0].strike) - float(a[0].strike)
-                    if dk <= 0:
-                        continue
-                    diff = (a[1] - b[1]) if is_call else (b[1] - a[1])
-                    if diff < -1e-6 or diff > dk + 1e-4:
-                        violated = True
-                        break
-                if not violated:
+                if not _group_violated(ordered, is_call):
                     continue
                 sample_asset = members[0][0]
                 underlying = self._option_underlying_asset(sample_asset)
                 spot = spot_now.get(underlying)
+                if spot is None:
+                    try:
+                        raw_spot = self.data_source.get_last_price(underlying, quote=quote)
+                        raw_spot = None if raw_spot is None else float(raw_spot)
+                        if raw_spot is not None and math.isfinite(raw_spot) and raw_spot > 0:
+                            spot = raw_spot
+                            spot_now[underlying] = spot
+                    except Exception:
+                        spot = None
                 if now is None:
                     now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
                 years_now = self._option_years_to_expiry(sample_asset, now)
-                if spot is None or years_now is None or years_now <= 0:
+                if spot is None or years_now is None or years_now < 0:
                     continue
                 spot_f, years_f = float(spot), float(years_now)
-                ivs = []
-                for asset, px in members:
+                if years_f == 0:
+                    for asset, _px, _is_real in members:
+                        k = float(asset.strike)
+                        marks[asset] = max(0.0, spot_f - k) if is_call else max(0.0, k - spot_f)
+                    continue
+
+                real_ivs = []
+                all_ivs = []
+                for asset, px, is_real in members:
                     iv = float(
                         implied_volatility_forward(px, spot_f, float(asset.strike), years_f, is_call, low=1e-4, high=8.0)
                     )
                     if math.isfinite(iv) and iv > 1e-3:
-                        ivs.append(iv)
-                shared_iv = float(np.median(ivs)) if ivs else 1e-4
-                for asset, _px in members:
+                        all_ivs.append(iv)
+                        if is_real:
+                            real_ivs.append(iv)
+
+                has_real = any(is_real for _a, _p, is_real in members)
+                has_est = any(not is_real for _a, _p, is_real in members)
+                if not has_est:
+                    # Only override all-real same-bar marks on trade-only option feeds (where
+                    # legs have no NBBO quote and can print at opposite ends of a volatile bar).
+                    q_fn = getattr(self.data_source, "quotes_have_bid_ask", None)
+                    if not (callable(q_fn) and not q_fn(sample_asset)):
+                        continue
+
+                # If mixed real + estimated, first try calibrating ONLY the estimated leg(s)
+                # against the real sibling's IV so valid real trades stay untouched.
+                if has_real and has_est and real_ivs:
+                    cal_iv = float(np.median(real_ivs))
+                    trial = []
+                    cal_map = {}
+                    for asset, px, is_real in ordered:
+                        if is_real:
+                            trial.append((asset, px, True))
+                        else:
+                            est = float(black_scholes_forward_price(spot_f, float(asset.strike), years_f, cal_iv, is_call))
+                            if math.isfinite(est) and est >= 0:
+                                trial.append((asset, est, False))
+                                cal_map[asset] = est
+                            else:
+                                trial.append((asset, px, False))
+                    if not _group_violated(trial, is_call):
+                        marks.update(cal_map)
+                        continue
+
+                # Otherwise (real-vs-real volatile bar inversion, all-estimated, or calibration
+                # still violated bounds), re-price the violating group with one shared IV.
+                shared_iv = float(np.median(real_ivs)) if real_ivs else (float(np.median(all_ivs)) if all_ivs else 1e-4)
+                for asset, _px, _is_real in members:
                     est = float(black_scholes_forward_price(spot_f, float(asset.strike), years_f, shared_iv, is_call))
                     if math.isfinite(est) and est >= 0:
                         marks[asset] = est
@@ -7328,18 +7489,16 @@ class BacktestingBroker(Broker):
             return False
         return all(_kind(getattr(child, "order_type", None)) == "market" for child in orders)
 
-    def _harmonize_estimated_package_legs(self, legs, prices, sources) -> None:
-        """Keep all-estimated legs of the same (symbol, expiration, right) arbitrage-consistent.
+    def _harmonize_estimated_package_legs(self, legs, prices, sources, *, apply_penalty: bool = True) -> None:
+        """Keep sibling option legs of the same (symbol, expiration, right) arbitrage-consistent.
 
-        When two legs of a vertical spread are both estimated from independent historical prints
-        (e.g. one leg clamped at intrinsic IV=0.01% and the adjacent strike at IV=60%), their
-        difference can exceed the strike width or invert strikes. Re-pricing the group with a
-        single shared volatility (median of valid non-floor implied vols) guarantees
-        0 <= |P(K1) - P(K2)| <= |K1 - K2| by Black-Scholes monotonicity.
+        Enforces static vertical-spread no-arbitrage bounds (0 <= |P(K1) - P(K2)| <= |K1 - K2|)
+        across estimated-vs-estimated, mixed real-vs-estimated, and volatile same-bar real-vs-real
+        option legs. Valid non-violating spreads are left untouched.
         """
         groups = {}
         for idx, (leg, price, source) in enumerate(zip(legs, prices, sources)):
-            if source != "estimated" or price is None:
+            if price is None:
                 continue
             asset = getattr(leg, "asset", None)
             if not self._is_option_asset(asset):
@@ -7347,14 +7506,13 @@ class BacktestingBroker(Broker):
             if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
                 continue
             key = (asset.symbol, asset.expiration, str(asset.right).lower())
-            groups.setdefault(key, []).append((idx, leg, asset, float(price)))
+            groups.setdefault(key, []).append((idx, leg, asset, float(price), source))
 
         from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
 
         for (_sym, _exp, right_str), members in groups.items():
             if len(members) < 2:
                 continue
-            # Check if any adjacent strike pair violates no-arbitrage monotonicity or width
             ordered = sorted(members, key=lambda m: float(m[2].strike))
             is_call = right_str.startswith("c")
             violated = False
@@ -7370,26 +7528,61 @@ class BacktestingBroker(Broker):
                 continue
             sample_leg, sample_asset = members[0][1], members[0][2]
             underlying = self._option_underlying_asset(sample_asset)
-            underlying_frame = self._recent_real_bars(underlying, sample_leg.quote, 2)
-            if underlying_frame is None or not self._bar_matches_now(underlying_frame.index[-1]):
-                continue
-            spot = self._coerce_price(underlying_frame["open"].iloc[-1])
-            years_now = self._option_years_to_expiry(sample_asset, self.datetime)
-            if spot is None or self._is_invalid_price(spot) or years_now is None or years_now <= 0:
+            spot = None
+            try:
+                underlying_frame = self._recent_real_bars(underlying, sample_leg.quote, 2)
+                if underlying_frame is not None and self._bar_matches_now(underlying_frame.index[-1]):
+                    spot = self._coerce_price(underlying_frame["open"].iloc[-1])
+            except Exception:
+                spot = None
+            if spot is None or self._is_invalid_price(spot):
+                try:
+                    spot = self._coerce_price(self.data_source.get_last_price(underlying, quote=sample_leg.quote))
+                except Exception:
+                    spot = None
+            now_dt = self.__dict__.get("_datetime") or getattr(self, "datetime", None)
+            years_now = self._option_years_to_expiry(sample_asset, now_dt) if now_dt is not None else None
+            if spot is None or self._is_invalid_price(spot) or years_now is None or years_now < 0:
                 continue
             spot_f, years_f = float(spot), float(years_now)
-            ivs = []
-            for _idx, _leg, asset, px in members:
+            if years_f == 0:
+                for idx, leg, asset, _px, _src in members:
+                    k = float(asset.strike)
+                    intrinsic = max(0.0, spot_f - k) if is_call else max(0.0, k - spot_f)
+                    prices[idx] = self._penalized_estimate(intrinsic, leg.is_buy_order()) if apply_penalty else intrinsic
+                    sources[idx] = "estimated"
+                continue
+            real_ivs = []
+            all_ivs = []
+            for _idx, _leg, asset, px, src in members:
                 iv = float(
                     implied_volatility_forward(px, spot_f, float(asset.strike), years_f, is_call, low=1e-4, high=8.0)
                 )
                 if math.isfinite(iv) and iv > 1e-3:
-                    ivs.append(iv)
-            shared_iv = float(np.median(ivs)) if ivs else 1e-4
-            for idx, leg, asset, _px in members:
+                    all_ivs.append(iv)
+                    if src in ("trade", "quote", "market", "real"):
+                        real_ivs.append(iv)
+            shared_iv = float(np.median(real_ivs)) if real_ivs else (float(np.median(all_ivs)) if all_ivs else 1e-4)
+            for idx, leg, asset, _px, _src in members:
                 est = float(black_scholes_forward_price(spot_f, float(asset.strike), years_f, shared_iv, is_call))
                 if math.isfinite(est) and est >= 0:
-                    prices[idx] = self._penalized_estimate(est, leg.is_buy_order())
+                    prices[idx] = self._penalized_estimate(est, leg.is_buy_order()) if apply_penalty else est
+                    sources[idx] = "estimated"
+
+    def _calibrate_and_harmonize_option_package_legs(
+        self, legs, prices, sources, *, apply_penalty: bool = True
+    ) -> None:
+        """Calibrate estimated option legs against same-bar real siblings, then enforce
+        vertical-spread static no-arbitrage bounds across all option legs."""
+        for idx, (leg, price, source) in enumerate(zip(legs, prices, sources)):
+            if source != "estimated" or not self._is_option_asset(getattr(leg, "asset", None)):
+                continue
+            calibrated = self._calibrate_estimated_leg_from_package_siblings(leg, legs, prices, sources)
+            if calibrated is not None:
+                prices[idx] = (
+                    self._penalized_estimate(calibrated, leg.is_buy_order()) if apply_penalty else float(calibrated)
+                )
+        self._harmonize_estimated_package_legs(legs, prices, sources, apply_penalty=apply_penalty)
 
     def _calibrate_estimated_leg_from_package_siblings(self, target_leg, legs, prices, sources) -> Optional[float]:
         """Re-price an estimated option leg using a same-bar real sibling leg's implied volatility."""
@@ -7399,7 +7592,7 @@ class BacktestingBroker(Broker):
         target_right = str(target.right).lower()
         siblings = []
         for sib_leg, sib_price, sib_src in zip(legs, prices, sources):
-            if sib_leg is target_leg or sib_src not in ("trade", "quote") or sib_price is None:
+            if sib_leg is target_leg or sib_src not in ("trade", "quote", "market") or sib_price is None:
                 continue
             sib = getattr(sib_leg, "asset", None)
             if not self._is_option_asset(sib):
@@ -7415,11 +7608,14 @@ class BacktestingBroker(Broker):
             return None
         siblings.sort(key=lambda item: (item[0], item[1]))
         underlying = self._option_underlying_asset(target)
-        underlying_frame = self._recent_real_bars(underlying, target_leg.quote, 2)
-        if underlying_frame is None or not self._bar_matches_now(underlying_frame.index[-1]):
+        try:
+            underlying_frame = self._recent_real_bars(underlying, target_leg.quote, 2)
+            if underlying_frame is None or not self._bar_matches_now(underlying_frame.index[-1]):
+                return None
+            spot = self._coerce_price(underlying_frame["open"].iloc[-1])
+            years_now = self._option_years_to_expiry(target, self.datetime)
+        except Exception:
             return None
-        spot = self._coerce_price(underlying_frame["open"].iloc[-1])
-        years_now = self._option_years_to_expiry(target, self.datetime)
         if spot is None or self._is_invalid_price(spot) or years_now is None or years_now <= 0:
             return None
         from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
@@ -7462,16 +7658,7 @@ class BacktestingBroker(Broker):
                 return False
             prices.append(price)
             sources.append(source)
-        for idx, (leg, price, source) in enumerate(zip(legs, prices, sources)):
-            if source != "estimated" or not self._is_option_asset(getattr(leg, "asset", None)):
-                continue
-            # If a sibling leg of the same (symbol, expiration) printed a real price on this
-            # exact bar, calibrate the estimated leg's IV from that same-bar sibling so both
-            # legs share consistent current-bar volatility and cannot invert strikes.
-            calibrated = self._calibrate_estimated_leg_from_package_siblings(leg, legs, prices, sources)
-            if calibrated is not None:
-                prices[idx] = self._penalized_estimate(calibrated, leg.is_buy_order())
-        self._harmonize_estimated_package_legs(legs, prices, sources)
+        self._calibrate_and_harmonize_option_package_legs(legs, prices, sources, apply_penalty=True)
         _, ratios = get_multileg_quantity_units(leg.quantity for leg in legs)
         net = sum(
             (price if leg.is_buy_order() else -price) * ratio
@@ -7554,7 +7741,17 @@ class BacktestingBroker(Broker):
             if df is not None:
                 try:
                     if hasattr(df, "index"):
-                        open_price = df["open"].iloc[-1]
+                        last_idx = df.index[-1]
+                        bar_usable = True
+                        if self._is_option_asset(getattr(leg, "asset", None)) and isinstance(
+                            last_idx, (pd.Timestamp, datetime)
+                        ):
+                            bar_usable = bool(
+                                self._bar_matches_now(last_idx)
+                                and not self._is_midnight_daily_trade_only_option_bar(leg.asset, last_idx)
+                            )
+                        if bar_usable:
+                            open_price = df["open"].iloc[-1]
                     else:
                         open_price = df["open"][-1]
                 except Exception:
@@ -7570,6 +7767,13 @@ class BacktestingBroker(Broker):
                 if open_price is None or self._is_invalid_price(open_price):
                     return False
             priced_legs.append((leg, float(open_price), price_source))
+
+        if len(priced_legs) >= 2:
+            legs_list = [item[0] for item in priced_legs]
+            prices_list = [item[1] for item in priced_legs]
+            sources_list = [item[2] for item in priced_legs]
+            self._calibrate_and_harmonize_option_package_legs(legs_list, prices_list, sources_list, apply_penalty=True)
+            priced_legs = list(zip(legs_list, prices_list, sources_list))
 
         for leg, open_price, price_source in priced_legs:
             leg.trade_slippage = 0.0

@@ -10,10 +10,6 @@ Citadel Sector Pods AI Trading Team
 
 This AI team is inspired by the "pod" setup used by big multi-manager hedge funds like Ken Griffin's Citadel. Instead of asking one AI to understand the whole market, five specialist agents each cover one part of it and pitch their best sector ETF. A risk manager pushes back, and only the portfolio manager places trades. It shows how specialist agents can check each other before money moves.
 
-.. raw:: html
-
-   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/4fb6cf2f-272c-4a73-96e7-edd7383b1a33" hidden></div>
-
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

@@ -46,21 +46,18 @@ SALES_URL = (
 # Each matched AI example page and the Marketplace listing that is the same
 # strategy (looked up with the BotSpot MCP Marketplace tool on 2026-12-09,
 # only listings that can be copied). Pages missing from this map had no
-# confident match and must carry no button.
+# confident match and must carry no button. Listings withdrawn by the
+# September 23 tear-sheet audit (test_public_docs_community_links.py) are
+# left out until a corrected backtest is republished.
 EXPECTED_LISTINGS = {
     "agents_example_bill_ackman_portfolio_ai_trading_bot.rst": "54a497fe-1a96-4604-871e-29d2eb8b8e61",
-    "agents_example_bull_vs_bear_ai_stock_trading_bot.rst": "932f3661-c552-4723-b247-869518a5d30f",
-    "agents_example_citadel_sector_pods.rst": "4fb6cf2f-272c-4a73-96e7-edd7383b1a33",
     "agents_example_diamonds_in_the_rough.rst": "8963c154-7c6e-40d3-b2d6-eebef0bd05a8",
     "agents_example_fast_decision_crypto_futures_bot.rst": "6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7",
     "agents_example_model_arena.rst": "e14e0f3c-bfd0-4de4-b227-6cd48078d9e9",
     "agents_example_nancy_pelosi_copy_trading_bot.rst": "d4dd6438-6d86-471b-8a96-7c41b3c42da9",
     "agents_example_nancy_pelosi_trading_bot.rst": "d40a88b7-ea51-4075-b3a0-a08ecc9c682f",
     "agents_example_put_credit_spread_ai_trading_bot.rst": "185f9234-170c-4365-9f08-a695492e78f1",
-    "agents_example_ray_dalio_idea_meritocracy.rst": "b00c5f9c-beea-46fe-bdba-fc65c1315d5f",
-    "agents_example_tqqq_strategy_ai_trading_bot.rst": "4aa43848-54d6-48bf-b2e4-b266f9fec6ad",
     "agents_example_vwap_strategy_ai_trading_bot.rst": "c3479c78-35cb-4ae5-b173-436b88d13eda",
-    "agents_example_warren_buffett_ai_stock_picker.rst": "bdd324e9-8026-4115-b26e-30cccf6e00e8",
     "agents_example_weekly_investor_views_vidiq.rst": "f7687252-9672-4a0c-a8cb-650bab095be6",
 }
 

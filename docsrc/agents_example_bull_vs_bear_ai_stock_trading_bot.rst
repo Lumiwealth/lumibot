@@ -10,6 +10,10 @@ Bull vs Bear AI Stock Trading Bot
 
 Before this bot puts money into a stock, two AI agents argue about it. A bull agent makes the case for buying and a bear agent makes the case against. A judge agent weighs both sides and trades. Why debate? In the TradingAgents research paper, AI agents that argued bull and bear cases before trading beat simpler baselines on returns, Sharpe ratio, and drawdown (`Xiao et al., 2024 <https://arxiv.org/abs/2412.20138>`__).
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/932f3661-c552-4723-b247-869518a5d30f" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

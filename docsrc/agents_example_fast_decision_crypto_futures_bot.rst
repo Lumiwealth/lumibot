@@ -10,6 +10,10 @@ Fast Decision-Model 24/7 Crypto and Futures Bot
 
 Full multi-turn agent loops are ideal for deep research, but fast intraday crypto and futures trading needs millisecond classification without waiting through multi-step tool calls. This 24/7 bot combines deterministic Python market features with LumiBot's ultra-fast ``self.agents.decide()`` interface using OpenAI ``openai/gpt-6-luna`` or Google ``google/gemini-decision-1`` to trade Alpaca Crypto (BTC/USD) or TopstepX Micro Nasdaq futures (MNQ).
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

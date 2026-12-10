@@ -10,6 +10,10 @@ Nancy Pelosi Copy Trading Bot
 
 Most Pelosi copy bots only buy her stocks. This Stocks & Options bot copies her full disclosed equity and options portfolio, including calls and puts (for example, in her January 23, 2026 report she disclosed options positions on Alphabet, Amazon, Apple, and Nvidia expiring in January 2027, `House Clerk report <https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20033725.pdf>`__). It holds her stocks plus matching options on the same underlyings and expiration dates, sized to your account.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/d4dd6438-6d86-471b-8a96-7c41b3c42da9" hidden></div>
+
 Only want her stocks? Use the :doc:`agents_example_nancy_pelosi_trading_bot`.
 
 .. admonition:: View or Run on BotSpot Marketplace

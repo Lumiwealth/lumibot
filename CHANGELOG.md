@@ -2,6 +2,13 @@
 
 ## 4.6.122 - Unreleased
 
+### Added
+
+- **Docs "Run this bot in BotSpot" button A/B on AI example pages (`docsrc/_html/posthog.js`, `docsrc/_html/custom.css`, `docsrc/agents_example_*.rst`):**
+  - 14 AI example pages that have a matching BotSpot Marketplace listing now carry a hidden placeholder. PostHog flag `lumibot_docs_run_in_botspot_v1` is read only on those pages: the `button` arm shows a "Run this bot in BotSpot" button that opens that example's own listing (tagged `utm_content=run_in_botspot_button`), and the `control` arm leaves the page unchanged.
+  - Clicks send `lumibot_docs_run_in_botspot_click` with `listing_url`, `page_path` and `arm`. The challenge and destination link rewriters skip these links (`data-run-in-botspot="1"`).
+  - Tests: `tests/docs/test_run_in_botspot_ab.py`.
+
 ### Fixed
 
 - **Schwab internal cash `JOURNAL` transfer classification & sanitized sync observability (`lumibot/brokers/schwab.py`):**

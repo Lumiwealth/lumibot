@@ -10,6 +10,10 @@ Warren Buffett AI Stock Picker
 
 This bot picks stocks the way Warren Buffett describes in his Berkshire Hathaway letters: buy wonderful businesses at fair prices and hold them for a long time. Why copy that? From 1965 through 2025, Berkshire's stock grew 19.7% a year, versus 10.5% for the S&P 500 (`Berkshire 2025 letter <https://www.berkshirehathaway.com/letters/2025ltr.pdf>`__).
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/bdd324e9-8026-4115-b26e-30cccf6e00e8" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

@@ -83,6 +83,13 @@
   window.__lumibotDocsPostHogLoaded = true;
 
   var DESTINATION_AB_FLAG = "lumibot_docs_destination_ab_v1";
+
+  // Links made by the "Run this bot in BotSpot" experiment carry this marker.
+  // They already point at one Marketplace listing with their own tracking, so
+  // the destination and challenge rewriters below must never touch them.
+  function isRunInBotspotLink(anchor) {
+    return Boolean(anchor && anchor.getAttribute && anchor.getAttribute("data-run-in-botspot") === "1");
+  }
   var activeDestinationArm = "control";
 
   function isAiExamplePage(pathname) {
@@ -125,7 +132,7 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
-      if (anchor.getAttribute("data-trailer-link") === "1") {
+      if (anchor.getAttribute("data-trailer-link") === "1" || isRunInBotspotLink(anchor)) {
         continue;
       }
       if (!anchor.getAttribute("data-orig-href")) {
@@ -225,7 +232,7 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
-      if (anchor.getAttribute("data-trailer-link") === "1") {
+      if (anchor.getAttribute("data-trailer-link") === "1" || isRunInBotspotLink(anchor)) {
         continue;
       }
       if (!anchor.getAttribute("data-orig-href")) {
@@ -363,6 +370,82 @@
     return true;
   }
 
+  // Third docs experiment, independent of the two above. AI example pages that
+  // have a matching BotSpot Marketplace listing carry a hidden placeholder:
+  //   <div class="botspot-run-in-botspot" data-botspot-listing-url="..." hidden></div>
+  // Only those pages read the flag, so only they enter the experiment and
+  // record exposure. "control" (or anything unexpected) leaves the placeholder
+  // hidden and the page unchanged; "button" fills it with a button that opens
+  // that example's own listing, where the reader can copy and run the bot.
+  var RUN_IN_BOTSPOT_FLAG = "lumibot_docs_run_in_botspot_v1";
+  var RUN_IN_BOTSPOT_CLASS = "botspot-run-in-botspot";
+  var RUN_IN_BOTSPOT_TEXT = "Run this bot in BotSpot";
+  var RUN_IN_BOTSPOT_NOTE = "Copy it to your free BotSpot account and run it on paper or live. No setup.";
+
+  function buildRunInBotspotUrl(listingUrl) {
+    var parsed = new URL(listingUrl);
+    parsed.searchParams.set("utm_source", "documentation");
+    parsed.searchParams.set("utm_medium", "docs");
+    parsed.searchParams.set("utm_campaign", "lumibot_ai_examples");
+    parsed.searchParams.set("utm_content", "run_in_botspot_button");
+    parsed.searchParams.set("utm_exp_flag", RUN_IN_BOTSPOT_FLAG);
+    parsed.searchParams.set("utm_exp_arm", "button");
+    return parsed.toString();
+  }
+
+  function isMarketplaceListingUrl(value) {
+    try {
+      var parsed = new URL(value);
+      return parsed.protocol === "https:" && parsed.hostname === "botspot.trade" &&
+        parsed.pathname.indexOf("/marketplace/strategy/") === 0;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function runRunInBotspotExperiment(posthog) {
+    if (typeof document === "undefined" || !document.querySelector) {
+      return;
+    }
+    var placeholder = document.querySelector("." + RUN_IN_BOTSPOT_CLASS);
+    if (!placeholder) {
+      // No placeholder: this page is not in the experiment. Never read the flag.
+      return;
+    }
+    var listingUrl = placeholder.getAttribute("data-botspot-listing-url") || "";
+    if (!isMarketplaceListingUrl(listingUrl)) {
+      return;
+    }
+    var variant;
+    try {
+      // Default read, so PostHog records the $feature_flag_called exposure.
+      variant = posthog.getFeatureFlag(RUN_IN_BOTSPOT_FLAG);
+    } catch (error) {
+      return;
+    }
+    if (variant !== "button" || placeholder.getAttribute("data-experiment-arm")) {
+      // Control, missing or unknown values keep the page exactly as authored.
+      // A page that already shows the button keeps it when flags reload.
+      return;
+    }
+
+    var link = document.createElement("a");
+    link.className = "course-button course-button-primary " + RUN_IN_BOTSPOT_CLASS + "-button";
+    link.href = buildRunInBotspotUrl(listingUrl);
+    link.setAttribute("data-run-in-botspot", "1");
+    link.setAttribute("data-listing-url", listingUrl);
+    link.textContent = RUN_IN_BOTSPOT_TEXT;
+
+    var note = document.createElement("p");
+    note.className = RUN_IN_BOTSPOT_CLASS + "-note";
+    note.textContent = RUN_IN_BOTSPOT_NOTE;
+
+    placeholder.appendChild(link);
+    placeholder.appendChild(note);
+    placeholder.setAttribute("data-experiment-arm", "button");
+    placeholder.removeAttribute("hidden");
+  }
+
   var script = document.createElement("script");
   script.async = true;
   script.src = "https://us-assets.i.posthog.com/static/array.js";
@@ -393,6 +476,11 @@
         capture("lumibot_docs_pageview");
         if (typeof posthog.onFeatureFlags === "function") {
           posthog.onFeatureFlags(function () {
+            try {
+              runRunInBotspotExperiment(posthog);
+            } catch (error) {
+              // The button experiment must never block the page or the other tests.
+            }
             // The challenge experiment is checked first; the destination test
             // below only runs when that flag returns nothing.
             if (runChallengeExperiment(posthog)) {
@@ -431,6 +519,13 @@
       else if (link.pathname.endsWith("/agents_example_ai_iron_condor.html")) route = "options";
     } else if (link.closest(".lumibot-partnership-route")) {
       route = "partnership";
+    }
+    if (link.getAttribute && link.getAttribute("data-run-in-botspot") === "1") {
+      capture("lumibot_docs_run_in_botspot_click", {
+        listing_url: link.getAttribute("data-listing-url") || "",
+        page_path: window.location.pathname,
+        arm: "button"
+      });
     }
     if (route) {
       capture("lumibot_docs_start_click", {

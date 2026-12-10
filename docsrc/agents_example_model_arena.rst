@@ -10,6 +10,10 @@ AI Model Arena Trading Bot (GPT, Gemini, Claude, Grok)
 
 Which frontier AI model actually makes better portfolio decisions under the exact same market conditions? This open-ended benchmark challenger gives GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 the exact same short prompt and full freedom across US stocks, ETFs, leveraged or inverse ETFs, options, and crypto on Alpaca so you can compare their research, trades, and risk control head-to-head.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/e14e0f3c-bfd0-4de4-b227-6cd48078d9e9" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

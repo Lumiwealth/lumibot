@@ -10,6 +10,10 @@ Weekly Investor Sentiment AI Trading Bot
 
 Every week, prominent fund managers, macro strategists, and market commentators share their highest-conviction ideas across financial news, public letters, podcasts, and YouTube/social channels. This bot runs a weekly LumiBot research agent over open web, news, and social/YouTube sources out of the box, with an optional vidIQ MCP plug-in for deeper YouTube transcript analysis, and hands four to eight diversified stock or ETF picks to a trading agent.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/f7687252-9672-4a0c-a8cb-650bab095be6" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

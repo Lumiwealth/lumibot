@@ -10,6 +10,10 @@ Ray Dalio Idea Meritocracy AI Trading Team
 
 This AI team is inspired by Ray Dalio's public writing about "idea meritocracy": smart people with different views argue openly, and the best idea wins. Three agents each look at the economy through a different lens, a fourth agent makes them argue, and a trader builds a diversified ETF portfolio from the winning ideas. It is not a copy of Bridgewater's All Weather portfolio.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/b00c5f9c-beea-46fe-bdba-fc65c1315d5f" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

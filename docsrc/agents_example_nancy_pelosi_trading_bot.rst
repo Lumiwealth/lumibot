@@ -10,6 +10,10 @@ Nancy Pelosi Stock Trading Bot
 
 This bot estimates Nancy Pelosi's publicly disclosed household stock and listed-partnership portfolio, then scales that basket to your account. It reads official House reports to reconstruct the full inventory. Delayed disclosures and value ranges make this an approximation of her holdings.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/d40a88b7-ea51-4075-b3a0-a08ecc9c682f" hidden></div>
+
 Want her Stocks & Options portfolio too? The :doc:`agents_example_nancy_pelosi_copy_trading_bot` copies both her stocks and disclosed options.
 
 .. admonition:: View or Run on BotSpot Marketplace

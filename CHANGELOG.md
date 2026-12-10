@@ -1,5 +1,7 @@
 # Changelog
 
+## 4.6.123 - Unreleased
+
 ## 4.6.122 - 2026-12-09
 
 ### Added

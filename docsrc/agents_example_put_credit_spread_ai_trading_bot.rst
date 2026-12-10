@@ -10,6 +10,10 @@ Put Credit Spread AI Trading Bot
 
 This bot sells a put credit spread on SPY about a month out. You get paid up front and keep the money if SPY stays above the short strike, and the second put caps how much you can lose. Why sell puts? Over more than 32 years, Cboe's index of selling S&P 500 puts earned almost the same yearly return as the S&P 500 (9.54% vs 9.80%) with much smaller swings (`Bondarenko for Cboe, 2019 <https://cdn.cboe.com/resources/education/research_publications/PutWriteCBOE19_v14_by_Prof_Oleg_Bondarenko_as_of_June_14.pdf>`__).
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/185f9234-170c-4365-9f08-a695492e78f1" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

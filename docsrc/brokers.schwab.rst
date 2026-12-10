@@ -116,9 +116,13 @@ establish complete external-capital coverage for such an account.
 ACH, cash and wire movements retain their signed amount and stable provider
 activity ID. Dividends and interest remain investment income; trade proceeds
 and embedded commissions are not external capital. Exact Schwab bank-sweep and
-cash/margin subaccount-transfer labels remain non-external journals. The separate
-``FED INC TAX WHLD IRA`` entry is external distribution withholding, not an
-investment loss. Unknown journals,
+cash/margin subaccount-transfer labels remain non-external journals. Unambiguous
+pure-currency account-to-account cash journals (such as internal/online cash
+transfers, journaled funds, MoneyLink transfers, and IRA/Roth contributions,
+distributions, rollovers, and conversions) are normalized as external deposits
+or withdrawals, and federal or state IRA tax withholding entries
+(``FED INC TAX WHLD IRA``, ``STATE INC TAX WHLD IRA``, ``ST INC TAX WHLD IRA``)
+are classified as external tax outflows, not investment losses. Unknown journals,
 in-kind transfers, currency conversions, explicit correction/unknown activity
 actions and non-final transaction statuses
 raise an explicit error rather than fabricating a zero cash flow.

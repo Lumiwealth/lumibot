@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.6.122 - 2026-12-09
+
+### Added
+
+- **Docs "Run this bot in BotSpot" button A/B on AI example pages (`docsrc/_html/posthog.js`, `docsrc/_html/custom.css`, `docsrc/agents_example_*.rst`):**
+  - 14 AI example pages that have a matching BotSpot Marketplace listing now carry a hidden placeholder. PostHog flag `lumibot_docs_run_in_botspot_v1` is read only on those pages: the `button` arm shows a "Run this bot in BotSpot" button that opens that example's own listing (tagged `utm_content=run_in_botspot_button`), and the `control` arm leaves the page unchanged.
+  - Clicks send `lumibot_docs_run_in_botspot_click` with `listing_url`, `page_path` and `arm`. The challenge and destination link rewriters skip these links (`data-run-in-botspot="1"`).
+  - Tests: `tests/docs/test_run_in_botspot_ab.py`.
+
+### Fixed
+
+- **Alpaca market multi-leg packages no longer crash (`lumibot/brokers/alpaca.py`):**
+  - A strategy that builds plain market legs and calls `submit_orders(legs, is_multileg=True)` with no package price (for example option spreads with `smart_limits=False`) raised `ValueError: limit price is required for limit orders (multi-leg) on Alpaca.` because the package type defaulted to limit. It now sends one market `mleg` order with time in force `day`. Limit, credit, debit and priced packages are unchanged, and a limit package without a price is still refused before submission.
+  - Tests: `tests/test_alpaca_market_multileg.py`.
+- **Schwab internal cash `JOURNAL` transfer classification & sanitized sync observability (`lumibot/brokers/schwab.py`):**
+  - `Schwab._normalize_transaction_to_cash_event()` now classifies unambiguous pure-currency account-to-account cash `JOURNAL` transfers (such as `INTERNAL TRANSFER`, `ONLINE TRANSFER`, `CASH TRANSFER`, `JOURNALED FUNDS`, `JOURNAL TO/FROM ...`, `TRANSFER FUNDS TO/FROM ...`, `MONEYLINK`, and IRA/Roth contributions, distributions, rollovers, and conversions) as external cash flows (`deposit` / `withdrawal`, `is_external_cash_flow=True`) and recognizes state IRA tax withholding (`STATE INC TAX WHLD IRA` / `ST INC TAX WHLD IRA`) alongside `FED INC TAX WHLD IRA`, while keeping all strict safety rejections for unknown descriptions, in-kind security journals, non-`VALID` statuses, and corrections.
+  - `Schwab._read_cash_events(..., audit=True)` now logs a single PII-free warning with digit-redacted description signatures when unresolved transactions are skipped, instead of failing silently.
+
 ## 4.6.121 - 2026-12-08
 
 ### Added

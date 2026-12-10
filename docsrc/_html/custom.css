@@ -424,3 +424,36 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     font-weight: 700;
     white-space: nowrap;
 }
+
+/* "Run this bot in BotSpot" button that posthog.js shows on AI example pages,
+   only in the "button" arm of the lumibot_docs_run_in_botspot_v1 experiment.
+   The placeholder stays hidden for the control arm and when scripts fail. */
+.botspot-run-in-botspot[hidden] {
+    display: none !important;
+}
+.botspot-run-in-botspot {
+    margin: 1.25rem 0 1.5rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 10px;
+    background: var(--color-background-secondary);
+    text-align: center;
+}
+.botspot-run-in-botspot-button,
+.botspot-run-in-botspot-button:visited {
+    font-size: 1.1rem;
+    min-height: 52px;
+    padding: 14px 28px;
+}
+.botspot-run-in-botspot-note {
+    margin: 0.6rem 0 0;
+    color: var(--color-foreground-secondary);
+    font-size: 0.9rem;
+}
+@media (max-width: 480px) {
+    .botspot-run-in-botspot-button,
+    .botspot-run-in-botspot-button:visited {
+        display: flex;
+        width: 100%;
+    }
+}

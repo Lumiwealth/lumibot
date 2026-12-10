@@ -10,6 +10,10 @@ Diamonds in the Rough AI Turnaround Bot
 
 Most stock screeners lock you into a fixed watchlist of twenty tickers. This open-ended AI turnaround bot searches across the entire US equity market with zero hardcoded symbols, looking for beaten-down public companies that have a real catalyst and early rebound momentum, then builds a diversified five to ten stock portfolio capped at twenty percent per holding.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/8963c154-7c6e-40d3-b2d6-eebef0bd05a8" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

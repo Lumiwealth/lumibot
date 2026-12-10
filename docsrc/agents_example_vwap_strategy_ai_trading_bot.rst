@@ -10,6 +10,10 @@ VWAP Strategy AI Trading Bot
 
 This day trading bot uses VWAP, the volume-weighted average price. Big funds grade their own trades against VWAP, so it is a price level the whole market watches (`Berkowitz, Logue and Noser, 1988 <https://onlinelibrary.wiley.com/doi/abs/10.1111/j.1540-6261.1988.tb02591.x>`__). When SPY dips below VWAP and then climbs back above it, the bot buys the bounce with a tight stop and is out by the close.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/c3479c78-35cb-4ae5-b173-436b88d13eda" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

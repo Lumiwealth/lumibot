@@ -1176,6 +1176,12 @@ class Alpaca(Broker):
         # Convert Tradier-specific order types to Alpaca-supported types
         if requested_multileg_type is not None:
             order_type = "limit"
+        elif order_type is None and price is None and all(
+            str(getattr(o, "order_type", "")).lower() == str(Order.OrderType.MARKET).lower() for o in orders
+        ):
+            # Every leg is a plain market order and no package price was given:
+            # Alpaca accepts a market mleg package, so send it as one.
+            order_type = "market"
         # All legs must have the same underlying symbol
         symbol = orders[0].asset.symbol
         qty = str(package_quantity)

@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "ccdbbae7d6b64dfc103144b29d9bcad75a83b467695a7f4a605a9b9889e9b7c8",
+    "candidate_runtime_fingerprint": "a9c2cdc67e7a6b4e2f13ee6244fddbb369e246f2236eb9989a837f1e50d924d7",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for 4.6.121 (Dec 8 2026): (1) lumibot/brokers/alpaca.py: parses nested legs before finalizing order_class, reads canonical type before deprecated order_type alias (fixing stop_limit exit legs), extracts optional take_profit/stop_loss prices, and downgrades legless/incomplete bracket/OTO/OCO/mleg broker responses to Order.OrderClass.SIMPLE (live/REST broker adapter only; BacktestingBroker untouched). (2) lumibot/components/agents/decisions.py: updates Google Gemini /v1beta/decisions request/response wire format (ordered criteria list, typed text and image blocks with data+mime_type or uri, usage/legend normalization) plus 5 new Fast Decision example strategies (including Kalshi prediction market) and Sphinx docs (OpenAI/ChatGPT eval path untouched). (3) lumibot/components/agents/manager.py: skips replaying cached cold-run tool calls whose paired tool_result failed validation or errored during warm cache replay while preserving the private-purpose-audit-v1 invariant (no prompt, skill, tool schema, or cold-inference change). Retained v4.6.118 immutable receipt runs PandasDataBacktesting/BacktestingBroker without live Alpaca or Gemini wire calls. Verified by targeted deterministic tests ($0 API spend); zero new model runs claimed."
+    "reason": "Author review for 4.6.122 (Dec 9 2026): (1) lumibot/brokers/alpaca.py: _submit_multileg_order sends a market mleg package when every leg is a market order and no package price/order_type is given, instead of defaulting to limit and raising 'limit price is required' (live/REST broker adapter only; limit/credit/debit/priced paths unchanged; BacktestingBroker untouched). (2) lumibot/brokers/schwab.py: cash JOURNAL transfer classification and redacted audit logging (live broker cash events only). (3) docs-only PostHog A/B and Challenge routing changes. Retained v4.6.118 immutable receipt runs PandasDataBacktesting/BacktestingBroker without live Alpaca or Schwab wire calls, so no retained case can be affected. Verified by targeted deterministic tests (tests/test_alpaca_market_multileg.py, tests/test_alpaca_multileg_fix.py, tests/test_alpaca_order_shapes.py, tests/test_alpaca.py; $0 API spend); zero new model runs claimed."
   }
 }

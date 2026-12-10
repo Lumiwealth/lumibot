@@ -29,6 +29,13 @@ Alpaca labels both with ``mleg``; LumiBot treats only the container with child
 legs as a package. Individual legs retain their underlying, expiry, strike,
 call/put and multiplier for subsequent quote reads and SmartLimit closes.
 
+Submitting a multi-leg package with ``submit_orders(legs, is_multileg=True)``:
+when every leg is a market order and no package ``price`` is given, LumiBot
+sends one market ``mleg`` order (time in force ``day``). A package ``price`` (or
+``order_type="limit"``, ``"credit"``, ``"debit"``) sends a limit ``mleg`` order,
+and a limit package without a price is refused before anything is sent.
+Alpaca must have the account approved for multi-leg options (options level 3).
+
 Alpaca market-data reads support stocks, options and crypto. Requests for futures,
 continuous futures, crypto futures, forex bases or indices raise ``ValueError``
 before making a provider request. This error remains visible through

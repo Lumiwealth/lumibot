@@ -65,7 +65,7 @@ class _FakePolymarketTransport:
         self.calls.append(("get_balance_allowance", args, kwargs))
         if self.auth_error is not None:
             raise self.auth_error
-        return {"balance": f"{self.cash_balance:.6f}"}
+        return {"balance": str(round(self.cash_balance * 1_000_000))}
 
     def update_balance_allowance(self, payload):
         self.calls.append(("update_balance_allowance", payload))

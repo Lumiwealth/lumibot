@@ -229,7 +229,7 @@ def test_diagnostic_consumer_failure_cannot_interrupt_fill_delivery():
     assert recipient.priority_queue.get_nowait()[0] == broker.FILLED_ORDER
 
 
-@pytest.mark.parametrize("http_status", [204, 503])
+@pytest.mark.parametrize("http_status", [204, 429, 503])
 def test_cancel_metrics_failure_cannot_change_native_cancel_result(http_status, monkeypatch):
     transport = _TRANSPORT.SchwabLifecycleTransport()
     broker, _ = _TRANSPORT.data_only_schwab_broker(transport)
@@ -244,8 +244,9 @@ def test_cancel_metrics_failure_cannot_change_native_cancel_result(http_status, 
         assert broker.cancel_order(order) is None
         assert order.status == Order.OrderStatus.CANCELLING
     else:
-        with pytest.raises(LumibotBrokerAPIError, match="HTTP 503"):
+        with pytest.raises(LumibotBrokerAPIError, match=f"HTTP {http_status}") as caught:
             broker.cancel_order(order)
+        assert caught.value.write_outcome_unknown is (http_status == 503)
 
 
 def test_broker_counter_disagreement_is_visible_and_does_not_drop_real_execution(caplog):

@@ -246,11 +246,7 @@ class TradovateConformanceAdapter:
         row["ordStatus"] = "PartialFill" if status == "partial_fill" else "Filled"
         row["filledQuantity"] = cumulative_qty
         row["avgFillPrice"] = avg_fill_price
-        observed = ctx.broker._parse_broker_order(row, self.strategy_name)
-        assert observed is not None
-        observed.filled_quantity = cumulative_qty
-        observed.avg_fill_price = avg_fill_price
-        ctx.broker._apply_direct_order_observation(order, observed)
+        ctx.broker.do_polling()
         drain_broker_stream(ctx.broker)
 
     def setup_already_terminal_cancel(

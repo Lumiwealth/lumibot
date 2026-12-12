@@ -219,6 +219,8 @@ def test_webull_get_chains_drops_ended_expirations_after_4pm_ny(monkeypatch):
     assert "2026-12-11" in morning["Chains"]["CALL"]
 
     source._new_york_clock = lambda: datetime(2026, 12, 8, 16, 5, tzinfo=ny)
+    assert '2026-12-08' in source.get_chains(Asset('SPY'))['Chains']['CALL']
+    source._new_york_clock = lambda: datetime(2026, 12, 8, 16, 15, tzinfo=ny)
     after_close = source.get_chains(Asset("SPY"))
     assert "2026-12-08" not in after_close["Chains"]["CALL"]
     assert "2026-12-11" in after_close["Chains"]["CALL"]
@@ -582,3 +584,54 @@ def test_extended_smart_limit_invalid_market_never_writes(broker, venue, monkeyp
     strategy.submit_order(order)
     assert order.status == Order.OrderStatus.ERROR
     venue.order_v3.place_order.assert_not_called()
+
+
+def test_quote_without_trade_time_cannot_seed_extended_limit():
+    from lumibot.tools.smart_limit_utils import usable_extended_quote
+    now = datetime.now(timezone.utc).isoformat()
+    snapshot = {"quote_time": now, "price": "123"}
+    quote = WebullData._quote_from_snapshot(Asset("SPY"), snapshot)
+    assert not usable_extended_quote(quote, last_only=True)
+    snapshot["last_trade_time"] = now
+    assert usable_extended_quote(WebullData._quote_from_snapshot(Asset("SPY"), snapshot), last_only=True)
+
+
+def test_explicit_strike_window_requires_reference(monkeypatch):
+    source = WebullData({"PAPER": True}, data_client=Mock())
+    monkeypatch.setattr(source, "get_quote", Mock(side_effect=ValueError("unavailable")))
+    monkeypatch.setattr(source, "option_contracts", Mock(return_value=[]))
+    with pytest.raises(ValueError, match="strike window"):
+        source.get_chains(Asset("SPY"), strike_window_pct=0.1)
+    source.option_contracts.assert_not_called()
+
+
+def test_working_exit_survives_parent_fill_and_is_cancelable(broker, venue):
+    strategy = Strategy(broker=broker, name="strat", risk_free_rate=0,
+                        synchronize_broker_on_start=False, should_backup_variables_to_database=False)
+    parent = Order("strat", Asset("SPY"), 1, "buy", limit_price=700)
+    child = Order("strat", Asset("SPY"), 1, "sell", stop_price=680)
+    parent.order_class = Order.OrderClass.BRACKET
+    parent.child_orders = [child]
+    parent.status = Order.OrderStatus.FILLED
+    child.status = Order.OrderStatus.NEW
+    strategy.cancel_order(parent)
+    venue.order_v3.cancel_order.assert_called_once_with("sandbox-test", child.identifier)
+    assert parent.is_filled() and child.status == Order.OrderStatus.CANCELLING
+
+
+def test_explicit_cancel_recovery_after_refusal(broker, venue):
+    order = Order("strat", Asset("SPY"), 1, "buy", limit_price=700)
+    venue.order_v3.cancel_order.side_effect = [_http_error(429, "TOO_MANY_REQUESTS"), _reply({})]
+    with pytest.raises(WebullAPIError):
+        broker.cancel_order(order)
+    assert venue.order_v3.cancel_order.call_count == 1
+    broker.cancel_order(order)
+    assert venue.order_v3.cancel_order.call_count == 2
+
+
+def test_explicit_adapter_cancel_with_provider_id_despite_local_error(broker, venue):
+    order = Order("strat", Asset("SPY"), 1, "buy", limit_price=700)
+    order.update_raw({"order_id": "provider-id"})
+    order.status = Order.OrderStatus.ERROR
+    broker.cancel_order(order)
+    venue.order_v3.cancel_order.assert_called_once()

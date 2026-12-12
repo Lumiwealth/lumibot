@@ -2099,9 +2099,11 @@ def test_webull_daily_call_put_package_replay(paper, monkeypatch, wide):
             return frame.copy()
         return read
 
+    window = _recent_replay_window(ny)
+
     def replay():
         _, strategy = PackageReplay.run_backtest(
-            WebullHistoryBacktesting, *_recent_replay_window(ny),
+            WebullHistoryBacktesting, *window,
             config={"data_source": source}, budget=25_000, benchmark_asset=None, risk_free_rate=0,
             analyze_backtest=False, save_stats_file=False, save_tearsheet=False,
             show_plot=False, show_progress_bar=False, show_tearsheet=False,

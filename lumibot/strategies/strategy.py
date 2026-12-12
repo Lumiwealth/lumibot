@@ -2875,6 +2875,12 @@ class Strategy(_Strategy):
         if (order.is_filled() or order.is_canceled()
                 or Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR)
                 or order.status in (Order.OrderStatus.EXPIRED, Order.OrderStatus.CANCELLING)):
+            # Once the entry fills, protection is independently executable.
+            # Package legs are terms of one order, never separate exits.
+            if order.is_filled() and order.order_class in (Order.OrderClass.BRACKET, Order.OrderClass.OTO):
+                for child in order.child_orders:
+                    if child.is_active():
+                        self.cancel_order(child, reason=reason, evidence=evidence)
             return None
         reference = self._journal_order_action(order, operation="cancel", reason=reason, evidence=evidence)
         previous = order.status

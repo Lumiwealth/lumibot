@@ -292,9 +292,11 @@ quote. Reconcile an uncertain amendment by the original client ID.
 
 Option chains default to all returned strikes. To request a narrower
 range pass explicit strike bounds or ``strike_window_pct`` to
-``get_chains``. Set ``LUMIBOT_CHAINS_CACHE_SECONDS=0`` to disable reuse
+``WebullData.get_chains``. An explicit window requires a usable reference
+price. Set ``LUMIBOT_CHAINS_CACHE_SECONDS=0`` to disable reuse
 (default 60 seconds). The expiry check uses the equity options calendar
-unless you set a symbol override in ``OPTION_CALENDARS``. Verify calendar
+except for SPY, QQQ, IWM and DIA, which use the later index options close.
+Use ``OPTION_CALENDARS`` to override the calendar by symbol. Verify calendar
 and last trading day for special settlements.
 
 An equity order can remain pending after a cancel request is rejected. Read

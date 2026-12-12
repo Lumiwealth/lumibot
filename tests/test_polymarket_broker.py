@@ -718,3 +718,24 @@ def test_polymarket_stream_subscription_payloads():
     assert market_payload == {"assets_ids": ["111", "222"], "type": "market", "custom_feature_enabled": True}
     assert user_payload["type"] == "user"
     assert user_payload["auth"]["apiKey"] == "key"
+
+
+def test_matched_response_and_user_update_record_one_execution(monkeypatch):
+    broker = _broker(monkeypatch)
+    stream = PolymarketCLOBStream(broker, use_websocket=False)
+    broker.stream = stream
+    broker._register_stream_events()
+    original = Order("unit", Asset("111", asset_type=Asset.AssetType.PREDICTION_CONTRACT),
+                     quantity=2, side="buy", limit_price=0.42)
+    event = {"id": "matched-1", "asset_id": "111", "side": "BUY", "status": "matched",
+             "price": "0.42", "size": "2"}
+    try:
+        order = broker._track_submitted_order(broker._order_from_submit_response(event, original))
+        stream.handle_user_event(event)
+        while not stream._queue.empty():
+            action, payload = stream._queue.get_nowait()
+            stream._process_queue_event(action, payload)
+        assert list(broker._filled_orders) == [order]
+        assert len(order.transactions) == 1 and order.transactions[0].quantity == 2
+    finally:
+        broker.cleanup_streams()

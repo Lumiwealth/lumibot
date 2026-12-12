@@ -526,6 +526,11 @@ def _stock_stop_order(side=Order.OrderSide.SELL, quantity=1, stop_price=5.0):
     )
 
 
+def test_schwab_preserves_explicit_empty_strategy_name():
+    broker = _broker_with_positions([_position("EQUITY", "SPY", quantity=3)])
+    assert broker._pull_positions("")[0].strategy == ""
+
+
 def test_schwab_pull_positions_preserves_mutual_funds_as_unknown_or_cash_like_records():
     broker = _broker_with_positions(
         [

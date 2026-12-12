@@ -537,6 +537,12 @@ class Polymarket(Broker):
         def _filled_order_action(order, price=None, quantity=None, filled_quantity=None):
             try:
                 filled_quantity = filled_quantity if filled_quantity is not None else quantity
+                canonical = broker.get_order(order.identifier)
+                if canonical is not None:
+                    broker._reconcile_cumulative_execution(
+                        canonical, filled_quantity, price, terminal=True, raw=order._raw
+                    )
+                    return
                 broker._process_trade_event(
                     order,
                     broker.FILLED_ORDER,
@@ -735,11 +741,12 @@ class Polymarket(Broker):
             return order
         order._local_order_ownership = True
         with self._lock:
-            if self.get_tracked_order(order.identifier) is not None:
-                return order
-            if order.status == Order.OrderStatus.FILLED:
-                order.set_filled()
-                self._filled_orders.append(order)
+            existing = self.get_order(order.identifier)
+            if existing is not None:
+                return existing
+            matched = order.status == Order.OrderStatus.FILLED
+            if matched:
+                self._unprocessed_orders.append(order)
             elif order.status == Order.OrderStatus.CANCELED:
                 order.set_canceled()
                 self._canceled_orders.append(order)
@@ -747,6 +754,10 @@ class Polymarket(Broker):
                 self._error_orders.append(order)
             else:
                 self._unprocessed_orders.append(order)
+        if matched:
+            self._reconcile_cumulative_execution(
+                order, order.quantity, order.avg_fill_price, terminal=True, raw=order._raw
+            )
         return order
 
     def cancel_order(self, order):

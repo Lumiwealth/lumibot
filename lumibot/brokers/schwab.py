@@ -1728,7 +1728,9 @@ class Schwab(Broker):
             schwab_positions = securities_account.get('positions', [])
 
             pos_dict = {}  # key: (symbol, asset_type, expiration, strike, right)
-            strategy_name = self._strategy_name_from_input(strategy) or "Unknown"
+            strategy_name = self._strategy_name_from_input(strategy)
+            if strategy_name is None:
+                strategy_name = "Unknown"
 
             for schwab_position in schwab_positions:
                 # Extract instrument details
@@ -4492,7 +4494,9 @@ class Schwab(Broker):
             if response_text:
                 error_msg += f" - {response_text}"
             logger.error(colored(error_msg, "red"))
-            raise LumibotBrokerAPIError(error_msg)
+            error = LumibotBrokerAPIError(error_msg)
+            error.write_outcome_unknown = int(status_code) == 408 or int(status_code) >= 500
+            raise error
 
         logger.info(colored(f"Schwab cancel accepted for order {order.identifier}.", "green"))
         if _schwab_cancel_diagnostics_enabled():

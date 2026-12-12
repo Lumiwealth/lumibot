@@ -378,7 +378,8 @@ def test_smart_limit_skips_quote_fetch_when_step_does_not_advance(mocker):
     assert not broker.cancel_order.called
 
 
-def test_multileg_quote_exception_does_not_crash(mocker):
+@pytest.mark.parametrize("invalid", ["transport", "crossed", "nonfinite"])
+def test_multileg_quote_exception_does_not_crash(mocker, invalid):
     broker = _BrokerStub(name="tradier")
     broker.IS_BACKTESTING_BROKER = False
 
@@ -419,7 +420,11 @@ def test_multileg_quote_exception_does_not_crash(mocker):
     }
     tracked_orders.append(parent)
 
-    mocker.patch.object(strategy, "get_quote", side_effect=RuntimeError("connection interrupted"))
+    if invalid == "transport":
+        mocker.patch.object(strategy, "get_quote", side_effect=RuntimeError("connection interrupted"))
+    else:
+        bid = 2.0 if invalid == "crossed" else float("nan")
+        mocker.patch.object(strategy, "get_quote", return_value=_Quote(bid=bid, ask=1.0))
     mocker.patch("lumibot.strategies.strategy_executor.time.monotonic", return_value=1.1)
 
     executor._process_smart_limit_orders()

@@ -25,7 +25,8 @@ def usable_extended_quote(quote, *, last_only=False) -> bool:
             return False
         if bid is None or ask is None:
             price = getattr(quote, "price", None)
-            return bool(last_only and recent(stamp) and price is not None and math.isfinite(price) and price > 0)
+            trade_time = getattr(quote, "last_trade_time", stamp)
+            return bool(last_only and recent(trade_time) and price is not None and math.isfinite(price) and price > 0)
         return bid <= ask and recent(getattr(quote, "quote_time", None) or stamp)
     except (TypeError, ValueError, OverflowError):
         return False

@@ -71,8 +71,10 @@ class WebullData(DataSource):
             return Chains({})
         now_ny = self._new_york_now()
         today = now_ny.date().isoformat()
-        # Products with a later close can use the index options calendar.
-        calendar = self._config.get("OPTION_CALENDARS", {}).get(symbol, "CBOE_Equity_Options")
+        # ETF series with a 4:15 regular close also observe early closes.
+        default = ("CBOE_Index_Options" if symbol in {"SPY", "QQQ", "IWM", "DIA"}
+                   else "CBOE_Equity_Options")
+        calendar = self._config.get("OPTION_CALENDARS", {}).get(symbol, default)
         raw_chains = chains.get("Chains") or {}
         copied_chains = {}
         has_any = False
@@ -245,6 +247,8 @@ class WebullData(DataSource):
                 high = round(spot_f + span, 2)
                 filters["strike_price_gte"] = f"{low:.2f}"
                 filters["strike_price_lte"] = f"{high:.2f}"
+            elif strike_window_pct is not None:
+                raise ValueError("An explicit Webull strike window requires a positive reference price")
 
         ttl = self._env_float("LUMIBOT_CHAINS_CACHE_SECONDS", 60.0)
         cache_key = (asset.symbol, tuple(sorted(filters.items())))
@@ -388,7 +392,8 @@ class WebullData(DataSource):
         if row is None:
             raise ValueError("Webull did not return a snapshot for the requested symbol")
         quote_time = _timestamp(row.get("quote_time"))
-        timestamp = _timestamp(row.get("last_trade_time")) or quote_time
+        trade_time = _timestamp(row.get("last_trade_time"))
+        timestamp = trade_time or quote_time
         if timestamp is None:
             raise ValueError("Webull did not provide a snapshot timestamp")
         prices = {}
@@ -397,7 +402,9 @@ class WebullData(DataSource):
                 val = WebullData._optional_finite_float(row[field], field)
                 if val is not None:
                     prices[field] = val
-        return Quote(asset, timestamp=timestamp, quote_time=quote_time, **prices)
+        snapshot = Quote(asset, timestamp=timestamp, quote_time=quote_time, **prices)
+        snapshot.last_trade_time = trade_time
+        return snapshot
 
     def get_last_price(self, asset, quote=None, exchange=None):
         return self.get_quote(asset, quote, exchange).price

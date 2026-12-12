@@ -606,12 +606,8 @@ class Webull(Broker):
                     self._process_new_order(child)
 
     def cancel_order(self, order):
-        if order.is_filled() or order.is_canceled() or order.status == Order.OrderStatus.EXPIRED:
-            return None
-        if Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR) and not (
-            isinstance(getattr(order, "_raw", None), dict) and order._raw.get("order_id")
-        ):
-            return None
+        # The public strategy filters terminal orders. Explicit adapter requests
+        # may address a working venue order even if local state is inconsistent.
         client_id = _client_identifier(order.identifier)
         with self._lock:
             if getattr(order, "_webull_cancel_pending", None) == client_id:
@@ -625,9 +621,6 @@ class Webull(Broker):
                 client_id,
             )
         except WebullAPIError as error:
-            if not error.write_outcome_unknown:
-                with self._lock:
-                    order._webull_cancel_pending = None
             if error.status in (400, 409, 417) or error.code == "OPENAPI_ORDER_CAN_NOT_BE_CANCEL":
                 try:
                     observed = self._pull_order(client_id, order.strategy)
@@ -643,6 +636,11 @@ class Webull(Broker):
                         self._apply_direct_order_observation(order, observed)
                     return None
             raise
+        finally:
+            # Suppress only concurrent calls. A failed request must never
+            # permanently disable an explicit cancellation of a working order.
+            with self._lock:
+                order._webull_cancel_pending = None
 
     def _modify_order(self, order, limit_price=None, stop_price=None, *, quantity=None):
         params = order.custom_params or {}

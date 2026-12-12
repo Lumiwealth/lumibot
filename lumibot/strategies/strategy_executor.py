@@ -1187,7 +1187,9 @@ class StrategyExecutor(Thread):
                     if order.is_active() and not order.is_filled() and not order.is_canceled():
                         failures = int(state.get("cancel_failures", 0)) + 1
                         state["cancel_failures"] = failures
-                        state["cancel_uncertain"] = getattr(exc, "write_outcome_unknown", True)
+                        state["cancel_uncertain"] = getattr(
+                            exc, "write_outcome_unknown", isinstance(exc, (TimeoutError, ConnectionError))
+                        )
                         backoff = min(60.0, interval * (2 ** min(failures - 1, 4)))
                         state["cancel_retry_at"] = now + backoff
                 continue
@@ -1218,7 +1220,8 @@ class StrategyExecutor(Thread):
                         leg_ask = None
                     quote_data.append((leg, leg_bid, leg_ask))
 
-                if any(b is None or a is None or b < 0 or a <= 0 for _, b, a in quote_data):
+                if any(b is None or a is None or not math.isfinite(b) or not math.isfinite(a)
+                       or b < 0 or a <= 0 or b > a for _, b, a in quote_data):
                     if not getattr(order, "_smart_limit_missing_quote_logged", False):
                         self.strategy.log_message(
                             f"[SMART_LIMIT] Missing bid/ask for {order.asset}; keeping last limit.",
@@ -1293,7 +1296,8 @@ class StrategyExecutor(Thread):
             if extended_session(order) and not usable_extended_quote(quote):
                 # Preserve the resting order and final cancellation deadline.
                 continue
-            if bid is None or ask is None or bid < 0 or ask <= 0:
+            if (bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask)
+                    or bid < 0 or ask <= 0 or bid > ask):
                 if not getattr(order, "_smart_limit_missing_quote_logged", False):
                     self.strategy.log_message(
                         f"[SMART_LIMIT] Missing bid/ask for {order.asset}; keeping last limit.",

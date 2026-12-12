@@ -1085,7 +1085,7 @@ class Tradovate(Broker):
             return
 
         stored_orders = {
-            order.identifier: order
+            str(order.identifier): order
             for order in self.get_all_orders()
             if getattr(order, "identifier", None) is not None
         }
@@ -1107,7 +1107,7 @@ class Tradovate(Broker):
 
             identifier = str(parsed_order.identifier)
             seen_identifiers.add(identifier)
-            stored_order = stored_orders.get(parsed_order.identifier)
+            stored_order = stored_orders.get(identifier)
 
             status = parsed_order.status
             status_str = status.value if isinstance(status, Order.OrderStatus) else str(status).lower()
@@ -1150,26 +1150,17 @@ class Tradovate(Broker):
             if parsed_order.quantity:
                 stored_order.quantity = parsed_order.quantity
 
-            if not parsed_order.equivalent_status(stored_order):
+            # Venue IDs are integers in snapshots and strings at submit.
+            # Polls report cumulative totals, including repeated partial statuses.
+            if status in (Order.OrderStatus.FILLED, Order.OrderStatus.PARTIALLY_FILLED):
                 price, quantity = self._extract_fill_details(raw_order, parsed_order)
-
-                if status == Order.OrderStatus.FILLED or status_str == "filled":
-                    if price is not None and quantity is not None:
-                        self.stream.dispatch(
-                            self.FILLED_ORDER,
-                            order=stored_order,
-                            price=price,
-                            filled_quantity=quantity,
-                        )
-                elif status == Order.OrderStatus.PARTIALLY_FILLED or status_str in {"partialfill", "partial_fill", "partially_filled"}:
-                    if price is not None and quantity is not None:
-                        self.stream.dispatch(
-                            self.PARTIALLY_FILLED_ORDER,
-                            order=stored_order,
-                            price=price,
-                            filled_quantity=quantity,
-                        )
-                elif status == Order.OrderStatus.CANCELED or status_str in {"canceled", "cancelled", "cancel"}:
+                if price is not None and quantity is not None:
+                    self._reconcile_cumulative_execution(
+                        stored_order, quantity, price, terminal=status == Order.OrderStatus.FILLED,
+                        raw=raw_order,
+                    )
+            elif not parsed_order.equivalent_status(stored_order):
+                if status == Order.OrderStatus.CANCELED or status_str in {"canceled", "cancelled", "cancel"}:
                     self.stream.dispatch(self.CANCELED_ORDER, order=stored_order)
                 elif status == Order.OrderStatus.ERROR or status_str in {"error", "rejected"}:
                     error_msg = raw_order.get("failureText") or raw_order.get("failureReason")

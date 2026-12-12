@@ -285,7 +285,12 @@ access still need their own evidence. Use
 
 Webull accounts report cash, exposure and buying power separately. Their
 historical security price endpoints do not provide historical account equity.
-Read currency-specific buying power with ``broker.get_buying_power("USD")``.
+Starting in 4.6.124, read balances together with ``snapshot = broker.get_balance_snapshot()``.
+It returns ``cash``, ``positions_value``, ``portfolio_value``, ``currency`` and
+``buying_power`` from one response. Buying power is ``None`` if the matching
+currency row is absent or invalid. Zero remains zero. For a separate
+currency-specific read use ``broker.get_buying_power("USD")``.
+
 Working orders are the default account order list. For an explicit history
 read, ``set_order_read_markets(["SPY"])`` and
 ``set_closed_order_read_window(7)`` include recent orders in that market.

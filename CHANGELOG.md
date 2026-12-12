@@ -2,7 +2,7 @@
 
 ## 4.6.124 - 2026-12-12
 
-Deploy marker: 677de6fc35ae2a65a0c017c62b28556536657c28
+Deploy marker: 4e87eb6956ee97837127bc57ac3ac9747b09236b
 
 ### Added
 - Webull users can call `broker.get_balance_snapshot()` to read cash, positions value, portfolio value, currency and buying power together. The method uses one account balance response. It preserves a reported zero and returns `None` for unavailable buying power. Existing strategies can keep using their current balance methods.

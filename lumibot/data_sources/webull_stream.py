@@ -1,4 +1,5 @@
 """Webull market trade subscriptions and bounded realtime bars."""
+import math
 import threading
 from uuid import uuid4
 
@@ -106,16 +107,21 @@ class WebullMarketStream:
                 self.state = "subscribed"
 
     def _on_message(self, client, topic, tick):
-        if not callable(getattr(tick, "get_volume", None)):
+        # Webull SnapshotResult also has get_price() and get_volume(). Its
+        # cumulative volume must never be counted as an individual trade.
+        if topic != "tick" or not callable(getattr(tick, "get_volume", None)):
+            return
+        try:
+            price, volume = float(tick.get_price()), float(tick.get_volume())
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not (math.isfinite(price) and math.isfinite(volume) and price > 0 and volume > 0):
             return
         basic = tick.get_basic()
-        price, volume = tick.get_price(), tick.get_volume()
-        if price is None or volume is None or float(price) <= 0 or float(volume) <= 0:
-            return
         # TickResult.get_time() contains only the display clock. The SDK's
         # common message header carries the full exchange timestamp in UTC.
         stamp = pd.to_datetime(basic.get_timestamp_as_utc(), utc=True).floor("5s")
-        self._record_tick(basic.get_symbol(), stamp, float(price), float(volume))
+        self._record_tick(basic.get_symbol(), stamp, price, volume)
 
     def _record_tick(self, symbol, stamp, price, size):
         with self._lock:

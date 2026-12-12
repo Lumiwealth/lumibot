@@ -383,14 +383,17 @@ class BotSpotManagedLlm(BaseLlm):
         # is a family name the gateway may pin; dated exact ids stay parallel.
         if not self._resolution_seen and not any(char.isdigit() for char in self.model):
             with self._model_lock:
-                return self._infer_pinned_model(payload)
+                body = self._infer_pinned_model(payload)
+                # Set only after the resolution is recorded, so a caller that
+                # skips the lock always sees the pinned model.
+                self._resolution_seen = True
+                return body
         return self._infer_pinned_model(payload)
 
     def _infer_pinned_model(self, payload: dict[str, Any]) -> dict[str, Any]:
         sent_model = self._resolved_model or self.model
         payload = {**payload, "model": sent_model}
         body = self._inference(payload)
-        self._resolution_seen = True
         provider = _provider_for_model(self.model)
 
         substitution = body.get("modelSubstitution")

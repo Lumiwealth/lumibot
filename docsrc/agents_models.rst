@@ -1,6 +1,9 @@
 Choosing an AI model: aliases and retired models
 ================================================
 
+.. meta::
+   :description: Pick an AI model for LumiBot agents with family aliases like gemini-pro, claude-opus or gpt so your trading bot keeps working when a provider retires a model.
+
 AI providers retire model names every few months. A strategy that names a
 dated model id, such as ``"gemini-3-pro-preview"`` or
 ``"anthropic/claude-opus-4-6"``, stops working the day the provider removes

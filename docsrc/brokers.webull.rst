@@ -105,7 +105,9 @@ AAPL and SPY DAY limits each rested and canceled. Marketable SPY DAY limits
 filled on entry and exit. The AAPL entry was canceled after no fill in the
 observation window. Overnight expiry across midnight still needs qualification.
 
-Market-data subscriptions and private order events use separate feeds. In
+Market-data subscriptions and private order events use separate feeds.
+Only individual trades with a finite positive price and size build realtime
+bars. Snapshots carry aggregate volume and never count as new trades. In
 PaperTrade, the official SDK acknowledged crypto trade-tick subscriptions and
 delivered BTC and ETH snapshots and quotes. No crypto trade ticks arrived in
 that observation, so the adapter did not produce five-second trade bars for

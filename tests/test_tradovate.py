@@ -1461,7 +1461,7 @@ class TestTradovateOrderShapes:
         assert "not supported by tradovate" in order.error_message.lower()
 
 
-@pytest.mark.parametrize("final_view", ["full_list", "new_only", "missing_order", "snapshot_then_list", "limit", "no_qty", "late_qty"])
+@pytest.mark.parametrize("final_view", ["full_list", "new_only", "missing_order", "snapshot_then_list", "limit", "no_qty", "late_qty", "snapshot_then_new_only", "terminal_repeat", "snapshot_then_missing"])
 def test_polling_fill_list_reconciles_cumulative_totals(monkeypatch, final_view):
     from tests.broker_conformance.adapters.tradovate import TradovateConformanceAdapter
     from tests.broker_conformance.contract import drain_broker_stream
@@ -1482,19 +1482,19 @@ def test_polling_fill_list_reconciles_cumulative_totals(monkeypatch, final_view)
         if final_view == "no_qty":
             row.pop("filledQuantity")
             row["avgFillPrice"] = 100
-        if final_view == "snapshot_then_list":
+        if final_view.startswith("snapshot_then_"):
             row["avgFillPrice"] = 100
         ctx.transport.fills = [first, dict(first), dict(first, orderId=oid + 1)]
         for _ in range(2):
             ctx.broker.do_polling()
             drain_broker_stream(ctx.broker)
         assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100)]
-        if final_view == "missing_order":
+        if final_view in ("missing_order", "snapshot_then_missing"):
             del ctx.transport.orders[oid]
         else:
             row.pop("avgFillPrice", None)
             row.update(ordStatus="Filled", filledQuantity=3)
-        ctx.transport.fills = ([first] if final_view != "new_only" else []) + [second, dict(second)]
+        ctx.transport.fills = ([first] if final_view not in ("new_only", "snapshot_then_new_only", "snapshot_then_missing") else []) + [second, dict(second)]
         if final_view == "late_qty":
             ctx.transport.fills = [first]
             ctx.broker.do_polling()
@@ -1504,6 +1504,11 @@ def test_polling_fill_list_reconciles_cumulative_totals(monkeypatch, final_view)
         for _ in range(2):
             ctx.broker.do_polling()
             drain_broker_stream(ctx.broker)
+        if final_view == "terminal_repeat":
+            with patch.object(ctx.broker, "_fetch_recent_fill_details", wraps=ctx.broker._fetch_recent_fill_details) as lookup:
+                ctx.broker.do_polling()
+                drain_broker_stream(ctx.broker)
+                lookup.assert_not_called()
         assert order.is_filled()
         assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100), (2, 106)]
     finally:

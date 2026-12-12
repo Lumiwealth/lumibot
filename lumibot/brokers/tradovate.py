@@ -935,9 +935,17 @@ class Tradovate(Broker):
         quantity = first_number("filledQuantity", "filledQty", "execQuantity", "tradeQuantity")
         if quantity is None and order.is_filled():
             quantity = first_number("orderQty", "quantity")
-        if price is not None and quantity is not None and quantity > 0:
-            return price, quantity
         identifier = raw_order.get("id") or order.identifier
+        if price is not None and quantity is not None and quantity > 0:
+            # A subsequent fill list may only show newer IDs. Capture the
+            # partial's execution IDs while they're visible, without adding
+            # a synthetic ID that would double count a later full list.
+            if order.status == Order.OrderStatus.PARTIALLY_FILLED:
+                with self._lock:
+                    recorded = sum(qty for qty, _ in self._order_fills.get(str(identifier), {}).values())
+                if recorded < quantity:
+                    self._fetch_recent_fill_details(identifier)
+            return price, quantity
         fill_price, fill_qty = self._fetch_recent_fill_details(identifier)
         if quantity is not None and fill_qty != quantity:
             # Snapshot arrived ahead of the matching execution list.
@@ -1074,6 +1082,16 @@ class Tradovate(Broker):
                     error_msg = raw_order.get("failureText") or raw_order.get("failureReason")
                     self.stream.dispatch(self.ERROR_ORDER, order=parsed_order, error_msg=error_msg)
                 continue
+
+            # Terminal snapshots remain in the order list. A status without
+            # processed executions still needs the normal reconciliation path.
+            if status == Order.OrderStatus.FILLED and stored_order.is_filled():
+                processed = max(
+                    sum(t.quantity for t in stored_order.transactions),
+                    getattr(stored_order, "_broker_synced_filled_quantity", 0),
+                )
+                if processed > 0 and processed == stored_order.quantity == parsed_order.quantity:
+                    continue
 
             # Refresh stored order attributes for downstream consumers.
             if parsed_order.limit_price is not None:

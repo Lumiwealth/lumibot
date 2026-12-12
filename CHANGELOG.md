@@ -2,12 +2,13 @@
 
 ## 4.6.124 - 2026-12-12
 
-Deploy marker: 4e87eb6956ee97837127bc57ac3ac9747b09236b
+Deploy marker: 14ae7c3c35b99d0dcb52ed0cef4056ec8667b54b
 
 ### Added
 - Webull users can call `broker.get_balance_snapshot()` to read cash, positions value, portfolio value, currency and buying power together. The method uses one account balance response. It preserves a reported zero and returns `None` for unavailable buying power. Existing strategies can keep using their current balance methods.
 
 ### Fixed
+- Webull realtime bars exclude cumulative snapshot volume and invalid trade prices or sizes.
 - Webull reports order support by product. Cancellation races reconcile terminal detail and duplicate executions are ignored. Option chains isolate filters and recheck expiration on cached reads.
 - SMART_LIMIT handles missed stream updates and refuses invalid extended-hours quotes. An ambiguous amendment is reconciled before further action.
 - Fixed Schwab position parsing, Bitunix replacement arguments and Polymarket order tracking. Tradovate now reconciles numeric and text order IDs and cumulative executions from repeated polls and fill lists. Added a common offline broker contract suite.

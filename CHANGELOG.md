@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.6.123 - Unreleased
+## 4.6.123 - 2026-12-11
 
 ### Added
 - AI model family aliases: ``default_model="gemini-pro"``, ``"claude-opus"``, ``"gpt"`` (and more) resolve to the family's current model, so a strategy keeps working when a provider retires a dated model id. Overridable with ``LUMIBOT_MODEL_ALIASES`` or ``set_model_aliases()``. New docs page: ``docsrc/agents_models.rst``.

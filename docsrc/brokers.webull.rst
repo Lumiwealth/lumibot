@@ -4,13 +4,13 @@ Webull OpenAPI and LumiBot
 .. meta::
    :description: Connect LumiBot to Webull OpenAPI and try PaperTrade. Configure credentials, select product accounts, and use native orders, market data, and streaming.
 
-This page describes the development candidate for Webull's individual US
-OpenAPI. The qualification environment is Webull PaperTrade. Market access
-and available product accounts depend on the individual application.
+Use LumiBot with Webull's individual US OpenAPI. Start with **PaperTrade**
+to run a strategy with simulated funds. Your Webull application determines
+which product accounts and market data you can use.
 See the `Webull PaperTrade application guide <https://developer.webull.com/apis/docs/authentication/IndividualApplicationAPI/>`_.
 
-The BotSpot features below use its currently supported connections. Hosted
-Webull account linking is pending.
+To run a strategy on BotSpot, see :ref:`webull-hosted-setup`. For a local
+Python strategy, follow the installation steps below.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
@@ -23,8 +23,20 @@ Connect an account
    and App Secret in your local secret store. Webull shows the secret once.
 3. Discover your account IDs through the signed account-list endpoint. Choose
    the ID of the product account you intend to trade.
-4. Install the optional integration with ``pip install "lumibot[webull]"`` when
-   it is included in a published release.
+4. For local use, create a fresh Python 3.14 environment and install the
+   Webull extra. On macOS or Linux, run these commands.
+
+   .. code-block:: console
+
+      $ python3.14 -m venv .venv
+      $ source .venv/bin/activate
+      $ python -m pip install "lumibot[webull]"
+      $ python -m pip check
+
+   LumiBot 4.6.123 and Webull SDK 3.1.0 installed together on Python 3.14.
+   On Python 3.11 and 3.13, the SDK and Google ADK required incompatible
+   versions of ``cryptography``. If you see that error, use Python 3.14 in a
+   fresh environment. Keep dependency checks enabled.
 
 For environment-based initialization supply ``TRADING_BROKER=webull``,
 ``WEBULL_APP_KEY``, ``WEBULL_APP_SECRET``, ``WEBULL_ACCOUNT_ID`` and
@@ -79,7 +91,7 @@ excludes crypto. Check the native order ID and order detail to establish
 acceptance. A fill also requires an executed quantity and price.
 
 Choose the equity session and order duration explicitly when your strategy
-depends on them. The candidate defaults to ``CORE`` when there is no session
+depends on them. The broker defaults to ``CORE`` when there is no session
 choice. To request extended hours, pass
 ``custom_params={"support_trading_session": "ALL"}`` and verify current
 instrument eligibility. For a regular-hours DAY order, pass
@@ -315,9 +327,18 @@ Can I backtest with Webull data?
 Yes. See :doc:`backtesting.webull` for supported daily history, preloaded
 minute bars and the limits of reconstructing broker fills from those bars.
 
+.. _webull-hosted-setup:
+
 Can I link my Webull account to hosted BotSpot?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Hosted account linking requires Webull partner access and qualification.
-This guide uses individual OpenAPI credentials directly in your own LumiBot
-process. Keep those credentials in your own secret store.
+Yes. In BotSpot, open **Broker Connections**, choose **Webull**, and select
+**Paper** for Webull PaperTrade. Enter the **App Key** and **App Secret**
+from the PaperTrade application in the connection form. Keep them out of
+strategy code and chat.
+
+If Webull issued several accounts, enter the **Account ID** for the product
+you intend to trade. Save the connection and verify the account and balance
+before selecting it for your strategy. After the run, compare the orders
+and final position with Webull PaperTrade. A successful simulated order
+does not establish live trading permissions.

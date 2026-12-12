@@ -2,10 +2,15 @@
 
 ## 4.6.124 - 2026-12-12
 
-Deploy marker: e7c54504cac19efe94143b3889170ce3e2505e5b
+Deploy marker: ca76053557f3bee8c56bcf82862c6be7a7e98e2e
 
 ### Added
 - Webull users can call `broker.get_balance_snapshot()` to read cash, positions value, portfolio value, currency and buying power together. The method uses one account balance response. It preserves a reported zero and returns `None` for unavailable buying power. Existing strategies can keep using their current balance methods.
+
+### Fixed
+- Webull reports order support by product. Cancellation races reconcile terminal detail and duplicate executions are ignored. Option chains isolate filters and recheck expiration on cached reads.
+- SMART_LIMIT handles missed stream updates and refuses invalid extended-hours quotes. An ambiguous amendment is reconciled before further action.
+- Fixed Schwab position parsing, Bitunix replacement arguments and Polymarket order tracking. Added a common offline broker contract suite.
 
 ### Documentation
 - Updated the Webull installation, PaperTrade and historical replay guides. They explain the tested Python environment and the differences between broker execution, historical data and a backtest.

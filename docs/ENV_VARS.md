@@ -502,6 +502,12 @@ bound to one deployment or backtest.
 - Default: unset.
 - Notes: Never place a provider API key in this variable. A configured BYOK provider key remains authoritative.
 
+### `LUMIBOT_MODEL_ALIASES`
+- Purpose: Override or add AI model family aliases (`"gemini-pro"`, `"claude-opus"`, `"gpt"`).
+- Values: JSON object of alias -> exact model id, e.g. `{"claude-opus": "anthropic/claude-opus-6-0"}`.
+- Default: unset (built-in table in `lumibot/components/agents/model_aliases.py`).
+- Notes: Overrides win over the built-in table and are sent as the exact id on every route. Malformed JSON raises. Public docs: `docsrc/agents_models.rst`.
+
 ### `LUMIBOT_SEC_USER_AGENT`
 - Purpose: Contact-style SEC EDGAR user agent header.
 - Values: Human-readable app/contact string.

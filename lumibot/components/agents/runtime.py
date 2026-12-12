@@ -1451,6 +1451,53 @@ _BILLING_BODY_KEYWORDS = (
 )
 
 
+class AgentModelUnavailableError(RuntimeError):
+    """The provider no longer serves the model the strategy named.
+
+    Raised in place of the provider's raw "not found" error so the message
+    names the model and the fix. The original error is kept as ``__cause__``.
+    """
+
+    code = "model_unavailable"
+
+    def __init__(self, message: str, *, model: str) -> None:
+        super().__init__(message)
+        self.model = model
+
+
+def _model_unavailable_error(model: Any, exc: BaseException) -> AgentModelUnavailableError | None:
+    """Return a clear error when ``exc`` is a provider rejecting the model name itself."""
+
+    status = None
+    for attr in ("status_code", "http_status", "code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            status = value
+            break
+    if status != 404 and "NotFound" not in exc.__class__.__name__:
+        return None
+    message = str(exc).lower()
+    name = str(model or "").strip()
+    bare = name.split("/")[-1].lower()
+    if not bare or bare not in message:
+        return None
+    from .model_aliases import suggested_alias_for
+
+    alias = suggested_alias_for(name)
+    fix = (
+        f'Use the family alias "{alias}" so the strategy always gets the current model, '
+        "or pick a current model id from the provider."
+        if alias
+        else "Pick a current model id from the provider, or a family alias such as "
+        '"gemini-pro", "claude-sonnet" or "gpt".'
+    )
+    return AgentModelUnavailableError(
+        f'The AI provider no longer serves the model "{name}" (it may have been retired). {fix} '
+        "See the LumiBot docs page on choosing a model.",
+        model=name,
+    )
+
+
 def _classify_agent_error(exc: BaseException) -> str:
     """Map an exception raised by the AI agent stack to a bucket.
 
@@ -1484,7 +1531,7 @@ def _classify_agent_error(exc: BaseException) -> str:
         return "config"
     if typed_code in {"provider_auth_failed", "unauthorized", "renewal_failed"}:
         return "auth"
-    if typed_code in {"provider_not_configured", "invalid_request"}:
+    if typed_code in {"provider_not_configured", "invalid_request", "model_unavailable"}:
         return "config"
 
     # HTTP status code if the provider SDK attached one.
@@ -2163,24 +2210,24 @@ def _resolve_model_for_adk(
         kwargs["timeout"] = timeout
         return ChatGPTPlanLlm(model="openai/responses/" + slug, profile=profile_path(), **kwargs)
     from lumibot.components.agents.managed_gateway import (
-        MANAGED_MODEL_FAMILIES,
-        ManagedAiGatewayError,
         managed_gateway_available_for,
         managed_gateway_model,
     )
+    from lumibot.components.agents.model_aliases import managed_model_name, resolve_model_alias
 
     if managed_gateway_available_for(model):
+        # The gateway resolves family aliases itself; send them provider-qualified.
         return managed_gateway_model(
-            model,
+            managed_model_name(model),
             reasoning_effort=reasoning_effort,
             model_request_timeout_seconds=_coerce_positive_timeout_seconds(model_request_timeout_seconds),
         )
-    if model in MANAGED_MODEL_FAMILIES:
-        raise ManagedAiGatewayError(
-            "Model families require BotSpot managed AI without a personal provider key. "
-            "For direct provider/BYOK execution, select an exact provider model id.",
-            code="model_resolution_required",
-        )
+    # With the user's own provider key, a family alias ("gemini-pro",
+    # "claude-opus", "gpt") becomes the family's current exact model id.
+    resolved_alias = resolve_model_alias(model)
+    if resolved_alias != model:
+        model = resolved_alias
+        lower = model.strip().lower()
     if _is_native_gemini_model(model):
         return model
     if lower.startswith("xai/"):
@@ -3148,6 +3195,9 @@ class GoogleADKRuntime:
                 raise
             except BaseException as exc:  # noqa: BLE001 - intentional broad catch for retry
                 last_exc = exc
+                unavailable = _model_unavailable_error(request.model, exc)
+                if unavailable is not None:
+                    raise unavailable from exc
                 if self._is_non_retryable(exc):
                     raise
                 if _attempt_touched_broker(request):

@@ -99,6 +99,7 @@ integrations, maintenance, developer tutorials, and strategic collaboration.
    :maxdepth: 1
 
    agents_flows
+   agents_models
    agents_decisions
    agents_chatgpt
    agents_builtin_tools
@@ -527,6 +528,8 @@ The default is ``"openai/gpt-6-luna"`` with medium reasoning effort. Native Gemi
 - xAI Grok: ``"xai/grok-4.20-0309-reasoning"`` (Grok 4.2, reasoning on, 2M ctx), ``"xai/grok-4-1-fast-reasoning-latest"`` (cheap/fast), or ``"xai/grok-4-latest"`` (older). Requires ``XAI_API_KEY`` or ``GROK_API_KEY``
 - Anthropic Claude: ``"anthropic/claude-opus-4-7"``, ``"anthropic/claude-sonnet-4-6"``. Requires ``ANTHROPIC_API_KEY``
 - Fast Decision Models (via ``self.agents.decide()``): OpenAI ``"gpt-6-luna"`` / ``"openai/gpt-6-luna"`` (``POST /v1/decisions``) and Google Gemini ``"gemini-decision-1"`` / ``"google/gemini-decision-1"`` (``POST /v1beta/decisions``). See :doc:`agents_decisions`.
+
+Providers retire dated model ids every few months. To keep a bot working, use a family alias such as ``"gemini-pro"``, ``"claude-opus"`` or ``"gpt"``; LumiBot resolves it to the family's current model. See :doc:`agents_models`.
 
 The replay cache keys on the model id, so swapping providers on the same backtest produces fresh runs rather than stale cross-model replays. Tool calling is normalized across providers by LiteLLM, so your ``@agent_tool`` functions work unchanged regardless of which model you pick.
 

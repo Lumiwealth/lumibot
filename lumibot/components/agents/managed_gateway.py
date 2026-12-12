@@ -11,6 +11,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import threading
 import urllib.error
@@ -24,6 +25,10 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import PrivateAttr
 
+from .model_aliases import alias_provider, is_model_alias
+
+logger = logging.getLogger(__name__)
+
 
 class ManagedAiGatewayError(RuntimeError):
     """A sanitized managed gateway failure safe to surface to a strategy."""
@@ -34,13 +39,10 @@ class ManagedAiGatewayError(RuntimeError):
         self.code = code
 
 
-# Only family identifiers live here. Exact model routing/prices have one owner,
-# the managed gateway, so a provider upgrade does not require a package release.
-MANAGED_MODEL_FAMILIES = frozenset({
-    "google/gemini-pro", "google/gemini-flash", "google/gemini-flash-lite",
-    "openai/luna", "openai/terra", "openai/sol", "openai/astra",
-    "anthropic/sonnet", "anthropic/opus", "anthropic/fable", "xai/grok",
-})
+# The gateway owns model routing: family names, aliases and retired ids are all
+# resolved there, so LumiBot keeps no list of families that could go stale.
+# Whatever exact model the gateway reports (``resolvedModel``) or substitutes
+# (``modelSubstitution``) is accepted, recorded and logged once.
 
 
 def _canonical_model(model: str, provider: str) -> str:
@@ -49,6 +51,9 @@ def _canonical_model(model: str, provider: str) -> str:
 
 
 def _provider_for_model(model: str) -> str | None:
+    aliased = alias_provider(model)
+    if aliased is not None:
+        return aliased
     lower = model.strip().lower()
     if lower.startswith("gemini-") or lower.startswith("models/gemini") or lower.startswith("google/"):
         return "google"
@@ -293,6 +298,9 @@ class BotSpotManagedLlm(BaseLlm):
     _renew_lock: threading.Lock = PrivateAttr()
     _model_lock: threading.Lock = PrivateAttr()
     _resolved_model: str | None = PrivateAttr(default=None)
+    _resolution_seen: bool = PrivateAttr(default=False)
+    _model_substitution: dict[str, Any] | None = PrivateAttr(default=None)
+    _logged_resolutions: set = PrivateAttr(default_factory=set)
     _reasoning_effort: str | None = PrivateAttr(default=None)
 
     def __init__(
@@ -349,36 +357,85 @@ class BotSpotManagedLlm(BaseLlm):
             )
         return body
 
+    @property
+    def resolved_model(self) -> str | None:
+        """The exact model the gateway pinned for this name, when it reported one."""
+
+        return self._resolved_model
+
+    @property
+    def model_substitution(self) -> dict[str, Any] | None:
+        """The last substitution the gateway reported (alias or retired model), if any."""
+
+        return self._model_substitution
+
+    def _log_once(self, key: tuple, message: str, *args: Any) -> None:
+        if key in self._logged_resolutions:
+            return
+        self._logged_resolutions.add(key)
+        logger.warning(message, *args)
+
     def _resolved_inference(self, payload: dict[str, Any]) -> dict[str, Any]:
-        # Only the first family resolution needs single-flight. Exact-id calls
-        # remain parallel, including the existing credential-renewal protocol.
-        if self.model in MANAGED_MODEL_FAMILIES and self._resolved_model is None:
+        # Only the first resolution needs single-flight so concurrent first
+        # calls pin one model. Later calls remain parallel, including the
+        # existing credential-renewal protocol.
+        # A name with no version digits ("google/gemini-pro", "anthropic/opus")
+        # is a family name the gateway may pin; dated exact ids stay parallel.
+        if not self._resolution_seen and not any(char.isdigit() for char in self.model):
             with self._model_lock:
                 return self._infer_pinned_model(payload)
         return self._infer_pinned_model(payload)
 
     def _infer_pinned_model(self, payload: dict[str, Any]) -> dict[str, Any]:
-        payload = {**payload, "model": self._resolved_model or self.model}
+        sent_model = self._resolved_model or self.model
+        payload = {**payload, "model": sent_model}
         body = self._inference(payload)
-        resolved = body.get("resolvedModel")
-        family = self.model in MANAGED_MODEL_FAMILIES
-        if resolved is None and not family and self._resolved_model is None:
-            # Published older gateways omit this field for exact-id clients.
-            return body
+        self._resolution_seen = True
         provider = _provider_for_model(self.model)
-        expected = self._resolved_model or (None if family else _canonical_model(self.model, provider))
+
+        substitution = body.get("modelSubstitution")
+        if isinstance(substitution, dict):
+            # A substitution is resolved again by the gateway on every call, so
+            # it is recorded but never pinned here.
+            substituted = substitution.get("resolvedModel")
+            if isinstance(substituted, str) and substituted.strip():
+                self._check_resolved_model(substituted, provider)
+            self._model_substitution = dict(substitution)
+            reason = str(substitution.get("reason") or "substitution")
+            self._log_once(
+                ("substitution", sent_model, substituted, reason),
+                "AI model '%s' is now served as '%s' (%s). Update the strategy to a current model "
+                "or a family alias to remove this notice.",
+                substitution.get("requestedModel") or sent_model, substituted, reason,
+            )
+
+        resolved = body.get("resolvedModel")
+        if resolved is None:
+            # Older gateways omit this field, and a substitution never carries it.
+            return body
+        self._check_resolved_model(resolved, provider)
+        if resolved != self._resolved_model:
+            if resolved != _canonical_model(self.model, provider or ""):
+                self._log_once(
+                    ("resolved", self.model, resolved),
+                    "AI model '%s' resolved to '%s'.", self.model, resolved,
+                )
+            self._resolved_model = resolved
+        return body
+
+    @staticmethod
+    def _check_resolved_model(resolved: Any, provider: str | None) -> None:
+        # The gateway may choose any current model, but it must be a plain
+        # exact id from the provider the request was routed to.
         if (
             not isinstance(resolved, str) or not resolved.strip() or len(resolved) > 160
-            or resolved in MANAGED_MODEL_FAMILIES or "/" in resolved
+            or "/" in resolved or is_model_alias(resolved)
             or _provider_for_model(resolved) != provider
-            or (expected is not None and resolved != expected)
         ):
             raise ManagedAiGatewayError(
                 "Managed AI returned inconsistent model resolution; the decision cannot continue.",
                 code="protocol_integrity_error",
             )
-        self._resolved_model = resolved
-        return body
 
     async def generate_content_async(self, llm_request: Any, stream: bool = False):
         provider = _provider_for_model(self.model)

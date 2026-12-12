@@ -1156,3 +1156,43 @@ def test_scoped_crypto_orders_accept_base_pair_and_wire_symbol(broker, venue, ma
     venue.order_v3.list_order_open.return_value = reply({"data": [row]})
     broker.set_order_read_markets([market])
     assert broker._pull_broker_all_orders() == ([] if market == "ETH/USD" else [row])
+
+
+@pytest.mark.parametrize("power,expected", [("123.45", 123.45), ("0", 0), (None, None), ("", None), ("NaN", None)])
+def test_balance_snapshot_keeps_currency_buying_power_separate_from_cash(broker, venue, power, expected):
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "0", "total_market_value": "0",
+        "total_net_liquidation_value": "0",
+        "account_currency_assets": [
+            {"currency": "CAD", "buying_power": "456.25"},
+            {"currency": "USD", "buying_power": power},
+        ],
+    })
+    assert broker.get_balance_snapshot(Asset("USD", "forex")) == {
+        "currency": "USD", "cash": 0, "positions_value": 0, "portfolio_value": 0, "buying_power": expected,
+    }
+    venue.account_v2.get_account_balance.assert_called_once_with("sandbox-test")
+
+
+def test_balance_snapshot_does_not_substitute_other_currency_or_previous_read(broker, venue):
+    assert broker.get_balance_snapshot()["buying_power"] == 23000
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "5", "total_market_value": "1",
+        "total_net_liquidation_value": "6", "account_currency_assets": [{"currency": "CAD", "buying_power": "800"}],
+    })
+    assert broker.get_balance_snapshot()["buying_power"] is None
+    with pytest.raises(ValueError, match="currency"):
+        broker.get_balance_snapshot(Asset("CAD", "forex"))
+
+
+@pytest.mark.parametrize("rows", [None, 1, [None, {}]])
+def test_balance_snapshot_missing_currency_rows_keep_cash_and_equity(broker, venue, rows):
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "5", "total_market_value": "1",
+        "total_net_liquidation_value": "6", "account_currency_assets": rows,
+    })
+    assert broker.get_balance_snapshot() == {
+        "currency": "USD", "cash": 5, "positions_value": 1, "portfolio_value": 6, "buying_power": None,
+    }
+    with pytest.raises(ValueError, match="buying power"):
+        broker.get_buying_power("USD")

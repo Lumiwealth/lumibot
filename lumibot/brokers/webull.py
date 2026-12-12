@@ -111,9 +111,12 @@ class Webull(Broker):
                 self._account_verified = True
         return self.account_id
 
-    def _get_balances_at_broker(self, quote_asset, strategy):
-        balance = read_json("balance read", self.trading_client.account_v2.get_account_balance,
-                               self._selected_account())
+    def _read_account_balance(self):
+        return read_json(
+            "balance read", self.trading_client.account_v2.get_account_balance, self._selected_account()
+        )
+
+    def _balance_values(self, balance, quote_asset):
         if quote_asset is not None and balance.get("total_asset_currency") != quote_asset.symbol:
             raise ValueError("Webull balance currency does not match the requested quote asset")
         cash = require_number(balance.get("total_cash_balance"), "total_cash_balance")
@@ -127,14 +130,38 @@ class Webull(Broker):
             positions = require_number(market_value, "total_market_value")
         return float(cash), float(positions), float(equity)
 
+    def _get_balances_at_broker(self, quote_asset, strategy):
+        return self._balance_values(self._read_account_balance(), quote_asset)
+
+    @staticmethod
+    def _currency_buying_power(balance, currency):
+        rows = balance.get("account_currency_assets")
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and currency and row.get("currency") == currency:
+                return require_number(row.get("buying_power"), "buying power")
+        raise ValueError("The Webull account did not report buying power in the requested currency")
+
+    def get_balance_snapshot(self, quote_asset=None):
+        """Return cash, positions value, portfolio value and optional buying power from one read."""
+        balance = self._read_account_balance()
+        cash, positions, equity = self._balance_values(balance, quote_asset)
+        currency = balance.get("total_asset_currency")
+        try:
+            buying_power = float(self._currency_buying_power(balance, currency))
+        except ValueError:
+            # The per-currency ledger is optional. Never substitute cash or a different currency.
+            buying_power = None
+        return {
+            "currency": currency,
+            "cash": cash,
+            "positions_value": positions,
+            "portfolio_value": equity,
+            "buying_power": buying_power,
+        }
+
     def get_buying_power(self, currency="USD"):
         """Read Webull buying power separately from the actual cash and equity fields."""
-        balance = read_json("balance read", self.trading_client.account_v2.get_account_balance,
-                               self._selected_account())
-        row = next((row for row in balance["account_currency_assets"] if row["currency"] == currency), None)
-        if row is None:
-            raise ValueError("The Webull account did not report buying power in the requested currency")
-        return require_number(row.get("buying_power"), "buying power")
+        return self._currency_buying_power(self._read_account_balance(), currency)
 
     def get_historical_account_value(self):
         raise NotImplementedError("Webull Individual OpenAPI has no verified historical account value endpoint")

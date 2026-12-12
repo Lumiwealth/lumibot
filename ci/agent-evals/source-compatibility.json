@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "8949c198403e28e23f20f9c874663137916445c0432620aefd6044e3e5caa410",
+    "candidate_runtime_fingerprint": "90363a8d637fcf067baedcf91beca801c852c6b91d6dcad86f7c550e546d6441",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "Author review for 4.6.123 (Dec 11 2026): AI model aliases and managed-gateway model resolution. (1) New lumibot/components/agents/model_aliases.py: family aliases (gemini-pro, claude-opus, gpt, ...) resolve to current exact ids; only names in that table are rewritten. (2) managed_gateway.py accepts any same-provider resolvedModel/modelSubstitution from the managed gateway and logs it once; only used when LUMIBOT_AI_GATEWAY_URL/TOKEN are set and no provider key exists. (3) runtime.py _resolve_model_for_adk resolves aliases before routing, and GoogleADKRuntime.run raises AgentModelUnavailableError only for a provider 404/NotFound whose message names the requested model. Every retained case runs chatgpt/gpt-6-luna or gpt-6-luna through the subscription transport: neither is an alias, no gateway is configured in evals, and a 404 path is never reached, so no retained case can be affected. Verified by tests/test_agent_model_aliases.py, tests/test_agent_managed_gateway.py, tests/test_agent_runtime_provider_keys.py ($0 API spend); zero new model runs claimed."
+    "reason": "4.6.124 review. The runtime diff from v4.6.123 contains the version bump and the Webull balance reader. None of the retained cases use Webull or the added snapshot method. The broker tuple keeps its semantics. No changes to order execution, research, prompts, agent code, data or simulation. Keep the original source, case IDs, inference dates and SDK versions. Prior decision follows. Author review for 4.6.123 (Dec 11 2026): AI model aliases and managed-gateway model resolution. (1) New lumibot/components/agents/model_aliases.py: family aliases (gemini-pro, claude-opus, gpt, ...) resolve to current exact ids; only names in that table are rewritten. (2) managed_gateway.py accepts any same-provider resolvedModel/modelSubstitution from the managed gateway and logs it once; only used when LUMIBOT_AI_GATEWAY_URL/TOKEN are set and no provider key exists. (3) runtime.py _resolve_model_for_adk resolves aliases before routing, and GoogleADKRuntime.run raises AgentModelUnavailableError only for a provider 404/NotFound whose message names the requested model. Every retained case runs chatgpt/gpt-6-luna or gpt-6-luna through the subscription transport: neither is an alias, no gateway is configured in evals, and a 404 path is never reached, so no retained case can be affected. Verified by tests/test_agent_model_aliases.py, tests/test_agent_managed_gateway.py, tests/test_agent_runtime_provider_keys.py ($0 API spend); zero new model runs claimed."
   }
 }

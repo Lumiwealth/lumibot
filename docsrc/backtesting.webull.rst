@@ -4,9 +4,9 @@ Backtest with Webull historical data
 .. meta::
    :description: Backtest LumiBot strategies with Webull historical data. Load daily prices or preload minute bars and check coverage for stocks, options, futures, and crypto.
 
-The Webull development candidate provides ``WebullHistoryBacktesting`` for
-daily prices on US stocks, ETFs, exact listed option contracts and spot
-crypto. It uses the existing
+Install the Webull extra as described in :doc:`brokers.webull`. Use
+``WebullHistoryBacktesting`` to replay daily prices for US stocks, ETFs,
+exact listed option contracts and spot crypto. It uses the existing
 LumiBot backtesting broker and Webull historical endpoints. Adjusted equity
 bars become available at the exchange close, including early closes. Spot
 crypto daily bars become available when the Eastern trading date ends. Use

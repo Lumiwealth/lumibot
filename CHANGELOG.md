@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.6.124 - 2026-12-12
+
+Deploy marker: e7c54504cac19efe94143b3889170ce3e2505e5b
+
+### Added
+- Webull users can call `broker.get_balance_snapshot()` to read cash, positions value, portfolio value, currency and buying power together. The method uses one account balance response. It preserves a reported zero and returns `None` for unavailable buying power. Existing strategies can keep using their current balance methods.
+
+### Documentation
+- Updated the Webull installation, PaperTrade and historical replay guides. They explain the tested Python environment and the differences between broker execution, historical data and a backtest.
+
 ## 4.6.123 - 2026-12-11
 
 ### Added

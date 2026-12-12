@@ -2478,9 +2478,19 @@ class Strategy(_Strategy):
                 if order.order_class == Order.OrderClass.MULTILEG and order.child_orders:
                     return self._submit_multileg_smart_limit(order)
 
+                from lumibot.tools.smart_limit_utils import extended_session, usable_extended_quote
+                is_extended_hours = extended_session(order)
                 try:
                     quote = self.get_quote(order.asset, quote=order.quote, exchange=order.exchange)
                 except Exception as exc:
+                    if is_extended_hours:
+                        self.log_message(
+                            f"[SMART_LIMIT] Quote fetch failed for {order.asset} during extended hours ({exc}); "
+                            "refusing forbidden extended-hours market downgrade.",
+                            color="red",
+                        )
+                        order.set_error(f"SMART_LIMIT extended-hours quote fetch failed: {exc}")
+                        return order
                     self.log_message(
                         f"[SMART_LIMIT] Quote fetch failed for {order.asset} ({exc}); downgrading to market.",
                         color="yellow",
@@ -2490,6 +2500,13 @@ class Strategy(_Strategy):
                     return self.broker.submit_order(order)
                 bid = getattr(quote, "bid", None)
                 ask = getattr(quote, "ask", None)
+                if is_extended_hours:
+                    if not usable_extended_quote(quote, last_only=True):
+                        order.set_error("SMART_LIMIT extended-hours quote is stale or invalid")
+                        return order
+                    if bid is None or ask is None:
+                        # Match the regular limit path, seeded at the recent last trade.
+                        bid = ask = float(quote.price)
                 if bid is None or ask is None or bid < 0 or ask <= 0:
                     self.log_message(
                         f"[SMART_LIMIT] Missing bid/ask for {order.asset}; downgrading to market.",
@@ -2855,12 +2872,21 @@ class Strategy(_Strategy):
         >>> self.cancel_order(order)
 
         """
+        if (order.is_filled() or order.is_canceled()
+                or Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR)
+                or order.status in (Order.OrderStatus.EXPIRED, Order.OrderStatus.CANCELLING)):
+            return None
         reference = self._journal_order_action(order, operation="cancel", reason=reason, evidence=evidence)
-        # Set the status to CANCELLING
+        previous = order.status
         order.status = Order.OrderStatus.CANCELLING
-
-        # Cancel the order
-        return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))
+        try:
+            return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))
+        except Exception as exc:
+            # A synchronous refusal must not strand a working order. Preserve a
+            # concurrent execution or a provider's still-uncertain cancellation.
+            if order.status == Order.OrderStatus.CANCELLING and not getattr(exc, "write_outcome_unknown", False):
+                order.status = previous
+            raise
 
     def cancel_orders(self, orders: List[Order], *, reason: str | None = None, evidence: dict | None = None):
         """Cancel orders in all strategies.

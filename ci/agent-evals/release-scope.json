@@ -2,5 +2,5 @@
   "version": 1,
   "package_version": "4.6.124",
   "cases": [],
-  "no_cases_reason": "This release adds an optional Webull balance snapshot and updates Webull setup and replay documentation. No agent case uses Webull or the new method. The existing balance tuple, strategy entry points, agent runtime, skills and prompts are unchanged. Focused broker and documentation regressions cover this change."
+  "no_cases_reason": "4.6.124 broker review. No case invokes Webull, Schwab, Bitunix, Polymarket, extended SMART_LIMIT repricing, or the terminal cancel race. The extended-hours liquidity fixture uses ordinary limit orders. No model, agent tool, approval, backtest execution or prompt contract changes. Use focused conformance, broker and strategy regressions for the changed execution paths. Preserve historical actor and judge evidence, including its original dates and versions."
 }

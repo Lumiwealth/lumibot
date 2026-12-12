@@ -945,7 +945,8 @@ def test_unsupported_native_protection_never_places_a_naked_parent(broker, venue
 
 
 @pytest.mark.parametrize("product", ["stock", "etf", "option", "future", "crypto", "event"])
-def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venue, product):
+@pytest.mark.parametrize("winner", ["cancel", "fill"])
+def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venue, product, winner):
     """A late partial can arrive in the same response that closes the order."""
     from datetime import date
     from decimal import Decimal
@@ -978,6 +979,16 @@ def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venu
 
     refresh("PARTIALLY_FILLED", "1", "0.60")
     refresh("PARTIALLY_FILLED", "1", "0.60")
+    if winner == "fill":
+        refresh("FILLED", "3", "0.70")
+        refresh("FILLED", "3", "0.70")
+        refresh("PARTIALLY_FILLED", "1", "0.60")
+        refresh("CANCELLED", "1", "0.60")
+        assert order.is_filled() and order.filled_quantity == 3
+        assert [(Decimal(str(t.quantity)), round(Decimal(str(t.price)), 2)) for t in order.transactions] == [
+            (1, Decimal("0.60")), (2, Decimal("0.75")),
+        ]
+        return
     refresh("CANCELLED", "2", "0.65")
     refresh("CANCELLED", "2", "0.65")
     assert order.is_canceled() and order.filled_quantity == 2

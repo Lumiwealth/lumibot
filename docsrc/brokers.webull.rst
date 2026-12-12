@@ -277,6 +277,26 @@ tested price-limited cash amount. A receipt can omit the original cash
 target, so retain the submitted terms. For a price-limited quantity order,
 supply the contract quantity and price and omit ``event_trade_mode``.
 
+Use the product-specific entry in
+``Webull.order_capabilities(execution_mode="single_trade")["byAsset"]``
+for a one-time order. Use ``execution_mode="strategy"`` for a running strategy.
+The top level combines products. For instance, a crypto order can use a
+stop-limit but cannot use a native stock bracket. The matrix describes
+adapter operations. Account permissions and session restrictions still apply.
+
+A strategy manages SMART_LIMIT while running. In extended sessions
+(``support_trading_session`` set to ``ALL`` or ``NIGHT``), a missing book
+can seed a limit from a recent last trade. Missing or stale prices do
+not authorize a market conversion. Repricing requires a valid two-sided
+quote. Reconcile an uncertain amendment by the original client ID.
+
+Option chains default to all returned strikes. To request a narrower
+range pass explicit strike bounds or ``strike_window_pct`` to
+``get_chains``. Set ``LUMIBOT_CHAINS_CACHE_SECONDS=0`` to disable reuse
+(default 60 seconds). The expiry check uses the equity options calendar
+unless you set a symbol override in ``OPTION_CALENDARS``. Verify calendar
+and last trading day for special settlements.
+
 An equity order can remain pending after a cancel request is rejected. Read
 the original client ID again before creating any replacement or close order.
 Partial fills, assignment, expiry, crypto trade-tick delivery and production

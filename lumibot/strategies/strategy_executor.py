@@ -1144,18 +1144,64 @@ class StrategyExecutor(Thread):
             elapsed = now - state["created_at"]
             step_index = min(state["steps"] - 1, int(elapsed // state["step_seconds"]))
             final_hold_start = state["step_seconds"] * (state["steps"] - 1)
+            interval = getattr(self.broker, "polling_interval", 5)
+            interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
 
+            if state.get("modify_uncertain"):
+                if now < state.get("modify_refresh_at", float("-inf")):
+                    continue
+                state["modify_refresh_at"] = now + interval
+                if not self._refresh_smart_limit_order(order) or not order.is_active():
+                    continue
+                if str(order.status).lower() in {"pending_cancel", "pending_replace", "cancelling"}:
+                    continue
+                # A working snapshot can predate the amendment. Never reprice
+                # again, but retain the original deadline to cancel that ID.
+                if elapsed < final_hold_start + state["final_hold_seconds"]:
+                    continue
+                state.pop("modify_uncertain")
             if step_index == state["steps"] - 1 and elapsed >= final_hold_start + state["final_hold_seconds"]:
+                if now < state.get("cancel_retry_at", float("-inf")):
+                    continue
+                if state.get("cancel_failures"):
+                    # Never send another mutation on a missing or stale read.
+                    state["cancel_retry_at"] = now + interval
+                    if not self._refresh_smart_limit_order(order) or not order.is_active():
+                        continue
+                    if (state["cancel_failures"] >= 3 or order.status == Order.OrderStatus.CANCELLING
+                            or state.get("cancel_uncertain")):
+                        continue
                 try:
                     self.broker.cancel_order(order)
                     state["cancel_requested"] = True
                     state["cancel_refresh_at"] = now
+                    state.pop("cancel_failures", None)
+                    state.pop("cancel_retry_at", None)
                     self._refresh_smart_limit_order(order)
                 except Exception as exc:
                     self.strategy.logger.error(f"SMART_LIMIT cancel failed for {order.identifier}: {exc}")
+                    # A fill or prior terminal state may have beaten cancel; refresh
+                    # immediately before scheduling any retry, and apply bounded
+                    # exponential backoff so SMART_LIMIT can never spin on failures.
+                    self._refresh_smart_limit_order(order)
+                    if order.is_active() and not order.is_filled() and not order.is_canceled():
+                        failures = int(state.get("cancel_failures", 0)) + 1
+                        state["cancel_failures"] = failures
+                        state["cancel_uncertain"] = getattr(exc, "write_outcome_unknown", True)
+                        backoff = min(60.0, interval * (2 ** min(failures - 1, 4)))
+                        state["cancel_retry_at"] = now + backoff
                 continue
 
             if step_index == state["step_index"]:
+                # On scheduled/streamless runs, live push events are disabled; poll
+                # bounded order status so fills are detected without waiting for final_hold.
+                stream_disabled = (
+                    not getattr(self.broker, "connect_stream", True)
+                    or getattr(self.broker, "order_event_state", None) in {"disabled", "polling"}
+                )
+                if stream_disabled and now - state.get("status_refresh_at", float("-inf")) >= interval:
+                    state["status_refresh_at"] = now
+                    self._refresh_smart_limit_order(order)
                 continue
 
             state["step_index"] = step_index
@@ -1243,6 +1289,10 @@ class StrategyExecutor(Thread):
             bid = getattr(quote, "bid", None)
             ask = getattr(quote, "ask", None)
 
+            from lumibot.tools.smart_limit_utils import extended_session, usable_extended_quote
+            if extended_session(order) and not usable_extended_quote(quote):
+                # Preserve the resting order and final cancellation deadline.
+                continue
             if bid is None or ask is None or bid < 0 or ask <= 0:
                 if not getattr(order, "_smart_limit_missing_quote_logged", False):
                     self.strategy.log_message(
@@ -1265,7 +1315,13 @@ class StrategyExecutor(Thread):
                 self.broker.modify_order(order, limit_price=target_price)
                 if order.is_active():
                     order.limit_price = target_price
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "write_outcome_unknown", False):
+                    # The venue may have accepted the change. Reconcile the
+                    # existing identity before any subsequent write.
+                    state["modify_uncertain"] = True
+                    self._refresh_smart_limit_order(order)
+                    continue
                 intent = {"order": order, "price": target_price, "order_type": None, "multileg": False}
                 pending[id(order)] = intent
                 self._advance_smart_limit_replacement(intent, now)

@@ -55,6 +55,7 @@ LumiBot strategy agents can attach BotSpot's read-only research server: public m
 - DuckDB is the built-in SQL query surface for time-series analysis
 - External MCP servers can be mounted with explicit tool allowlists
 - Main docs page: `https://lumibot.lumiwealth.com/agents.html`
+- Choosing an AI Model (aliases, retired models): `https://lumibot.lumiwealth.com/agents_models.html`
 - Fast Decision Models: `https://lumibot.lumiwealth.com/agents_decisions.html`
 - Built-in Tools (90 tools): `https://lumibot.lumiwealth.com/agents_builtin_tools.html`
 - Live Order Approval Hook: `https://lumibot.lumiwealth.com/live_order_approval.html`

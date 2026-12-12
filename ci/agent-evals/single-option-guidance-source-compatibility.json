@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "a9c2cdc67e7a6b4e2f13ee6244fddbb369e246f2236eb9989a837f1e50d924d7",
+    "candidate_runtime_fingerprint": "8949c198403e28e23f20f9c874663137916445c0432620aefd6044e3e5caa410",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "Author review for 4.6.122 (Dec 9 2026): live Alpaca broker adapter now submits a market mleg package when all legs are market orders and no package price is given (limit/credit/debit/priced paths unchanged), live Schwab cash JOURNAL classification, and docs-only PostHog/Challenge routing. No agent prompt, skill, tool schema, options helper, BacktestingBroker or Pandas backtest fixture changed; the single-option cases run under PandasDataBacktesting without live Alpaca wire calls. Verified by targeted deterministic tests ($0 API spend); retaining immutable v4.6.118 single-option receipt without claiming new model runs."
+    "reason": "Author review for 4.6.123 (Dec 11 2026): AI model aliases and managed-gateway model resolution. (1) New lumibot/components/agents/model_aliases.py: family aliases (gemini-pro, claude-opus, gpt, ...) resolve to current exact ids; only names in that table are rewritten. (2) managed_gateway.py accepts any same-provider resolvedModel/modelSubstitution from the managed gateway and logs it once; only used when LUMIBOT_AI_GATEWAY_URL/TOKEN are set and no provider key exists. (3) runtime.py _resolve_model_for_adk resolves aliases before routing, and GoogleADKRuntime.run raises AgentModelUnavailableError only for a provider 404/NotFound whose message names the requested model. Every retained case runs chatgpt/gpt-6-luna or gpt-6-luna through the subscription transport: neither is an alias, no gateway is configured in evals, and a 404 path is never reached, so no retained case can be affected. Verified by tests/test_agent_model_aliases.py, tests/test_agent_managed_gateway.py, tests/test_agent_runtime_provider_keys.py ($0 API spend); zero new model runs claimed."
   }
 }

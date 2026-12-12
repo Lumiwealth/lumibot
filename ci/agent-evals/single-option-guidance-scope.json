@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.122",
+  "package_version": "4.6.123",
   "cases": [],
-  "no_cases_reason": "4.6.122 changes only live Alpaca market multi-leg package submission (alpaca.py), live Schwab cash JOURNAL classification (schwab.py), and docs-only PostHog/Challenge routing. No agent prompt, skill, tool schema, options helper, or Pandas backtest fixture changed. Verified with targeted deterministic tests ($0 API spend)."
+  "no_cases_reason": "4.6.123 adds AI model family aliases and accepts managed-gateway model resolutions. Eval cases use chatgpt/gpt-6-luna or gpt-6-luna (not aliases), no managed gateway, and never hit the provider 404 path, so no case can be affected. Verified with targeted deterministic tests ($0 API spend)."
 }

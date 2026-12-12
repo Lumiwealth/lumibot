@@ -59,14 +59,15 @@ def test_managed_family_never_falls_back_to_direct_provider_or_ignores_byok(monk
     monkeypatch.setenv("LUMIBOT_AI_GATEWAY_URL", "https://gateway.example.test")
     monkeypatch.setenv("LUMIBOT_AI_GATEWAY_TOKEN", "managed-token")
     monkeypatch.setenv("GEMINI_API_KEY", "personal-test-key")
-    with pytest.raises(RuntimeError, match="select an exact provider model id"):
-        _resolve_model_for_adk("google/gemini-pro")
+    # Changed 2026-12-11: with a personal key a family name resolves to the
+    # family's current exact id (model_aliases) and goes to the provider
+    # directly; it still never falls back to the managed gateway.
+    assert _resolve_model_for_adk("google/gemini-pro") == "gemini-4-argon"
     monkeypatch.delenv("GEMINI_API_KEY")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     assert isinstance(_resolve_model_for_adk("google/gemini-pro"), BotSpotManagedLlm)
     monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN")
-    with pytest.raises(RuntimeError, match="Model families require BotSpot"):
-        _resolve_model_for_adk("google/gemini-pro")
+    assert not isinstance(_resolve_model_for_adk("google/gemini-pro"), BotSpotManagedLlm)
 
 
 @pytest.mark.parametrize(

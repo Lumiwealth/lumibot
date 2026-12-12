@@ -139,7 +139,11 @@ def test_managed_family_pins_exact_model_across_native_tool_continuations():
     assert calls[1]["messages"][-1]["parts"][0]["id"] == "call-1"
 
 
-@pytest.mark.parametrize("resolved", ["openai/gpt-5.6-luna", "gemini-3.8-flash", "google/gemini-pro", 123])
+# Changed 2026-12-11: the gateway may move a retired exact id to a current
+# model of the same provider (see tests/test_agent_model_aliases.py), so a
+# same-provider exact id such as "gemini-3.8-flash" is accepted now. Another
+# provider's id, a family/alias name and non-strings stay rejected.
+@pytest.mark.parametrize("resolved", ["openai/gpt-5.6-luna", "claude-opus-5-5", "google/gemini-pro", 123])
 def test_managed_gateway_rejects_changed_or_invalid_exact_model_resolution(resolved):
     model = BotSpotManagedLlm(model="gemini-3.5-flash-lite", gateway_url="https://gateway.example.test",
                              access_token="fixture-capability", post=lambda *_: (200, {
@@ -152,7 +156,10 @@ def test_managed_gateway_rejects_changed_or_invalid_exact_model_resolution(resol
         asyncio.run(run())
 
 
-@pytest.mark.parametrize("second_resolution", [None, "gemini-3.8-flash"])
+# Changed 2026-12-11: losing or changing a resolution mid-run is now accepted
+# (a retired pinned model is substituted by the gateway); a resolution from
+# another provider is still rejected.
+@pytest.mark.parametrize("second_resolution", ["claude-sonnet-5-5", "openai/gpt-6-luna"])
 def test_managed_family_rejects_resolution_loss_or_change_mid_decision(second_resolution):
     resolutions = iter(["gemini-3.5-flash-lite", second_resolution])
     model = BotSpotManagedLlm(model="google/gemini-flash-lite", gateway_url="https://gateway.example.test",

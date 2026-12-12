@@ -1284,6 +1284,14 @@ LUMIBOT_AI_GATEWAY_URL and LUMIBOT_AI_GATEWAY_TOKEN
 - Supported managed providers are Gemini, OpenAI, Anthropic, and xAI. Other providers continue to require their normal provider key.
 - Any configured provider key below takes precedence for that provider.
 
+LUMIBOT_MODEL_ALIASES
+^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Override or add AI model family aliases such as ``"gemini-pro"``, ``"claude-opus"`` or ``"gpt"``.
+- Values: A JSON object of alias to exact model id, e.g. ``{"claude-opus": "anthropic/claude-opus-6-0"}``.
+- Default: unset; the built-in alias table is used. See :doc:`agents_models`.
+- Overrides win over the built-in table. A malformed value raises an error instead of being ignored.
+
 GEMINI_API_KEY
 ^^^^^^^^^^^^^^
 

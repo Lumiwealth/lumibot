@@ -1481,15 +1481,13 @@ def _model_unavailable_error(model: Any, exc: BaseException) -> AgentModelUnavai
     bare = name.split("/")[-1].lower()
     if not bare or bare not in message:
         return None
-    from .model_aliases import suggested_alias_for
+    from .model_families import family_hint
 
-    alias = suggested_alias_for(name)
+    family = family_hint(name)
     fix = (
-        f'Use the family alias "{alias}" so the strategy always gets the current model, '
-        "or pick a current model id from the provider."
-        if alias
-        else "Pick a current model id from the provider, or a family alias such as "
-        '"gemini-pro", "claude-sonnet" or "gpt".'
+        f'Use the family name "{family}" so the strategy always runs the newest model of that family.'
+        if family
+        else 'Use a model family name such as "gemini-neon", "anthropic/fable" or "openai/astra".'
     )
     return AgentModelUnavailableError(
         f'The AI provider no longer serves the model "{name}" (it may have been retired). {fix} '
@@ -2213,20 +2211,21 @@ def _resolve_model_for_adk(
         managed_gateway_available_for,
         managed_gateway_model,
     )
-    from lumibot.components.agents.model_aliases import managed_model_name, resolve_model_alias
+    from lumibot.components.agents.model_families import resolve_model_family
 
     if managed_gateway_available_for(model):
-        # The gateway resolves family aliases itself; send them provider-qualified.
+        # The gateway resolves model families itself; send the name as written.
         return managed_gateway_model(
-            managed_model_name(model),
+            model,
             reasoning_effort=reasoning_effort,
             model_request_timeout_seconds=_coerce_positive_timeout_seconds(model_request_timeout_seconds),
         )
-    # With the user's own provider key, a family alias ("gemini-pro",
-    # "claude-opus", "gpt") becomes the family's current exact model id.
-    resolved_alias = resolve_model_alias(model)
-    if resolved_alias != model:
-        model = resolved_alias
+    # With the user's own provider key, a family name ("openai/astra",
+    # "gemini-neon") or any version of it becomes the newest model of that
+    # family the provider lists (model_families). Unknown family: clear error.
+    resolved_family = resolve_model_family(model)
+    if resolved_family != model:
+        model = resolved_family
         lower = model.strip().lower()
     if _is_native_gemini_model(model):
         return model

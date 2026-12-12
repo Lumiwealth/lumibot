@@ -111,6 +111,29 @@ def _block_real_remote_cache_client(monkeypatch):
     monkeypatch.setattr(BacktestCacheManager, "_create_s3_client", _refuse)
     yield
 
+@pytest.fixture(autouse=True)
+def _block_real_model_list_calls(monkeypatch):
+    """Unit tests never call a provider's models-list endpoint.
+
+    A test that sets a fixture provider key would otherwise reach the network when
+    model_families resolves a family name. With this block the list is unreadable,
+    so the name is sent as written. Tests that need a list patch ``_default_fetch``.
+    """
+    try:
+        from lumibot.components.agents import model_families
+    except Exception:
+        yield
+        return
+
+    def _refuse(url, headers):
+        raise RuntimeError("Tests may not call a provider models list; patch model_families._default_fetch.")
+
+    model_families.clear_model_list_cache()
+    monkeypatch.setattr(model_families, "_default_fetch", _refuse)
+    yield
+    model_families.clear_model_list_cache()
+
+
 # Many tests flip `IS_BACKTESTING` on/off via direct `os.environ[...] = ...` assignment (not using
 # pytest's monkeypatch), which can leak state across the suite and create order-dependent failures.
 # Keep the environment stable by restoring `IS_BACKTESTING` after every test.

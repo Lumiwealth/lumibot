@@ -25,7 +25,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import PrivateAttr
 
-from .model_aliases import alias_provider, is_model_alias
+from .model_families import provider_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +51,9 @@ def _canonical_model(model: str, provider: str) -> str:
 
 
 def _provider_for_model(model: str) -> str | None:
-    aliased = alias_provider(model)
-    if aliased is not None:
-        return aliased
+    known = provider_for_model(model)
+    if known is not None:
+        return known
     lower = model.strip().lower()
     if lower.startswith("gemini-") or lower.startswith("models/gemini") or lower.startswith("google/"):
         return "google"
@@ -432,7 +432,7 @@ class BotSpotManagedLlm(BaseLlm):
         # exact id from the provider the request was routed to.
         if (
             not isinstance(resolved, str) or not resolved.strip() or len(resolved) > 160
-            or "/" in resolved or is_model_alias(resolved)
+            or "/" in resolved
             or _provider_for_model(resolved) != provider
         ):
             raise ManagedAiGatewayError(

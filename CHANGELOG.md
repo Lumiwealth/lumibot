@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.6.125 - unreleased
+
+### Changed
+- ⚠️ AI model families replace model aliases. A strategy names a family (`openai/astra`, `anthropic/fable`, `gemini-neon`, `grok`) or any version of it, and always runs the newest model of that family. With your own key the newest model comes from the provider's free models list (cached for a day); there is no built-in model table. A version number no longer pins an older model.
+- ⚠️ Removed `lumibot.components.agents.model_aliases`, `set_model_aliases` and `LUMIBOT_MODEL_ALIASES` (added in 4.6.123). Use family names instead; add renames with `LUMIBOT_MODEL_FAMILY_RENAMES` or `set_model_family_renames`. Bare `gemini`, `gemini-pro`, `claude` and `gpt` are not families and now stop with `Model X does not exist. Change the model name.`
+
 ## 4.6.124 - 2026-12-12
 
 Deploy marker: 4e87eb6956ee97837127bc57ac3ac9747b09236b

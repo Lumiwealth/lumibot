@@ -59,15 +59,20 @@ def test_managed_family_never_falls_back_to_direct_provider_or_ignores_byok(monk
     monkeypatch.setenv("LUMIBOT_AI_GATEWAY_URL", "https://gateway.example.test")
     monkeypatch.setenv("LUMIBOT_AI_GATEWAY_TOKEN", "managed-token")
     monkeypatch.setenv("GEMINI_API_KEY", "personal-test-key")
-    # Changed 2026-12-11: with a personal key a family name resolves to the
-    # family's current exact id (model_aliases) and goes to the provider
-    # directly; it still never falls back to the managed gateway.
-    assert _resolve_model_for_adk("google/gemini-pro") == "gemini-4-argon"
+    # Changed 2026-12-12: with a personal key a family name resolves to the
+    # newest model of the family the provider lists (model_families) and goes
+    # to the provider directly; it still never falls back to the managed gateway.
+    from lumibot.components.agents import model_families
+
+    monkeypatch.setattr(
+        model_families, "_default_fetch", lambda url, headers: {"models": [{"name": "models/gemini-4-neon"}]}
+    )
+    assert _resolve_model_for_adk("google/gemini-neon") == "gemini-4-neon"
     monkeypatch.delenv("GEMINI_API_KEY")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    assert isinstance(_resolve_model_for_adk("google/gemini-pro"), BotSpotManagedLlm)
+    assert isinstance(_resolve_model_for_adk("google/gemini-neon"), BotSpotManagedLlm)
     monkeypatch.delenv("LUMIBOT_AI_GATEWAY_TOKEN")
-    assert not isinstance(_resolve_model_for_adk("google/gemini-pro"), BotSpotManagedLlm)
+    assert not isinstance(_resolve_model_for_adk("google/gemini-neon"), BotSpotManagedLlm)
 
 
 @pytest.mark.parametrize(

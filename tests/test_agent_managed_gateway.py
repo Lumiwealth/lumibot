@@ -140,7 +140,7 @@ def test_managed_family_pins_exact_model_across_native_tool_continuations():
 
 
 # Changed 2026-12-11: the gateway may move a retired exact id to a current
-# model of the same provider (see tests/test_agent_model_aliases.py), so a
+# model of the same provider (see tests/test_agent_model_families.py), so a
 # same-provider exact id such as "gemini-3.8-flash" is accepted now. Another
 # provider's id, a family/alias name and non-strings stay rejected.
 @pytest.mark.parametrize("resolved", ["openai/gpt-5.6-luna", "claude-opus-5-5", "google/gemini-pro", 123])

@@ -1,20 +1,16 @@
-Choosing an AI model: aliases and retired models
-================================================
+Choosing an AI model: model families
+====================================
 
 .. meta::
-   :description: Pick an AI model for LumiBot agents with family aliases like gemini-pro, claude-opus or gpt so your trading bot keeps working when a provider retires a model.
+   :description: Name an AI model family like openai/astra, anthropic/fable or gemini-neon in a LumiBot trading bot and it always runs the newest model of that family.
 
-AI providers retire model names every few months. A strategy that names a
-dated model id, such as ``"gemini-3-pro-preview"`` or
-``"anthropic/claude-opus-4-6"``, stops working the day the provider removes
-that model. LumiBot gives you two ways to avoid that: family aliases, and a
-clear error that names the fix when a provider rejects a retired name.
+AI providers ship a new model id for every version (``gpt-6.2-astra``, then
+``gpt-6.3-astra``) and retire old ones. None of them offers a name that moves to
+new versions on its own. LumiBot does it for you: name a **model family** and
+your bot always runs the newest model of that family.
 
-Use a family alias
-------------------
-
-Instead of a dated id, pass a family alias as ``default_model``. LumiBot
-resolves it to that family's current model every time the bot starts.
+Name a family
+-------------
 
 .. code-block:: python
 
@@ -24,101 +20,89 @@ resolves it to that family's current model every time the bot starts.
         def initialize(self):
             self.researcher = self.agents.create(
                 name="researcher",
-                default_model="gemini-pro",   # always the current Gemini Pro model
+                default_model="gemini-neon",     # newest Gemini Neon
                 system_prompt="Summarize today's market news for SPY.",
             )
             self.trader = self.agents.create(
                 name="trader",
-                default_model="claude-opus",  # always the current Claude Opus model
+                default_model="anthropic/fable",  # newest Claude Fable
                 system_prompt="Decide whether to buy, sell or hold SPY.",
             )
 
-Built-in aliases (the provider prefix is optional, so ``"gemini-pro"`` and
-``"google/gemini-pro"`` mean the same thing):
+What happens:
 
-.. list-table::
-   :header-rows: 1
+* **You name a family** (``openai/astra``, ``anthropic/fable``,
+  ``anthropic/opus``, ``gemini-neon``, ``gemini-flash``, ``grok``). The bot runs
+  the newest model of that family.
+* **You name a version** (``openai/gpt-6.2-astra``). Same thing: when 6.3 Astra
+  exists, the bot runs 6.3 Astra. A version number never pins you.
+* **A provider renames a family.** One small rename table keeps old names
+  working. Today it has one entry: Google's Gemini 4 Argon routes to Carbon.
+* **The name is wrong.** The bot stops with
+  ``Model X does not exist. Change the model name.`` LumiBot never guesses
+  another family or another provider.
 
-   * - Alias
-     - Resolves to (your own provider key)
-   * - ``gemini``, ``gemini-pro``
-     - ``gemini-4-argon``
-   * - ``gemini-neon``, ``gemini-hydrogen``, ``gemini-carbon``
-     - ``gemini-4-neon``, ``gemini-4-hydrogen``, ``gemini-4-carbon``
-   * - ``gemini-flash``, ``gemini-flash-lite``
-     - ``gemini-3.8-flash``, ``gemini-3.5-flash-lite``
-   * - ``claude``, ``claude-sonnet``, ``sonnet``
-     - ``anthropic/claude-sonnet-5-5``
-   * - ``claude-opus``, ``opus``
-     - ``anthropic/claude-opus-5-5``
-   * - ``claude-haiku``, ``haiku``
-     - ``anthropic/claude-haiku-5-5``
-   * - ``claude-fable``, ``fable``
-     - ``anthropic/claude-fable-5-1``
-   * - ``gpt``, ``luna``
-     - ``openai/gpt-6-luna``
-   * - ``terra``, ``sol``, ``astra``
-     - ``openai/gpt-6.1-terra``, ``openai/gpt-6.2-sol``, ``openai/gpt-6.2-astra``
-   * - ``grok``
-     - ``xai/grok-4.7``
+How LumiBot reads a family from a name: it drops the version numbers and the
+vendor word (``gemini``, ``gpt``, ``claude``). ``gpt-6.2-astra`` is ``astra``,
+``claude-fable-5-1`` is ``fable``, ``gemini-4-neon`` is ``neon``. Versions are
+compared as numbers, so 6.10 is newer than 6.9.
 
-An exact model id (anything that is not in this table) is always sent
-unchanged, so you can still pin a specific model when you need one.
-
-The table lives in ``lumibot/components/agents/model_aliases.py`` and is
-updated in LumiBot releases when providers ship a newer model in a family.
-
-Override or add aliases
------------------------
-
-Point an alias at a different model, or add your own names, without waiting
-for a LumiBot release. Use the ``LUMIBOT_MODEL_ALIASES`` environment variable
-(a JSON object):
-
-.. code-block:: bash
-
-    LUMIBOT_MODEL_ALIASES='{"claude-opus": "anthropic/claude-opus-6-0", "fast": "gemini-3.8-flash"}'
-
-or set them in code before creating agents:
-
-.. code-block:: python
-
-    from lumibot.components.agents.model_aliases import set_model_aliases
-
-    set_model_aliases({"gemini-pro": "gemini-5-argon"})
-
-Overrides win over the built-in table. A malformed ``LUMIBOT_MODEL_ALIASES``
-value raises an error instead of being ignored.
+Give the provider when the family name does not show it: write
+``openai/astra`` or ``anthropic/fable``. Names that start with ``gemini``,
+``gpt``, ``claude`` or ``grok`` already show their provider.
 
 Your own key vs managed AI
 --------------------------
 
 * **Your own provider key** (``GEMINI_API_KEY``, ``OPENAI_API_KEY``,
-  ``ANTHROPIC_API_KEY``, ``XAI_API_KEY``): LumiBot resolves the alias from the
-  table above and sends the exact id to the provider.
+  ``ANTHROPIC_API_KEY``, ``XAI_API_KEY``): LumiBot reads the provider's free
+  models list with your key, keeps it for a day, and calls the newest model of
+  the family. Listing models costs nothing. If the list cannot be read, the name
+  is sent to the provider as written.
 * **Managed AI** (for example on `BotSpot <https://botspot.trade>`_, where you
-  can run AI strategies without managing provider keys): the alias is sent
-  provider-qualified (``"gpt"`` becomes ``"openai/gpt"``) and the gateway
-  picks the family's current model. If a strategy still names a retired exact
-  id, the gateway serves the family's current model instead and LumiBot logs
-  one warning naming both models, so the bot keeps running.
+  can run AI strategies without managing provider keys): the name is sent as
+  written and the gateway picks the newest model of the family with the same
+  rules.
+
+There is no built-in model table, so a new model works on the day the provider
+lists it, with no LumiBot release.
+
+Add a rename
+------------
+
+If a provider renames a family before LumiBot knows about it, add the rename
+yourself with ``LUMIBOT_MODEL_FAMILY_RENAMES`` (JSON, per provider):
+
+.. code-block:: bash
+
+    LUMIBOT_MODEL_FAMILY_RENAMES='{"google": {"pro": "carbon"}}'
+
+or in code before creating agents:
+
+.. code-block:: python
+
+    from lumibot.components.agents.model_families import set_model_family_renames
+
+    set_model_family_renames({"google": {"pro": "carbon"}})
+
+A malformed ``LUMIBOT_MODEL_FAMILY_RENAMES`` value raises an error instead of
+being ignored.
 
 What happens when a provider retires a model
 --------------------------------------------
 
-With your own key, the provider rejects the retired name. LumiBot raises
-``AgentModelUnavailableError`` instead of the raw "not found" error. The
-message names the model and the fix, for example:
+If the provider still rejects a model name (for example the list could not be
+read), LumiBot raises ``AgentModelUnavailableError`` instead of the raw "not
+found" error. The message names the model and the family to use:
 
 .. code-block:: text
 
-    The AI provider no longer serves the model "gemini-3-pro-preview" (it may
-    have been retired). Use the family alias "gemini-pro" so the strategy
-    always gets the current model, or pick a current model id from the provider.
+    The AI provider no longer serves the model "gemini-3-flash-preview" (it may
+    have been retired). Use the family name "gemini-flash-preview" so the
+    strategy always runs the newest model of that family.
 
 This error is not retried, because retrying a retired model cannot succeed.
-Change ``default_model`` to the suggested alias (or a current id) and restart
-the bot.
+Change ``default_model`` to the family name and restart the bot.
 
 See also :doc:`agents` (supported providers and keys) and
-:doc:`environment_variables` (``LUMIBOT_MODEL_ALIASES``).
+:doc:`environment_variables` (``LUMIBOT_MODEL_FAMILY_RENAMES``).

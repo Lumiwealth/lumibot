@@ -529,7 +529,7 @@ The default is ``"openai/gpt-6-luna"`` with medium reasoning effort. Native Gemi
 - Anthropic Claude: ``"anthropic/claude-opus-4-7"``, ``"anthropic/claude-sonnet-4-6"``. Requires ``ANTHROPIC_API_KEY``
 - Fast Decision Models (via ``self.agents.decide()``): OpenAI ``"gpt-6-luna"`` / ``"openai/gpt-6-luna"`` (``POST /v1/decisions``) and Google Gemini ``"gemini-decision-1"`` / ``"google/gemini-decision-1"`` (``POST /v1beta/decisions``). See :doc:`agents_decisions`.
 
-Providers retire dated model ids every few months. To keep a bot working, use a family alias such as ``"gemini-pro"``, ``"claude-opus"`` or ``"gpt"``; LumiBot resolves it to the family's current model. See :doc:`agents_models`.
+Providers ship a new model id for every version and retire old ones. Name a model family such as ``"gemini-neon"``, ``"anthropic/fable"`` or ``"openai/astra"`` and the bot always runs the newest model of that family. See :doc:`agents_models`.
 
 The replay cache keys on the model id, so swapping providers on the same backtest produces fresh runs rather than stale cross-model replays. Tool calling is normalized across providers by LiteLLM, so your ``@agent_tool`` functions work unchanged regardless of which model you pick.
 

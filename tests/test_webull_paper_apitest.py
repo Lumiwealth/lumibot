@@ -1212,6 +1212,23 @@ def _observe_terminal_or_cancel(strategy, observer, account, order):
     return _cancel_then_read(strategy, observer, account, order)
 
 
+def _verify_clear_after_terminal(observer, account, terminal_ids):
+    """Allow the open-order index to catch up to confirmed terminal detail."""
+    for pause in (0, 1, 2, 4, 8):
+        if pause:
+            time.sleep(pause)
+        page = request_json("final working orders", observer.order_v3.list_order_open, account)
+        assert not page.get("pagination_key"), "Unverified working orders on another page"
+        assert isinstance(page["data"], list)
+        if not page["data"]:
+            return
+        for group in page["data"]:
+            assert group["orders"] and all(row.get("client_order_id") in terminal_ids for row in group["orders"]), (
+                "Unexpected working order. Do not cancel it."
+            )
+    raise AssertionError("Terminal detail did not converge with the open order list")
+
+
 def _cancel_then_read(strategy, observer, account, order):
     terminal = {"FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED", "FAILED"}
     cancellation_acknowledged = False
@@ -2820,4 +2837,7 @@ def test_paper_spot_stop_limit_trigger_respects_price_cap(paper):
             closed = _submit_and_observe_terminal(strategy, observer, account, close)
             assert Decimal(closed["filled_quantity"]) == amount
         assert not request_json("final crypto trigger position", positions, account)
-        assert not request_json("final crypto trigger orders", observer.order_v3.list_order_open, account)["data"]
+        terminal_ids = {entry.identifier}
+        if amount:
+            terminal_ids.add(close.identifier)
+        _verify_clear_after_terminal(observer, account, terminal_ids)

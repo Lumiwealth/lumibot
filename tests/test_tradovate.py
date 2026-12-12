@@ -1459,3 +1459,52 @@ class TestTradovateOrderShapes:
         broker._request.assert_not_called()
         assert order.status == "error"
         assert "not supported by tradovate" in order.error_message.lower()
+
+
+@pytest.mark.parametrize("final_view", ["full_list", "new_only", "missing_order", "snapshot_then_list", "limit", "no_qty", "late_qty"])
+def test_polling_fill_list_reconciles_cumulative_totals(monkeypatch, final_view):
+    from tests.broker_conformance.adapters.tradovate import TradovateConformanceAdapter
+    from tests.broker_conformance.contract import drain_broker_stream
+
+    adapter = TradovateConformanceAdapter()
+    ctx = adapter.create_context(monkeypatch)
+    try:
+        intent = adapter.make_order("limit", quantity=3, limit_price=110) if final_view == "limit" else (
+            adapter.make_order("market", quantity=3)
+        )
+        order = ctx.broker.submit_order(intent)
+        drain_broker_stream(ctx.broker)
+        oid = int(order.identifier)
+        row = ctx.transport.orders[oid]
+        first = {"id": 101, "orderId": oid, "qty": 1, "price": 100}
+        second = {"id": 102, "orderId": str(oid), "qty": 2, "price": 106}
+        row.update(ordStatus="PartialFill", filledQuantity=1)
+        if final_view == "no_qty":
+            row.pop("filledQuantity")
+            row["avgFillPrice"] = 100
+        if final_view == "snapshot_then_list":
+            row["avgFillPrice"] = 100
+        ctx.transport.fills = [first, dict(first), dict(first, orderId=oid + 1)]
+        for _ in range(2):
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+        assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100)]
+        if final_view == "missing_order":
+            del ctx.transport.orders[oid]
+        else:
+            row.pop("avgFillPrice", None)
+            row.update(ordStatus="Filled", filledQuantity=3)
+        ctx.transport.fills = ([first] if final_view != "new_only" else []) + [second, dict(second)]
+        if final_view == "late_qty":
+            ctx.transport.fills = [first]
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+            assert not order.is_filled()
+            ctx.transport.fills = [second]
+        for _ in range(2):
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+        assert order.is_filled()
+        assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100), (2, 106)]
+    finally:
+        adapter.cleanup(ctx)

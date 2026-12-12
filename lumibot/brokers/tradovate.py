@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
@@ -111,7 +112,7 @@ class Tradovate(Broker):
         self.account_spec = None
         self.account_id = None
         self.user_id = None
-        self._seen_fill_ids: set[int] = set()
+        self._order_fills: dict[str, dict[str, tuple[float, float]]] = {}
         self._fill_bootstrap_cutoff = datetime.now(timezone.utc)
         self._active_broker_identifiers: Optional[set[str]] = None
 
@@ -918,71 +919,30 @@ class Tradovate(Broker):
     def _extract_fill_details(self, raw_order: dict, order: Order) -> tuple[Optional[float], Optional[float]]:
         """Attempt to derive fill price and quantity from a Tradovate order payload."""
 
-        def _normalize_number(value):
-            try:
-                if value in (None, "", "null"):
-                    return None
-                numeric = float(value)
-                if numeric == 0:
-                    return None
-                return numeric
-            except (TypeError, ValueError):
-                return None
+        def first_number(*keys):
+            for key in keys:
+                try:
+                    value = float(raw_order.get(key))
+                except (TypeError, ValueError):
+                    continue
+                if value and math.isfinite(value):
+                    return value
+            return None
 
-        def _to_float(value):
-            try:
-                if value in (None, "", "null"):
-                    return None
-                return float(value)
-            except (TypeError, ValueError):
-                return None
-
-        price_candidates = [
-            raw_order.get("avgFillPrice"),
-            raw_order.get("filledPrice"),
-            raw_order.get("tradePrice"),
-            raw_order.get("price"),
-            raw_order.get("stopPrice"),
-            raw_order.get("lastPrice"),
-            getattr(order, "avg_fill_price", None),
-            getattr(order, "limit_price", None),
-        ]
-        price = next((val for val in (_to_float(candidate) for candidate in price_candidates) if val is not None), None)
-
-        quantity_candidates = [
-            raw_order.get("filledQuantity"),
-            raw_order.get("filledQty"),
-            raw_order.get("execQuantity"),
-            raw_order.get("tradeQuantity"),
-            raw_order.get("quantity"),
-            getattr(order, "quantity", None),
-        ]
-
-        if getattr(order, "child_orders", None):
-            for child in order.child_orders:
-                quantity_candidates.append(getattr(child, "quantity", None))
-                price_candidates.append(getattr(child, "avg_fill_price", None))
-        quantity = next(
-            (val for val in (_to_float(candidate) for candidate in quantity_candidates) if val is not None),
-            None,
-        )
-
-        order_identifier = raw_order.get("id") or getattr(order, "identifier", None)
-        needs_fill_lookup = (
-            order_identifier
-            and (
-                price is None
-                or quantity in (None, 0, 0.0)
-            )
-        )
-        if needs_fill_lookup:
-            fill_price, fill_qty = self._fetch_recent_fill_details(order_identifier)
-            if fill_qty is not None:
-                quantity = _normalize_number(fill_qty)
-            if price is None and fill_price is not None:
-                price = _normalize_number(fill_price)
-
-        return price, quantity
+        # Limit and stop prices describe the instruction. A partial snapshot's
+        # orderQty describes the whole order. Neither confirms an execution.
+        price = first_number("avgFillPrice", "filledPrice", "tradePrice")
+        quantity = first_number("filledQuantity", "filledQty", "execQuantity", "tradeQuantity")
+        if quantity is None and order.is_filled():
+            quantity = first_number("orderQty", "quantity")
+        if price is not None and quantity is not None and quantity > 0:
+            return price, quantity
+        identifier = raw_order.get("id") or order.identifier
+        fill_price, fill_qty = self._fetch_recent_fill_details(identifier)
+        if quantity is not None and fill_qty != quantity:
+            # Snapshot arrived ahead of the matching execution list.
+            return None, None
+        return fill_price, fill_qty
 
     def _fetch_recent_fill_details(self, order_identifier) -> tuple[Optional[float], Optional[float]]:
         """Fallback to /fill/list when Tradovate omits fill price/quantity in order payloads."""
@@ -1006,62 +966,35 @@ class Tradovate(Broker):
         if not isinstance(fills, list):
             return None, None
 
-        new_fills = []
-        for fill in fills:
-            if str(fill.get("orderId")) != str(order_identifier):
-                continue
-
-            fill_id = fill.get("id")
-            if fill_id in self._seen_fill_ids:
-                continue
-
-            timestamp_str = fill.get("timestamp")
-            fill_dt = None
-            if timestamp_str:
+        # /fill/list may repeat old rows or expose only the newest fill.
+        # Both paths into polling need the same cumulative total and VWAP.
+        key = str(order_identifier)
+        with self._lock:
+            for fill in fills:
+                if str(fill.get("orderId")) != key or fill.get("id") in (None, ""):
+                    continue
+                timestamp = fill.get("timestamp")
+                if timestamp:
+                    try:
+                        stamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    if stamp < self._fill_bootstrap_cutoff:
+                        continue
                 try:
-                    fill_dt = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
-                except ValueError:
-                    fill_dt = None
-
-            if fill_dt and fill_dt < self._fill_bootstrap_cutoff:
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            qty = fill.get("qty")
-            price = fill.get("price")
-            if qty in (None, "", "null"):
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            try:
-                qty_val = float(qty)
-            except (TypeError, ValueError):
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            if qty_val == 0:
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            price_val = None
-            try:
-                price_val = float(price) if price is not None else None
-            except (TypeError, ValueError):
-                price_val = None
-
-            new_fills.append((fill_id, price_val, qty_val))
-            self._seen_fill_ids.add(fill_id)
-
-        if not new_fills:
-            return None, None
-
-        total_qty = sum(qty for _, _, qty in new_fills)
-        if total_qty <= 0:
-            return None, None
-
-        weighted_price = sum((price or 0.0) * qty for _, price, qty in new_fills)
-        avg_price = weighted_price / total_qty if weighted_price else None
-        return avg_price, total_qty
+                    qty, price = float(fill["qty"]), float(fill["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not math.isfinite(qty) or qty <= 0 or not math.isfinite(price):
+                    continue
+                self._order_fills.setdefault(key, {}).setdefault(str(fill["id"]), (qty, price))
+            executions = self._order_fills.get(key)
+            if not executions:
+                return None, None
+            total = sum(qty for qty, _ in executions.values())
+            return sum(qty * price for qty, price in executions.values()) / total, total
 
     def do_polling(self):
         """Poll Tradovate REST endpoints to keep order state synchronized."""
@@ -1122,7 +1055,9 @@ class Tradovate(Broker):
                 logger.debug(f"Tradovate polling: discovered new order {identifier} (status={parsed_order.status})")
                 if is_active_status:
                     self.stream.dispatch(self.NEW_ORDER, order=parsed_order)
-                price, quantity = self._extract_fill_details(raw_order, parsed_order)
+                price = quantity = None
+                if status in (Order.OrderStatus.FILLED, Order.OrderStatus.PARTIALLY_FILLED):
+                    price, quantity = self._extract_fill_details(raw_order, parsed_order)
 
                 if (status == Order.OrderStatus.FILLED or status_str == "filled") and price is not None and quantity is not None:
                     self.stream.dispatch(self.FILLED_ORDER, order=parsed_order, price=price, filled_quantity=quantity)
@@ -1177,23 +1112,18 @@ class Tradovate(Broker):
             if str(identifier) not in seen_identifiers and order.is_active():
                 fill_price, fill_qty = self._fetch_recent_fill_details(identifier)
                 if fill_qty:
-                    if fill_price is None:
-                        fill_price = getattr(order, "avg_fill_price", None)
-                    if fill_price is None:
-                        try:
-                            quote = self.get_quote(order.asset)
-                            fill_price = getattr(quote, "last", None)
-                        except Exception:  # pragma: no cover - defensive
-                            fill_price = None
-
                     if fill_price is not None:
-                        self.stream.dispatch(
-                            self.FILLED_ORDER,
-                            order=order,
-                            price=float(fill_price),
-                            filled_quantity=float(fill_qty),
-                        )
-                        continue
+                        if (order.transactions or getattr(order, "_broker_synced_filled_quantity", 0)
+                                or fill_qty != order.quantity):
+                            self._reconcile_cumulative_execution(
+                                order, fill_qty, fill_price, terminal=fill_qty == order.quantity,
+                            )
+                        else:
+                            self.stream.dispatch(
+                                self.FILLED_ORDER, order=order, price=float(fill_price), filled_quantity=float(fill_qty),
+                            )
+                    # An incomplete fill list cannot prove the remainder was canceled.
+                    continue
 
                 logger.debug(
                     f"Tradovate polling: order {identifier} missing from broker response; dispatching CANCEL to reconcile."

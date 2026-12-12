@@ -1207,3 +1207,25 @@ def test_balance_snapshot_missing_currency_rows_keep_cash_and_equity(broker, ven
     }
     with pytest.raises(ValueError, match="buying power"):
         broker.get_buying_power("USD")
+
+
+@pytest.mark.parametrize("scenario", ["converges", "still_open", "foreign", "truncated"])
+def test_terminal_order_requires_independent_open_list_convergence(monkeypatch, scenario):
+    from tests import test_webull_paper_apitest as paper
+
+    observer = Mock()
+    item = {"orders": [{"client_order_id": "manual" if scenario == "foreign" else "ours"}]}
+    initial = {"data": [item]} if scenario != "truncated" else {"data": [], "pagination_key": "more"}
+    views = [initial, {"data": []}] if scenario == "converges" else [initial] * 6
+    read = Mock(side_effect=views)
+    monkeypatch.setattr(paper, "request_json", read)
+    monkeypatch.setattr(paper.time, "sleep", lambda _: None)
+    if scenario == "converges":
+        paper._verify_clear_after_terminal(observer, "account", {"ours"})
+        assert read.call_count == 2
+    else:
+        with pytest.raises(AssertionError):
+            paper._verify_clear_after_terminal(observer, "account", {"ours"})
+        if scenario in {"foreign", "truncated"}:
+            assert read.call_count == 1
+    observer.order_v3.cancel_order.assert_not_called()

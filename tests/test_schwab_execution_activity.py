@@ -246,6 +246,8 @@ def test_cancel_metrics_failure_cannot_change_native_cancel_result(http_status, 
     else:
         with pytest.raises(LumibotBrokerAPIError, match=f"HTTP {http_status}") as caught:
             broker.cancel_order(order)
+        # A 429 explicitly refused the request. A 503 can follow a write.
+        # Failed telemetry must preserve both outcomes.
         assert caught.value.write_outcome_unknown is (http_status == 503)
 
 

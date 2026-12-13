@@ -6,6 +6,7 @@ import ccxt
 from datetime import datetime, timezone, timedelta
 from tabulate import tabulate
 import pandas as pd
+import numpy as np
 from pandas import DataFrame
 from ..constants import LUMIBOT_CACHE_FOLDER
 from lumibot.tools.lumibot_logger import get_logger
@@ -525,6 +526,41 @@ class CcxtCacheDB:
         """
         stamp = self._utc_stamp(at)
         minute = stamp.floor("min")
+        prefetch_window = getattr(self, "_mark_prefetch_window", None)
+        if prefetch_window is not None:
+            win_start, win_end = prefetch_window
+            win_start_ts = self._utc_stamp(win_start).floor("min")
+            win_end_ts = self._utc_stamp(win_end).floor("min")
+            if win_start_ts <= minute <= win_end_ts:
+                market = self.get_market(asset)
+                symbol = market["symbol"]
+                loader = self.__dict__.get("download_mark_ohlcv")
+                cache_key = (loader, symbol, win_start_ts, win_end_ts)
+                mark_cache = self.__dict__.setdefault("_perpetual_mark_window_cache", {})
+                if cache_key not in mark_cache:
+                    frame = self.download_mark_ohlcv(
+                        asset, "1m", win_start_ts.to_pydatetime(), win_end_ts.to_pydatetime()
+                    )
+                    if frame is None or frame.empty:
+                        mark_cache[cache_key] = None
+                    else:
+                        idx = pd.to_datetime(frame.index, utc=True)
+                        opens = frame["open"].to_numpy()
+                        if not idx.is_monotonic_increasing:
+                            order = np.argsort(idx.asi8, kind="mergesort")
+                            idx = idx[order]
+                            opens = opens[order]
+                        mark_cache[cache_key] = (idx.asi8, opens)
+                cached = mark_cache[cache_key]
+                if cached is None:
+                    return None, False
+                stamps_ns, opens = cached
+                target_ns = minute.value
+                pos = int(np.searchsorted(stamps_ns, target_ns, side="right")) - 1
+                if pos < 0 or stamps_ns[pos] != target_ns:
+                    return None, False
+                return float(opens[pos]), stamp == minute
+
         frame = self.download_mark_ohlcv(asset, "1m", minute.to_pydatetime(), minute.to_pydatetime())
         if frame is None or frame.empty:
             return None, False
@@ -1028,22 +1064,43 @@ class CcxtCacheDB:
         endunix = self.api.parse8601(end.strftime("%Y-%m-%d %H:%M:%S"))
         timeframe_ms = _TIMEFRAME_SECONDS[timeframe] * 1000
 
-        df_ret = None
+        frames: list[DataFrame] = []
+        total_rows = 0
         curr_start = self.api.parse8601(start.strftime("%Y-%m-%d %H:%M:%S"))
         curr_start = curr_start if curr_start > 0 else 0
 
         cnt = 0
 
         loop_limit = 300
+        try:
+            features = getattr(self.api, "features", None) or {}
+            market_type = (market or {}).get("type") or "spot"
+            node = features.get(market_type) or {}
+            if "fetchOHLCV" not in node:
+                sub_type = "linear" if (market or {}).get("linear", True) else "inverse"
+                node = node.get((market or {}).get("subType") or sub_type) or {}
+            advertised_limit = (node.get("fetchOHLCV") or {}).get("limit")
+            if advertised_limit and int(advertised_limit) > loop_limit:
+                loop_limit = min(int(advertised_limit), 1000)
+        except (TypeError, ValueError, AttributeError):
+            pass
+
         rate_limit = 10  # Requests per second in burst.
         page_span_ms = loop_limit * timeframe_ms
-        max_pages = max(1, math.ceil(max(endunix - curr_start, 0) / page_span_ms) + 5)
+        max_pages = max(1, math.ceil(max(endunix - curr_start, 0) / (300 * timeframe_ms)) + 5)
 
         while curr_start <= endunix:
             cnt += 1
             from lumibot.tools.ccxt_phemex import fetch_ohlcv, fetch_mark_ohlcv
             fetch = fetch_mark_ohlcv if price == "mark" else fetch_ohlcv
-            candles = fetch(self.api, symbol, timeframe, since=curr_start, limit=loop_limit, params={})
+            try:
+                candles = fetch(self.api, symbol, timeframe, since=curr_start, limit=loop_limit, params={})
+            except ccxt.BadRequest:
+                if loop_limit <= 300:
+                    raise
+                loop_limit = 300
+                page_span_ms = loop_limit * timeframe_ms
+                candles = fetch(self.api, symbol, timeframe, since=curr_start, limit=loop_limit, params={})
             if candles is None:
                 return None
 
@@ -1057,16 +1114,12 @@ class CcxtCacheDB:
             if len(df) > 0:
                 last_curr_end = self.api.parse8601(df.index[-1].strftime("%Y-%m-%d %H:%M:%S"))
                 next_start = max(last_curr_end + timeframe_ms, curr_start + timeframe_ms)
-                if df_ret is None:
-                    df_ret = df
-                else:
-                    df_ret = pd.concat([df_ret, df])
-
-                df_ret = df_ret.sort_index()
+                frames.append(df)
+                total_rows += len(df)
             else:
                 last_curr_end = None
 
-            if df_ret is not None and len(df_ret) >= limit and last_curr_end is not None and last_curr_end >= endunix:
+            if total_rows >= limit and last_curr_end is not None and last_curr_end >= endunix:
                 break
             if last_curr_end is not None and last_curr_end >= endunix:
                 break
@@ -1086,9 +1139,11 @@ class CcxtCacheDB:
                     f"last_since={pd.to_datetime(curr_start, unit='ms')} end={end}"
                 )
 
-
-        if df_ret is None:
+        if not frames:
             return self._empty_ohlcv_frame()
+
+        df_ret = frames[0] if len(frames) == 1 else pd.concat(frames)
+        df_ret = df_ret.sort_index()
 
         start_ts = pd.Timestamp(start)
         end_ts = pd.Timestamp(end)

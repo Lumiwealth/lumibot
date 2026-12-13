@@ -2346,19 +2346,27 @@ class _Strategy:
                 self._dividend_entitled_quantity = {
                     getattr(p.asset, "symbol", str(p.asset)): p.quantity for p in positions
                 }
+                self._dividends_checked_today = set()
             entitled_quantity = self._dividend_entitled_quantity
+            checked_today = getattr(self, "_dividends_checked_today", None)
+            if checked_today is None:
+                checked_today = set()
+                self._dividends_checked_today = checked_today
 
             assets = []
             for position in positions:
                 if position.asset != self._quote_asset and position.asset.asset_type != "option":
-                    if getattr(position.asset, "symbol", str(position.asset)) in entitled_quantity:
+                    sym = getattr(position.asset, "symbol", str(position.asset))
+                    if sym in entitled_quantity and sym not in checked_today:
                         assets.append(position.asset)
 
-            # Early return if no assets - avoid expensive dividend API calls
+            # Early return if no unchecked entitled assets - avoid expensive per-minute dividend lookups
             if not assets:
                 return self.cash
 
             dividends_per_share = self.get_yesterday_dividends(assets)
+            for asset in assets:
+                checked_today.add(getattr(asset, "symbol", str(asset)))
             cash_position = self._get_cash_position()
             cash = cash_position.quantity if cash_position is not None else 0.0
             cash_delta = 0.0
@@ -2424,6 +2432,10 @@ class _Strategy:
 
             current_dt = self.get_datetime()
             current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
+            if getattr(self, "_stock_splits_checked_date", None) != current_date:
+                self._stock_splits_checked_date = current_date
+                self._stock_splits_checked_today = set()
+            splits_checked_today = self._stock_splits_checked_today
             positions = self.broker.get_tracked_positions(self._name)
 
             stock_positions = {}
@@ -2439,7 +2451,8 @@ class _Strategy:
                 if not position.quantity:
                     continue
                 stock_positions[asset] = position
-                assets.append(asset)
+                if asset not in splits_checked_today:
+                    assets.append(asset)
 
             carried_orders = {}
             for order in self.broker.get_active_tracked_orders(strategy=self._name):
@@ -2454,7 +2467,7 @@ class _Strategy:
                 if created is not None and created.date() >= current_date:
                     continue
                 carried_orders.setdefault(asset, []).append(order)
-                if asset not in assets:
+                if asset not in assets and asset not in splits_checked_today:
                     assets.append(asset)
 
             if not assets:
@@ -2470,6 +2483,7 @@ class _Strategy:
             except Exception:
                 self.logger.debug("Unable to read stock split ratios for %s", current_date, exc_info=True)
                 return 0
+            splits_checked_today.update(assets)
 
             applied = 0
             should_apply_splits = getattr(data_source, "should_apply_stock_splits_to_positions", None)

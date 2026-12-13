@@ -910,12 +910,13 @@ def plot_indicators(
         # Chart Markers
         ###############################
 
-        def generate_marker_plotly_text(row):
-            return _format_indicator_plotly_text(row.get("value"), row.get("detail_text"))
-
         # Plot the chart markers
         if chart_markers_df is not None and not chart_markers_df.empty:
-            chart_markers_df["detail_text"] = chart_markers_df.apply(generate_marker_plotly_text, axis=1)
+            marker_values = chart_markers_df["value"].tolist() if "value" in chart_markers_df.columns else [None] * len(chart_markers_df)
+            marker_details = chart_markers_df["detail_text"].tolist() if "detail_text" in chart_markers_df.columns else [None] * len(chart_markers_df)
+            chart_markers_df["detail_text"] = [
+                _format_indicator_plotly_text(val, det) for val, det in zip(marker_values, marker_details)
+            ]
 
             # Group by plot_name first, then by name
             for plot_name, plot_df in chart_markers_df.groupby("plot_name"):
@@ -978,12 +979,13 @@ def plot_indicators(
         # Chart Lines
         ###############################
 
-        def generate_line_plotly_text(row):
-            return _format_indicator_plotly_text(row.get("value"), row.get("detail_text"))
-
         # Plot the chart lines
         if chart_lines_df is not None and not chart_lines_df.empty:
-            chart_lines_df["detail_text"] = chart_lines_df.apply(generate_line_plotly_text, axis=1)
+            line_values = chart_lines_df["value"].tolist() if "value" in chart_lines_df.columns else [None] * len(chart_lines_df)
+            line_details = chart_lines_df["detail_text"].tolist() if "detail_text" in chart_lines_df.columns else [None] * len(chart_lines_df)
+            chart_lines_df["detail_text"] = [
+                _format_indicator_plotly_text(val, det) for val, det in zip(line_values, line_details)
+            ]
 
             # Group by plot_name first, then by name
             for plot_name, plot_df in chart_lines_df.groupby("plot_name"):
@@ -1042,7 +1044,23 @@ def plot_indicators(
                     np.where(chart_ohlc_df["close"] >= chart_ohlc_df["open"], "green", "red"),
                 )
 
-                chart_ohlc_df["detail_text"] = chart_ohlc_df.apply(_generate_ohlc_hover_text, axis=1)
+                ohlc_opens = chart_ohlc_df["open"].tolist()
+                ohlc_highs = chart_ohlc_df["high"].tolist()
+                ohlc_lows = chart_ohlc_df["low"].tolist()
+                ohlc_closes = chart_ohlc_df["close"].tolist()
+                ohlc_details = (
+                    chart_ohlc_df["detail_text"].tolist()
+                    if "detail_text" in chart_ohlc_df.columns
+                    else [None] * len(chart_ohlc_df)
+                )
+                chart_ohlc_df["detail_text"] = [
+                    (
+                        f"O: {o}<br>H: {h}<br>L: {l}<br>C: {c}"
+                        if d is None
+                        else f"O: {o}<br>H: {h}<br>L: {l}<br>C: {c}<br>{d}"
+                    )
+                    for o, h, l, c, d in zip(ohlc_opens, ohlc_highs, ohlc_lows, ohlc_closes, ohlc_details)
+                ]
 
                 # Group by plot_name first, then by series name.
                 for plot_name, plot_df in chart_ohlc_df.groupby("plot_name"):
@@ -1455,11 +1473,11 @@ def plot_returns(
     value_range = _max - _min
     vshift = value_range * 0.10 if value_range else max(abs(_max), 1.0) * 0.01
 
-    # Buy ticks
-    buys = df_final.copy()
-    buys[adjusted_value_col] = buys[adjusted_value_col].bfill()
-    # Include all buy-type sides: buy, buy_to_open, buy_to_cover, buy_to_close
-    buys = buys.loc[df_final["side"].isin(["buy", "buy_to_open", "buy_to_cover", "buy_to_close"])]
+    # Buy ticks (filter before copying so large intraday runs do not allocate a full-frame copy)
+    adjusted_bfilled = df_final[adjusted_value_col].bfill()
+    buy_mask = df_final["side"].isin(["buy", "buy_to_open", "buy_to_cover", "buy_to_close"])
+    buys = df_final.loc[buy_mask].copy()
+    buys[adjusted_value_col] = adjusted_bfilled.loc[buy_mask]
 
     def generate_buysell_plotly_text(row):
         return _build_trade_marker_tooltip(row)
@@ -1497,11 +1515,10 @@ def plot_returns(
     # Plot the sell ticks
     ###############################
 
-    # Sell ticks
-    sells = df_final.copy()
-    sells[adjusted_value_col] = sells[adjusted_value_col].bfill()
-    # Include all sell-type sides: sell, sell_to_close, sell_short, sell_to_open
-    sells = sells.loc[df_final["side"].isin(["sell", "sell_to_close", "sell_short", "sell_to_open"])]
+    # Sell ticks (filter before copying so large intraday runs do not allocate a full-frame copy)
+    sell_mask = df_final["side"].isin(["sell", "sell_to_close", "sell_short", "sell_to_open"])
+    sells = df_final.loc[sell_mask].copy()
+    sells[adjusted_value_col] = adjusted_bfilled.loc[sell_mask]
 
     sells_ticks_df = sells.apply(generate_buysell_plotly_text, axis=1)
 
@@ -1538,10 +1555,8 @@ def plot_returns(
     # Plot cash-event markers
     ###############################
 
-    cash_events = df_final.copy()
-    cash_events = cash_events.loc[
-        (cash_events.get("event_kind") == "cash_event") & cash_events["cash_event_type"].notnull()
-    ]
+    cash_mask = (df_final.get("event_kind") == "cash_event") & df_final["cash_event_type"].notnull()
+    cash_events = df_final.loc[cash_mask].copy()
     if not cash_events.empty and raw_value_col in cash_events.columns:
         cash_events["marker_group"] = cash_events.apply(_classify_cash_event_marker, axis=1)
         cash_events["plotly_text_cash_events"] = cash_events.apply(_build_cash_event_marker_tooltip, axis=1)

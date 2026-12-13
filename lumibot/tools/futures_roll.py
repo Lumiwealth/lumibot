@@ -497,6 +497,43 @@ def contract_last_trade_date(symbol: str, year: int, month: int) -> Optional[dat
     return resolve(year, month) if resolve else None
 
 
+def contract_roll_date(symbol: str, expiration: date | datetime) -> Optional[datetime]:
+    """Continuous-futures roll trigger timestamp for a dated contract ``(symbol, expiration)``.
+
+    Returns ``None`` when the product has no configured roll rule or when ``expiration`` does
+    not match any listed delivery month within holiday-adjustment tolerance.
+    """
+    if expiration is None:
+        return None
+    exp_date = expiration.date() if isinstance(expiration, datetime) else expiration
+    symbol_upper = str(symbol).upper()
+    rule = ROLL_RULES.get(symbol_upper)
+    if rule is None:
+        return None
+    contract_months = set(_get_contract_months(rule))
+    next_year, next_month = (exp_date.year + 1, 1) if exp_date.month == 12 else (exp_date.year, exp_date.month + 1)
+    # Contracts like CL/MCL/NG/MHG expire in the calendar month prior to their delivery month.
+    candidates = [(exp_date.year, exp_date.month), (next_year, next_month)]
+    best_match = None
+    best_delta = None
+    for cand_year, cand_month in candidates:
+        if cand_month not in contract_months:
+            continue
+        last_trade = contract_last_trade_date(symbol_upper, cand_year, cand_month)
+        if last_trade is None:
+            continue
+        delta_days = abs((last_trade.date() - exp_date).days)
+        if delta_days <= 5 and (best_delta is None or delta_days < best_delta):
+            best_delta = delta_days
+            best_match = (cand_year, cand_month)
+    if best_match is None:
+        return None
+    try:
+        return _calculate_roll_trigger(best_match[0], best_match[1], rule)
+    except Exception:
+        return None
+
+
 def supported_roll_symbols() -> Tuple[str, ...]:
     """Product roots that have their own roll rule."""
     return tuple(sorted(ROLL_RULES))

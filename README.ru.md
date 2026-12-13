@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 257fb8fde87d2a0ff374c55222300a02100db5ecf4973db9e17c714eee267f37 -->
+<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
 
 # LumiBot AI Trading
 
@@ -7,6 +7,8 @@
 **Создавайте торговых ИИ-агентов, проверяйте их на истории и торгуйте той же стратегией.**
 
 LumiBot: бесплатный Python-фреймворк с открытым исходным кодом для торговых ботов. Пишите правила на Python, поручайте решения ИИ-агентам или сочетайте оба подхода. Проверяйте стратегию на исторических данных, изучайте решения и сделки, затем подключайте брокера для симуляции или реальной торговли.
+
+**Полная документация:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Облачная платформа:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot для ИИ-ассистентов](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Бесплатный прямой эфир:** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 Это краткое изложение английского README и главной страницы документации. Полный код находится в [английском README](README.md) и [документации](https://lumibot.lumiwealth.com/).
 
@@ -31,6 +33,13 @@ BotSpot MCP предоставляет навыки разработки, бес
 
 Для локальной помощи с кодом доступны бесплатные [навыки LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills). Инструменты исследования внутри стратегии описаны в [руководстве BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
+## Создавайте быстрее или смотрите в прямом эфире
+
+| Вариант | Что вы получаете | С чего начать |
+| --- | --- | --- |
+| **BotSpot Cloud & MCP** | Облачные бэктесты, данные SEC и рынка, запуск по расписанию в облаке и MCP для Claude, ChatGPT, Codex и Cursor. | [Открыть BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
+| **Бесплатная еженедельная сборка в прямом эфире (AI Trading Challenge)** | Смотрите, как Rob Grzesik (создатель LumiBot) каждую неделю в прямом эфире в Zoom собирает, тестирует и разбирает ИИ-стратегию. Бесплатно, без банковской карты. | [Забронировать бесплатное место](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
 ## Три способа создать стратегию
 
 1. **[ИИ-стратегии](README.md#run-your-first-ai-backtest):** редактируйте инструкции торгового агента.
@@ -48,11 +57,11 @@ lumibot demo
 
 Для ИИ-примеров нужны учётные данные модели; вызовы могут быть платными. Для симуляции или реальной торговли нужны счёт и учётные данные брокера. См. [ИИ-пример](README.md#run-your-first-ai-backtest), [настройку CLI](https://lumibot.lumiwealth.com/cli.html) и [режимы запуска](https://lumibot.lumiwealth.com/strategy_run_modes.html). Бэктест не гарантирует будущие результаты.
 
-## Дайте агентам суперсилы — бесплатно
+## Дайте агентам суперсилы, бесплатно
 
 Подключите BotSpot MCP к стратегии LumiBot: экономические данные, новости, документы SEC, стратегии Marketplace и знания сообщества.
 
-![Дайте агентам суперсилы — бесплатно](docs/assets/readme/botspot_mcp_superpowers.png)
+![Дайте агентам суперсилы, бесплатно](docs/assets/readme/botspot_mcp_superpowers.png)
 
 Ваш помощник уже подключён к BotSpot? Скажите: «Подключи этот проект LumiBot к BotSpot MCP». Он может создать API-ключ и сохранить настройки за вас.
 

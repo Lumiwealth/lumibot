@@ -5,17 +5,27 @@
   var isProductionDocs =
     hostname === "lumibot.lumiwealth.com" ||
     hostname === "www.lumibot.lumiwealth.com";
+  var isLocalPreview =
+    hostname === "localhost" ||
+    hostname === "127.0.0.1";
 
-  if (!isProductionDocs) {
+  function getParam(name) {
+    return new URLSearchParams(window.location.search).get(name) || "";
+  }
+
+  var localChallengePreview = isLocalPreview ? getParam("challenge_ab") : "";
+  if (localChallengePreview !== "control" && localChallengePreview !== "challenge") {
+    localChallengePreview = "";
+  }
+  var localRunInBotspotPreview =
+    isLocalPreview && getParam("run_in_botspot") === "button" ? "button" : "";
+
+  if (!isProductionDocs && !localChallengePreview && !localRunInBotspotPreview) {
     return;
   }
 
   var posthogKey = "phc_BjxXrbWQHXV7UnjhtkUuMGaVB3iMg4Tq68KGcAZxwAE";
   var posthogHost = "https://us.i.posthog.com";
-
-  function getParam(name) {
-    return new URLSearchParams(window.location.search).get(name) || "";
-  }
 
   function baseProperties() {
     return {
@@ -97,6 +107,24 @@
     return /\/agents_example[^/]*\.html$/i.test(path) || /\/agents_examples\.html$/i.test(path);
   }
 
+  function isSingleAiExamplePage(pathname) {
+    var path = String(pathname || "");
+    return /\/agents_example_[^/]+\.html$/i.test(path);
+  }
+
+  function findMainArticle() {
+    if (typeof document === "undefined" || !document.querySelector) {
+      return null;
+    }
+    var main = null;
+    try {
+      main = document.querySelector('article[role="main"]');
+    } catch (error) {
+      main = null;
+    }
+    return main || document.querySelector("article");
+  }
+
   function rewriteBotspotDestinationUrl(href, pagePathname, arm) {
     if (!href) {
       return href;
@@ -132,7 +160,11 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
-      if (anchor.getAttribute("data-trailer-link") === "1" || isRunInBotspotLink(anchor)) {
+      if (
+        anchor.getAttribute("data-trailer-link") === "1" ||
+        anchor.getAttribute("data-ribbon-link") === "1" ||
+        isRunInBotspotLink(anchor)
+      ) {
         continue;
       }
       if (!anchor.getAttribute("data-orig-href")) {
@@ -157,15 +189,21 @@
   var BOOTCAMP_URL = "https://botspot.trade/courses/ai-trading-bootcamp";
   var TRAILER_EMBED_URL = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1";
   var TRAILER_CLASS = "lumibot-bootcamp-trailer";
+  var RIBBON_CLASS = "lumibot-challenge-ribbon";
+  var RIBBON_DISMISS_KEY = "lumibot_challenge_ribbon_dismissed_v1";
   var TRAILER_COPY = {
     control: {
-      text: "Watch the AI Trading Bootcamp trailer.",
+      eyebrow: "AI TRADING BOOTCAMP",
+      title: "AI Trading Bootcamp Trailer",
+      text: "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
       link: "See the Bootcamp",
       url: BOOTCAMP_URL
     },
     challenge: {
-      text: "Watch the AI Trading Bootcamp trailer, then join the free 7-day AI Trading Challenge.",
-      link: "Join the free Challenge",
+      eyebrow: "FREE WEEKLY LIVE BUILD",
+      title: "Watch Rob Grzesik build an AI trading bot live",
+      text: "Watch Rob Grzesik, creator of LumiBot, build, backtest, and review a strategy live on Zoom every week. Free, no credit card.",
+      link: "Save a Free Seat",
       url: CHALLENGE_URL
     }
   };
@@ -190,6 +228,59 @@
     return parsed.toString();
   }
 
+  function isBotspotChallengeUrl(href) {
+    if (!href) {
+      return false;
+    }
+    try {
+      var parsed = new URL(href);
+      if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
+        return false;
+      }
+      var targetPath = parsed.pathname || "/";
+      return targetPath === "/challenges" || targetPath.indexOf("/challenges/") === 0;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function hasSiblingChallengeLink(anchor) {
+    var parent = anchor && anchor.parentNode;
+    if (!parent || !parent.querySelectorAll) {
+      return false;
+    }
+    var siblings = parent.querySelectorAll("a");
+    for (var i = 0; i < siblings.length; i++) {
+      var other = siblings[i];
+      if (other === anchor) {
+        continue;
+      }
+      var otherHref = (other.getAttribute && other.getAttribute("data-orig-href")) || other.href || "";
+      if (isBotspotChallengeUrl(otherHref)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isEducationHref(href) {
+    try {
+      var parsed = new URL(href);
+      if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
+        return false;
+      }
+      var targetPath = parsed.pathname || "/";
+      return (
+        targetPath === "/courses" ||
+        targetPath === "/courses/" ||
+        targetPath === "/courses/ai-trading-bootcamp" ||
+        targetPath.indexOf("/courses/ai-trading-bootcamp/") === 0
+      );
+    } catch (error) {
+      return false;
+    }
+  }
+
   function rewriteChallengeDestinationUrl(href, arm, pagePathname) {
     if (!href) {
       return href;
@@ -207,13 +298,13 @@
       if (!isSales && !isBootcamp && !(normalizedArm === "challenge" && isCoursesIndex)) {
         return href;
       }
-      if (normalizedArm === "control") {
-        // Keep the #663530 winning arm (/agents or /marketplace) so retired /sales never returns.
+      if (normalizedArm === "control" || isSales) {
+        // Keep genuine deploy/product links honest (#663530 winner: /agents or /marketplace).
+        // Never bait-and-switch technical deploy links into /challenges.
         parsed.pathname = isAiExamplePage(pagePathname) ? "/marketplace" : "/agents";
         return tagChallengeExperiment(parsed, normalizedArm);
       }
-      // Keep only campaign tags: sales-page parameters such as showLogin,
-      // prompt and sample do not apply to the challenge page.
+      // Keep only campaign tags: course-only parameters do not apply to /challenges.
       var challenge = new URL(CHALLENGE_URL);
       parsed.searchParams.forEach(function (value, key) {
         if (key.indexOf("utm_") === 0) {
@@ -232,17 +323,151 @@
     var links = document.querySelectorAll('a[href*="botspot.trade"]');
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
-      if (anchor.getAttribute("data-trailer-link") === "1" || isRunInBotspotLink(anchor)) {
+      if (
+        anchor.getAttribute("data-trailer-link") === "1" ||
+        anchor.getAttribute("data-ribbon-link") === "1" ||
+        isRunInBotspotLink(anchor)
+      ) {
         continue;
       }
       if (!anchor.getAttribute("data-orig-href")) {
         anchor.setAttribute("data-orig-href", anchor.href);
       }
       var originalHref = anchor.getAttribute("data-orig-href") || anchor.href;
+      if (arm === "challenge" && isEducationHref(originalHref) && hasSiblingChallengeLink(anchor)) {
+        if (anchor.href !== originalHref) {
+          anchor.href = originalHref;
+        }
+        continue;
+      }
       var updatedHref = rewriteChallengeDestinationUrl(originalHref, arm, window.location.pathname);
       if (updatedHref && updatedHref !== anchor.href) {
         anchor.href = updatedHref;
       }
+    }
+  }
+
+  function isRibbonDismissed() {
+    try {
+      if (window.localStorage && window.localStorage.getItem(RIBBON_DISMISS_KEY) === "1") {
+        return true;
+      }
+    } catch (error) {
+      // Storage may be unavailable in private browsing or test sandboxes.
+    }
+    try {
+      if (window.sessionStorage && window.sessionStorage.getItem(RIBBON_DISMISS_KEY) === "1") {
+        return true;
+      }
+    } catch (error) {
+      // Ignore storage restrictions.
+    }
+    return false;
+  }
+
+  function markRibbonDismissed() {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(RIBBON_DISMISS_KEY, "1");
+      }
+    } catch (error) {
+      // Ignore storage restrictions.
+    }
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(RIBBON_DISMISS_KEY, "1");
+      }
+    } catch (error) {
+      // Ignore storage restrictions.
+    }
+  }
+
+  function buildChallengeRibbon() {
+    var ribbon = document.createElement("div");
+    ribbon.className = RIBBON_CLASS;
+    ribbon.setAttribute("role", "region");
+    ribbon.setAttribute("aria-label", "Free Weekly Live Build");
+    ribbon.setAttribute("data-experiment-arm", "challenge");
+
+    var inner = document.createElement("div");
+    inner.className = RIBBON_CLASS + "-inner";
+
+    var badge = document.createElement("span");
+    badge.className = RIBBON_CLASS + "-badge";
+    badge.textContent = "FREE LIVE BUILD";
+    inner.appendChild(badge);
+
+    var desktopCopy = document.createElement("span");
+    desktopCopy.className = RIBBON_CLASS + "-copy-desktop";
+    desktopCopy.textContent = "Watch Rob Grzesik (creator of LumiBot) build and backtest an AI trading bot live";
+    inner.appendChild(desktopCopy);
+
+    var mobileCopy = document.createElement("span");
+    mobileCopy.className = RIBBON_CLASS + "-copy-mobile";
+    mobileCopy.textContent = "Live AI Bot Build";
+    inner.appendChild(mobileCopy);
+
+    var ctaUrl = new URL(CHALLENGE_URL);
+    ctaUrl.searchParams.set("utm_source", "documentation");
+    ctaUrl.searchParams.set("utm_medium", "docs_ribbon");
+    ctaUrl.searchParams.set("utm_campaign", "lumibot_ai_trading");
+    ctaUrl.searchParams.set("utm_content", "top_ribbon");
+
+    var cta = document.createElement("a");
+    cta.className = RIBBON_CLASS + "-cta";
+    cta.setAttribute("data-ribbon-link", "1");
+    cta.href = tagChallengeExperiment(ctaUrl, "challenge");
+
+    var ctaDesktop = document.createElement("span");
+    ctaDesktop.className = RIBBON_CLASS + "-cta-desktop";
+    ctaDesktop.textContent = "Save a Free Seat";
+    cta.appendChild(ctaDesktop);
+
+    var ctaMobile = document.createElement("span");
+    ctaMobile.className = RIBBON_CLASS + "-cta-mobile";
+    ctaMobile.textContent = "Save Free Seat";
+    cta.appendChild(ctaMobile);
+    inner.appendChild(cta);
+
+    var closeBtn = document.createElement("button");
+    closeBtn.className = RIBBON_CLASS + "-close";
+    closeBtn.setAttribute("type", "button");
+    closeBtn.setAttribute("aria-label", "Dismiss announcement");
+    closeBtn.textContent = "\u00d7";
+    if (closeBtn.addEventListener) {
+      closeBtn.addEventListener("click", function () {
+        markRibbonDismissed();
+        if (ribbon.parentNode) {
+          ribbon.parentNode.removeChild(ribbon);
+        }
+      });
+    }
+    inner.appendChild(closeBtn);
+
+    ribbon.appendChild(inner);
+    return ribbon;
+  }
+
+  function showChallengeRibbon(arm) {
+    if (!document.querySelector || !document.createElement || !document.body) {
+      return;
+    }
+    var existing = document.querySelector("." + RIBBON_CLASS);
+    if (arm !== "challenge" || isRibbonDismissed()) {
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+      return;
+    }
+    if (existing) {
+      return;
+    }
+    var ribbon = buildChallengeRibbon();
+    var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
+    if (document.body.insertBefore) {
+      document.body.insertBefore(ribbon, first);
+    } else if (document.body.appendChild) {
+      document.body.appendChild(ribbon);
     }
   }
 
@@ -251,6 +476,18 @@
     var block = document.createElement("div");
     block.className = TRAILER_CLASS;
     block.setAttribute("data-experiment-arm", arm);
+
+    var header = document.createElement("div");
+    header.className = TRAILER_CLASS + "-header";
+    var eyebrow = document.createElement("div");
+    eyebrow.className = TRAILER_CLASS + "-eyebrow";
+    eyebrow.textContent = copy.eyebrow;
+    var heading = document.createElement("div");
+    heading.className = TRAILER_CLASS + "-title";
+    heading.textContent = copy.title;
+    header.appendChild(eyebrow);
+    header.appendChild(heading);
+    block.appendChild(header);
 
     var frame = document.createElement("div");
     frame.className = TRAILER_CLASS + "-frame";
@@ -270,15 +507,19 @@
     linkUrl.searchParams.set("utm_campaign", "lumibot_ai_trading");
     linkUrl.searchParams.set("utm_content", "trailer");
     var link = document.createElement("a");
+    link.className = TRAILER_CLASS + "-cta";
     link.setAttribute("data-trailer-link", "1");
     link.href = tagChallengeExperiment(linkUrl, arm);
     link.textContent = copy.link;
 
+    var footer = document.createElement("div");
+    footer.className = TRAILER_CLASS + "-footer";
     var text = document.createElement("p");
     text.className = TRAILER_CLASS + "-text";
-    text.appendChild(document.createTextNode(copy.text + " "));
-    text.appendChild(link);
-    block.appendChild(text);
+    text.textContent = copy.text;
+    footer.appendChild(text);
+    footer.appendChild(link);
+    block.appendChild(footer);
     return block;
   }
 
@@ -290,7 +531,7 @@
     if (callout.getBoundingClientRect().bottom > viewportBottom) {
       return { parent: callout.parentNode, before: callout.nextSibling };
     }
-    var article = document.querySelector('article[role="main"]') || document.querySelector("article");
+    var article = findMainArticle();
     if (!article) {
       return null;
     }
@@ -318,24 +559,38 @@
     if (!document.querySelector || !document.createElement) {
       return;
     }
-    // Once per page, and only on pages with the shared BotSpot MCP callout
-    // (docsrc/_snippets/botspot_mcp_callout.rst).
+    // Once per page: on pages with the shared BotSpot MCP callout
+    // (docsrc/_snippets/botspot_mcp_callout.rst), or calmly at the bottom of
+    // individual AI example pages (agents_example_*.html) without colliding
+    // with .botspot-run-in-botspot.
     var existing = document.querySelector("." + TRAILER_CLASS);
     if (existing) {
       if (existing.getAttribute("data-experiment-arm") !== arm) {
         // Same spot, new copy: nothing else on the page moves.
-        existing.parentNode.insertBefore(buildBootcampTrailer(arm), existing);
-        existing.parentNode.removeChild(existing);
+        if (existing.parentNode && existing.parentNode.insertBefore) {
+          existing.parentNode.insertBefore(buildBootcampTrailer(arm), existing);
+          existing.parentNode.removeChild(existing);
+        }
       }
       return;
     }
     var callout = document.querySelector(".botspot-mcp-callout");
-    if (!callout || !callout.parentNode) {
-      return;
+    var spot = null;
+    if (callout && callout.parentNode) {
+      spot = findTrailerSpot(callout);
+    } else if (isSingleAiExamplePage(window.location.pathname)) {
+      var article = findMainArticle();
+      if (article) {
+        spot = { parent: article, before: null };
+      }
     }
-    var spot = findTrailerSpot(callout);
     if (spot && spot.parent) {
-      spot.parent.insertBefore(buildBootcampTrailer(arm), spot.before);
+      var card = buildBootcampTrailer(arm);
+      if (spot.before == null) {
+        spot.parent.appendChild(card);
+      } else {
+        spot.parent.insertBefore(card, spot.before);
+      }
     }
   }
 
@@ -362,6 +617,7 @@
     try {
       if (typeof document !== "undefined" && document.querySelectorAll) {
         applyChallengeAbLinks(arm);
+        showChallengeRibbon(arm);
         showBootcampTrailer(arm);
       }
     } catch (error) {
@@ -444,6 +700,39 @@
     placeholder.appendChild(note);
     placeholder.setAttribute("data-experiment-arm", "button");
     placeholder.removeAttribute("hidden");
+  }
+
+  if (!isProductionDocs) {
+    // Local preview helper on localhost / 127.0.0.1 only. Never initializes
+    // PostHog, never loads remote scripts, and never emits analytics events.
+    var applyLocalPreview = function () {
+      if (localRunInBotspotPreview === "button") {
+        try {
+          runRunInBotspotExperiment({
+            getFeatureFlag: function () { return "button"; }
+          });
+        } catch (error) {
+          // Preview errors must never break local docs inspection.
+        }
+      }
+      if (localChallengePreview) {
+        try {
+          if (typeof document !== "undefined" && document.querySelectorAll) {
+            applyChallengeAbLinks(localChallengePreview);
+            showChallengeRibbon(localChallengePreview);
+            showBootcampTrailer(localChallengePreview);
+          }
+        } catch (error) {
+          // Preview errors must never break local docs inspection.
+        }
+      }
+    };
+    if (document.readyState === "loading" && document.addEventListener) {
+      document.addEventListener("DOMContentLoaded", applyLocalPreview);
+    } else {
+      applyLocalPreview();
+    }
+    return;
   }
 
   var script = document.createElement("script");

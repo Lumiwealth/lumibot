@@ -323,8 +323,11 @@ def test_flags_loading_twice_still_shows_one_button():
 def test_button_runs_alongside_the_challenge_experiment_without_being_rewritten():
     result = run_page({RUN_FLAG: "button", CHALLENGE_FLAG: "challenge"})
     assert result["buttons"][0]["href"] == f"{LISTING_URL}?{BUTTON_QUERY}"
-    # The challenge experiment still rewrites ordinary sales links on the same page.
-    assert result["salesHref"].startswith("https://botspot.trade/challenges?")
+    # The challenge experiment keeps deploy/product links honest (routing /sales to /marketplace
+    # on AI example pages with the challenge experiment tag) without touching the run button.
+    assert result["salesHref"].startswith("https://botspot.trade/marketplace?")
+    assert "utm_exp_flag=lumibot_docs_challenge_ab_v1" in result["salesHref"]
+    assert "utm_exp_arm=challenge" in result["salesHref"]
 
 
 @pytest.mark.parametrize(

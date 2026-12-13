@@ -392,12 +392,220 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     outline-offset: 3px;
 }
 
-/* Bootcamp trailer that posthog.js adds after the first BotSpot MCP callout,
-   only for the lumibot_docs_challenge_ab_v1 experiment. Furo theme variables
-   keep it right in light and dark mode. */
+/* Two-lane homepage cards separating BotSpot Cloud/MCP and Free Weekly Live Build. */
+.lumibot-two-lane-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 1rem 0 1.5rem;
+}
+[role="main"] .lumibot-lane-card {
+    display: flex;
+    flex-direction: column;
+    padding: 1.1rem 1.2rem;
+}
+.lumibot-lane-cta-wrap {
+    margin: auto 0 0;
+    padding-top: 0.75rem;
+}
+.lumibot-lane-btn,
+.lumibot-lane-btn:visited {
+    align-items: center;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-sizing: border-box;
+    display: inline-flex;
+    font-size: 0.92rem;
+    font-weight: 700;
+    justify-content: center;
+    line-height: 1.25;
+    min-height: 40px;
+    padding: 8px 16px;
+    text-decoration: none;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.lumibot-lane-btn-cloud,
+.lumibot-lane-btn-cloud:visited {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+.lumibot-lane-btn-cloud:hover,
+.lumibot-lane-btn-cloud:focus {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+.lumibot-lane-btn-challenge,
+.lumibot-lane-btn-challenge:visited {
+    background: #f59e0b;
+    border-color: #d97706;
+    color: #08111f;
+}
+.lumibot-lane-btn-challenge:hover,
+.lumibot-lane-btn-challenge:focus {
+    background: #d97706;
+    border-color: #d97706;
+    color: #08111f;
+}
+@media (max-width: 680px) {
+    .lumibot-two-lane-grid {
+        grid-template-columns: 1fr;
+    }
+    .lumibot-lane-btn,
+    .lumibot-lane-btn:visited {
+        width: 100%;
+    }
+}
+
+/* Slim top announcement ribbon shown only in the challenge arm of
+   lumibot_docs_challenge_ab_v1. Uses Furo tokens so light and dark modes
+   stay calm and readable. */
+.lumibot-challenge-ribbon {
+    width: 100%;
+    background: var(--color-background-secondary);
+    border-bottom: 1px solid var(--color-background-border);
+    color: var(--color-foreground-primary);
+    box-sizing: border-box;
+}
+.lumibot-challenge-ribbon-inner {
+    align-items: center;
+    box-sizing: border-box;
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    margin: 0 auto;
+    max-width: 1280px;
+    min-height: 36px;
+    max-height: 38px;
+    padding: 4px 14px;
+    font-size: 0.82rem;
+    line-height: 1.2;
+}
+.lumibot-challenge-ribbon-badge {
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(217, 119, 6, 0.45);
+    border-radius: 999px;
+    color: #a16207;
+    flex: 0 0 auto;
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    padding: 2px 8px;
+    white-space: nowrap;
+}
+.lumibot-challenge-ribbon-copy-desktop {
+    color: var(--color-foreground-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.lumibot-challenge-ribbon-copy-mobile {
+    display: none;
+    color: var(--color-foreground-primary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+.lumibot-challenge-ribbon-cta,
+.lumibot-challenge-ribbon-cta:visited {
+    align-items: center;
+    background: #f59e0b;
+    border: 1px solid #d97706;
+    border-radius: 6px;
+    color: #08111f;
+    display: inline-flex;
+    flex: 0 0 auto;
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1.2;
+    padding: 4px 10px;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+.lumibot-challenge-ribbon-cta:hover,
+.lumibot-challenge-ribbon-cta:focus {
+    background: #d97706;
+    border-color: #d97706;
+    color: #08111f;
+}
+.lumibot-challenge-ribbon-cta-mobile {
+    display: none;
+}
+.lumibot-challenge-ribbon-close {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    color: var(--color-foreground-secondary);
+    cursor: pointer;
+    display: inline-flex;
+    flex: 0 0 auto;
+    font-size: 1rem;
+    height: 24px;
+    justify-content: center;
+    line-height: 1;
+    margin-left: 2px;
+    padding: 0;
+    width: 24px;
+}
+.lumibot-challenge-ribbon-close:hover,
+.lumibot-challenge-ribbon-close:focus {
+    background: var(--color-background-hover);
+    color: var(--color-foreground-primary);
+}
+@media (max-width: 760px) {
+    .lumibot-challenge-ribbon-inner {
+        justify-content: space-between;
+        max-height: 46px;
+        min-height: 40px;
+        padding: 5px 10px;
+        gap: 8px;
+    }
+    .lumibot-challenge-ribbon-badge,
+    .lumibot-challenge-ribbon-copy-desktop,
+    .lumibot-challenge-ribbon-cta-desktop {
+        display: none;
+    }
+    .lumibot-challenge-ribbon-copy-mobile {
+        display: inline;
+        font-size: 0.82rem;
+        margin-right: auto;
+    }
+    .lumibot-challenge-ribbon-cta-mobile {
+        display: inline;
+    }
+}
+
+/* Bootcamp / Live Build card that posthog.js adds for lumibot_docs_challenge_ab_v1.
+   Uses Furo theme tokens for light and dark mode with zero neon glow. */
 .lumibot-bootcamp-trailer {
     max-width: 720px;
-    margin: 1.5rem auto;
+    margin: 1.75rem auto;
+    padding: 1.2rem 1.25rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 10px;
+    background: var(--color-background-secondary);
+    box-sizing: border-box;
+}
+.lumibot-bootcamp-trailer-header {
+    margin-bottom: 0.85rem;
+}
+.lumibot-bootcamp-trailer-eyebrow {
+    color: #a16207;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    line-height: 1.3;
+    margin: 0 0 0.25rem;
+    text-transform: uppercase;
+}
+.lumibot-bootcamp-trailer-title {
+    color: var(--color-foreground-primary);
+    font-size: 1.15rem;
+    font-weight: 700;
+    line-height: 1.3;
+    margin: 0;
 }
 .lumibot-bootcamp-trailer-frame {
     position: relative;
@@ -405,8 +613,8 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     padding-top: 56.25%; /* 16:9 */
     overflow: hidden;
     border: 1px solid var(--color-background-border);
-    border-radius: 10px;
-    background: var(--color-background-secondary);
+    border-radius: 8px;
+    background: var(--color-background-primary);
 }
 .lumibot-bootcamp-trailer-frame iframe {
     position: absolute;
@@ -415,14 +623,85 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     width: 100%;
     height: 100%;
     border: 0;
+    background: var(--color-background-primary);
+}
+.lumibot-bootcamp-trailer-footer {
+    align-items: center;
+    display: flex;
+    gap: 16px;
+    justify-content: space-between;
+    margin-top: 0.9rem;
 }
 .lumibot-bootcamp-trailer-text {
-    margin: 0.6rem 0 0;
-    color: var(--color-foreground-primary);
+    color: var(--color-foreground-secondary);
+    font-size: 0.92rem;
+    line-height: 1.45;
+    margin: 0;
 }
-.lumibot-bootcamp-trailer-text a {
+.lumibot-bootcamp-trailer-cta,
+.lumibot-bootcamp-trailer-cta:visited {
+    align-items: center;
+    background: #f59e0b;
+    border: 1px solid #d97706;
+    border-radius: 8px;
+    box-sizing: border-box;
+    color: #08111f;
+    display: inline-flex;
+    flex: 0 0 auto;
+    font-size: 0.92rem;
     font-weight: 700;
+    justify-content: center;
+    line-height: 1.25;
+    min-height: 42px;
+    padding: 9px 18px;
+    text-decoration: none;
     white-space: nowrap;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.lumibot-bootcamp-trailer-cta:hover,
+.lumibot-bootcamp-trailer-cta:focus {
+    background: #d97706;
+    border-color: #d97706;
+    color: #08111f;
+}
+.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-eyebrow {
+    color: var(--color-brand-primary);
+}
+.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta,
+.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:visited {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:hover,
+.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:focus {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+}
+body[data-theme="dark"] .lumibot-challenge-ribbon-badge,
+body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
+    color: #fbbf24;
+}
+@media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) .lumibot-challenge-ribbon-badge,
+    body:not([data-theme="light"]) .lumibot-bootcamp-trailer-eyebrow {
+        color: #fbbf24;
+    }
+}
+@media (max-width: 600px) {
+    .lumibot-bootcamp-trailer {
+        padding: 1rem;
+    }
+    .lumibot-bootcamp-trailer-footer {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 12px;
+    }
+    .lumibot-bootcamp-trailer-cta,
+    .lumibot-bootcamp-trailer-cta:visited {
+        width: 100%;
+    }
 }
 
 /* "Run this bot in BotSpot" button that posthog.js shows on AI example pages,

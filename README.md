@@ -14,7 +14,7 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/sales?showLogin=1&utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link&sample=lumibot_readme_deploy) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Free live build:** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -50,6 +50,13 @@ Connecting is free; hosted usage depends on your plan.
 For local coding help, install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills).
 Your running strategy's agents can get research tools too:
 [give them BotSpot MCP superpowers](#strategy-botspot-research).
+
+## Build Faster or Watch Live
+
+| Path | What you get | Start here |
+| --- | --- | --- |
+| **BotSpot Cloud & MCP** | Hosted backtests, SEC and market data, scheduled cloud execution, and MCP for Claude, ChatGPT, Codex, and Cursor. | [Explore BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
+| **Free Weekly Live Build (AI Trading Challenge)** | Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading strategy live on Zoom every week. Free, no credit card. | [Save a Free Seat](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
 
 ## Three ways to build a strategy
 
@@ -134,7 +141,7 @@ python -m lumibot.example_strategies.ai_researcher_trader
 
 <a id="strategy-botspot-research"></a>
 
-### Give your agents superpowers—for free
+### Give your agents superpowers, for free
 
 **Add BotSpot MCP to your LumiBot strategy.** Your AI agents get economic data,
 news and SEC documents, Marketplace strategies and Community knowledge through

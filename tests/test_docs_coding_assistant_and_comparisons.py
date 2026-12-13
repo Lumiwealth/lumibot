@@ -231,3 +231,47 @@ def test_editable_ai_example_runs_the_documented_lifecycle_and_matches_readme():
     assert len(calls) == 2
     assert all(c["context"] == {"as_of": "2026-04-06T00:00:00"} for c in calls)
     assert source.strip() in (ROOT / "README.md").read_text()
+
+
+def test_entry_pages_have_two_lane_cloud_and_challenge_split():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    top_line = next(line for line in readme.splitlines() if line.startswith("**Full docs:**"))
+    assert "https://botspot.trade/sales" not in top_line
+    assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link" in top_line
+    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link" in top_line
+
+    assert readme.index("## Connect your AI assistant") < readme.index("## Build Faster or Watch Live") < readme.index("## Three ways to build a strategy")
+    split = readme.split("## Build Faster or Watch Live", 1)[1].split("## Three ways to build a strategy", 1)[0]
+    assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in split
+    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in split
+    assert "Rob Grzesik" in split
+    assert "\u2014" not in split and "\u2013" not in split
+    assert "self-paced" not in split.lower() and "no pressure" not in split.lower()
+
+    home = _read("index")
+    assert home.index("Connect your AI assistant\n***") < home.index("Build Faster or Watch Live\n***") < home.index("Three ways to build a strategy")
+    home_split = home.split("Build Faster or Watch Live\n", 1)[1].split("Three ways to build a strategy", 1)[0]
+    assert "https://botspot.trade/agents?" in home_split
+    assert "https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge" in home_split or "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=home_top_challenge" in home_split
+    assert "Rob Grzesik" in home_split
+    assert "\u2014" not in home_split and "\u2013" not in home_split
+    assert "self-paced" not in home_split.lower() and "no pressure" not in home_split.lower()
+
+    start_here = home.split(":caption: Start here", 1)[1].split(".. toctree::", 1)[0]
+    assert "https://botspot.trade/sales" not in start_here
+    assert "https://botspot.trade/agents?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots" in start_here
+    assert "Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=sidebar_top_challenge>" in start_here
+
+    conf = (DOCSRC / "conf.py").read_text(encoding="utf-8")
+    note_block = conf.split("html_context = {", 1)[1].split("}", 1)[0]
+    assert "#ffdd57" not in note_block
+    assert "botspot.trade/sales" not in note_block
+    assert "botspot.trade/agents" in note_block
+    assert "botspot.trade/challenges" in note_block
+
+    for language in ("zh-CN", "es", "fr", "de", "ja", "ko", "pt", "ru"):
+        text = (ROOT / f"README.{language}.md").read_text(encoding="utf-8")
+        assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link" in text, language
+        assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in text, language
+        assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in text, language
+        assert "\u2014" not in text and "\u2013" not in text, language

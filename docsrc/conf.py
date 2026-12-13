@@ -284,11 +284,10 @@ def _generate_sitemap(app, exception):
 
 html_context = {
     'note': """
-    <div class="important-note" style="margin-top: 20px; padding: 20px; background-color: #ffdd57; border-radius: 5px;">
-        <h3>Run Lumibot on BotSpot</h3>
-        <p>BotSpot adds the hosted layer around Lumibot: tuned AI workflows, hosted backtests, parallel experiments, broker connections, logs, alerts, audit history, account monitoring, and kill-switch controls.</p>
-        <p><strong>Use it when you want the strategy engine without wiring your own scheduler, data feeds, broker-secret store, and monitoring stack.</strong></p>
-        <p><a href="https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=site_note&utm_campaign=lumibot&utm_content=every_page_note&sample=lumibot_deploy_sample" target="_blank">Try a sample strategy on BotSpot</a>.</p>
+    <div class="important-note lumibot-site-note" style="margin-top: 20px; padding: 18px 20px; background: var(--color-background-secondary); border: 1px solid var(--color-background-border); border-radius: 10px; color: var(--color-foreground-primary);">
+        <h3 style="margin-top: 0;">Build Faster or Watch Live</h3>
+        <p><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies without wiring your own data feeds, scheduler, or monitoring stack. <a href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &amp; MCP</a>.</p>
+        <p style="margin-bottom: 0;"><strong>Free Weekly Live Build:</strong> Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card. <a href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Save a Free Seat</a>.</p>
     </div>
     """
 }

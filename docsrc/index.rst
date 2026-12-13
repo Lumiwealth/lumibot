@@ -40,6 +40,31 @@ For local coding help, :doc:`install the free LumiBot trading skills <claude_cod
 Your running strategy's agents can get research tools too:
 :ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
 
+Build Faster or Watch Live
+**************************
+
+.. container:: lumibot-two-lane-grid
+
+   .. container:: lumibot-entry-card lumibot-lane-card
+
+      **BotSpot Cloud & MCP**
+
+      Run hosted backtests, access SEC and market data, schedule live cloud bots, and connect Claude, ChatGPT, Codex, or Cursor.
+
+      .. raw:: html
+
+         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-cloud" href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot&amp;utm_content=home_top_cloud">Explore BotSpot Cloud &amp; MCP</a></p>
+
+   .. container:: lumibot-entry-card lumibot-lane-card lumibot-lane-card-challenge
+
+      **Free Weekly Live Build**
+
+      Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card.
+
+      .. raw:: html
+
+         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-challenge" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Save a Free Seat</a></p>
+
 Three ways to build a strategy
 *******************************
 
@@ -101,8 +126,8 @@ team. To run that existing example directly:
 
 .. _strategy-botspot-research:
 
-Give your agents superpowers—for free
--------------------------------------
+Give your agents superpowers, for free
+--------------------------------------
 
 **Add BotSpot MCP to your LumiBot strategy.** Give its AI agents economic data,
 news and SEC documents, Marketplace strategies and Community knowledge through
@@ -242,8 +267,9 @@ Table of Contents
    :caption: Start here
 
    Home <self>
-   Build and Deploy with BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots&sample=lumibot_deploy_sample>
+   Build and Deploy with BotSpot <https://botspot.trade/agents?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots>
    BotSpot MCP Integration <botspot_mcp>
+   Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=sidebar_top_challenge>
    Claude Code, Codex and Cursor <claude_code_codex_cursor>
    Start Here / Python Setup <getting_started>
    The lumibot Command <cli>

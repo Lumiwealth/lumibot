@@ -90,6 +90,24 @@ def _webull_data_for_broker(broker):
     return WebullData(_webull_config())
 
 
+def _public_config():
+    return {
+        "API_SECRET": os.environ.get("PUBLIC_API_SECRET"),
+        "ACCESS_TOKEN": os.environ.get("PUBLIC_ACCESS_TOKEN"),
+        "ACCOUNT_ID": os.environ.get("PUBLIC_ACCOUNT_ID"),
+        "BASE_URL": os.environ.get("PUBLIC_BASE_URL"),
+    }
+
+
+def _public_data_for_broker(broker):
+    if broker is not None and broker.name.lower() == "public":
+        return broker.data_source
+
+    from .data_sources import PublicData
+
+    return PublicData(_public_config())
+
+
 def _broker_class(name: str):
     from . import brokers
 
@@ -111,6 +129,7 @@ _BROKER_CLASS_NAMES = {
     "Kalshi",
     "Tastytrade",
     "Webull",
+    "Public",
 }
 
 
@@ -749,6 +768,11 @@ def _build_default_live_credentials():
                 _webull_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
             )
             data_source = broker.data_source
+        elif broker_name in ("public", "public.com", "public_com"):
+            broker = _broker_class("Public")(
+                _public_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
         elif broker_name == "tradier":
             broker = _broker_class("Tradier")(TRADIER_CONFIG, connect_stream=connect_stream)
         elif broker_name in ("ccxt", "coinbase"):
@@ -913,6 +937,8 @@ def _build_default_live_credentials():
                 data_source = _tastytrade_data_for_broker(broker)
             elif data_name == "webull":
                 data_source = _webull_data_for_broker(broker)
+            elif data_name in ("public", "public.com", "public_com"):
+                data_source = _public_data_for_broker(broker)
             elif data_name == "tradier":
                 from .data_sources import TradierData
                 data_source = TradierData(TRADIER_CONFIG)
@@ -1074,6 +1100,11 @@ elif not is_backtesting or is_backtesting.lower() == "false":
         elif trading_broker_name.lower() == "webull":
             broker = _broker_class("Webull")(
                 _webull_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
+        elif trading_broker_name.lower() in ("public", "public.com", "public_com"):
+            broker = _broker_class("Public")(
+                _public_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
             )
             data_source = broker.data_source
         elif trading_broker_name.lower() == "tradier":
@@ -1253,6 +1284,8 @@ elif not is_backtesting or is_backtesting.lower() == "false":
                 data_source = _tastytrade_data_for_broker(broker)
             elif data_source_name.lower() == "webull":
                 data_source = _webull_data_for_broker(broker)
+            elif data_source_name.lower() in ("public", "public.com", "public_com"):
+                data_source = _public_data_for_broker(broker)
             elif data_source_name.lower() == "tradier":
                 from .data_sources import TradierData
                 data_source = TradierData(TRADIER_CONFIG)

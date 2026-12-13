@@ -15,6 +15,7 @@ EXPECTED = {
     "schwab": (STOPS, LINKED),
     "tastytrade": (STOPS, PACKAGES),
     "webull": (TRAILS, PACKAGES),
+    "public": (TRAILS, PACKAGES),
     "bitunix": (BASIC, (*SIMPLE, "bracket", "oto")),
     "polymarket": (BASIC, SIMPLE),
     "tradovate": (STOPS, SIMPLE),
@@ -46,6 +47,13 @@ TASTYTRADE = {
     "option": (STOPS, PACKAGES),
     "future": (STOPS, LINKED),
     "crypto": ((), ()),
+}
+
+PUBLIC = {
+    "stock": (TRAILS, LINKED),
+    "option": (STOPS, PACKAGES),
+    "crypto": (STOPS, SIMPLE),
+    "future": ((), ()),
 }
 
 

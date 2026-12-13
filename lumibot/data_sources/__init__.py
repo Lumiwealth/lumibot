@@ -26,6 +26,7 @@ _NAME_TO_MODULE = {
     "PolymarketData": "polymarket_data",
     "PolygonDataBacktesting": "polygon_backtesting",
     "ProjectXData": "projectx_data",
+    "PublicData": "public_data",
     "SchwabData": "schwab_data",
     "TradierData": "tradier_data",
     "TradovateData": "tradovate_data",

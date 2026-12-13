@@ -2,6 +2,11 @@
 
 ## 4.6.126 - Unreleased
 
+### Changed
+- Unified Alpaca OCC option bar caching (`lumibot/tools/alpaca_history.py`, `lumibot/tools/option_bar_bundle.py`, `lumibot/tools/shared_bar_cache.py`) so both expired and active OCC option contracts bundle per `(root, YYYY-MM, timestep)` Parquet file with read-only legacy `bars/v2/alpaca/` fallback, zero per-contract option S3 writes, strict live vs. settled separation (unsettled windows always fetch fresh and never cache), and an active-contract `EMPTY_SETTLE` (24h) `confirmed_empty` guard.
+- Added multi-interval coverage tracking (`lumibot_coverage_intervals`) alongside backward-compatible single-interval `lumibot_coverage`, per-path locking, unchanged-content upload skipping, and a coalescing background uploader (`_BundleUploader`, `flush_option_bundle_writes`, `pending_option_bundle_writes`) to `option_bar_bundle.py`.
+- Added read-only `persist=False` mode to `shared_bar_cache.read_bars_many()`, `confirmedEmpty` adjacent/overlapping marker coalescing in `_merge_markers()`, unchanged remote-partition PUT skipping, an `allow_remote_put` cache manager hook, and unified flushing of deferred option bundle writes in `flush_shared_bar_writes()`.
+
 ## 4.6.125 - 2026-12-13
 
 ### Changed

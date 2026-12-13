@@ -646,6 +646,10 @@ def _make_rate_limit_429_error(adapter_name: str) -> Exception:
         from lumibot.tools.tastytrade_helpers import TastytradeError
 
         return TastytradeError(429, "rate-limit-exceeded", uncertain=True)
+    if adapter_name == "public":
+        from lumibot.tools.public_helpers import PublicAPIError
+
+        return PublicAPIError("order submission", status=429, code="RATE_LIMITED", uncertain=True)
     if adapter_name == "webull":
         class _Webull429(RuntimeError):
             def get_http_status(self):

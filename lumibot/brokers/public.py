@@ -46,6 +46,7 @@ logger = getLogger(__name__)
 _ORDER_TYPES_TO_WIRE = {
     Order.OrderType.MARKET: "MARKET",
     Order.OrderType.LIMIT: "LIMIT",
+    Order.OrderType.SMART_LIMIT: "LIMIT",
     Order.OrderType.STOP: "STOP",
     Order.OrderType.STOP_LIMIT: "STOP_LIMIT",
     Order.OrderType.TRAIL: "TRAILING_STOP",
@@ -752,7 +753,11 @@ class Public(Broker):
         if wire_type is None:
             raise ValueError(f"Public.com unsupported order type: {order.order_type!r}")
 
-        if is_contingent and order.order_type not in (Order.OrderType.MARKET, Order.OrderType.LIMIT):
+        if is_contingent and order.order_type not in (
+            Order.OrderType.MARKET,
+            Order.OrderType.LIMIT,
+            Order.OrderType.SMART_LIMIT,
+        ):
             raise ValueError(
                 f"Public.com {order_class.upper()} entry orders must be MARKET or LIMIT"
             )
@@ -770,7 +775,7 @@ class Public(Broker):
             payload["trailingStop"] = trailing_spec
         else:
             payload["orderType"] = wire_type
-            if order.order_type == Order.OrderType.LIMIT:
+            if order.order_type in (Order.OrderType.LIMIT, Order.OrderType.SMART_LIMIT):
                 payload["limitPrice"] = positive_decimal_str(order.limit_price, "limitPrice")
             elif order.order_type == Order.OrderType.STOP:
                 payload["stopPrice"] = positive_decimal_str(order.stop_price, "stopPrice")
@@ -1218,7 +1223,7 @@ class Public(Broker):
                 if order.order_type == Order.OrderType.STOP_LIMIT:
                     order.stop_limit_price = float(require_decimal(effective_limit, "limitPrice"))
                     order.limit_price = order.stop_limit_price
-                elif order.order_type == Order.OrderType.LIMIT:
+                elif order.order_type in (Order.OrderType.LIMIT, Order.OrderType.SMART_LIMIT):
                     order.limit_price = float(require_decimal(effective_limit, "limitPrice"))
             if effective_stop is not None and order.order_type in (Order.OrderType.STOP, Order.OrderType.STOP_LIMIT):
                 order.stop_price = float(require_decimal(effective_stop, "stopPrice"))

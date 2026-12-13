@@ -1564,3 +1564,21 @@ tastytrade Open API
 
 See :doc:`brokers.tastytrade` for setup steps, supported order classes, and
 sandbox limitations.
+
+Public.com Trading API
+----------------------
+
+``PUBLIC_API_SECRET``
+   Personal Public.com API secret key exchanged for short-lived Bearer access
+   tokens against ``https://api.public.com``.
+
+``PUBLIC_ACCOUNT_ID``
+   Explicit Public.com brokerage account ID to trade.
+
+``PUBLIC_PAPER``
+   Public.com does not offer a paper trading sandbox; setting ``true`` is
+   refused so a paper configuration cannot silently route orders to a live
+   account.
+
+See :doc:`brokers.public` for setup steps, supported order classes, and live
+account notes.

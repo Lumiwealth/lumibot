@@ -30,6 +30,7 @@ _SUPPORTS_QTY_MODIFY = frozenset({
     "alpaca",
     "schwab",
     "webull",
+    "public",
     "bitunix",
     "projectx",
     "kalshi",

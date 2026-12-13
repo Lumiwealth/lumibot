@@ -136,3 +136,31 @@ Reliability, replacements & recovery
   executions by ``tradeId`` (even when ``orderId`` is omitted), distinguishes
   ``CANCELLED`` trade busts from order cancellations, reverses busted fill
   quantity idempotently, and triggers REST position/order reconciliation.
+
+Frequently asked questions
+--------------------------
+
+Does Public.com have a paper trading sandbox?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. Public.com currently executes all API requests against live brokerage accounts. LumiBot explicitly refuses ``PAPER=True`` on ``Public`` so a paper configuration can never silently route orders to real money.
+
+Which asset classes and order types work on Public.com?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Equities and ETFs support ``MARKET``, ``LIMIT``, ``SMART_LIMIT``, ``STOP``, ``STOP_LIMIT``, ``TRAILING_STOP``, and native ``BRACKET``, ``OTO``, and ``OCO`` orders. Listed options add 2 to 6 leg ``LIMIT`` packages, crypto supports simple orders, and dated futures are refused locally because Public.com has no futures endpoint.
+
+Why does LumiBot call Public.com REST directly instead of the third-party SDK?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Public's third-party Python SDK retries failed ``POST`` submissions multiple times by default, risking duplicate live orders. LumiBot's direct REST client retries transient errors strictly on ``GET`` reads and reconciles uncertain writes by client UUID before raising ``OrderSubmissionUncertain``.
+
+Does Public.com support extended-hours and overnight equity sessions?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Pass ``custom_params={"equityMarketSession": "EXTENDED"}`` or ``"TWENTY_FOUR_HOURS"`` on whole-share ``DAY`` equity orders. Contingent orders (``BRACKET``, ``OTO``, and ``OCO``) require the ``CORE`` session.
+
+How does LumiBot handle Public.com's 30-day order lookup window?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Public.com's direct order lookup and search endpoints cover the last 30 days. LumiBot falls back to ``GET /portfolio/v2`` open orders so active ``GTD`` orders older than 30 days are never falsely marked expired.

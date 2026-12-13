@@ -2,7 +2,7 @@ tastytrade Open API and LumiBot
 ===============================
 
 .. meta::
-   :description: Connect LumiBot to tastytrade's Open API using OAuth refresh tokens. Configure certification sandbox or live accounts, native brackets, OCO/OTO orders, multi-leg spreads, futures, and DXLink market data.
+   :description: Connect LumiBot to tastytrade with OAuth refresh tokens for stocks, options, spreads, futures, native OCO/OTO/brackets, and DXLink quotes.
 
 Use LumiBot with tastytrade's Open API via OAuth 2.0 refresh tokens. Start in
 the **certification sandbox** (``IS_SANDBOX=True``, the default) before moving
@@ -92,3 +92,31 @@ Order replacement, recovery, and restarts
 * In scheduled / one-shot mode (``connect_stream=False``), no background
   account WebSocket is opened; order reconciliation runs over bounded HTTP
   reads and native ``OCO``/``OTO``/``BRACKET`` exits remain active at the broker.
+
+Frequently asked questions
+--------------------------
+
+Does tastytrade support paper trading?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. tastytrade provides an isolated certification sandbox (``https://api.cert.tastyworks.com``) enabled by default with ``IS_SANDBOX=True``. Sandbox and production OAuth grants are separate and never fall back across environments.
+
+Which order types and asset classes are supported?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Stocks, ETFs, equity and index options (including 2 to 4 leg spreads), and dated futures support ``MARKET``, ``LIMIT``, ``SMART_LIMIT``, ``STOP``, ``STOP_LIMIT``, and native ``BRACKET`` (OTOCO), ``OTO``, and ``OCO`` complex orders. Cryptocurrency API trading is disabled by tastytrade and refused locally.
+
+How does LumiBot handle tastytrade order replacements and retries?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Because tastytrade does not enforce idempotency on repeated ``POST``/``PUT`` writes, LumiBot never blindly retries order mutations. Replacements track successor order IDs (``replacing-order-id`` and ``replaces-order-id``) across process restarts so cancellations always target the live successor.
+
+Does tastytrade support market data and option chains in LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. ``TastytradeData`` connects to dxFeed DXLink for live quotes, minute and daily historical candles, and nested equity, index, and futures option chains with finite-value sanitization for ``SMART_LIMIT`` execution.
+
+Can I run tastytrade strategies on a schedule without keeping a WebSocket open?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Set ``connect_stream=False`` for scheduled or one-shot strategies. LumiBot reconciles orders over bounded HTTP polling and restores active order lineage through ``export_order_state`` and ``restore_order_state``.

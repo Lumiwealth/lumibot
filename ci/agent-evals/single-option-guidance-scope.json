@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.125",
+  "package_version": "4.6.126",
   "cases": [],
-  "no_cases_reason": "4.6.125 version bump republishing the consolidated 4.6.124 broker, IBKR futures, QueueClient cancellation, and perpetual backtesting release. The retained options_unequal_call_ratio_atomic_open case constructs PandasDataBacktesting directly on standard equity options and does not invoke Webull, Schwab, Bitunix, Polymarket, Tradovate, CCXT, Alpaca live adapters, live checkpoint pruning, IBKR/routed cont_future prefetching, QueueClient, SMART_LIMIT repricing, or perpetual contracts. No option guidance, agent prompt, tool, or non-perpetual PandasDataBacktesting execution logic changed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.126 adds new live broker/data adapters (Tastytrade, Public.com), fixes Asset futures-options key collision (scoped strictly to OPTION with FUTURE/CONT_FUTURE/CRYPTO_FUTURE underlying_asset), fixes Schwab SMART_LIMIT order builder mapping, and expands tests/broker_conformance/ to 12 invariants across 16 adapters. The retained options_unequal_call_ratio_atomic_open case constructs PandasDataBacktesting directly on standard equity options (underlying_asset is not a future) and never invokes Tastytrade, Public.com, or Schwab. No option guidance, agent prompt, tool, or non-futures-option execution logic changed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

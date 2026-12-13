@@ -1,6 +1,15 @@
 # Changelog
 
-## 4.6.126 - Unreleased
+## 4.6.126 - 2026-12-13
+
+### Added
+- Added native `Tastytrade` broker and `TastytradeData` (DXLink) integration with OAuth 2.0 refresh-token auth, stocks, options, multi-leg spreads, futures, native `BRACKET`/`OTO`/`OCO` complex orders, replacement successor-ID restart recovery, and `ORDER_SUPPORT_BY_ASSET`.
+- Added native `Public` (`Public.com`) broker and `PublicData` integration built directly on Public's REST API (zero silent `POST` retries, stocks/options/multi-leg/crypto, native `BRACKET`/`OTO`/`OCO`, trailing stops, 30-day lookup guard, trade-bust reconciliation, and explicit `PAPER=True` refusal).
+- Upgraded `tests/broker_conformance/` to 12 universal invariants across 16 broker adapters plus stateful order-lifecycle fuzzing (adding `429` rate-limit non-duplication, cross-broker `SMART_LIMIT` lifecycle/repricing guardrails, and per-asset `BRACKET`/`OCO`/`OTO` lifecycle honesty).
+
+### Fixed
+- Fixed `Asset` futures-options dictionary key collision when two options share strike/expiration/right across different underlying futures contract months (`lumibot/entities/asset.py`).
+- Fixed Schwab `SMART_LIMIT` order repricing failing template lookup because `Order.OrderType.SMART_LIMIT` was omitted from `_prepare_stock_order_builder`, `_prepare_option_order_builder`, and `_create_order_spec_fallback` (`lumibot/brokers/schwab.py`).
 
 ## 4.6.125 - 2026-12-13
 

@@ -254,14 +254,26 @@ class TastytradeClient:
         with self._lock:
             now = time.monotonic()
             if force_refresh or self._access is None or now >= self._expires:
-                result = self._send("POST", "/oauth/token", {}, self._grant)
+                result: dict[str, Any] | None = None
+                for attempt in range(4):
+                    try:
+                        result = self._send("POST", "/oauth/token", {}, self._grant)
+                        break
+                    except TastytradeError as exc:
+                        if attempt == 3 or not (exc.status == 429 or exc.status >= 500 or exc.status == 0):
+                            raise
+                        delay = self._last_retry_after
+                        if delay is None:
+                            delay = min(8.0, (2 ** attempt) + uniform(0.0, 0.5))
+                        time.sleep(delay)
+                assert result is not None
                 token = result.get("access_token")
                 if not token or not isinstance(token, str):
                     raise TastytradeError(401, "missing-access-token")
                 expires_in = int(result.get("expires_in") or 900)
                 margin = 60 if expires_in > 120 else max(1, expires_in // 4)
                 self._access = token
-                self._expires = now + max(1, expires_in - margin)
+                self._expires = time.monotonic() + max(1, expires_in - margin)
             return self._access
 
     def request_envelope(
@@ -274,10 +286,14 @@ class TastytradeClient:
         verb = str(method).upper()
         token = self.access_token()
         headers: dict[str, str] = {"Authorization": "Bearer " + token}
-        if "/orders" in path or "/complex-orders" in path:
+        # Tastytrade's /orders POST/PUT/GET endpoints require Accept-Version: 20261012,
+        # whereas /complex-orders and DELETE endpoints return HTTP 500 if that header is sent.
+        if verb != "DELETE" and "/orders" in path and "/complex-orders" not in path:
             headers["Accept-Version"] = TASTYTRADE_ORDER_API_VERSION
 
-        for attempt in range(3):
+        # Only read-only calls (GET and side-effect-free /dry-run previews) may retry on transient errors.
+        is_readonly = verb == "GET" or (verb == "POST" and path.endswith("/dry-run"))
+        for attempt in range(4):
             try:
                 return self._send(verb, path, headers, body, params)
             except TastytradeError as exc:
@@ -285,7 +301,7 @@ class TastytradeClient:
                     with self._lock:
                         if self._access == token:
                             self._expires = 0.0
-                if verb != "GET" or attempt == 2:
+                if not is_readonly or attempt == 3:
                     raise
                 if exc.status == 401 and attempt == 0:
                     token = self.access_token(force_refresh=True)

@@ -30,7 +30,13 @@ from lumibot.data_sources import TastytradeData
 from lumibot.entities import Asset, Order, Quote, SmartLimitConfig, SmartLimitPreset
 from lumibot.strategies import Strategy
 from lumibot.strategies.strategy_executor import StrategyExecutor
-from lumibot.tools.tastytrade_helpers import CERT_REST_HOST, TASTYTRADE_ORDER_API_VERSION, TastytradeError
+from lumibot.tools.tastytrade_helpers import (
+    CERT_REST_HOST,
+    TASTYTRADE_ORDER_API_VERSION,
+    TastytradeClient,
+    TastytradeError,
+    TastytradeSubmissionUncertain,
+)
 
 pytestmark = pytest.mark.apitest
 TERMINAL = frozenset({
@@ -97,18 +103,18 @@ class _IndependentObserver:
             pytest.fail(f"Independent certification OAuth failed ({reply.status_code})")
         self.headers["Authorization"] = "Bearer " + reply.json()["access_token"]
 
-    def _hdrs(self, path: str) -> dict[str, str]:
-        if "/orders" in path or "/complex-orders" in path:
+    def _hdrs(self, path: str, *, method: str = "GET") -> dict[str, str]:
+        if method != "DELETE" and "/orders" in path and "/complex-orders" not in path:
             return {**self.headers, "Accept-Version": TASTYTRADE_ORDER_API_VERSION}
         return dict(self.headers)
 
     def read(self, path: str):
         url = CERT_REST_HOST + "/accounts/" + self.account_number + path
         last_status = 0
-        for delay in (0.0, 0.5, 1.0, 2.0):
+        for delay in (0.0, 0.5, 1.0, 2.0, 3.0, 4.0):
             if delay:
                 sleep(delay)
-            reply = self.session.get(url, headers=self._hdrs(path), timeout=15, allow_redirects=False)
+            reply = self.session.get(url, headers=self._hdrs(path, method="GET"), timeout=15, allow_redirects=False)
             last_status = reply.status_code
             if reply.status_code == 200:
                 return reply.json()["data"]
@@ -118,7 +124,7 @@ class _IndependentObserver:
 
     def cancel_raw(self, path: str) -> int:
         url = CERT_REST_HOST + "/accounts/" + self.account_number + path
-        reply = self.session.delete(url, headers=self._hdrs(path), timeout=15, allow_redirects=False)
+        reply = self.session.delete(url, headers=self._hdrs(path, method="DELETE"), timeout=15, allow_redirects=False)
         return reply.status_code
 
     def live_orders(self) -> list[dict]:
@@ -186,10 +192,24 @@ def observer(cert_config):
     obs.session.close()
 
 
-def _make_broker_and_strategy(cert_config, name: str = "CertBattleTest"):
-    broker = Tastytrade(cert_config, connect_stream=False, start_orders_thread=False, enable_account_stream=False)
+@pytest.fixture(scope="module")
+def shared_client(cert_config):
+    client = TastytradeClient(cert_config)
+    yield client
+    client.close()
+
+
+def _make_broker_and_strategy(cert_config, name: str = "CertBattleTest", trading_client=None):
+    broker = Tastytrade(
+        cert_config,
+        trading_client=trading_client,
+        connect_stream=False,
+        start_orders_thread=False,
+        enable_account_stream=False,
+    )
     strategy = Strategy(
         broker=broker,
+        data_source=broker.data_source,
         name=name,
         risk_free_rate=0,
         synchronize_broker_on_start=False,
@@ -199,9 +219,41 @@ def _make_broker_and_strategy(cert_config, name: str = "CertBattleTest"):
     return broker, strategy
 
 
-def test_cert_01_auth_balances_positions(cert_config, observer):
+def _cert_submit_guard(observer: _IndependentObserver, attempt_fn, *, attempts: int = 4):
+    """Handle Tastytrade cert sandbox's intermittent pre-write 500s safely.
+
+    Production Tastytrade never auto-retries uncertain writes. In this cert test
+    only, if TastytradeSubmissionUncertain is raised and our independent observer
+    verifies zero open orders were created, we build and submit a fresh order.
+    """
+    last_exc = None
+    for idx in range(attempts):
+        try:
+            return attempt_fn()
+        except TastytradeSubmissionUncertain as exc:
+            last_exc = exc
+            observer.assert_flat()
+            if idx < attempts - 1:
+                sleep(0.75 * (idx + 1))
+    raise last_exc
+
+
+def _cert_modify_guard(order: Order, modify_fn, *, attempts: int = 3):
+    """Handle Tastytrade cert sandbox's intermittent pre-write 500s on PUT."""
+    last_exc = None
+    for idx in range(attempts):
+        try:
+            return modify_fn()
+        except TastytradeSubmissionUncertain as exc:
+            last_exc = exc
+            if idx < attempts - 1:
+                sleep(0.75 * (idx + 1))
+    raise last_exc
+
+
+def test_cert_01_auth_balances_positions(cert_config, observer, shared_client):
     observer.assert_flat()
-    broker, _ = _make_broker_and_strategy(cert_config)
+    broker, _ = _make_broker_and_strategy(cert_config, trading_client=shared_client)
     try:
         assert broker.is_paper and broker.trading_client.host == CERT_REST_HOST
         t0 = monotonic()
@@ -221,15 +273,15 @@ def test_cert_01_auth_balances_positions(cert_config, observer):
         assert Decimal(str(total)) == Decimal(str(raw_bal["net-liquidating-value"]))
         assert positions == []
         print(
-            f"\n[CERT 01] oauth={observer.oauth_ms}ms select={select_ms}ms "
+            f"\n[CERT 01] select={select_ms}ms "
             f"balances={bal_ms}ms positions={pos_ms}ms cash={cash:.2f} nlv={total:.2f}"
         )
     finally:
         broker.cleanup_streams()
 
 
-def test_cert_02_chains_quotes_and_history(cert_config):
-    data = TastytradeData(cert_config)
+def test_cert_02_chains_quotes_and_history(cert_config, shared_client):
+    data = TastytradeData(cert_config, data_client=shared_client)
     try:
         equity = Asset("AAPL")
         t0 = monotonic()
@@ -274,18 +326,22 @@ def test_cert_02_chains_quotes_and_history(cert_config):
         data.shutdown()
 
 
-def test_cert_03_stock_place_amend_and_cancel(cert_config, observer):
+def test_cert_03_stock_place_amend_and_cancel(cert_config, observer, shared_client):
     observer.assert_flat()
-    broker, strategy = _make_broker_and_strategy(cert_config)
+    broker, strategy = _make_broker_and_strategy(cert_config, trading_client=shared_client)
     tracked_ids: set[str] = set()
     ext_ids: set[str] = set()
     try:
         asset = Asset("TK")
-        order = strategy.create_order(asset, 1, "buy", time_in_force="day", limit_price=1.07)
-        ext_ids.add(str(order.identifier))
+
+        def _submit_stock():
+            o = strategy.create_order(asset, 1, "buy", time_in_force="day", limit_price=1.07)
+            ext_ids.add(str(o.identifier))
+            strategy.submit_order(o)
+            return o
 
         t0 = monotonic()
-        strategy.submit_order(order)
+        order = _cert_submit_guard(observer, _submit_stock)
         place_ms = _elapsed_ms(t0)
         assert str(order.identifier).isdecimal()
         first_id = str(order.identifier)
@@ -295,7 +351,7 @@ def test_cert_03_stock_place_amend_and_cancel(cert_config, observer):
 
         sleep(0.8)
         t1 = monotonic()
-        updated = strategy.modify_order(order, limit_price=1.06)
+        updated = _cert_modify_guard(order, lambda: strategy.modify_order(order, limit_price=1.06))
         amend_ms = _elapsed_ms(t1)
         assert updated is order
         second_id = str(order.identifier)
@@ -322,9 +378,9 @@ def test_cert_03_stock_place_amend_and_cancel(cert_config, observer):
         observer.assert_flat()
 
 
-def test_cert_04_single_option_place_amend_and_cancel(cert_config, observer):
+def test_cert_04_single_option_place_amend_and_cancel(cert_config, observer, shared_client):
     observer.assert_flat()
-    broker, strategy = _make_broker_and_strategy(cert_config)
+    broker, strategy = _make_broker_and_strategy(cert_config, trading_client=shared_client)
     tracked_ids: set[str] = set()
     ext_ids: set[str] = set()
     try:
@@ -336,11 +392,14 @@ def test_cert_04_single_option_place_amend_and_cancel(cert_config, observer):
         low_strike = strikes[max(0, len(strikes) // 6)]
         opt = Asset("AAPL", "option", expiration=date.fromisoformat(exp_str), strike=low_strike, right="PUT")
 
-        order = strategy.create_order(opt, 1, Order.OrderSide.BUY_TO_OPEN, time_in_force="day", limit_price=0.05)
-        ext_ids.add(str(order.identifier))
+        def _submit_opt():
+            o = strategy.create_order(opt, 1, Order.OrderSide.BUY_TO_OPEN, time_in_force="day", limit_price=0.05)
+            ext_ids.add(str(o.identifier))
+            strategy.submit_order(o)
+            return o
 
         t0 = monotonic()
-        strategy.submit_order(order)
+        order = _cert_submit_guard(observer, _submit_opt)
         place_ms = _elapsed_ms(t0)
         assert str(order.identifier).isdecimal()
         first_id = str(order.identifier)
@@ -349,7 +408,7 @@ def test_cert_04_single_option_place_amend_and_cancel(cert_config, observer):
 
         sleep(0.8)
         t1 = monotonic()
-        strategy.modify_order(order, limit_price=0.06)
+        _cert_modify_guard(order, lambda: strategy.modify_order(order, limit_price=0.06))
         amend_ms = _elapsed_ms(t1)
         second_id = str(order.identifier)
         tracked_ids.add(second_id)
@@ -373,9 +432,9 @@ def test_cert_04_single_option_place_amend_and_cancel(cert_config, observer):
         observer.assert_flat()
 
 
-def test_cert_05_multileg_vertical_spread_dry_run_and_live(cert_config, observer):
+def test_cert_05_multileg_vertical_spread_dry_run_and_live(cert_config, observer, shared_client):
     observer.assert_flat()
-    broker, strategy = _make_broker_and_strategy(cert_config)
+    broker, strategy = _make_broker_and_strategy(cert_config, trading_client=shared_client)
     tracked_ids: set[str] = set()
     ext_ids: set[str] = set()
     try:
@@ -388,22 +447,28 @@ def test_cert_05_multileg_vertical_spread_dry_run_and_live(cert_config, observer
         long_put = Asset("AAPL", "option", expiration=date.fromisoformat(exp_str), strike=high_s, right="PUT")
         short_put = Asset("AAPL", "option", expiration=date.fromisoformat(exp_str), strike=low_s, right="PUT")
 
-        legs = [
-            strategy.create_order(
-                long_put, 1, Order.OrderSide.BUY_TO_OPEN, order_type=Order.OrderType.LIMIT, limit_price=0.10
-            ),
-            strategy.create_order(
-                short_put, 1, Order.OrderSide.SELL_TO_OPEN, order_type=Order.OrderType.LIMIT, limit_price=0.05
-            ),
-        ]
+        def _make_legs():
+            return [
+                strategy.create_order(
+                    long_put, 1, Order.OrderSide.BUY_TO_OPEN, order_type=Order.OrderType.LIMIT, limit_price=0.10
+                ),
+                strategy.create_order(
+                    short_put, 1, Order.OrderSide.SELL_TO_OPEN, order_type=Order.OrderType.LIMIT, limit_price=0.05
+                ),
+            ]
 
         t0 = monotonic()
-        preview = broker.preview_multileg_order(legs, order_type="debit", duration="day", price="0.05")
+        preview = broker.preview_multileg_order(_make_legs(), order_type="debit", duration="day", price="0.05")
         dry_ms = _elapsed_ms(t0)
         assert isinstance(preview, dict)
 
         t1 = monotonic()
-        submitted_list = broker.submit_orders(legs, is_multileg=True, order_type="debit", duration="day", price="0.05")
+        submitted_list = _cert_submit_guard(
+            observer,
+            lambda: broker.submit_orders(
+                _make_legs(), is_multileg=True, order_type="debit", duration="day", price="0.05"
+            ),
+        )
         place_ms = _elapsed_ms(t1)
         parent = submitted_list[0]
         live_status = parent.status
@@ -429,28 +494,31 @@ def test_cert_05_multileg_vertical_spread_dry_run_and_live(cert_config, observer
         observer.assert_flat()
 
 
-def test_cert_06_complex_orders_oco_oto_bracket(cert_config, observer):
+def test_cert_06_complex_orders_oco_oto_bracket(cert_config, observer, shared_client):
     observer.assert_flat()
-    broker, strategy = _make_broker_and_strategy(cert_config)
+    broker, strategy = _make_broker_and_strategy(cert_config, trading_client=shared_client)
     tracked_ids: set[str] = set()
     ext_ids: set[str] = set()
     complex_ids: set[str] = set()
     try:
         asset = Asset("TK")
+
+        def _make_bracket():
+            return strategy.create_order(
+                asset,
+                1,
+                "buy",
+                order_type=Order.OrderType.LIMIT,
+                order_class=Order.OrderClass.BRACKET,
+                limit_price=1.05,
+                secondary_limit_price=1.35,
+                secondary_stop_price=0.85,
+                time_in_force="day",
+            )
+
         # 1. OTOCO Bracket dry-run + live submit & cancel
-        bracket = strategy.create_order(
-            asset,
-            1,
-            "buy",
-            order_type=Order.OrderType.LIMIT,
-            order_class=Order.OrderClass.BRACKET,
-            limit_price=1.05,
-            secondary_limit_price=1.35,
-            secondary_stop_price=0.85,
-            time_in_force="day",
-        )
         t0 = monotonic()
-        br_preview = broker.preview_order(bracket)
+        br_preview = broker.preview_order(_make_bracket())
         br_dry_ms = _elapsed_ms(t0)
         assert isinstance(br_preview, dict)
 
@@ -492,9 +560,14 @@ def test_cert_06_complex_orders_oco_oto_bracket(cert_config, observer):
         oco_dry_ms = _elapsed_ms(t2)
 
         # 4. Live OTOCO Bracket placement + cancel!
-        ext_ids.add(str(bracket.identifier))
+        def _submit_bracket():
+            b = _make_bracket()
+            ext_ids.add(str(b.identifier))
+            broker.submit_order(b)
+            return b
+
         t3 = monotonic()
-        broker.submit_order(bracket)
+        bracket = _cert_submit_guard(observer, _submit_bracket)
         br_place_ms = _elapsed_ms(t3)
         br_live_outcome = str(bracket.status)
         br_cancel_ms = None
@@ -508,10 +581,7 @@ def test_cert_06_complex_orders_oco_oto_bracket(cert_config, observer):
                     tracked_ids.add(str(ch.identifier))
             observer.wait_order(bracket.identifier)
             t4 = monotonic()
-            if cid:
-                broker._request("DELETE", f"/complex-orders/{cid}")
-            else:
-                broker.cancel_order(bracket)
+            broker.cancel_order(bracket)
             br_cancel_ms = _elapsed_ms(t4)
             observer.wait_order(bracket.identifier, expect_terminal=True)
             br_live_outcome = "placed_and_canceled"
@@ -526,9 +596,9 @@ def test_cert_06_complex_orders_oco_oto_bracket(cert_config, observer):
         observer.assert_flat()
 
 
-def test_cert_07_smart_limit_submit_reprice_cancel(cert_config, observer, monkeypatch):
+def test_cert_07_smart_limit_submit_reprice_cancel(cert_config, observer, shared_client, monkeypatch):
     observer.assert_flat()
-    broker, strategy = _make_broker_and_strategy(cert_config, name="CertSmartLimit")
+    broker, strategy = _make_broker_and_strategy(cert_config, name="CertSmartLimit", trading_client=shared_client)
     executor = StrategyExecutor(strategy=strategy)
     strategy._executor = executor
     tracked_ids: set[str] = set()
@@ -545,20 +615,25 @@ def test_cert_07_smart_limit_submit_reprice_cancel(cert_config, observer, monkey
             ),
         )
         cfg = SmartLimitConfig(preset=SmartLimitPreset.FAST, final_price_pct=1.0, step_seconds=5, final_hold_seconds=10)
-        order = strategy.create_order(
-            asset,
-            1,
-            "buy",
-            order_type=Order.OrderType.SMART_LIMIT,
-            smart_limit=cfg,
-            time_in_force="day",
-        )
-        ext_ids.add(str(order.identifier))
 
         now = [100.0]
         monkeypatch.setattr("lumibot.strategies.strategy_executor.time.monotonic", lambda: now[0])
+
+        def _submit_sl():
+            o = strategy.create_order(
+                asset,
+                1,
+                "buy",
+                order_type=Order.OrderType.SMART_LIMIT,
+                smart_limit=cfg,
+                time_in_force="day",
+            )
+            ext_ids.add(str(o.identifier))
+            strategy.submit_order(o)
+            return o
+
         t0 = monotonic()
-        strategy.submit_order(order)
+        order = _cert_submit_guard(observer, _submit_sl)
         submit_ms = _elapsed_ms(t0)
         assert str(order.identifier).isdecimal()
         first_id = str(order.identifier)
@@ -578,6 +653,14 @@ def test_cert_07_smart_limit_submit_reprice_cancel(cert_config, observer, monkey
         executor._process_smart_limit_orders()
         reprice_ms = _elapsed_ms(t1)
         second_id = str(order.identifier)
+        if second_id == first_id:
+            # If cert threw a transient 500 on step 1 PUT, SMART_LIMIT stays alive safely and step 2 reprices!
+            sleep(0.8)
+            now[0] = 111.0
+            t1 = monotonic()
+            executor._process_smart_limit_orders()
+            reprice_ms = _elapsed_ms(t1)
+            second_id = str(order.identifier)
         tracked_ids.add(second_id)
         assert second_id != first_id
         observer.wait_order(second_id)
@@ -600,17 +683,21 @@ def test_cert_07_smart_limit_submit_reprice_cancel(cert_config, observer, monkey
         observer.assert_flat()
 
 
-def test_cert_08_restart_recovery_and_successor_cancel(cert_config, observer):
+def test_cert_08_restart_recovery_and_successor_cancel(cert_config, observer, shared_client):
     """Fresh-process restart recovery: export -> new Tastytrade -> restore -> discover successor & cancel."""
     observer.assert_flat()
-    broker1, strategy1 = _make_broker_and_strategy(cert_config, name="CertRestart")
+    broker1, strategy1 = _make_broker_and_strategy(cert_config, name="CertRestart", trading_client=shared_client)
     broker2 = None
     tracked_ids: set[str] = set()
     ext_ids: set[str] = set()
     try:
-        order = strategy1.create_order(Asset("TK"), 1, "buy", time_in_force="day", limit_price=1.05)
-        ext_ids.add(str(order.identifier))
-        strategy1.submit_order(order)
+        def _submit_restart():
+            o = strategy1.create_order(Asset("TK"), 1, "buy", time_in_force="day", limit_price=1.05)
+            ext_ids.add(str(o.identifier))
+            strategy1.submit_order(o)
+            return o
+
+        order = _cert_submit_guard(observer, _submit_restart)
         first_id = str(order.identifier)
         tracked_ids.add(first_id)
         observer.wait_order(first_id)
@@ -618,7 +705,7 @@ def test_cert_08_restart_recovery_and_successor_cancel(cert_config, observer):
         # Save checkpoint BEFORE amend (simulating crash right after amend before checkpoint flush!)
         stale_checkpoint = broker1.export_order_state("CertRestart")
         sleep(0.8)
-        strategy1.modify_order(order, limit_price=1.04)
+        _cert_modify_guard(order, lambda: strategy1.modify_order(order, limit_price=1.04))
         second_id = str(order.identifier)
         tracked_ids.add(second_id)
         observer.wait_order(second_id)
@@ -626,7 +713,13 @@ def test_cert_08_restart_recovery_and_successor_cancel(cert_config, observer):
 
         # Spin up a brand-new Tastytrade broker instance restoring the stale checkpoint (which only knows first_id!).
         t0 = monotonic()
-        broker2 = Tastytrade(cert_config, connect_stream=False, start_orders_thread=False, enable_account_stream=False)
+        broker2 = Tastytrade(
+            cert_config,
+            trading_client=shared_client,
+            connect_stream=False,
+            start_orders_thread=False,
+            enable_account_stream=False,
+        )
         broker2.restore_order_state(stale_checkpoint, "CertRestart")
         restored = broker2.get_tracked_order(first_id)
         assert restored is not None

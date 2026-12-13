@@ -597,13 +597,17 @@ def test_ccxt_archetype_specific_invariants(monkeypatch):
         by_name["ccxt_no_closed_fallback"].cleanup(fallback_ctx)
 
 
-def test_shared_strategy_replay_has_fills_and_no_broker_io():
+def test_shared_strategy_replay_has_fills_and_no_broker_io(monkeypatch):
     """Exercise the actual strategy loop with the transport guard still armed."""
     import pandas as pd
 
+    from lumibot import credentials
     from lumibot.backtesting import PandasDataBacktesting
     from lumibot.entities import Data
     from lumibot.strategies import Strategy
+
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCE", raising=False)
+    monkeypatch.setattr(credentials, "BACKTESTING_DATA_SOURCE", None, raising=False)
 
     asset, usd = Asset("TEST"), Asset("USD", "forex")
     times = pd.date_range("2026-01-06 10:00", periods=12, freq="min", tz="America/New_York")

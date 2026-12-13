@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from threading import Lock, Thread
@@ -544,7 +545,7 @@ class Tastytrade(Broker):
             if len(children) != 1:
                 raise ValueError("tastytrade OTO requires a trigger order and 1 contingent child order")
             trigger = self._build_order(order, allow_nested_child=True)
-            trigger["external-identifier"] = str(order.identifier)
+            trigger.pop("external-identifier", None)
             return {
                 "type": "OTO",
                 "trigger-order": trigger,
@@ -555,7 +556,7 @@ class Tastytrade(Broker):
             if len(children) not in (2, 4, 6):
                 raise ValueError("tastytrade OTOCO bracket requires 2, 4, or 6 contingent exit orders")
             trigger = self._build_order(order, allow_nested_child=True)
-            trigger["external-identifier"] = str(order.identifier)
+            trigger.pop("external-identifier", None)
             return {
                 "type": "OTOCO",
                 "trigger-order": trigger,
@@ -977,58 +978,75 @@ class Tastytrade(Broker):
     def cancel_order(self, order: Order) -> Any:
         # Always contact the broker (never silently no-op on local CANCELLING status).
         complex_id = (order.custom_params or {}).get("_tastytrade_complex_order_id")
-        if order.order_class == Order.OrderClass.OCO and complex_id:
-            return self._request("DELETE", "/complex-orders/" + _id(complex_id))
+        if order.order_class in (Order.OrderClass.OCO, Order.OrderClass.OTO, Order.OrderClass.BRACKET) and complex_id:
+            cid = _id(complex_id)
+            for attempt in range(3):
+                try:
+                    return self._request("DELETE", "/complex-orders/" + cid)
+                except TastytradeError as exc:
+                    if not (exc.uncertain and attempt < 2):
+                        if order.order_class == Order.OrderClass.OCO:
+                            raise
+                        break
+                    time.sleep(0.4 * (attempt + 1))
 
-        active_id = _id(self._resolve_active_id(order.identifier))
+        orig_active_id = _id(self._resolve_active_id(order.identifier))
+        active_id = orig_active_id
         with self._lock:
-            if active_id in self._cancel_pending:
+            if orig_active_id in self._cancel_pending:
                 return None
-            self._cancel_pending.add(active_id)
+            self._cancel_pending.add(orig_active_id)
 
         try:
-            return self._request("DELETE", "/orders/" + active_id)
-        except TastytradeError as exc:
-            # On 400/404/409/422 or uncertain 5xx, inspect exact order state and
-            # follow any replacing-order-id successor link before deciding outcome.
-            if exc.status in (400, 404, 409, 422) or exc.uncertain:
+            for attempt in range(4):
                 try:
-                    raw_row = self._pull_broker_order(active_id)
-                except (TastytradeError, ValueError):
-                    raw_row = None
-
-                if isinstance(raw_row, dict) and raw_row.get("id"):
-                    final_row = self._follow_replacement_chain(raw_row)
-                    final_id = _id(final_row["id"])
-                    final_status = str(final_row.get("status") or "")
-
-                    # If replaced by a live successor, adopt successor ID and cancel it once.
-                    if final_id != active_id:
-                        parsed_succ = self._parse_broker_order(final_row, order.strategy)
-                        if parsed_succ is not None:
-                            self._apply_replacement_identity(order, active_id, final_row, parsed_succ)
-                            if final_status not in _TERMINAL_WIRE_STATES:
-                                res = self._request("DELETE", "/orders/" + final_id)
-                                return res
-                            with self._lock:
-                                self._apply_direct_order_observation(order, parsed_succ)
-                            return None
-
-                    # Same order is already terminal (Filled / Cancelled / Expired / Rejected):
-                    # reconcile truthful status & fills without corrupting state.
-                    if final_status in _TERMINAL_WIRE_STATES:
+                    return self._request("DELETE", "/orders/" + active_id)
+                except TastytradeError as exc:
+                    # On 400/404/409/422 or uncertain 5xx/429, inspect exact order state and
+                    # follow any replacing-order-id successor link before deciding outcome.
+                    if exc.status in (400, 404, 409, 422) or exc.uncertain:
                         try:
-                            parsed = self._parse_broker_order(final_row, order.strategy)
-                        except ValueError:
-                            parsed = None
-                        if parsed is not None and _is_terminal_order(parsed):
-                            with self._lock:
-                                self._apply_direct_order_observation(order, parsed)
-                            return None
-            raise
+                            raw_row = self._pull_broker_order(active_id)
+                        except (TastytradeError, ValueError):
+                            raw_row = None
+
+                        if isinstance(raw_row, dict) and raw_row.get("id"):
+                            final_row = self._follow_replacement_chain(raw_row)
+                            final_id = _id(final_row["id"])
+                            final_status = str(final_row.get("status") or "")
+
+                            # If replaced by a live successor, adopt successor ID and loop to cancel it cleanly.
+                            if final_id != active_id:
+                                parsed_succ = self._parse_broker_order(final_row, order.strategy)
+                                if parsed_succ is not None:
+                                    self._apply_replacement_identity(order, active_id, final_row, parsed_succ)
+                                    if final_status not in _TERMINAL_WIRE_STATES:
+                                        active_id = final_id
+                                        continue
+                                    with self._lock:
+                                        self._apply_direct_order_observation(order, parsed_succ)
+                                    return None
+
+                            # Same order is already terminal (Filled / Cancelled / Expired / Rejected):
+                            # reconcile truthful status & fills without corrupting state.
+                            if final_status in _TERMINAL_WIRE_STATES:
+                                try:
+                                    parsed = self._parse_broker_order(final_row, order.strategy)
+                                except ValueError:
+                                    parsed = None
+                                if parsed is not None and _is_terminal_order(parsed):
+                                    with self._lock:
+                                        self._apply_direct_order_observation(order, parsed)
+                                    return None
+
+                        # DELETE is idempotent: if transient 5xx/429 left the order open, retry cleanly.
+                        if exc.uncertain and attempt < 3:
+                            time.sleep(0.4 * (attempt + 1))
+                            continue
+                    raise
         finally:
             with self._lock:
-                self._cancel_pending.discard(active_id)
+                self._cancel_pending.discard(orig_active_id)
 
     def set_closed_order_read_window(self, days: int | None) -> None:
         self._closed_order_read_days = days
@@ -1036,7 +1054,19 @@ class Tastytrade(Broker):
     def _pull_broker_order(self, identifier: Any) -> dict[str, Any] | None:
         resolved = self._resolve_active_id(identifier)
         if resolved.isdecimal():
-            return self._request("GET", "/orders/" + _id(resolved))
+            target_id = _id(resolved)
+            try:
+                return self._request("GET", "/orders/" + target_id)
+            except TastytradeError as exc:
+                # Tastytrade certification (and occasional order-api faults) return 500 on
+                # GET /orders/{id} while GET /orders/live returns the full order object.
+                if exc.status >= 500 or exc.status == 404:
+                    for row in self._pull_broker_all_orders():
+                        if str(row.get("id")) == target_id:
+                            return row
+                    if exc.status == 404:
+                        return None
+                raise
         rows = [r for r in self._pull_broker_all_orders() if r.get("external-identifier") == resolved]
         if len(rows) > 1:
             raise ValueError("Ambiguous tastytrade external identifier")

@@ -88,7 +88,7 @@ def test_certification_never_defaults_to_real_money_and_repr_hides_secrets():
         TastytradeClient({"CLIENT_SECRET": "s", "REFRESH_TOKEN": "r", "IS_SANDBOX": "maybe"})
 
 
-@pytest.mark.parametrize("method,expected_calls", [("GET", 3), ("POST", 1), ("PUT", 1), ("DELETE", 1)])
+@pytest.mark.parametrize("method,expected_calls", [("GET", 4), ("POST", 1), ("PUT", 1), ("DELETE", 1)])
 def test_rate_limit_retries_get_only_never_writes(monkeypatch, method, expected_calls):
     client = TastytradeClient({"CLIENT_SECRET": "fake", "REFRESH_TOKEN": "fake"})
     monkeypatch.setattr(client, "access_token", lambda **_: "sentinel")
@@ -100,6 +100,80 @@ def test_rate_limit_retries_get_only_never_writes(monkeypatch, method, expected_
         client.request(method, "/accounts/5WT/orders")
     assert exc_info.value.status == 429
     assert fault.call_count == expected_calls
+
+
+def test_dry_run_preview_retries_transient_500_while_live_complex_post_never_retries(monkeypatch):
+    client = TastytradeClient({"CLIENT_SECRET": "fake", "REFRESH_TOKEN": "fake"})
+    monkeypatch.setattr(client, "access_token", lambda **_: "sentinel")
+    monkeypatch.setattr("lumibot.tools.tastytrade_helpers.time.sleep", lambda _: None)
+
+    preview_calls = 0
+
+    def fake_preview(method, path, headers, body, params=None):
+        nonlocal preview_calls
+        preview_calls += 1
+        if preview_calls == 1:
+            raise TastytradeError(500, "transient", uncertain=True)
+        return {"data": {"ok": True}}
+
+    monkeypatch.setattr(client, "_send", fake_preview)
+    assert client.request("POST", "/accounts/5WT/complex-orders/dry-run", {"type": "OTOCO"}) == {"ok": True}
+    assert preview_calls == 2
+
+    live_fault = Mock(side_effect=TastytradeError(500, "transient", uncertain=True))
+    monkeypatch.setattr(client, "_send", live_fault)
+    with pytest.raises(TastytradeError):
+        client.request("POST", "/accounts/5WT/complex-orders", {"type": "OTOCO"})
+    assert live_fault.call_count == 1
+
+
+def test_oauth_token_refresh_retries_429_and_succeeds(monkeypatch):
+    client = TastytradeClient({"CLIENT_SECRET": "fake", "REFRESH_TOKEN": "fake"})
+    monkeypatch.setattr("lumibot.tools.tastytrade_helpers.time.sleep", lambda _: None)
+    calls = 0
+
+    def fake_send(method, path, headers, body, params=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TastytradeError(429, "rate-limit", uncertain=True)
+        return {"access_token": "tok-fresh", "expires_in": 900}
+
+    monkeypatch.setattr(client, "_send", fake_send)
+    assert client.access_token() == "tok-fresh"
+    assert calls == 2
+
+
+def test_cancel_discovered_successor_retries_transient_500(monkeypatch):
+    broker = _configured(object())
+    order = broker._parse_broker_order(_equity_row(id=51), "strat")
+    broker._process_new_order(order)
+    monkeypatch.setattr("lumibot.brokers.tastytrade.time.sleep", lambda _: None)
+
+    row_51 = _equity_row(id=51, status="Replaced", **{"replacing-order-id": 52})
+    row_52_live = _equity_row(id=52, status="Live", **{"replaces-order-id": 51})
+    row_52_canceled = _equity_row(id=52, status="Cancelled", **{"replaces-order-id": 51})
+    calls = []
+
+    def fake_request(method, path, body=None, params=None):
+        calls.append((method, path))
+        if method == "DELETE" and path == "/orders/51":
+            raise TastytradeError(500, "err", uncertain=True)
+        if method == "GET" and path == "/orders/51":
+            return row_51
+        if method == "GET" and path == "/orders/52":
+            return row_52_live
+        if method == "DELETE" and path == "/orders/52":
+            if calls.count(("DELETE", "/orders/52")) == 1:
+                raise TastytradeError(500, "transient", uncertain=True)
+            return {"order": row_52_canceled}
+        raise AssertionError(f"Unexpected call: {method} {path}")
+
+    monkeypatch.setattr(broker, "_request", fake_request)
+    res = broker.cancel_order(order)
+    assert res == {"order": row_52_canceled}
+    assert order.identifier == "52"
+    assert calls.count(("DELETE", "/orders/52")) == 2
 
 
 def test_order_routes_attach_accept_version_header_and_401_refreshes_get_once(monkeypatch):
@@ -122,6 +196,30 @@ def test_order_routes_attach_accept_version_header_and_401_refreshes_get_once(mo
     assert seen_headers[0]["Accept-Version"] == TASTYTRADE_ORDER_API_VERSION
     assert seen_headers[0]["Authorization"] == "Bearer tok-1"
     assert seen_headers[1]["Authorization"] == "Bearer tok-2"
+
+
+def test_accept_version_omitted_for_delete_and_complex_orders(monkeypatch):
+    client = TastytradeClient({"CLIENT_SECRET": "fake", "REFRESH_TOKEN": "fake"})
+    monkeypatch.setattr(client, "access_token", lambda **_: "tok-1")
+
+    seen = []
+
+    def fake_send(method, path, headers, body, params=None):
+        seen.append((method, path, dict(headers)))
+        return {"data": {}}
+
+    monkeypatch.setattr(client, "_send", fake_send)
+    client.request("POST", "/accounts/5WT/orders", {"order-type": "Limit"})
+    client.request("PUT", "/accounts/5WT/orders/101", {"price": "1.05"})
+    client.request("DELETE", "/accounts/5WT/orders/101")
+    client.request("POST", "/accounts/5WT/complex-orders", {"type": "OTOCO"})
+    client.request("DELETE", "/accounts/5WT/complex-orders/900")
+
+    assert seen[0][2].get("Accept-Version") == TASTYTRADE_ORDER_API_VERSION
+    assert seen[1][2].get("Accept-Version") == TASTYTRADE_ORDER_API_VERSION
+    assert "Accept-Version" not in seen[2][2]
+    assert "Accept-Version" not in seen[3][2]
+    assert "Accept-Version" not in seen[4][2]
 
 
 def test_client_request_paginated_collects_all_pages(monkeypatch):
@@ -305,6 +403,7 @@ def test_native_oco_oto_and_bracket_wire_payloads_and_preview():
     )
     body = broker._build_complex_order(bracket)
     assert body["type"] == "OTOCO"
+    assert "external-identifier" not in body["trigger-order"]
     assert (body["trigger-order"]["price"], body["trigger-order"]["price-effect"]) == ("100.1", "Debit")
     tp, sl = body["orders"]
     assert (tp["order-type"], tp["price"], tp["price-effect"]) == ("Limit", "107.25", "Credit")
@@ -330,6 +429,7 @@ def test_native_oco_oto_and_bracket_wire_payloads_and_preview():
     )
     oto_body = broker._build_complex_order(oto)
     assert oto_body["type"] == "OTO" and len(oto_body["orders"]) == 1
+    assert "external-identifier" not in oto_body["trigger-order"]
 
     oco = Order(
         "test",
@@ -528,6 +628,47 @@ def test_cancel_order_reconciles_already_filled_without_corrupting_status(monkey
     assert broker.cancel_order(order) is None
     assert order.is_filled()
     assert float(order.avg_fill_price) == pytest.approx(1.07)
+
+
+def test_pull_broker_order_falls_back_to_orders_live_on_500(monkeypatch):
+    broker = _configured(object())
+    live_row = _equity_row(id=88, status="Live")
+
+    def fake_request(method, path, body=None, params=None):
+        if method == "GET" and path == "/orders/88":
+            raise TastytradeError(500, "internal-server-error", uncertain=True)
+        if method == "GET" and path == "/orders/live":
+            return {"items": [live_row]}
+        raise AssertionError(f"Unexpected call: {method} {path}")
+
+    monkeypatch.setattr(broker, "_request", fake_request)
+    assert broker._pull_broker_order("88") == live_row
+
+
+def test_cancel_order_retries_idempotent_delete_on_transient_500_when_open(monkeypatch):
+    broker = _configured(object())
+    order = broker._parse_broker_order(_equity_row(id=77), "strat")
+    broker._process_new_order(order)
+    monkeypatch.setattr("lumibot.brokers.tastytrade.time.sleep", lambda _: None)
+
+    calls = []
+    live_row = _equity_row(id=77, status="Live")
+    canceled_row = _equity_row(id=77, status="Cancelled")
+
+    def fake_request(method, path, body=None, params=None):
+        calls.append((method, path))
+        if method == "DELETE" and path == "/orders/77":
+            if calls.count(("DELETE", "/orders/77")) == 1:
+                raise TastytradeError(500, "transient", uncertain=True)
+            return {"order": canceled_row}
+        if method == "GET" and path == "/orders/77":
+            return live_row
+        raise AssertionError(f"Unexpected call: {method} {path}")
+
+    monkeypatch.setattr(broker, "_request", fake_request)
+    res = broker.cancel_order(order)
+    assert res == {"order": canceled_row}
+    assert calls.count(("DELETE", "/orders/77")) == 2
 
 
 def test_lost_post_ack_is_recovered_by_external_identifier():
@@ -747,6 +888,18 @@ def test_credentials_selects_tastytrade_broker_and_shared_data_source(monkeypatc
     monkeypatch.setattr(credentials, "trading_broker_name", None)
     monkeypatch.setattr(credentials, "data_source_name", "tastytrade")
     monkeypatch.delenv("TASTYTRADE_ACCOUNT_NUMBER", raising=False)
+    monkeypatch.setitem(credentials.ALPACA_CONFIG, "API_KEY", None)
+    monkeypatch.setitem(credentials.ALPACA_CONFIG, "OAUTH_TOKEN", None)
+    monkeypatch.setitem(credentials.TRADIER_CONFIG, "ACCESS_TOKEN", None)
+    monkeypatch.setitem(credentials.INTERACTIVE_BROKERS_CONFIG, "CLIENT_ID", None)
+    monkeypatch.setitem(credentials.INTERACTIVE_BROKERS_REST_CONFIG, "IB_USERNAME", None)
+    monkeypatch.setitem(credentials.TRADOVATE_CONFIG, "USERNAME", None)
+    monkeypatch.setitem(credentials.SCHWAB_CONFIG, "SCHWAB_ACCOUNT_NUMBER", None)
+    monkeypatch.setitem(credentials.COINBASE_CONFIG, "apiKey", None)
+    monkeypatch.setitem(credentials.KRAKEN_CONFIG, "apiKey", None)
+    monkeypatch.setitem(credentials.WEEX_CONFIG, "apiKey", None)
+    monkeypatch.setitem(credentials.BITUNIX_CONFIG, "API_KEY", None)
+    monkeypatch.setattr(credentials, "get_available_projectx_firms", lambda: [])
     broker2, ds2 = credentials._build_default_live_credentials()
     assert broker2 is None
     assert isinstance(ds2, TastytradeData)

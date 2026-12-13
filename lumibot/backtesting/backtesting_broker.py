@@ -1167,6 +1167,11 @@ class BacktestingBroker(Broker):
             elif order.order_class is Order.OrderClass.OCO:
                 stop_limit_price = getattr(order, "stop_limit_price", None)
                 stop_child_type = Order.OrderType.STOP_LIMIT if stop_limit_price else Order.OrderType.STOP
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": getattr(order, "reduce_only", False),
+                }
                 stop_loss_order = Order(
                     order.strategy,
                     order.asset,
@@ -1176,6 +1181,7 @@ class BacktestingBroker(Broker):
                     stop_limit_price=stop_limit_price,
                     quote=order.quote,
                     order_type=stop_child_type,
+                    **child_pos,
                 )
                 orders.append(stop_loss_order)
 
@@ -1187,6 +1193,7 @@ class BacktestingBroker(Broker):
                     limit_price=order.limit_price,
                     quote=order.quote,
                     order_type=Order.OrderType.LIMIT,
+                    **child_pos,
                 )
                 orders.append(limit_order)
 
@@ -1195,6 +1202,12 @@ class BacktestingBroker(Broker):
 
             elif order.order_class in [Order.OrderClass.BRACKET, Order.OrderClass.OTO]:
                 side = Order.OrderSide.SELL if order.is_buy_order() else Order.OrderSide.BUY
+                is_perpetual = getattr(order.asset, "asset_type", None) == Asset.AssetType.CRYPTO_FUTURE
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": True if is_perpetual else getattr(order, "reduce_only", False),
+                }
                 if (order.order_class is Order.OrderClass.BRACKET or
                         (order.order_class is Order.OrderClass.OTO and order.secondary_stop_price)):
                     secondary_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
@@ -1219,6 +1232,7 @@ class BacktestingBroker(Broker):
                         trail_percent=secondary_trail_percent,
                         quote=order.quote,
                         order_type=child_order_type,
+                        **child_pos,
                     )
                     orders.append(stop_loss_order)
 
@@ -1232,6 +1246,7 @@ class BacktestingBroker(Broker):
                         limit_price=order.secondary_limit_price,
                         quote=order.quote,
                         order_type=Order.OrderType.LIMIT,
+                        **child_pos,
                     )
                     orders.append(limit_order)
 
@@ -1617,6 +1632,8 @@ class BacktestingBroker(Broker):
         # submitted below. Bracket/OTO orders will be submitted here, but their child orders will not be submitted
         # until the parent order is filled
         if order.order_class is not Order.OrderClass.OCO:
+            if getattr(order, "_perpetual_submitted_at", None) is None:
+                order._perpetual_submitted_at = self.datetime
             order.update_raw(order)
             self.stream.dispatch(
                 self.NEW_ORDER,
@@ -1634,6 +1651,8 @@ class BacktestingBroker(Broker):
                 order=order,
             )
             for child in order.child_orders:
+                if getattr(child, "_perpetual_submitted_at", None) is None:
+                    child._perpetual_submitted_at = self.datetime
                 # Ensure OCO child orders get the same submission-time audit context (and do not
                 # rely solely on the parent placeholder).
                 if audit_enabled:
@@ -2470,7 +2489,10 @@ class BacktestingBroker(Broker):
         is_perpetual = getattr(order.asset, "asset_type", None) == Asset.AssetType.CRYPTO_FUTURE
         capped_perpetual = False
         if is_perpetual:
-            self._perpetuals.process_events(strategy)
+            self._perpetuals.process_events(
+                strategy,
+                liquidate=not getattr(self, "_defer_perpetual_liquidation", False),
+            )
             try:
                 actual, settled_fee = self._perpetuals.fill(strategy, order, price, filled_quantity)
             except ValueError as exc:
@@ -2489,6 +2511,8 @@ class BacktestingBroker(Broker):
                 logger.info(
                     f"{child_order} was sent to broker {self.name} now that the parent Bracket/OTO order has been filled"
                 )
+                if getattr(child_order, "_perpetual_submitted_at", None) is None:
+                    child_order._perpetual_submitted_at = self.datetime
                 self._new_orders.append(child_order)
                 # The child now rests at the broker; log it like any other new order so the
                 # trade event log shows the protection from the moment the entry fills.
@@ -2754,6 +2778,36 @@ class BacktestingBroker(Broker):
         return trade_cost
         
 
+    def _allow_deferred_perpetual_fill(
+        self,
+        strategy,
+        order,
+        *,
+        fill_price,
+        bar_open=None,
+        filled_at_open: bool = False,
+    ) -> bool:
+        """Gate a closing perpetual fill against pending liquidation when liquidation is deferred."""
+        if not getattr(self, "_defer_perpetual_liquidation", False):
+            return True
+        if getattr(getattr(order, "asset", None), "asset_type", None) != Asset.AssetType.CRYPTO_FUTURE:
+            return True
+        perpetuals = getattr(self, "_perpetuals", None)
+        if perpetuals is None:
+            return True
+        allowed = perpetuals.should_fill_before_liquidation(
+            strategy,
+            order,
+            fill_price=fill_price,
+            bar_open=bar_open,
+            filled_at_open=filled_at_open,
+        )
+        if not allowed:
+            yielded = getattr(self, "_yielded_to_liquidation", None)
+            if yielded is not None:
+                yielded.append(order)
+        return allowed
+
     def process_pending_orders(self, strategy):
         """Used to evaluate and execute open orders in backtesting.
 
@@ -2770,16 +2824,52 @@ class BacktestingBroker(Broker):
         # This function is called once per bar (minute-level: ~100k/year). Avoid allocating lists
         # or copying buckets when there are no pending orders.
         strategy_name = strategy.name
-
         perpetuals = getattr(self, "_perpetuals", None)
+        pending_orders = self._between_run_pending_orders(strategy_name)
+
+        if perpetuals is not None and pending_orders and perpetuals.has_positions(strategy):
+            closing_priority = []
+            closing_limit = []
+            other_orders = []
+            for order in pending_orders:
+                if perpetuals.is_reducing_order(strategy, order):
+                    if order.order_type == Order.OrderType.LIMIT:
+                        closing_limit.append(order)
+                    else:
+                        closing_priority.append(order)
+                else:
+                    other_orders.append(order)
+            closing_orders = closing_priority + closing_limit
+            if closing_orders:
+                # Apply funding due up to now first, then give resting protective/closing
+                # orders a chance to execute if they trigger strictly before liquidation,
+                # then run liquidation checks on any remaining open exposure before non-closing orders.
+                perpetuals.process_events(strategy, liquidate=False)
+                yielded: list = []
+                self._defer_perpetual_liquidation = True
+                self._yielded_to_liquidation = yielded
+                try:
+                    self._process_pending_orders_list(strategy, closing_orders)
+                finally:
+                    self._defer_perpetual_liquidation = False
+                    self._yielded_to_liquidation = None
+                    perpetuals.process_liquidations(strategy, canceled_on_liquidation=yielded)
+                if other_orders:
+                    self._process_pending_orders_list(strategy, other_orders)
+                self._run_backtest_lifecycle_tasks(strategy)
+                return
+
         if perpetuals is not None:
             perpetuals.process_events(strategy)
 
-        pending_orders = self._between_run_pending_orders(strategy_name)
         if not pending_orders:
             self._run_backtest_lifecycle_tasks(strategy)
             return
 
+        self._process_pending_orders_list(strategy, pending_orders)
+        self._run_backtest_lifecycle_tasks(strategy)
+
+    def _process_pending_orders_list(self, strategy, pending_orders):
         # Prefetching: Track assets and schedule prefetch
         current_dt = self.datetime
         audit_enabled = self._audit_enabled()
@@ -2938,6 +3028,10 @@ class BacktestingBroker(Broker):
                 )
                 count = min(Decimal(str(count)), remaining)
                 if price is not None and count > 0:
+                    if not self._allow_deferred_perpetual_fill(
+                        strategy, order, fill_price=price, bar_open=None, filled_at_open=False
+                    ):
+                        continue
                     self._execute_filled_order(order, price, count, strategy)
                 if order.is_active():
                     self._cancel_unfilled_immediate_time_in_force(
@@ -2999,6 +3093,10 @@ class BacktestingBroker(Broker):
 
                 required_price = fast_ask if order.is_buy_order() else fast_bid
                 if required_price is not None and not self._is_invalid_price(required_price):
+                    if not self._allow_deferred_perpetual_fill(
+                        strategy, order, fill_price=required_price, bar_open=None, filled_at_open=True
+                    ):
+                        continue
                     setattr(order, "_price_source", "quote")
                     self._execute_filled_order(
                         order=order,
@@ -3088,6 +3186,10 @@ class BacktestingBroker(Broker):
                 if order.order_type == Order.OrderType.MARKET:
                     required_price = ask if is_buy else bid
                     if required_price is not None and not self._is_invalid_price(required_price):
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=required_price, bar_open=None, filled_at_open=True
+                        ):
+                            continue
                         if audit_enabled:
                             payload: dict[str, Any] = {
                                 "fill.model": "quote_market",
@@ -3145,6 +3247,10 @@ class BacktestingBroker(Broker):
                                     fill_price = None
 
                     if fill_price is not None and not self._is_invalid_price(fill_price):
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=fill_price, bar_open=None, filled_at_open=bool(crossed)
+                        ):
+                            continue
                         if audit_enabled:
                             payload = {
                                 "fill.model": "quote_limit",
@@ -3264,6 +3370,10 @@ class BacktestingBroker(Broker):
                 ):
                     quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
                     if quote_fill_price is not None:
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=quote_fill_price, bar_open=None, filled_at_open=True
+                        ):
+                            continue
                         self._execute_filled_order(
                             order=order,
                             price=quote_fill_price,
@@ -3290,6 +3400,10 @@ class BacktestingBroker(Broker):
                     if limit_price is not None:
                         if order.is_buy_order():
                             if ask is not None and not self._is_invalid_price(ask) and limit_price >= ask:
+                                if not self._allow_deferred_perpetual_fill(
+                                    strategy, order, fill_price=ask, bar_open=None, filled_at_open=True
+                                ):
+                                    continue
                                 if audit_enabled:
                                     self._audit_merge(
                                         order,
@@ -3321,6 +3435,10 @@ class BacktestingBroker(Broker):
                                 continue
                         elif order.is_sell_order():
                             if bid is not None and not self._is_invalid_price(bid) and limit_price <= bid:
+                                if not self._allow_deferred_perpetual_fill(
+                                    strategy, order, fill_price=bid, bar_open=None, filled_at_open=True
+                                ):
+                                    continue
                                 if audit_enabled:
                                     self._audit_merge(
                                         order,
@@ -3535,6 +3653,10 @@ class BacktestingBroker(Broker):
                             continue
 
                         if smart_price is not None and not self._is_invalid_price(smart_price):
+                            if not self._allow_deferred_perpetual_fill(
+                                strategy, order, fill_price=smart_price, bar_open=None, filled_at_open=False
+                            ):
+                                continue
                             self._execute_filled_order(
                                 order=order,
                                 price=smart_price,
@@ -3550,6 +3672,10 @@ class BacktestingBroker(Broker):
                     if not uses_native_day_fill_timestep and order_tif not in {"cls", "opg"}:
                         quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
                     if quote_fill_price is not None:
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=quote_fill_price, bar_open=None, filled_at_open=False
+                        ):
+                            continue
                         self._execute_filled_order(
                             order=order,
                             price=quote_fill_price,
@@ -4043,6 +4169,18 @@ class BacktestingBroker(Broker):
 
             # If the price is set, then the order has been filled
             if price is not None:
+                filled_at_open = (
+                    order.order_type == Order.OrderType.LIMIT
+                    and self._limit_fills_at_open(order, open)
+                )
+                if not self._allow_deferred_perpetual_fill(
+                    strategy,
+                    order,
+                    fill_price=price,
+                    bar_open=open,
+                    filled_at_open=filled_at_open,
+                ):
+                    continue
                 if audit_enabled:
                     bar_dt = None
                     try:
@@ -4099,8 +4237,6 @@ class BacktestingBroker(Broker):
                         f"id={order_identifier} at {self.datetime}"
                     )
                 continue
-
-        self._run_backtest_lifecycle_tasks(strategy)
 
     def _coerce_price(self, value):
         """Convert numeric inputs to float when possible for safe comparisons."""

@@ -17,8 +17,8 @@ from lumibot.tools.webull_helpers import WebullAPIError, make_client, read_json 
 pytestmark = [pytest.mark.apitest, pytest.mark.webull]
 
 
-@pytest.fixture
-def paper(tmp_path, request):
+@pytest.fixture(scope="session")
+def paper_observer(tmp_path_factory):
     configured = os.environ.get("LUMIBOT_WEBULL_PAPER_CONFIG")
     if configured:
         path = Path(configured)
@@ -31,8 +31,22 @@ def paper(tmp_path, request):
         pytest.skip("Supply credentials for an owned Webull PaperTrade test account")
     assert config["PAPER"] is True, "This test only runs in Webull PaperTrade"
     assert all(config.get(key) for key in ("APP_KEY", "APP_SECRET", "ACCOUNT_ID"))
-    config["TOKEN_DIR"] = str(tmp_path / "tokens")
+    # All cases use this same simulator application. A separate SDK token
+    # exchange for every case can exhaust the app's authentication quota.
+    from hashlib import sha256
+    key_namespace = sha256(config["APP_KEY"].encode()).hexdigest()
+    config["TOKEN_DIR"] = str(tmp_path_factory.getbasetemp() / "paper-tokens" / key_namespace)
     observer = make_client(config, trading=True)
+    return config, observer
+
+
+@pytest.fixture
+def paper(paper_observer, request):
+    # SDK initialization checks the token policy remotely even when a token
+    # exists. Reuse the independent reader only. Each test gets a clean
+    # broker and freshly verified account selection.
+    base_config, observer = paper_observer
+    config = dict(base_config)
     accounts = request_json("independent account discovery", observer.account_v2.get_account_list)
     requested_class = getattr(request, "param", None)
     if requested_class:
@@ -63,7 +77,7 @@ def test_paper_equity_account_quote_and_daily_history(paper):
     assert bars.pandas_df.index.is_monotonic_increasing
 
 
-def test_paper_account_binding_rejects_unlisted_account_and_invalid_key(paper):
+def test_paper_account_binding_rejects_unlisted_account_and_invalid_key(paper, tmp_path_factory):
     from uuid import uuid4
 
     broker, observer, account = paper
@@ -73,7 +87,7 @@ def test_paper_account_binding_rejects_unlisted_account_and_invalid_key(paper):
 
     for override, error, reason in (
         ({"ACCOUNT_ID": "unlisted-" + uuid4().hex}, ValueError, "not found in this environment"),
-        ({"APP_KEY": uuid4().hex}, WebullAPIError, "client initialization|account discovery"),
+        ({"APP_KEY": uuid4().hex, "TOKEN_DIR": str(tmp_path_factory.getbasetemp() / "invalid-key")}, WebullAPIError, "client initialization|account discovery"),
     ):
         invalid = Webull({**broker._webull_config, **override}, connect_stream=False, start_orders_thread=False)
         try:
@@ -707,7 +721,7 @@ def test_webull_daily_strategy_replays_actual_papertrade_bars(paper, monkeypatch
         asset = Asset("BTC", asset_type="crypto")
         quantity = Decimal("0.0001")
     elif product == "option":
-        asset = Asset("AAPL", asset_type="option", expiration=date(2026, 11, 27), strike=340, right="CALL")
+        asset = _listed_test_calls(broker, minimum_days=3)[0]
         option_quote = broker.data_source.get_quote(asset)
         assert 0 < option_quote.bid <= option_quote.ask
     quote = Asset("USD", "forex")
@@ -729,11 +743,7 @@ def test_webull_daily_strategy_replays_actual_papertrade_bars(paper, monkeypatch
                 self.trade_count += 1
 
     ny = ZoneInfo("America/New_York")
-    start = datetime(2026, 11, 9, tzinfo=ny)
-    end = datetime(2026, 11, 13, tzinfo=ny)
-    if product == "option":
-        start = datetime(2026, 11, 16, tzinfo=ny)
-        end = datetime(2026, 11, 20, tzinfo=ny)
+    start, end = _recent_replay_window(ny)
     baseline = request_json("orders before replay", observer.order_v3.list_order_open, account)
     _, strategy = DailyReplay.run_backtest(
         WebullHistoryBacktesting, start, end, config={"data_source": broker.data_source},
@@ -902,14 +912,15 @@ def test_paper_private_trade_stream_observes_real_crypto_order(paper):
             assert not thread.is_alive()
 
 
-def _listed_micro_future(data, product="MES"):
+def _listed_micro_future(data, product="MES", *, after_month=None):
     from datetime import date
 
     contracts = request_json("dated futures contracts", data.client.instrument.get_futures_instrument_by_code,
                              product, "US_FUTURES")
     today = date.today().isoformat()
     return sorted((r for r in contracts if r.get("first_trading_date", "~") <= today <
-                    r.get("last_trading_date", "") and not r["symbol"].endswith("main")),
+                    r.get("last_trading_date", "") and not r["symbol"].endswith("main")
+                    and (after_month is None or r["last_trading_date"][:7] > after_month)),
                    key=lambda r: r["last_trading_date"])[0]
 
 
@@ -985,7 +996,8 @@ def _quoted_event_contract(client, outcome, *, require_two_sided=False):
 
 @pytest.mark.parametrize("paper", ["EVENTS_CASH"], indirect=True)
 @pytest.mark.parametrize("outcome", ["yes", "no"])
-def test_paper_event_marketable_limit_round_trip(paper, outcome):
+@pytest.mark.parametrize("duration", ["gtc", "fok"])
+def test_paper_event_marketable_limit_round_trip(paper, outcome, duration):
     broker, observer, account = paper
     asset, _ = _quoted_event_contract(broker.data_source.client, outcome, require_two_sided=True)
     strategy = Strategy(broker=broker, name="webull_event_execution", risk_free_rate=0,
@@ -1002,7 +1014,7 @@ def test_paper_event_marketable_limit_round_trip(paper, outcome):
     baseline = holdings()
     initial_power = buying_power()
     cap = Decimal("0.99")  # Maximum test outlay is 99 cents of simulated cash.
-    buy = strategy.create_order(asset, 1, "buy", limit_price=cap, time_in_force="gtc")
+    buy = strategy.create_order(asset, 1, "buy", limit_price=cap, time_in_force=duration)
     filled = _submit_and_observe_terminal(strategy, observer, account, buy)
     quantity = Decimal(filled.get("filled_quantity") or 0)
     try:
@@ -1012,7 +1024,7 @@ def test_paper_event_marketable_limit_round_trip(paper, outcome):
     finally:
         if quantity:
             floor = Decimal("0.01")
-            sell = strategy.create_order(asset, quantity, "sell", limit_price=floor, time_in_force="gtc")
+            sell = strategy.create_order(asset, quantity, "sell", limit_price=floor, time_in_force=duration)
             closed = _submit_and_observe_terminal(strategy, observer, account, sell)
             assert closed["symbol"] == asset.symbol and closed["event_outcome"].lower() == outcome
             assert closed["status"] == "FILLED" and Decimal(closed["filled_quantity"]) == quantity
@@ -1198,6 +1210,23 @@ def _observe_terminal_or_cancel(strategy, observer, account, order):
     except pytest.fail.Exception:
         pass
     return _cancel_then_read(strategy, observer, account, order)
+
+
+def _verify_clear_after_terminal(observer, account, terminal_ids):
+    """Allow the open-order index to catch up to confirmed terminal detail."""
+    for pause in (0, 1, 2, 4, 8):
+        if pause:
+            time.sleep(pause)
+        page = request_json("final working orders", observer.order_v3.list_order_open, account)
+        assert not page.get("pagination_key"), "Unverified working orders on another page"
+        assert isinstance(page["data"], list)
+        if not page["data"]:
+            return
+        for group in page["data"]:
+            assert group["orders"] and all(row.get("client_order_id") in terminal_ids for row in group["orders"]), (
+                "Unexpected working order. Do not cancel it."
+            )
+    raise AssertionError("Terminal detail did not converge with the open order list")
 
 
 def _cancel_then_read(strategy, observer, account, order):
@@ -1837,7 +1866,11 @@ def test_webull_minute_history_replays_twice_without_network(paper, monkeypatch,
     end = start + pd.Timedelta(hours=1)
     quote = Asset("USD", "forex")
     if product in {"future", "gold"}:
-        terms = _listed_micro_future(source, "MGC" if product == "gold" else "MES")
+        # Micro gold in its delivery month can have no bars after liquidity rolls.
+        # Choose the next dated month explicitly. Never splice contracts or
+        # change an asset after a missing response.
+        terms = (_listed_micro_future(source, "MGC", after_month=start.strftime("%Y-%m"))
+                 if product == "gold" else _listed_micro_future(source))
         asset = Asset(terms["symbol"], "future", expiration=date.fromisoformat(terms["last_trading_date"]),
                       multiplier=terms["size"])
     elif product == "option":
@@ -2025,8 +2058,19 @@ def test_paper_listed_call_butterfly_ratio_round_trip(paper, exit_method):
     assert not request_json("independent final positions", observer.account_v2.get_account_position, account)
 
 
-@pytest.mark.parametrize("call_strike", [340, 345], ids=["straddle", "strangle"])
-def test_webull_daily_call_put_package_replay(paper, monkeypatch, call_strike):
+def _recent_replay_window(ny):
+    """Use completed sessions inside the retention window of current listings."""
+    from datetime import datetime, timedelta
+    import pandas_market_calendars as mcal
+
+    today = datetime.now(ny).date()
+    days = mcal.get_calendar("NYSE").valid_days(today - timedelta(days=16), today - timedelta(days=1))
+    return (datetime.combine(days[-5].date(), datetime.min.time(), tzinfo=ny),
+            datetime.combine(today, datetime.min.time(), tzinfo=ny))
+
+
+@pytest.mark.parametrize("wide", [False, True], ids=["straddle", "strangle"])
+def test_webull_daily_call_put_package_replay(paper, monkeypatch, wide):
     """Real per-contract bars, atomic fills, independent premium arithmetic and offline replay."""
     from datetime import date, datetime
     from functools import lru_cache
@@ -2039,9 +2083,9 @@ def test_webull_daily_call_put_package_replay(paper, monkeypatch, call_strike):
 
     source = paper[0].data_source
     monkeypatch.delenv("BACKTESTING_DATA_SOURCE", raising=False)
-    expiry = date(2026, 11, 27)
-    assets = [Asset("AAPL", "option", right=right, strike=k, expiration=expiry)
-              for right, k in (("CALL", call_strike), ("PUT", 340))]
+    low, high = _listed_test_calls(paper[0], minimum_days=3)
+    assets = [high if wide else low, Asset(low.symbol, "option", right="PUT", strike=low.strike,
+                                          expiration=low.expiration, multiplier=low.multiplier)]
     usd = Asset("USD", "forex")
     ny = ZoneInfo("America/New_York")
 
@@ -2072,9 +2116,11 @@ def test_webull_daily_call_put_package_replay(paper, monkeypatch, call_strike):
             return frame.copy()
         return read
 
+    window = _recent_replay_window(ny)
+
     def replay():
         _, strategy = PackageReplay.run_backtest(
-            WebullHistoryBacktesting, datetime(2026, 11, 16, tzinfo=ny), datetime(2026, 11, 21, tzinfo=ny),
+            WebullHistoryBacktesting, *window,
             config={"data_source": source}, budget=25_000, benchmark_asset=None, risk_free_rate=0,
             analyze_backtest=False, save_stats_file=False, save_tearsheet=False,
             show_plot=False, show_progress_bar=False, show_tearsheet=False,
@@ -2315,17 +2361,14 @@ def test_paper_event_fill_or_kill(paper, mode):
             assert quantity == 0
     finally:
         if quantity:
-            close = strategy.create_order(asset, quantity, "sell", order_type="limit", time_in_force="day",
-                                          custom_params={"event_trade_mode": "TRADE_IN_CONTRACT"})
-            strategy.submit_order(close)
-            assert close.status != close.OrderStatus.ERROR, close.error_message
-            try:
-                closed = _detail(observer, account, close.identifier,
-                                 lambda row: row["status"] in {"FILLED", "CANCELED", "CANCELLED", "EXPIRED"},
-                                 pauses=(0, 2, 5, 10, 20, 30, 45, 60))
-            except pytest.fail.Exception:
-                closed = _cancel_then_read(strategy, observer, account, close)
+            # A best-price DAY exit can rest after a FOK fill. Use a
+            # bounded FOK exit only for this test-created holding.
+            close = strategy.create_order(asset, quantity, "sell", order_type="limit",
+                                          time_in_force="fok", limit_price=Decimal("0.01"))
+            closed = _submit_and_observe_terminal(strategy, observer, account, close)
             assert closed["status"] == "FILLED" and Decimal(closed["filled_quantity"]) == quantity
+            assert closed["symbol"] == asset.symbol and closed["event_outcome"].lower() == asset.outcome
+            assert closed["time_in_force"] == "FOK" and Decimal(closed["filled_price"]) >= Decimal("0.01")
         assert not request_json("independent event final positions", positions, account)
         assert not request_json("independent event working orders", observer.order_v3.list_order_open, account)["data"]
     expected_change = Decimal(0)
@@ -2794,4 +2837,7 @@ def test_paper_spot_stop_limit_trigger_respects_price_cap(paper):
             closed = _submit_and_observe_terminal(strategy, observer, account, close)
             assert Decimal(closed["filled_quantity"]) == amount
         assert not request_json("final crypto trigger position", positions, account)
-        assert not request_json("final crypto trigger orders", observer.order_v3.list_order_open, account)["data"]
+        terminal_ids = {entry.identifier}
+        if amount:
+            terminal_ids.add(close.identifier)
+        _verify_clear_after_terminal(observer, account, terminal_ids)

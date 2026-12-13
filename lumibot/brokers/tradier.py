@@ -729,14 +729,28 @@ class Tradier(Broker):
 
     def _modify_order(self, order: Order,
                       limit_price: Union[float, None] = None,
-                      stop_price: Union[float, None] = None):
+                      stop_price: Union[float, None] = None,
+                      quantity: Union[float, int, Decimal, None] = None):
         """
-        Modify an order at the broker. You are only allowed to change the limit
-        price and/or stop price. If you want to change the quantity, you must
-        cancel the order and submit a new one (Tradier limitation).
+        Modify an order at the broker. Tradier's change-order endpoint only allows
+        changing limit_price and/or stop_price; requesting a different quantity
+        raises ValueError cleanly instead of silently ignoring it or failing with TypeError.
         """
         if not order.identifier:
             raise ValueError("Order identifier is not set, unable to modify order. Did you remember to submit it?")
+
+        if quantity is not None:
+            from decimal import Decimal
+
+            qty_dec = Decimal(str(quantity))
+            if not qty_dec.is_finite() or qty_dec <= 0:
+                raise ValueError("Order quantity must be positive")
+            current_qty = Decimal(str(order.quantity)) if order.quantity is not None else None
+            if current_qty is None or qty_dec != current_qty:
+                raise ValueError(
+                    "Tradier does not support modifying order quantity in place; "
+                    "cancel the order and submit a new order instead."
+                )
 
         # Modify the order
         try:

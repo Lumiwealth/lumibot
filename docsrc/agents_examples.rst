@@ -127,7 +127,7 @@ not affiliated with or endorsed by the people or firms they are named after.
 Build your own AI trading bot
 -----------------------------
 
-Want to explore ready-to-run cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub>`_, take structured training in `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub_courses>`_, or learn with Rob in the free challenge?
+Want to explore ready-to-run cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub>`_, take structured training in `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub_courses>`_, or watch Rob Grzesik (creator of LumiBot) build a bot live in the `free weekly AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=agents_examples_hub_challenge>`_?
 
 .. image:: ../docs/assets/ai-trading/rob-examples.png
    :alt: Learn with Rob Grzesik, creator of LumiBot. Join the FREE challenge.

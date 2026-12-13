@@ -4,7 +4,7 @@ from logging import getLogger
 from threading import Lock, Thread
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from lumibot.brokers.broker import Broker, OrderSubmissionUncertain
+from lumibot.brokers.broker import Broker, ORDER_NATIVE, ORDER_UNSUPPORTED, OrderSubmissionUncertain
 from lumibot.entities import Asset, Order, Position
 from lumibot.tools.helpers import get_multileg_quantity_units
 from lumibot.tools.webull_helpers import (
@@ -63,6 +63,25 @@ class WebullPlacementUncertain(WebullAPIError, OrderSubmissionUncertain):
 class Webull(Broker):
     """Connect one explicitly selected Webull account to a LumiBot strategy."""
 
+    # The union describes the adapter. A ticket must also consult its asset.
+    ORDER_SUPPORT = dict.fromkeys((
+        "market", "limit", "stop", "stop_limit", "trailing_stop", "bracket",
+        "oto", "oco", "trailing_leg", "stop_limit_leg", "multileg",
+    ), ORDER_NATIVE)
+    _NO_GROUP = dict.fromkeys((
+        "bracket", "oto", "oco", "trailing_leg", "stop_limit_leg", "multileg",
+    ), ORDER_UNSUPPORTED)
+    ORDER_SUPPORT_BY_ASSET = {
+        "stock": {"multileg": (ORDER_UNSUPPORTED, "Webull packages require an option leg.")},
+        "option": {"trailing_stop": ORDER_UNSUPPORTED, "trailing_leg": ORDER_UNSUPPORTED},
+        "future": {**_NO_GROUP},
+        "crypto": {**_NO_GROUP, "stop": ORDER_UNSUPPORTED, "trailing_stop": ORDER_UNSUPPORTED},
+        "prediction_contract": {
+            **_NO_GROUP, "market": ORDER_UNSUPPORTED, "stop": ORDER_UNSUPPORTED,
+            "stop_limit": ORDER_UNSUPPORTED, "trailing_stop": ORDER_UNSUPPORTED,
+        },
+    }
+
     _REQUIRE_EXECUTION_PRICE_ON_OBSERVATION = True
 
     def __init__(self, config, data_source=None, connect_stream=True, *,
@@ -111,9 +130,12 @@ class Webull(Broker):
                 self._account_verified = True
         return self.account_id
 
-    def _get_balances_at_broker(self, quote_asset, strategy):
-        balance = read_json("balance read", self.trading_client.account_v2.get_account_balance,
-                               self._selected_account())
+    def _read_account_balance(self):
+        return read_json(
+            "balance read", self.trading_client.account_v2.get_account_balance, self._selected_account()
+        )
+
+    def _balance_values(self, balance, quote_asset):
         if quote_asset is not None and balance.get("total_asset_currency") != quote_asset.symbol:
             raise ValueError("Webull balance currency does not match the requested quote asset")
         cash = require_number(balance.get("total_cash_balance"), "total_cash_balance")
@@ -127,14 +149,38 @@ class Webull(Broker):
             positions = require_number(market_value, "total_market_value")
         return float(cash), float(positions), float(equity)
 
+    def _get_balances_at_broker(self, quote_asset, strategy):
+        return self._balance_values(self._read_account_balance(), quote_asset)
+
+    @staticmethod
+    def _currency_buying_power(balance, currency):
+        rows = balance.get("account_currency_assets")
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and currency and row.get("currency") == currency:
+                return require_number(row.get("buying_power"), "buying power")
+        raise ValueError("The Webull account did not report buying power in the requested currency")
+
+    def get_balance_snapshot(self, quote_asset=None):
+        """Return cash, positions value, portfolio value and optional buying power from one read."""
+        balance = self._read_account_balance()
+        cash, positions, equity = self._balance_values(balance, quote_asset)
+        currency = balance.get("total_asset_currency")
+        try:
+            buying_power = float(self._currency_buying_power(balance, currency))
+        except ValueError:
+            # The per-currency ledger is optional. Never substitute cash or a different currency.
+            buying_power = None
+        return {
+            "currency": currency,
+            "cash": cash,
+            "positions_value": positions,
+            "portfolio_value": equity,
+            "buying_power": buying_power,
+        }
+
     def get_buying_power(self, currency="USD"):
         """Read Webull buying power separately from the actual cash and equity fields."""
-        balance = read_json("balance read", self.trading_client.account_v2.get_account_balance,
-                               self._selected_account())
-        row = next((row for row in balance["account_currency_assets"] if row["currency"] == currency), None)
-        if row is None:
-            raise ValueError("The Webull account did not report buying power in the requested currency")
-        return require_number(row.get("buying_power"), "buying power")
+        return self._currency_buying_power(self._read_account_balance(), currency)
 
     def get_historical_account_value(self):
         raise NotImplementedError("Webull Individual OpenAPI has no verified historical account value endpoint")
@@ -402,13 +448,21 @@ class Webull(Broker):
             row.update(trailing_type=trailing_type, trailing_stop_step=positive_value(step, "trailing step"))
         return row
 
+    def _refuse_unsupported_order(self, order):
+        # Preserve the public validation exceptions for the two shapes previously
+        # refused during serialization, even with capability preflight enabled.
+        if order.child_orders and order.asset.asset_type not in {"stock", "option"}:
+            raise ValueError("Webull has no documented native linked order for this asset")
+        if order.asset.asset_type == "prediction_contract" and order.order_type != Order.OrderType.LIMIT:
+            raise ValueError("Webull event contracts use the LIMIT order endpoint")
+        return super()._refuse_unsupported_order(order)
+
     def _submit_order(self, order):
         key = (order.custom_params or {}).get("client_order_id")
         with self._lock:
             if self.get_tracked_order(order.identifier) is not None:
                 raise ValueError("This Webull order is already tracked; reconcile it before submitting")
-            if key:
-                order.identifier = _client_identifier(key)
+            order.identifier = _client_identifier(key or order.identifier)
         if not order.child_orders:
             if order.asset.asset_type == Asset.AssetType.FUTURE:
                 order.asset = self._dated_future(order.asset)
@@ -424,6 +478,8 @@ class Webull(Broker):
         for index, child in enumerate(order.child_orders):
             if key:
                 child.identifier = uuid5(NAMESPACE_URL, f"webull:leg:{order.identifier}:{index}").hex
+            else:
+                child.identifier = _client_identifier(child.identifier)
             if order.asset.asset_type == Asset.AssetType.OPTION:
                 child_type = "STOP_PROFIT" if child.order_type == Order.OrderType.LIMIT else "STOP_LOSS"
             else:
@@ -550,8 +606,41 @@ class Webull(Broker):
                     self._process_new_order(child)
 
     def cancel_order(self, order):
-        return request_json("cancellation", self.trading_client.order_v3.cancel_order,
-                            self._selected_account(), str(order.identifier))
+        # The public strategy filters terminal orders. Explicit adapter requests
+        # may address a working venue order even if local state is inconsistent.
+        client_id = _client_identifier(order.identifier)
+        with self._lock:
+            if getattr(order, "_webull_cancel_pending", None) == client_id:
+                return None
+            order._webull_cancel_pending = client_id
+        try:
+            return request_json(
+                "cancellation",
+                self.trading_client.order_v3.cancel_order,
+                self._selected_account(),
+                client_id,
+            )
+        except WebullAPIError as error:
+            if error.status in (400, 409, 417) or error.code == "OPENAPI_ORDER_CAN_NOT_BE_CANCEL":
+                try:
+                    observed = self._pull_order(client_id, order.strategy)
+                except (WebullAPIError, ValueError):
+                    observed = None
+                if observed is not None and (
+                    observed.is_filled()
+                    or observed.is_canceled()
+                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.EXPIRED)
+                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.ERROR)
+                ):
+                    with self._lock:
+                        self._apply_direct_order_observation(order, observed)
+                    return None
+            raise
+        finally:
+            # Suppress only concurrent calls. A failed request must never
+            # permanently disable an explicit cancellation of a working order.
+            with self._lock:
+                order._webull_cancel_pending = None
 
     def _modify_order(self, order, limit_price=None, stop_price=None, *, quantity=None):
         params = order.custom_params or {}
@@ -575,7 +664,7 @@ class Webull(Broker):
         # cannot amend a single option or a spread through the v3 endpoint.
         group = self._pull_broker_order(order.identifier)
         row = next((item for item in (group or {}).get("orders", [])
-                    if item.get("client_order_id") == str(order.identifier)), None)
+                    if item.get("client_order_id") == _client_identifier(order.identifier)), None)
         if row is None or row.get("instrument_type") != "OPTION":
             raise ValueError("Webull did not return the option order to replace")
         total = require_number(row.get("total_quantity"), "option quantity")
@@ -596,7 +685,7 @@ class Webull(Broker):
             legs.append({"id": leg_id, "quantity": positive_value(size, "option leg quantity")})
         if not legs:
             raise ValueError("Webull did not return any option leg IDs")
-        return {"client_order_id": str(order.identifier), "quantity": positive_value(target, "quantity"),
+        return {"client_order_id": _client_identifier(order.identifier), "quantity": positive_value(target, "quantity"),
                 "legs": legs}
 
     def _standard_replacement(self, order, quantity):

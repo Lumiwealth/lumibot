@@ -1728,7 +1728,9 @@ class Schwab(Broker):
             schwab_positions = securities_account.get('positions', [])
 
             pos_dict = {}  # key: (symbol, asset_type, expiration, strike, right)
-            strategy_name = strategy.name if strategy is not None else "Unknown"
+            strategy_name = self._strategy_name_from_input(strategy)
+            if strategy_name is None:
+                strategy_name = "Unknown"
 
             for schwab_position in schwab_positions:
                 # Extract instrument details
@@ -3675,6 +3677,47 @@ class Schwab(Broker):
 
         return first_triggers_second(parent_builder, oco_builder)
 
+    @staticmethod
+    def _format_order_price(price, asset_type=None) -> str:
+        """Format an order limit or stop price as an exact decimal string for schwab-py.
+
+        Passing floats to ``schwab-py``'s ``set_price`` / ``set_stop_price`` emits a
+        deprecation ``UserWarning`` and runs ``truncate_float()``, whose IEEE-754
+        truncation turns prices like ``0.69`` into ``"0.6899"`` (rejected by Schwab
+        for options as sub-penny) and ``2.30`` into ``"2.29"``.
+
+        Rules:
+        - Options: always ``0.01`` increments (2 decimal places, ``ROUND_HALF_UP``).
+        - Equities ``>= $1.00`` (and ``0``): ``0.01`` increments (2 decimal places).
+        - Sub-dollar equities (``0 < |price| < $1.00``): ``0.0001`` increments
+          (4 decimal places, SEC Rule 612), switching to ``0.01`` if rounding reaches ``$1.00``.
+        """
+        from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+        if price is None or isinstance(price, bool):
+            raise ValueError(f"Invalid Schwab order price: {price!r}")
+        try:
+            dec = price if isinstance(price, Decimal) else Decimal(str(price).strip())
+        except (InvalidOperation, ValueError, AttributeError) as exc:
+            raise ValueError(f"Invalid Schwab order price: {price!r}") from exc
+        if not dec.is_finite():
+            raise ValueError(f"Invalid Schwab order price: {price!r}")
+
+        asset_type_value = getattr(asset_type, "value", asset_type)
+        is_option = str(asset_type_value or "").strip().lower() == "option"
+
+        if not is_option and Decimal("0") < abs(dec) < Decimal("1"):
+            rounded = dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if rounded == 0:
+                return "0.00"
+            if abs(rounded) < Decimal("1"):
+                return format(rounded, "f")
+
+        rounded = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if rounded == 0:
+            rounded = Decimal("0.00")
+        return format(rounded, "f")
+
     def _prepare_stock_order_builder(self, order, equity_buy_market, equity_buy_limit,
                                    equity_sell_market, equity_sell_limit,
                                    equity_sell_short_market, equity_sell_short_limit,
@@ -3710,7 +3753,7 @@ class Schwab(Broker):
         if Decimal(str(quantity)) != requested_quantity:
             raise ValueError("Schwab stock quantity cannot be represented without losing precision")
         limit_price = order.limit_price
-        if order.order_type == Order.OrderType.STOP_LIMIT:
+        if order.order_type == Order.OrderType.STOP_LIMIT and order.stop_limit_price is not None:
             limit_price = order.stop_limit_price
 
         # Exit legs of brackets/OTO/OCO carry *_to_close sides; for a stock these are the
@@ -3738,14 +3781,18 @@ class Schwab(Broker):
 
         # Limit orders
         elif order.order_type == Order.OrderType.LIMIT:
+            if limit_price is None:
+                logger.error(colored("Limit price is required for limit orders", "red"))
+                return None
+            limit_price_str = self._format_order_price(limit_price, asset_type=order.asset.asset_type)
             if side == Order.OrderSide.BUY:
-                order_builder = equity_buy_limit(symbol, quantity, limit_price)
+                order_builder = equity_buy_limit(symbol, quantity, limit_price_str)
             elif side == Order.OrderSide.SELL:
-                order_builder = equity_sell_limit(symbol, quantity, limit_price)
+                order_builder = equity_sell_limit(symbol, quantity, limit_price_str)
             elif side == Order.OrderSide.SELL_SHORT:
-                order_builder = equity_sell_short_limit(symbol, quantity, limit_price)
+                order_builder = equity_sell_short_limit(symbol, quantity, limit_price_str)
             elif side == Order.OrderSide.BUY_TO_COVER:
-                order_builder = equity_buy_to_cover_limit(symbol, quantity, limit_price)
+                order_builder = equity_buy_to_cover_limit(symbol, quantity, limit_price_str)
 
         # Stop and stop limit orders aren't directly supported by the templates, so we need a workaround
         elif order.order_type in [Order.OrderType.STOP, Order.OrderType.STOP_LIMIT]:
@@ -3762,17 +3809,24 @@ class Schwab(Broker):
                 elif side == Order.OrderSide.BUY_TO_COVER:
                     order_builder = equity_buy_to_cover_market(symbol, quantity)
             else:  # STOP_LIMIT
+                if limit_price is None:
+                    logger.error(colored("Limit price is required for stop-limit orders", "red"))
+                    return None
+                limit_price_str = self._format_order_price(limit_price, asset_type=order.asset.asset_type)
                 if side == Order.OrderSide.BUY:
-                    order_builder = equity_buy_limit(symbol, quantity, limit_price)
+                    order_builder = equity_buy_limit(symbol, quantity, limit_price_str)
                 elif side == Order.OrderSide.SELL:
-                    order_builder = equity_sell_limit(symbol, quantity, limit_price)
+                    order_builder = equity_sell_limit(symbol, quantity, limit_price_str)
                 elif side == Order.OrderSide.SELL_SHORT:
-                    order_builder = equity_sell_short_limit(symbol, quantity, limit_price)
+                    order_builder = equity_sell_short_limit(symbol, quantity, limit_price_str)
                 elif side == Order.OrderSide.BUY_TO_COVER:
-                    order_builder = equity_buy_to_cover_limit(symbol, quantity, limit_price)
+                    order_builder = equity_buy_to_cover_limit(symbol, quantity, limit_price_str)
 
             # Then try to add stop price to the builder object through manual modification
             if order_builder:
+                if order.stop_price is None:
+                    logger.error(colored("Stop price is required for stop/stop-limit orders", "red"))
+                    return None
                 try:
                     from schwab.orders.common import OrderType
 
@@ -3780,7 +3834,8 @@ class Schwab(Broker):
                         order_builder = order_builder.set_order_type(OrderType.STOP)
                     else:
                         order_builder = order_builder.set_order_type(OrderType.STOP_LIMIT)
-                    order_builder = order_builder.set_stop_price(str(order.stop_price))
+                    stop_price_str = self._format_order_price(order.stop_price, asset_type=order.asset.asset_type)
+                    order_builder = order_builder.set_stop_price(stop_price_str)
                 except Exception as e:
                     logger.error(colored(f"Failed to modify order builder for stop/stop-limit order: {e}", "red"))
                     return None
@@ -3822,6 +3877,8 @@ class Schwab(Broker):
             # Get order parameters
             quantity = int(order.quantity)
             limit_price = order.limit_price
+            if order.order_type == Order.OrderType.STOP_LIMIT and order.stop_limit_price is not None:
+                limit_price = order.stop_limit_price
 
             # Construct the option symbol in Schwab format
             # Get option data from the order's asset
@@ -3891,15 +3948,16 @@ class Schwab(Broker):
                 if limit_price is None:
                     logger.error(colored("Limit price is required for limit orders", "red"))
                     return None
+                limit_price_str = self._format_order_price(limit_price, asset_type=order.asset.asset_type)
 
                 if is_buy and is_opening:
-                    order_builder = option_buy_to_open_limit(option_symbol, quantity, limit_price)
+                    order_builder = option_buy_to_open_limit(option_symbol, quantity, limit_price_str)
                 elif is_buy and not is_opening:
-                    order_builder = option_buy_to_close_limit(option_symbol, quantity, limit_price)
+                    order_builder = option_buy_to_close_limit(option_symbol, quantity, limit_price_str)
                 elif not is_buy and is_opening:
-                    order_builder = option_sell_to_open_limit(option_symbol, quantity, limit_price)
+                    order_builder = option_sell_to_open_limit(option_symbol, quantity, limit_price_str)
                 elif not is_buy and not is_opening:
-                    order_builder = option_sell_to_close_limit(option_symbol, quantity, limit_price)
+                    order_builder = option_sell_to_close_limit(option_symbol, quantity, limit_price_str)
 
             # Handle stop and stop-limit orders
             elif order.order_type in [Order.OrderType.STOP, Order.OrderType.STOP_LIMIT]:
@@ -3917,15 +3975,16 @@ class Schwab(Broker):
                     if limit_price is None:
                         logger.error(colored("Limit price is required for stop-limit orders", "red"))
                         return None
+                    limit_price_str = self._format_order_price(limit_price, asset_type=order.asset.asset_type)
 
                     if is_buy and is_opening:
-                        order_builder = option_buy_to_open_limit(option_symbol, quantity, limit_price)
+                        order_builder = option_buy_to_open_limit(option_symbol, quantity, limit_price_str)
                     elif is_buy and not is_opening:
-                        order_builder = option_buy_to_close_limit(option_symbol, quantity, limit_price)
+                        order_builder = option_buy_to_close_limit(option_symbol, quantity, limit_price_str)
                     elif not is_buy and is_opening:
-                        order_builder = option_sell_to_open_limit(option_symbol, quantity, limit_price)
+                        order_builder = option_sell_to_open_limit(option_symbol, quantity, limit_price_str)
                     elif not is_buy and not is_opening:
-                        order_builder = option_sell_to_close_limit(option_symbol, quantity, limit_price)
+                        order_builder = option_sell_to_close_limit(option_symbol, quantity, limit_price_str)
 
                 # Then modify the order spec to add stop price
                 if order_builder and order.stop_price is not None:
@@ -3936,10 +3995,14 @@ class Schwab(Broker):
                             order_builder = order_builder.set_order_type(OrderType.STOP)
                         else:
                             order_builder = order_builder.set_order_type(OrderType.STOP_LIMIT)
-                        order_builder = order_builder.set_stop_price(str(order.stop_price))
+                        stop_price_str = self._format_order_price(order.stop_price, asset_type=order.asset.asset_type)
+                        order_builder = order_builder.set_stop_price(stop_price_str)
                     except Exception as e:
                         logger.error(colored(f"Failed to modify order builder for stop/stop-limit option order: {e}", "red"))
                         return None
+                elif order_builder and order.stop_price is None:
+                    logger.error(colored("Stop price is required for stop/stop-limit option orders", "red"))
+                    return None
             else:
                 logger.error(colored(f"Order type {order.order_type} not supported for options with Schwab templates.", "red"))
                 return None
@@ -4038,13 +4101,13 @@ class Schwab(Broker):
             logger.error(_format_exc())
             return None
 
-    def _prepare_stock_order_spec(self, order, limit_price=None, stop_price=None, tag=None):
+    def _prepare_stock_order_spec(self, order, limit_price=None, stop_price=None, tag=None, quantity=None):
         """
         Prepare a Schwab replacement order spec for a stock order.
 
         Schwab modifies orders by replacing them, so this reuses the same
         builder path used for new stock submissions and only temporarily applies
-        the requested replacement prices while building the spec.
+        the requested replacement prices and quantity while building the spec.
         """
         try:
             from schwab.orders.equities import (
@@ -4063,11 +4126,17 @@ class Schwab(Broker):
 
         original_limit_price = order.limit_price
         original_stop_price = order.stop_price
+        original_stop_limit_price = order.stop_limit_price
         original_tag = order.tag
+        original_quantity = order.quantity
 
         try:
+            if quantity is not None:
+                order.quantity = quantity
             if limit_price is not None:
                 order.limit_price = limit_price
+                if order.order_type == Order.OrderType.STOP_LIMIT:
+                    order.stop_limit_price = limit_price
             if stop_price is not None:
                 order.stop_price = stop_price
             if tag is not None:
@@ -4090,11 +4159,13 @@ class Schwab(Broker):
                 session=self._schwab_session_for_order(order),
             )
         finally:
+            order.quantity = original_quantity
             order.limit_price = original_limit_price
             order.stop_price = original_stop_price
+            order.stop_limit_price = original_stop_limit_price
             order.tag = original_tag
 
-    def _prepare_option_order_spec(self, order, limit_price=None, stop_price=None, tag=None):
+    def _prepare_option_order_spec(self, order, limit_price=None, stop_price=None, tag=None, quantity=None):
         """
         Prepare a Schwab replacement order spec for an option order.
 
@@ -4120,11 +4191,17 @@ class Schwab(Broker):
 
         original_limit_price = order.limit_price
         original_stop_price = order.stop_price
+        original_stop_limit_price = order.stop_limit_price
         original_tag = order.tag
+        original_quantity = order.quantity
 
         try:
+            if quantity is not None:
+                order.quantity = quantity
             if limit_price is not None:
                 order.limit_price = limit_price
+                if order.order_type == Order.OrderType.STOP_LIMIT:
+                    order.stop_limit_price = limit_price
             if stop_price is not None:
                 order.stop_price = stop_price
             if tag is not None:
@@ -4148,8 +4225,10 @@ class Schwab(Broker):
                 session=self._schwab_session_for_order(order),
             )
         finally:
+            order.quantity = original_quantity
             order.limit_price = original_limit_price
             order.stop_price = original_stop_price
+            order.stop_limit_price = original_stop_limit_price
             order.tag = original_tag
 
     def _prepare_futures_order_builder(self, order, OrderBuilder):
@@ -4238,14 +4317,13 @@ class Schwab(Broker):
             return None
 
     def _modify_order(self, order: Order, limit_price: Union[float, None] = None,
-                      stop_price: Union[float, None] = None):
+                      stop_price: Union[float, None] = None,
+                      quantity: Union[float, int, Decimal, None] = None):
         """
         Modify an order at the broker by sending an explicit replace request to
         Schwab. The broker response is the source of truth even if local status
-        appears terminal. Only limit and/or stop price can be changed. If you
-        want to change the quantity, you must cancel the order and submit a new
-        one.
-        
+        appears terminal. Supports modifying limit_price, stop_price, and/or quantity.
+
         Parameters
         ----------
         order : Order
@@ -4254,39 +4332,63 @@ class Schwab(Broker):
             The new limit price for the order.
         stop_price : float, optional
             The new stop price for the order.
+        quantity : float | int | Decimal, optional
+            The new total quantity for the replacement order.
         """
+        if not order.identifier:
+            error_msg = "Order identifier is not set, unable to modify order. Did you remember to submit it?"
+            logger.error(colored(error_msg, "red"))
+            raise ValueError(error_msg)
+
+        qty_dec = None
+        if quantity is not None:
+            from decimal import Decimal
+
+            qty_dec = Decimal(str(quantity))
+            if not qty_dec.is_finite() or qty_dec <= 0:
+                raise ValueError("Order quantity must be positive")
+
         # Add check for authorization error first
         if self.schwab_authorization_error:
-            logger.error(colored(f"Schwab authorization failed previously. Cannot modify order {order.identifier}.", "red"))
-            return
+            error_msg = f"Schwab authorization failed previously. Cannot modify order {order.identifier}."
+            logger.error(colored(error_msg, "red"))
+            raise LumibotBrokerAPIError(error_msg)
 
         # Add check for valid client and hash_value
         if not self.client or not self.hash_value:
-            logger.error(colored(f"Schwab client or account hash not initialized. Cannot modify order {order.identifier}.", "red"))
-            return # Return early
-
-        if not order.identifier:
-            logger.error(colored("Order identifier is not set, unable to modify order. Did you remember to submit it?", "red"))
-            return
+            error_msg = f"Schwab client or account hash not initialized. Cannot modify order {order.identifier}."
+            logger.error(colored(error_msg, "red"))
+            raise LumibotBrokerAPIError(error_msg)
 
         try:
             # Get the original order first to use as base for modification
-            original_order_data = self._pull_broker_order(order.identifier) # Already checks hash_value
+            original_order_data = self._pull_broker_order(order.identifier)  # Already checks hash_value
 
             if not original_order_data:
-                logger.error(colored(f"Unable to fetch original order {order.identifier} for modification", "red"))
-                return
+                error_msg = f"Unable to fetch original order {order.identifier} for modification"
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Create a new order spec based on the original order
-            new_order_spec = self._prepare_replacement_order_spec(order, original_order_data, limit_price, stop_price)
+            new_order_spec = self._prepare_replacement_order_spec(
+                order, original_order_data, limit_price, stop_price, quantity=qty_dec
+            )
 
             if not new_order_spec:
-                logger.error(colored(f"Failed to create replacement order specification for {order}", "red"))
-                return
+                error_msg = f"Failed to create replacement order specification for {order}"
+                logger.error(colored(error_msg, "red"))
+                raise ValueError(error_msg)
 
             # Replace the order
             self._schwab_pace("order")
             response = self.client.replace_order(self.hash_value, order.identifier, new_order_spec)
+
+            status_code = getattr(response, "status_code", None)
+            if status_code is not None and not (200 <= int(status_code) < 300):
+                response_text = getattr(response, "text", "")
+                error_msg = f"Failed to modify Schwab order {order.identifier}: HTTP {status_code} {response_text}".strip()
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Extract new order ID from response (the replaced order will have a new ID)
             new_order_id = None
@@ -4295,35 +4397,43 @@ class Schwab(Broker):
                     # Extract order ID from the Location header
                     location = response.headers['Location']
                     new_order_id = location.split('/')[-1]
-                elif response.status_code == 200 or response.status_code == 201:
+                elif status_code in (200, 201):
                     # Try to extract from text if possible
                     new_order_id = response.text.strip() if response.text else None
             except Exception as e:
                 logger.error(colored(f"Error extracting new order ID: {e}", "red"))
 
             if not new_order_id:
-                logger.error(colored("Failed to get new order ID after replacement", "red"))
-                return
+                error_msg = f"Failed to get new order ID after replacing Schwab order {order.identifier}"
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Update the order with the new identifier
-
             order.previous_identifiers = getattr(order, "previous_identifiers", None) or []
             order.previous_identifiers.append(order.identifier)
             order.identifier = new_order_id
             order._local_order_ownership = True
-            # Update price information
+            # Update price and quantity information
+            if qty_dec is not None:
+                order.quantity = qty_dec
             if limit_price is not None:
                 order.limit_price = limit_price
+                if order.order_type == Order.OrderType.STOP_LIMIT:
+                    order.stop_limit_price = limit_price
             if stop_price is not None:
                 order.stop_price = stop_price
 
             # No need to dispatch any events as the order is still considered the same from Lumibot's perspective
 
+        except (LumibotBrokerAPIError, ValueError):
+            raise
         except Exception as e:
-            logger.error(colored(f"Error modifying order {order.identifier}: {str(e)}", "red"))
+            error_msg = f"Error modifying order {order.identifier}: {str(e)}"
+            logger.error(colored(error_msg, "red"))
             logger.error(_format_exc())
+            raise LumibotBrokerAPIError(error_msg) from e
 
-    def _prepare_replacement_order_spec(self, order, original_order_data, limit_price, stop_price):
+    def _prepare_replacement_order_spec(self, order, original_order_data, limit_price, stop_price, quantity=None):
         """
         Prepare a replacement order specification for order modification.
         
@@ -4337,6 +4447,8 @@ class Schwab(Broker):
             The new limit price, or None to keep original
         stop_price : float or None
             The new stop price, or None to keep original
+        quantity : Decimal or float or None
+            The new order quantity, or None to keep original
             
         Returns
         -------
@@ -4356,9 +4468,9 @@ class Schwab(Broker):
 
         # Create the replacement order spec based on asset type
         if order.asset.asset_type == Asset.AssetType.STOCK:
-            return self._prepare_stock_order_spec(order, final_limit_price, final_stop_price, tag)
+            return self._prepare_stock_order_spec(order, final_limit_price, final_stop_price, tag, quantity=quantity)
         elif order.asset.asset_type == Asset.AssetType.OPTION:
-            return self._prepare_option_order_spec(order, final_limit_price, final_stop_price, tag)
+            return self._prepare_option_order_spec(order, final_limit_price, final_stop_price, tag, quantity=quantity)
         else:
             logger.error(colored(f"Asset type {order.asset.asset_type} is not supported for order modification", "red"))
             return None
@@ -4492,7 +4604,9 @@ class Schwab(Broker):
             if response_text:
                 error_msg += f" - {response_text}"
             logger.error(colored(error_msg, "red"))
-            raise LumibotBrokerAPIError(error_msg)
+            error = LumibotBrokerAPIError(error_msg)
+            error.write_outcome_unknown = int(status_code) == 408 or int(status_code) >= 500
+            raise error
 
         logger.info(colored(f"Schwab cancel accepted for order {order.identifier}.", "green"))
         if _schwab_cancel_diagnostics_enabled():

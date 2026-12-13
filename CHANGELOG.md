@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.6.124 - 2026-12-13
+
+Deploy marker: 14ae7c3c35b99d0dcb52ed0cef4056ec8667b54b
+
+### Added
+- Webull users can call `broker.get_balance_snapshot()` to read cash, positions value, portfolio value, currency and buying power together. The method uses one account balance response. It preserves a reported zero and returns `None` for unavailable buying power. Existing strategies can keep using their current balance methods.
+
+### Fixed
+- Webull realtime bars exclude cumulative snapshot volume and invalid trade prices or sizes.
+- Webull reports order support by product. Cancellation races reconcile terminal detail and duplicate executions are ignored. Option chains isolate filters and recheck expiration on cached reads.
+- SMART_LIMIT handles missed stream updates and refuses invalid extended-hours quotes. An ambiguous amendment is reconciled before further action.
+- Fixed Schwab position parsing, exact `Decimal` string formatting for limit and stop order prices, Bitunix replacement arguments, and Polymarket order tracking. Tradovate now normalizes camelCase order types, preserves startup order reads, and reconciles numeric and text order IDs plus cumulative executions from repeated polls and fill lists.
+- Pruned terminal canceled, error, rejected, and expired orders from broker order-state checkpoint exports so long-running live sessions keep checkpoints bounded.
+- Hardened multi-broker `_modify_order(quantity=...)`, Alpaca OCO/crypto time-in-force handling, CCXT demo-trading routing and stream/market memory footprint, short crypto quote cash accounting, and added a 14-adapter offline broker conformance and stateful fuzzing suite.
+- Perpetual backtesting now executes resting protective stop orders before liquidation when the stop triggers earlier on the same bar, and propagates `position_side`, `position_id`, and `reduce_only` onto bracket/OCO/OTO child orders.
+- IBKR continuous futures and `auto_expiry` backtests no longer spin-loop on pre-history bars when leading expired contracts have no bars or no resolvable conid, and `InteractiveBrokersRESTBacktesting` now prefetches undated `auto_expiry` futures from `datetime_start` consistently with routed backtesting.
+- `QueueClient` now sends a best-effort `POST /queue/{request_id}/cancel` when abandoning a stalled, timed-out, or deadline-exceeded queue request so abandoned requests do not linger in the remote downloader queue.
+
+### Documentation
+- Updated the Webull installation, PaperTrade and historical replay guides. They explain the tested Python environment and the differences between broker execution, historical data and a backtest.
+
 ## 4.6.123 - 2026-12-11
 
 ### Added

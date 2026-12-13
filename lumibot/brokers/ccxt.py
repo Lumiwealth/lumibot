@@ -19,6 +19,48 @@ logger = LazyLogger(__name__)
 _NATIVE_TIME_IN_FORCE = {
     "phemex": {"GTC": "GoodTillCancel", "IOC": "ImmediateOrCancel", "FOK": "FillOrKill", "PO": "PostOnly"},
 }
+
+# Exchanges that keep conditional/stop/trigger open orders on a separate REST query
+# selected via CCXT's unified ``params={"trigger": True}`` flag.
+_SEPARATE_TRIGGER_OPEN_ORDER_EXCHANGES = frozenset({
+    "okx",
+    "bybit",
+    "bitget",
+    "gate",
+    "kucoin",
+    "kucoinfutures",
+    "modetrade",
+    "woofipro",
+    "bingx",
+    "mexc",
+    "htx",
+})
+
+# Raw ``order["info"]`` keys inspected by LumiBot's CCXT parser/reconciliation logic.
+_CCXT_ORDER_INFO_KEEP_KEYS = frozenset({
+    "posSide",
+    "positionSide",
+    "holdSide",
+    "positionIdx",
+    "reduceOnly",
+    "feeCurrency",
+    "cumFeeRv",
+    "cumFeeEv",
+    "ordType",
+    "stopLoss",
+    "takeProfit",
+    "triggerPrice",
+    "clientOrderId",
+})
+
+
+def _slim_ccxt_order_row(response):
+    """Copy a cached CCXT order dict while stripping bloated unused raw ``info`` fields."""
+    row = dict(response)
+    info = row.get("info")
+    if isinstance(info, dict) and info:
+        row["info"] = {k: v for k, v in info.items() if k in _CCXT_ORDER_INFO_KEEP_KEYS}
+    return row
 TYPE_CHECKING = False
 json = LazyModule("json")
 datetime = LazyModule("datetime")
@@ -469,7 +511,10 @@ class Ccxt(Broker):
 
     def _pull_broker_positions(self, strategy=None):
         """Read spot holdings using the unified balance contract on every exchange."""
-        quote = strategy.quote_asset.symbol if strategy is not None else None
+        quote_asset = getattr(strategy, "quote_asset", None) if strategy is not None else None
+        if quote_asset is None:
+            quote_asset = getattr(self, "quote_asset", None)
+        quote = getattr(quote_asset, "symbol", quote_asset) if quote_asset is not None else None
         rows = [row for row in self._balance_rows(self._fetch_balance()) if row["currency"] != quote]
         self._ensure_markets_loaded()
         supports_positions = self.api.has.get("fetchPositions")
@@ -508,7 +553,8 @@ class Ccxt(Broker):
         """Get the account positions. return a list of
         position objects"""
         response = self._pull_broker_positions(strategy)
-        result = self._parse_broker_positions(response, strategy.name)
+        strategy_name = getattr(strategy, "name", strategy)
+        result = self._parse_broker_positions(response, strategy_name)
         return result
 
     def _pull_position(self, strategy, asset, position_side=None):
@@ -542,21 +588,24 @@ class Ccxt(Broker):
         trigger = response.get("triggerPrice") or response.get("stopPrice")
         if trigger is not None and order_type in ("market", "limit"):
             order_type = "stop" if order_type == "market" else "stop_limit"
+        inferred_filled = self._infer_closed_filled(response)
+        avg_fill_price = response.get("average")
+        if avg_fill_price is None and inferred_filled is not None and inferred_filled > 0:
+            avg_fill_price = response.get("price")
         order = Order(
             strategy_name, asset, response["amount"], response["side"],
             limit_price=response.get("price") if order_type in ("limit", "stop_limit") else None,
             stop_price=trigger,
             time_in_force=(response.get("timeInForce") or "gtc").lower(),
             quote=Asset(quote, asset_type="crypto"), order_type=order_type,
-            avg_fill_price=response.get("average"),
+            avg_fill_price=avg_fill_price,
             position_side=self._position_side(response),
         )
         order.reduce_only = response.get("reduceOnly") or (response.get("info") or {}).get("reduceOnly", False)
         order.set_identifier(response["id"])
         order.status = self._unified_order_status(response)
-        filled = response.get("filled")
-        if filled:
-            order.filled_quantity = filled
+        if inferred_filled is not None and inferred_filled > 0:
+            order.filled_quantity = inferred_filled
         for field, timestamp in (
             ("broker_create_date", response.get("timestamp")),
             ("broker_update_date", response.get("lastTradeTimestamp") or response.get("lastUpdateTimestamp")),
@@ -567,15 +616,41 @@ class Ccxt(Broker):
         return order
 
     @staticmethod
-    def _unified_order_status(response):
+    def _infer_closed_filled(response):
+        """Return executed quantity as Decimal when directly reported or provably filled on a closed order."""
+        reported = response.get("filled")
+        if reported is not None:
+            return Decimal(str(reported))
+        if response.get("status") != "closed":
+            return None
+        remaining = response.get("remaining")
+        amount = response.get("amount")
+        if remaining is not None and amount is not None:
+            remaining_dec = Decimal(str(remaining))
+            amount_dec = Decimal(str(amount))
+            if remaining_dec == 0 and amount_dec > 0:
+                return amount_dec
+        cost = response.get("cost")
+        fill_price = response.get("average") or response.get("price")
+        if cost is not None and fill_price is not None:
+            cost_dec = Decimal(str(cost))
+            price_dec = Decimal(str(fill_price))
+            if cost_dec > 0 and price_dec > 0:
+                if amount is not None and Decimal(str(amount)) > 0:
+                    return Decimal(str(amount))
+                return cost_dec / price_dec
+        return None
+
+    @classmethod
+    def _unified_order_status(cls, response):
         """CCXT ``closed`` means finished, not filled: Phemex also maps Deactivated to it."""
         status = response.get("status") or "new"
         if status != "closed":
             return status
-        filled = response.get("filled")
+        filled = cls._infer_closed_filled(response)
         if filled is None:
             return status  # executed amount unknown: neither a fill nor a cancel can be claimed
-        return "fill" if filled else "canceled"
+        return "fill" if filled > 0 else "canceled"
 
     def _pull_broker_order(self, identifier):
         order = self.get_tracked_order(identifier) or self._submitted_orders.get(str(identifier))
@@ -590,11 +665,119 @@ class Ccxt(Broker):
         orders = self._pull_broker_all_orders() + self._pull_broker_closed_orders()
         return next((item for item in orders if str(item["id"]) == str(identifier)), None)
 
+    @staticmethod
+    def _trades_to_closed_order_rows(trades):
+        """Synthesize unified closed-order rows from ``fetch_my_trades`` results."""
+        grouped = OrderedDict()
+        for trade in trades or []:
+            if not isinstance(trade, dict):
+                continue
+            order_id = trade.get("order") or trade.get("id")
+            if order_id is None:
+                continue
+            key = str(order_id)
+            amount = Decimal(str(trade.get("amount") or 0))
+            price = Decimal(str(trade.get("price") or 0))
+            raw_cost = trade.get("cost")
+            cost = Decimal(str(raw_cost)) if raw_cost is not None else amount * price
+            ts = trade.get("timestamp")
+            bucket = grouped.get(key)
+            if bucket is None:
+                bucket = {
+                    "id": str(order_id),
+                    "clientOrderId": None,
+                    "symbol": trade.get("symbol"),
+                    "type": trade.get("type") or "market",
+                    "side": trade.get("side") or "buy",
+                    "amount": Decimal("0"),
+                    "filled": Decimal("0"),
+                    "cost": Decimal("0"),
+                    "weighted_price": Decimal("0"),
+                    "timestamp": ts,
+                    "lastTradeTimestamp": ts,
+                    "fees": [],
+                }
+                grouped[key] = bucket
+            bucket["amount"] += amount
+            bucket["filled"] += amount
+            bucket["cost"] += cost
+            bucket["weighted_price"] += amount * price
+            if ts is not None:
+                if bucket["timestamp"] is None or ts < bucket["timestamp"]:
+                    bucket["timestamp"] = ts
+                if bucket["lastTradeTimestamp"] is None or ts > bucket["lastTradeTimestamp"]:
+                    bucket["lastTradeTimestamp"] = ts
+            if trade.get("fee"):
+                bucket["fees"].append(trade["fee"])
+
+        rows = []
+        for bucket in grouped.values():
+            filled = bucket["filled"]
+            avg = float(bucket["weighted_price"] / filled) if filled > 0 else None
+            rows.append({
+                "id": bucket["id"],
+                "clientOrderId": None,
+                "symbol": bucket["symbol"],
+                "type": bucket["type"],
+                "side": bucket["side"],
+                "amount": float(bucket["amount"]),
+                "filled": float(filled),
+                "remaining": 0.0,
+                "price": avg,
+                "average": avg,
+                "cost": float(bucket["cost"]),
+                "status": "closed",
+                "timestamp": bucket["timestamp"],
+                "lastTradeTimestamp": bucket["lastTradeTimestamp"],
+                "fees": bucket["fees"] or None,
+                "triggerPrice": None,
+                "stopPrice": None,
+                "info": {},
+            })
+        return rows
+
+    def _fetch_closed_orders_with_fallback(self, symbol=None, since=None, limit=None, params=None):
+        """Read finished orders via ``fetchClosedOrders``, falling back to ``fetchOrders`` or ``fetchMyTrades``."""
+        has = getattr(self.api, "has", None) or {}
+        kwargs = {}
+        if since is not None:
+            kwargs["since"] = since
+        if limit is not None:
+            kwargs["limit"] = limit
+        if params is not None:
+            kwargs["params"] = dict(params)
+
+        if has.get("fetchClosedOrders"):
+            if symbol is not None:
+                return self.api.fetch_closed_orders(symbol, **kwargs) or []
+            return self.api.fetch_closed_orders(**kwargs) or []
+
+        if has.get("fetchOrders") and callable(getattr(self.api, "fetch_orders", None)):
+            rows = (
+                self.api.fetch_orders(symbol, **kwargs)
+                if symbol is not None
+                else self.api.fetch_orders(**kwargs)
+            ) or []
+            return [
+                row for row in rows
+                if str(row.get("status") or "").lower() not in ("open", "new", "pending")
+            ]
+
+        if has.get("fetchMyTrades") and callable(getattr(self.api, "fetch_my_trades", None)):
+            trades = (
+                self.api.fetch_my_trades(symbol, **kwargs)
+                if symbol is not None
+                else self.api.fetch_my_trades(**kwargs)
+            ) or []
+            return self._trades_to_closed_order_rows(trades)
+
+        return []
+
     def _pull_broker_closed_orders(self):
         params = {}
         if self.is_margin_enabled() and self.api.id == "kucoin":
             params["tradeType"] = "MARGIN_TRADE"
-        return self.api.fetch_closed_orders(params=params)
+        return self._fetch_closed_orders_with_fallback(params=params)
 
     def set_order_read_markets(self, symbols):
         """Limit open-order reads to these markets, or ``None`` for the whole account.
@@ -641,14 +824,15 @@ class Ccxt(Broker):
     def _recent_closed_order_rows(self):
         if not self._closed_order_read_days or self._order_read_markets is None:
             return []
-        if not self.api.has.get("fetchClosedOrders"):
+        has = getattr(self.api, "has", None) or {}
+        if not (has.get("fetchClosedOrders") or has.get("fetchOrders") or has.get("fetchMyTrades")):
             return []
         now = datetime.datetime.now(datetime.timezone.utc)
         since = int((now - datetime.timedelta(days=self._closed_order_read_days)).timestamp() * 1000)
         rows = []
         for symbol in self._order_read_markets:
             try:
-                rows.extend(self.api.fetch_closed_orders(symbol, since=since, limit=100))
+                rows.extend(self._fetch_closed_orders_with_fallback(symbol, since=since, limit=100))
             except Exception as exc:  # History is an extra: open orders must still load.
                 logger.warning(f"{self.api.id} closed-order read failed for {symbol}: {exc}")
         return rows
@@ -748,8 +932,96 @@ class Ccxt(Broker):
         if self.is_margin_enabled() and self.api.exchangeId != "binance":
             params["tradeType"] = "MARGIN_TRADE"
 
-        orders = self.api.fetch_open_orders(params=params)
-        return orders
+        return self._fetch_generic_open_orders(params)
+
+    def _should_query_trigger_open_orders(self):
+        exchange_id = str(getattr(self.api, "id", "") or "").lower()
+        has = getattr(self.api, "has", None) or {}
+        return exchange_id in _SEPARATE_TRIGGER_OPEN_ORDER_EXCHANGES or bool(has.get("fetchTriggerOrders"))
+
+    @staticmethod
+    def _dedupe_order_rows(rows):
+        seen = set()
+        deduped = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("id")) if row.get("id") is not None else None
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            deduped.append(row)
+        return deduped
+
+    def _fetch_open_orders_with_optional_trigger(self, symbol, params):
+        rows = []
+        if symbol is not None:
+            rows.extend(self.api.fetch_open_orders(symbol, params=dict(params)) or [])
+        else:
+            rows.extend(self.api.fetch_open_orders(params=dict(params)) or [])
+        if self._should_query_trigger_open_orders():
+            trigger_params = {**params, "trigger": True}
+            try:
+                if symbol is not None:
+                    rows.extend(self.api.fetch_open_orders(symbol, params=trigger_params) or [])
+                else:
+                    rows.extend(self.api.fetch_open_orders(params=trigger_params) or [])
+            except Exception as exc:
+                logger.debug(
+                    "%s conditional/trigger open-order read failed for %s: %s",
+                    getattr(self.api, "id", "ccxt"),
+                    symbol or "all",
+                    exc,
+                )
+        return rows
+
+    def _fetch_generic_open_orders(self, base_params):
+        """Fetch open (and conditional/trigger) orders across any CCXT exchange.
+
+        Respects explicit ``_order_read_markets`` scoping, passes derivative market
+        ``type`` params (e.g. ``swap`` / ``future`` / ``option``) whenever loaded
+        markets span types outside the exchange's ``defaultType``, and queries
+        conditional/trigger orders on exchanges that separate them.
+        """
+        markets = getattr(self.api, "markets", None) or {}
+        default_type = str((getattr(self.api, "options", None) or {}).get("defaultType") or "").lower()
+        rows = []
+
+        if self._order_read_markets is not None:
+            for symbol in self._order_scan_markets():
+                market = markets.get(symbol) or {}
+                req_params = dict(base_params)
+                market_type = str(market.get("type") or "").lower()
+                if market_type and market_type != default_type:
+                    req_params.setdefault("type", market_type)
+                rows.extend(self._fetch_open_orders_with_optional_trigger(symbol, req_params))
+            return self._dedupe_order_rows(rows)
+
+        # Unscoped read: primary default-type query first.
+        rows.extend(self._fetch_open_orders_with_optional_trigger(None, base_params))
+
+        # If loaded markets include derivative types not covered by defaultType, query each.
+        if markets:
+            present_types = {
+                str(m.get("type") or "").lower()
+                for m in markets.values()
+                if isinstance(m, dict) and m.get("contract") and m.get("active") is not False
+            }
+            extra_types = [t for t in ("swap", "future", "option") if t in present_types and t != default_type]
+            for market_type in extra_types:
+                type_params = {**base_params, "type": market_type}
+                try:
+                    rows.extend(self._fetch_open_orders_with_optional_trigger(None, type_params))
+                except Exception as exc:
+                    logger.debug(
+                        "%s %s open-order read skipped: %s",
+                        getattr(self.api, "id", "ccxt"),
+                        market_type,
+                        exc,
+                    )
+
+        return self._dedupe_order_rows(rows)
 
     def _bootstrap_phemex_orders(self):
         """Reconcile REST discovery with buffered native frames under one lock.
@@ -1040,9 +1312,19 @@ class Ccxt(Broker):
             if order.strategy == strategy_name and order.is_active():
                 self.cancel_order(order)
 
-    def _modify_order(self, order, limit_price=None, stop_price=None):
+    def _modify_order(self, order, limit_price=None, stop_price=None, quantity=None):
         if not order.is_active():
             return None
+        has = getattr(self.api, "has", None) or {}
+        if not has.get("editOrder"):
+            raise NotImplementedError(
+                f"{getattr(self.api, 'id', 'This exchange')} does not support in-place order modification "
+                "(editOrder) through CCXT; cancel the order and submit a new order instead."
+            )
+        target_quantity = order.quantity if quantity is None else quantity
+        qty_dec = Decimal(str(target_quantity))
+        if not qty_dec.is_finite() or qty_dec <= 0:
+            raise ValueError("Order quantity must be positive")
         pair = self.get_market(order.pair or order.asset, order.quote)["symbol"]
         price = order.limit_price if limit_price is None else limit_price
         trigger = order.stop_price if stop_price is None else stop_price
@@ -1058,12 +1340,14 @@ class Ccxt(Broker):
         order_type = {"stop": "market", "stop_limit": "limit", "smart_limit": "limit"}.get(
             order.order_type, order.order_type,
         )
-        amount = self.api.amount_to_precision(pair, order.quantity)
+        amount = self.api.amount_to_precision(pair, qty_dec)
         response = self._with_position_mode_retry(
             order, params,
             lambda attempt: self.api.edit_order(order.identifier, pair, order_type, order.side, amount, price,
                                                 params=attempt),
         )
+        if quantity is not None:
+            order.quantity = Decimal(str(amount))
         if limit_price is not None:
             order.limit_price = Decimal(str(price))
         if stop_price is not None:
@@ -1129,7 +1413,7 @@ class Ccxt(Broker):
                 if response.get("filled") is not None and previous.get("filled") is not None:
                     if Decimal(str(response["filled"])) < Decimal(str(previous["filled"])):
                         continue
-                self._stream_orders[identifier] = dict(response)
+                self._stream_orders[identifier] = _slim_ccxt_order_row(response)
                 self._stream_order_scopes[identifier] = scope_key
                 if local is not None:
                     self._apply_ccxt_order_observation(local, response)
@@ -1145,8 +1429,8 @@ class Ccxt(Broker):
         """Reduce cumulative REST/WS observations through the shared lifecycle."""
         status = response.get("status")
         already = sum((Decimal(str(tx.quantity)) for tx in order.transactions), Decimal("0"))
-        reported = response.get("filled")
-        filled = Decimal(str(reported)) if reported is not None else already
+        reported = self._infer_closed_filled(response)
+        filled = reported if reported is not None else already
         if filled < already or (order.is_filled() and status in ("open", "new", "pending")):
             return False
         delta = filled - already
@@ -1162,8 +1446,8 @@ class Ccxt(Broker):
                                  else Decimal(str(tx.quantity)) * size * Decimal(str(tx.price))
                                  for tx in order.transactions), Decimal("0"))
             cost = response.get("cost")
-            average = response.get("average")
-            # Some exchange replies leave cost at zero on a real fill but report the average.
+            average = response.get("average") or response.get("price")
+            # Some exchange replies leave cost at zero on a real fill but report the average or price.
             if (cost is None or Decimal(str(cost)) == 0) and average:
                 average = Decimal(str(average))
                 cost = filled * size / average if inverse else filled * size * average
@@ -1190,8 +1474,9 @@ class Ccxt(Broker):
         elif status in ("open", "new") and order.status in ("unprocessed", "submitted") and not filled:
             self._process_trade_event(order, self.NEW_ORDER)
             changed = True
-        if response.get("average") is not None and filled:
-            order.avg_fill_price = response["average"]
+        avg_or_price = response.get("average") if response.get("average") is not None else response.get("price")
+        if avg_or_price is not None and filled:
+            order.avg_fill_price = avg_or_price
         fees = response.get("fees") or ([response["fee"]] if response.get("fee") else [])
         if not fees and self.api.id == "phemex":
             info = response.get("info") or {}

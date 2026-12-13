@@ -1,6 +1,7 @@
 from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 
 from lumibot.data_sources.webull_stream import WebullMarketStream
 
@@ -130,3 +131,71 @@ def test_last_consumer_disconnects_even_if_native_unsubscribe_fails():
     source.cancel_realtime_bars(Asset("SAMPLE"))
     stream._client.disconnect.assert_called_once_with()
     assert source._market_stream is None
+
+
+def test_snapshot_volume_is_not_a_trade_even_with_matching_fields():
+    stream = WebullMarketStream({}, paper=True)
+    stream._thread = Mock()
+    stream.start("BTCUSD", "US_CRYPTO", 2)
+    update = Mock()
+    update.get_basic.return_value.get_symbol.return_value = "BTCUSD"
+    update.get_basic.return_value.get_timestamp_as_utc.return_value = pd.Timestamp("2026-11-23T14:28:56Z")
+    update.get_price.return_value = "12"
+    update.get_volume.return_value = "999"
+    for topic in ("snapshot", "notice", "quote"):
+        stream._on_message(None, topic, update)
+    assert stream.bars("BTCUSD", "US_CRYPTO") is None
+    stream._on_message(None, "tick", update)
+    assert stream.bars("BTCUSD", "US_CRYPTO")[0]["count"] == 1
+
+
+@pytest.mark.parametrize("price, volume", [("NaN", "1"), ("1", "inf"), ("10", "not-a-size")])
+def test_invalid_tick_cannot_poison_the_next_bar(price, volume):
+    stream = WebullMarketStream({}, paper=True)
+    stream._thread = Mock()
+    stream.start("SAMPLE", "US_STOCK", 2)
+    tick = Mock()
+    tick.get_basic.return_value.get_symbol.return_value = "SAMPLE"
+    tick.get_basic.return_value.get_timestamp_as_utc.return_value = pd.Timestamp("2026-12-10T16:00:00Z")
+    tick.get_price.return_value = price
+    tick.get_volume.return_value = volume
+    stream._on_message(None, "tick", tick)
+    assert stream.bars("SAMPLE", "US_STOCK") is None
+    tick.get_price.return_value, tick.get_volume.return_value = "7", "2"
+    stream._on_message(None, "tick", tick)
+    [bar] = stream.bars("SAMPLE", "US_STOCK")
+    assert (bar["vwap"], bar["count"], bar["volume"]) == (7, 1, 2)
+
+
+def test_official_webull_decoder_only_counts_individual_trades():
+    from types import SimpleNamespace
+
+    pytest.importorskip("webull", reason="Requires the optional Webull SDK")
+    from webull.data.data_streaming_client import DataStreamingClient
+    from webull.data.quotes.subscribe.message_pb2 import Snapshot, Tick
+
+    # Decode locally with the installed SDK. No network connection or credentials.
+    client = DataStreamingClient("test", "test", "us", "offline")
+    stream = WebullMarketStream({}, paper=True)
+    stream._thread = Mock()
+    stream.start("BTCUSD", "US_CRYPTO", 2)
+    client.on_quotes_message = stream._on_message
+
+    def receive(topic, message, milliseconds):
+        message.basic.symbol = "BTCUSD"
+        message.basic.timestamp = str(milliseconds)
+        packet = SimpleNamespace(topic=topic, payload=message.SerializeToString())
+        client._quotes_message(client, None, packet)
+
+    receive("snapshot", Snapshot(price="12", volume="999"), 1799999999000)
+    assert stream.bars("BTCUSD", "US_CRYPTO") is None
+    receive("tick", Tick(price="10", volume="0.01"), 1800000000000)
+    receive("snapshot", Snapshot(price="15", volume="1000"), 1800000000800)
+    receive("tick", Tick(price="13", volume="0.02"), 1800000000850)
+    receive("tick", Tick(price="9", volume="0.07"), 1800000005001)
+    first, second = stream.bars("BTCUSD", "US_CRYPTO")
+    assert (first["open"], first["close"], first["count"]) == (10, 13, 2)
+    assert first["vwap"] == pytest.approx(12)
+    assert first["volume"] == pytest.approx(0.03)
+    assert (second["low"], second["count"]) == (9, 1)
+    assert second["datetime"] - first["datetime"] == pd.Timedelta(seconds=5)

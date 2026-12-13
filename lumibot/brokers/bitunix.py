@@ -979,10 +979,16 @@ class Bitunix(Broker):
 
     # ...existing code...
 
-    def _modify_order(self, order: Order, price: float = None, quantity: float = None):
+    def _modify_order(self, order: Order, price=None, quantity=None, *, limit_price=None, stop_price=None):
         """
         Modifies an existing order (if supported by BitUnix).
         """
+        if stop_price is not None:
+            raise LumibotBrokerAPIError("Bitunix does not support stop price replacement")
+        if limit_price is not None:
+            if price is not None and price != limit_price:
+                raise ValueError("Conflicting Bitunix replacement prices")
+            price = limit_price
         if not order.identifier:
             raise LumibotBrokerAPIError("Cannot modify order without order ID")
 

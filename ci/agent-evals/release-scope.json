@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.123",
+  "package_version": "4.6.124",
   "cases": [],
-  "no_cases_reason": "4.6.123 adds AI model family aliases and accepts managed-gateway model resolutions. Eval cases use chatgpt/gpt-6-luna or gpt-6-luna (not aliases), no managed gateway, and never hit the provider 404 path, so no case can be affected. Verified with targeted deterministic tests ($0 API spend)."
+  "no_cases_reason": "4.6.124 combined broker and backtesting review. No retained eval case invokes Webull, Schwab, Bitunix, Polymarket, live checkpoint order pruning, IBKR/routed cont_future history prefetching, perpetual contracts, extended SMART_LIMIT repricing, or the terminal cancel race. All 9 retained cases construct PandasDataBacktesting directly on non-perpetual assets; no model, agent tool, approval, or prompt contract changes. Use focused conformance, broker, IBKR futures, perpetuals, and strategy regressions for the changed execution paths. Preserve historical actor and judge evidence, including its original dates and versions."
 }

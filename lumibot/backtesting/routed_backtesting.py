@@ -605,13 +605,23 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
 
         if canonical_key in self._fully_loaded_series and canonical_key in self._router._data_store:
             loaded_start = self._prefetch_start_by_series.get(canonical_key)
-            if loaded_start is not None and start_datetime >= loaded_start:
-                prev = self._verified_fast_cover.get(canonical_key)
-                if prev is None or int(length) > prev[0]:
-                    self._verified_fast_cover[canonical_key] = (int(length), end_dt, None)
-                elif end_dt < prev[1]:
-                    self._verified_fast_cover[canonical_key] = (prev[0], end_dt, None)
-                return None
+            if loaded_start is not None:
+                try:
+                    req_ts = pd.Timestamp(start_datetime)
+                    loaded_ts = pd.Timestamp(loaded_start)
+                    if req_ts.tzinfo is not None and loaded_ts.tzinfo is not None:
+                        req_ts = req_ts.tz_convert("UTC")
+                        loaded_ts = loaded_ts.tz_convert("UTC")
+                    covered_by_prefetch = req_ts >= loaded_ts
+                except Exception:
+                    covered_by_prefetch = False
+                if covered_by_prefetch:
+                    prev = self._verified_fast_cover.get(canonical_key)
+                    if prev is None or int(length) > prev[0]:
+                        self._verified_fast_cover[canonical_key] = (int(length), end_dt, None)
+                    elif end_dt < prev[1]:
+                        self._verified_fast_cover[canonical_key] = (prev[0], end_dt, None)
+                    return None
             # Complete simulation coverage is not complete coverage of a later,
             # longer indicator lookback. Extend once, then reuse that window.
             self._fully_loaded_series.discard(canonical_key)
@@ -929,6 +939,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         except Exception:
             pass
 
+        earliest_resolvable_start = (
+            (getattr(df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+            or (getattr(existing_df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+        )
         # Repair may recreate the DataFrame. Check rows outside its fallback,
         # then restore the verified ledger metadata before publishing memory.
         assert_same_basis(merged, data.df)
@@ -936,6 +950,8 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             frozen_basis = self._equity_basis_snapshots.get(str(fetch_asset.symbol).strip().upper())
             if frozen_basis is not None:
                 data.df.attrs["ibkr_equity_basis"] = frozen_basis.to_dict()
+        if earliest_resolvable_start:
+            data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
         share_frame_attrs(data.df)
         self._router._data_store[canonical_key] = data
         if canonical_key in self._fully_loaded_series:

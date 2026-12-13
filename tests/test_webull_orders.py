@@ -945,7 +945,8 @@ def test_unsupported_native_protection_never_places_a_naked_parent(broker, venue
 
 
 @pytest.mark.parametrize("product", ["stock", "etf", "option", "future", "crypto", "event"])
-def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venue, product):
+@pytest.mark.parametrize("winner", ["cancel", "fill"])
+def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venue, product, winner):
     """A late partial can arrive in the same response that closes the order."""
     from datetime import date
     from decimal import Decimal
@@ -978,6 +979,16 @@ def test_duplicate_partial_and_cancel_reconcile_once_per_instrument(broker, venu
 
     refresh("PARTIALLY_FILLED", "1", "0.60")
     refresh("PARTIALLY_FILLED", "1", "0.60")
+    if winner == "fill":
+        refresh("FILLED", "3", "0.70")
+        refresh("FILLED", "3", "0.70")
+        refresh("PARTIALLY_FILLED", "1", "0.60")
+        refresh("CANCELLED", "1", "0.60")
+        assert order.is_filled() and order.filled_quantity == 3
+        assert [(Decimal(str(t.quantity)), round(Decimal(str(t.price)), 2)) for t in order.transactions] == [
+            (1, Decimal("0.60")), (2, Decimal("0.75")),
+        ]
+        return
     refresh("CANCELLED", "2", "0.65")
     refresh("CANCELLED", "2", "0.65")
     assert order.is_canceled() and order.filled_quantity == 2
@@ -1156,3 +1167,65 @@ def test_scoped_crypto_orders_accept_base_pair_and_wire_symbol(broker, venue, ma
     venue.order_v3.list_order_open.return_value = reply({"data": [row]})
     broker.set_order_read_markets([market])
     assert broker._pull_broker_all_orders() == ([] if market == "ETH/USD" else [row])
+
+
+@pytest.mark.parametrize("power,expected", [("123.45", 123.45), ("0", 0), (None, None), ("", None), ("NaN", None)])
+def test_balance_snapshot_keeps_currency_buying_power_separate_from_cash(broker, venue, power, expected):
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "0", "total_market_value": "0",
+        "total_net_liquidation_value": "0",
+        "account_currency_assets": [
+            {"currency": "CAD", "buying_power": "456.25"},
+            {"currency": "USD", "buying_power": power},
+        ],
+    })
+    assert broker.get_balance_snapshot(Asset("USD", "forex")) == {
+        "currency": "USD", "cash": 0, "positions_value": 0, "portfolio_value": 0, "buying_power": expected,
+    }
+    venue.account_v2.get_account_balance.assert_called_once_with("sandbox-test")
+
+
+def test_balance_snapshot_does_not_substitute_other_currency_or_previous_read(broker, venue):
+    assert broker.get_balance_snapshot()["buying_power"] == 23000
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "5", "total_market_value": "1",
+        "total_net_liquidation_value": "6", "account_currency_assets": [{"currency": "CAD", "buying_power": "800"}],
+    })
+    assert broker.get_balance_snapshot()["buying_power"] is None
+    with pytest.raises(ValueError, match="currency"):
+        broker.get_balance_snapshot(Asset("CAD", "forex"))
+
+
+@pytest.mark.parametrize("rows", [None, 1, [None, {}]])
+def test_balance_snapshot_missing_currency_rows_keep_cash_and_equity(broker, venue, rows):
+    venue.account_v2.get_account_balance.return_value = reply({
+        "total_asset_currency": "USD", "total_cash_balance": "5", "total_market_value": "1",
+        "total_net_liquidation_value": "6", "account_currency_assets": rows,
+    })
+    assert broker.get_balance_snapshot() == {
+        "currency": "USD", "cash": 5, "positions_value": 1, "portfolio_value": 6, "buying_power": None,
+    }
+    with pytest.raises(ValueError, match="buying power"):
+        broker.get_buying_power("USD")
+
+
+@pytest.mark.parametrize("scenario", ["converges", "still_open", "foreign", "truncated"])
+def test_terminal_order_requires_independent_open_list_convergence(monkeypatch, scenario):
+    from tests import test_webull_paper_apitest as paper
+
+    observer = Mock()
+    item = {"orders": [{"client_order_id": "manual" if scenario == "foreign" else "ours"}]}
+    initial = {"data": [item]} if scenario != "truncated" else {"data": [], "pagination_key": "more"}
+    views = [initial, {"data": []}] if scenario == "converges" else [initial] * 6
+    read = Mock(side_effect=views)
+    monkeypatch.setattr(paper, "request_json", read)
+    monkeypatch.setattr(paper.time, "sleep", lambda _: None)
+    if scenario == "converges":
+        paper._verify_clear_after_terminal(observer, "account", {"ours"})
+        assert read.call_count == 2
+    else:
+        with pytest.raises(AssertionError):
+            paper._verify_clear_after_terminal(observer, "account", {"ours"})
+        if scenario in {"foreign", "truncated"}:
+            assert read.call_count == 1
+    observer.order_v3.cancel_order.assert_not_called()

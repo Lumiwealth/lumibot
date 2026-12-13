@@ -286,3 +286,34 @@ def test_uncertain_remainder_submission_is_not_retried_with_fresh_identity(monke
     executor._process_smart_limit_orders()
     client.submit_order.assert_called_once()
     assert executor._scheduled_pending_work()["smart_limit_replacements"] == 1
+
+
+def test_extended_reprice_preserves_working_limit_on_crossed_quote(monkeypatch):
+    broker, client, executor = _harness()
+    order = _working_order(broker)
+    order.custom_params = {"support_trading_session": "ALL"}
+    client.get_order_by_id.return_value = _response(status="new")
+    quote = SimpleNamespace(bid=108.0, ask=105.0, timestamp=datetime.now(timezone.utc))
+    monkeypatch.setattr(executor.strategy, "get_quote", lambda *a, **k: quote)
+    monkeypatch.setattr("lumibot.strategies.strategy_executor.time.monotonic", lambda: 1.1)
+    executor._process_smart_limit_orders()
+    client.replace_order_by_id.assert_not_called()
+    client.cancel_order_by_id.assert_not_called()
+    assert order.limit_price == 100
+
+
+def test_uncertain_reprice_never_creates_replacement(monkeypatch):
+    class LostReply(RuntimeError):
+        write_outcome_unknown = True
+
+    broker, client, executor = _harness()
+    order = _working_order(broker)
+    client.get_order_by_id.return_value = _response(status="new")
+    monkeypatch.setattr(broker, "modify_order", MagicMock(side_effect=LostReply()))
+    for now in (1.1, 1.3, 2.1):
+        monkeypatch.setattr("lumibot.strategies.strategy_executor.time.monotonic", lambda: now)
+        executor._process_smart_limit_orders()
+    broker.modify_order.assert_called_once()
+    client.submit_order.assert_not_called()
+    client.cancel_order_by_id.assert_not_called()
+    assert order.is_active()

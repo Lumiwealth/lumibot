@@ -4,13 +4,13 @@ Webull OpenAPI and LumiBot
 .. meta::
    :description: Connect LumiBot to Webull OpenAPI and try PaperTrade. Configure credentials, select product accounts, and use native orders, market data, and streaming.
 
-This page describes the development candidate for Webull's individual US
-OpenAPI. The qualification environment is Webull PaperTrade. Market access
-and available product accounts depend on the individual application.
+Use LumiBot with Webull's individual US OpenAPI. Start with **PaperTrade**
+to run a strategy with simulated funds. Your Webull application determines
+which product accounts and market data you can use.
 See the `Webull PaperTrade application guide <https://developer.webull.com/apis/docs/authentication/IndividualApplicationAPI/>`_.
 
-The BotSpot features below use its currently supported connections. Hosted
-Webull account linking is pending.
+To run a strategy on BotSpot, see :ref:`webull-hosted-setup`. For a local
+Python strategy, follow the installation steps below.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
@@ -23,8 +23,20 @@ Connect an account
    and App Secret in your local secret store. Webull shows the secret once.
 3. Discover your account IDs through the signed account-list endpoint. Choose
    the ID of the product account you intend to trade.
-4. Install the optional integration with ``pip install "lumibot[webull]"`` when
-   it is included in a published release.
+4. For local use, create a fresh Python 3.14 environment and install the
+   Webull extra. On macOS or Linux, run these commands.
+
+   .. code-block:: console
+
+      $ python3.14 -m venv .venv
+      $ source .venv/bin/activate
+      $ python -m pip install "lumibot[webull]"
+      $ python -m pip check
+
+   LumiBot 4.6.123 and Webull SDK 3.1.0 installed together on Python 3.14.
+   On Python 3.11 and 3.13, the SDK and Google ADK required incompatible
+   versions of ``cryptography``. If you see that error, use Python 3.14 in a
+   fresh environment. Keep dependency checks enabled.
 
 For environment-based initialization supply ``TRADING_BROKER=webull``,
 ``WEBULL_APP_KEY``, ``WEBULL_APP_SECRET``, ``WEBULL_ACCOUNT_ID`` and
@@ -79,7 +91,7 @@ excludes crypto. Check the native order ID and order detail to establish
 acceptance. A fill also requires an executed quantity and price.
 
 Choose the equity session and order duration explicitly when your strategy
-depends on them. The candidate defaults to ``CORE`` when there is no session
+depends on them. The broker defaults to ``CORE`` when there is no session
 choice. To request extended hours, pass
 ``custom_params={"support_trading_session": "ALL"}`` and verify current
 instrument eligibility. For a regular-hours DAY order, pass
@@ -93,7 +105,9 @@ AAPL and SPY DAY limits each rested and canceled. Marketable SPY DAY limits
 filled on entry and exit. The AAPL entry was canceled after no fill in the
 observation window. Overnight expiry across midnight still needs qualification.
 
-Market-data subscriptions and private order events use separate feeds. In
+Market-data subscriptions and private order events use separate feeds.
+Only individual trades with a finite positive price and size build realtime
+bars. Snapshots carry aggregate volume and never count as new trades. In
 PaperTrade, the official SDK acknowledged crypto trade-tick subscriptions and
 delivered BTC and ETH snapshots and quotes. No crypto trade ticks arrived in
 that observation, so the adapter did not produce five-second trade bars for
@@ -265,6 +279,28 @@ tested price-limited cash amount. A receipt can omit the original cash
 target, so retain the submitted terms. For a price-limited quantity order,
 supply the contract quantity and price and omit ``event_trade_mode``.
 
+Use the product-specific entry in
+``Webull.order_capabilities(execution_mode="single_trade")["byAsset"]``
+for a one-time order. Use ``execution_mode="strategy"`` for a running strategy.
+The top level combines products. For instance, a crypto order can use a
+stop-limit but cannot use a native stock bracket. The matrix describes
+adapter operations. Account permissions and session restrictions still apply.
+
+A strategy manages SMART_LIMIT while running. In extended sessions
+(``support_trading_session`` set to ``ALL`` or ``NIGHT``), a missing book
+can seed a limit from a recent last trade. Missing or stale prices do
+not authorize a market conversion. Repricing requires a valid two-sided
+quote. Reconcile an uncertain amendment by the original client ID.
+
+Option chains default to all returned strikes. To request a narrower
+range pass explicit strike bounds or ``strike_window_pct`` to
+``WebullData.get_chains``. An explicit window requires a usable reference
+price. Set ``LUMIBOT_CHAINS_CACHE_SECONDS=0`` to disable reuse
+(default 60 seconds). The expiry check uses the equity options calendar
+except for SPY, QQQ, IWM and DIA, which use the later index options close.
+Use ``OPTION_CALENDARS`` to override the calendar by symbol. Verify calendar
+and last trading day for special settlements.
+
 An equity order can remain pending after a cancel request is rejected. Read
 the original client ID again before creating any replacement or close order.
 Partial fills, assignment, expiry, crypto trade-tick delivery and production
@@ -273,7 +309,12 @@ access still need their own evidence. Use
 
 Webull accounts report cash, exposure and buying power separately. Their
 historical security price endpoints do not provide historical account equity.
-Read currency-specific buying power with ``broker.get_buying_power("USD")``.
+Starting in 4.6.124, read balances together with ``snapshot = broker.get_balance_snapshot()``.
+It returns ``cash``, ``positions_value``, ``portfolio_value``, ``currency`` and
+``buying_power`` from one response. Buying power is ``None`` if the matching
+currency row is absent or invalid. Zero remains zero. For a separate
+currency-specific read use ``broker.get_buying_power("USD")``.
+
 Working orders are the default account order list. For an explicit history
 read, ``set_order_read_markets(["SPY"])`` and
 ``set_closed_order_read_window(7)`` include recent orders in that market.
@@ -315,9 +356,18 @@ Can I backtest with Webull data?
 Yes. See :doc:`backtesting.webull` for supported daily history, preloaded
 minute bars and the limits of reconstructing broker fills from those bars.
 
+.. _webull-hosted-setup:
+
 Can I link my Webull account to hosted BotSpot?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Hosted account linking requires Webull partner access and qualification.
-This guide uses individual OpenAPI credentials directly in your own LumiBot
-process. Keep those credentials in your own secret store.
+Yes. In BotSpot, open **Broker Connections**, choose **Webull**, and select
+**Paper** for Webull PaperTrade. Enter the **App Key** and **App Secret**
+from the PaperTrade application in the connection form. Keep them out of
+strategy code and chat.
+
+If Webull issued several accounts, enter the **Account ID** for the product
+you intend to trade. Save the connection and verify the account and balance
+before selecting it for your strategy. After the run, compare the orders
+and final position with Webull PaperTrade. A successful simulated order
+does not establish live trading permissions.

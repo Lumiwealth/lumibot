@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 257fb8fde87d2a0ff374c55222300a02100db5ecf4973db9e17c714eee267f37 -->
+<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
 
 # LumiBot AI Trading
 
@@ -7,6 +7,8 @@
 **AI トレーディングエージェントを作り、バックテストし、同じ戦略で取引する。**
 
 LumiBot は無料のオープンソース Python フレームワークです。Python のルール、AI エージェントの判断、または両方を組み合わせて取引ボットを作れます。過去データで検証し、判断と取引を確認して、模擬取引や実取引のブローカーに接続できます。
+
+**完全ドキュメント：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **マネージドクラウド：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [AI コーディングエージェント向け BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **無料ライブ構築：** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 このページは英語 README とドキュメントのホームページの要約です。完全なコードは [英語 README](README.md) と [ドキュメント](https://lumibot.lumiwealth.com/) にあります。
 
@@ -30,6 +32,13 @@ BotSpot MCP では戦略構築スキル、無料の調査データ、チャー�
 **[AI アシスタントを接続](https://botspot.trade/agents)**
 
 ローカルでのコーディング支援には無料の [LumiBot トレーディングスキル](https://github.com/Lumiwealth/lumibot-trading-skills) を利用できます。戦略内の調査ツールは [BotSpot MCP ガイド](https://lumibot.lumiwealth.com/botspot_mcp.html) を参照してください。
+
+## より速く構築する、またはライブで視聴する
+
+| コース | 内容 | ここから開始 |
+| --- | --- | --- |
+| **BotSpot Cloud & MCP** | ホスト型バックテスト、SEC・市場データ、スケジュールされたクラウド実行、Claude・ChatGPT・Codex・Cursor 向け MCP。 | [BotSpot Cloud & MCP を見る](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
+| **毎週無料のライブ構築（AI Trading Challenge）** | LumiBot の開発者 Rob Grzesik が毎週 Zoom で AI 取引戦略を構築、バックテスト、レビューする様子をライブ視聴できます。無料、クレジットカード不要。 | [無料で席を予約する](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
 
 ## 戦略を作る 3 つの方法
 

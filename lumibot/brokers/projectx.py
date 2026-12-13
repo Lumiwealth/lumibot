@@ -558,11 +558,25 @@ class ProjectX(Broker):
             return False
 
     def _modify_order(self, order: Order, limit_price: float = None,
-                     stop_price: float = None) -> bool:
-        """Modify an existing order."""
+                     stop_price: float = None, quantity: int | float | Decimal | None = None) -> bool:
+        """Modify an existing order (limit_price, stop_price, and/or contract quantity)."""
         if getattr(order, '_projectx_submission_state', None) == 'unknown':
             order.error = 'Submission identity unresolved; reconcile its exact tag before changing it'
             return False
+
+        target_qty_dec = None
+        if quantity is not None:
+            from decimal import Decimal
+
+            target_qty_dec = Decimal(str(quantity))
+            if not target_qty_dec.is_finite() or target_qty_dec <= 0:
+                raise ValueError("Order quantity must be positive")
+            if target_qty_dec != target_qty_dec.to_integral_value():
+                raise ValueError("ProjectX futures order quantity must be a positive whole number of contracts")
+            target_size = int(target_qty_dec)
+        else:
+            target_size = int(order.quantity)
+
         try:
             if not order.identifier:
                 self.logger.error("Cannot modify order without ID")
@@ -583,13 +597,15 @@ class ProjectX(Broker):
             response = self.client.order_modify(
                 account_id=self.account_id,
                 order_id=int(order.identifier),
-                size=int(order.quantity),
+                size=target_size,
                 limit_price=limit_price,
                 stop_price=stop_price
             )
 
             if response and response.get("success"):
-                # Update order prices
+                # Update order prices and quantity
+                if target_qty_dec is not None:
+                    order.quantity = target_qty_dec
                 if limit_price is not None:
                     order.limit_price = limit_price
                 if stop_price is not None:
@@ -603,6 +619,8 @@ class ProjectX(Broker):
                 self.logger.error(f"Failed to modify order {order.identifier}: {error_msg}")
                 return False
 
+        except ValueError:
+            raise
         except Exception as e:
             self.logger.error(f"Error modifying order {order.identifier}: {e}")
             return False

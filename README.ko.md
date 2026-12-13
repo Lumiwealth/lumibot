@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 257fb8fde87d2a0ff374c55222300a02100db5ecf4973db9e17c714eee267f37 -->
+<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
 
 # LumiBot AI Trading
 
@@ -7,6 +7,8 @@
 **AI 트레이딩 에이전트를 만들고 백테스트한 뒤, 같은 전략으로 거래하세요.**
 
 LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워크입니다. Python 규칙, AI 에이전트의 판단 또는 둘을 결합해 전략을 만들 수 있습니다. 과거 데이터로 테스트하고 판단과 거래를 확인한 뒤 모의 또는 실거래 브로커에 연결합니다.
+
+**전체 문서:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **관리형 클라우드:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [AI 코딩 에이전트용 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **무료 라이브 빌드:** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 이 페이지는 영어 README와 문서 홈페이지의 요약입니다. 전체 코드는 [영어 README](README.md)와 [문서](https://lumibot.lumiwealth.com/)에서 확인하세요.
 
@@ -31,6 +33,13 @@ BotSpot MCP는 전략 작성 스킬, 무료 조사 데이터, 차트가 포함�
 
 로컬 코딩 지원에는 무료 [LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills)을 사용할 수 있습니다. 전략 내부 조사 도구는 [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)를 참고하세요.
 
+## 더 빠르게 만들거나 라이브로 보기
+
+| 경로 | 제공 내용 | 시작하기 |
+| --- | --- | --- |
+| **BotSpot Cloud & MCP** | 호스팅 백테스트, SEC 및 시장 데이터, 예약 클라우드 실행, Claude, ChatGPT, Codex, Cursor용 MCP. | [BotSpot Cloud & MCP 살펴보기](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
+| **매주 무료 라이브 빌드 (AI Trading Challenge)** | LumiBot 창시자 Rob Grzesik가 매주 Zoom에서 AI 트레이딩 전략을 직접 만들고 백테스트하며 리뷰하는 과정을 실시간으로 시청하세요. 무료, 신용카드 불필요. | [무료 좌석 예약하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
 ## 전략을 만드는 세 가지 방법
 
 1. **[AI 네이티브 전략](README.md#run-your-first-ai-backtest):** 트레이딩 에이전트의 프롬프트를 수정합니다.
@@ -48,11 +57,11 @@ lumibot demo
 
 AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 수 있습니다. 모의 또는 실거래에는 브로커 계정과 인증 정보가 필요합니다. [AI 예제](README.md#run-your-first-ai-backtest), [CLI 설정](https://lumibot.lumiwealth.com/cli.html), [실행 모드](https://lumibot.lumiwealth.com/strategy_run_modes.html)를 확인하세요. 백테스트는 미래 성과를 보장하지 않습니다.
 
-## 에이전트에 슈퍼파워를 더하세요 — 무료 연결
+## 에이전트에 슈퍼파워를 더하세요, 무료 연결
 
 LumiBot 전략에 BotSpot MCP를 연결하면 경제 데이터, 뉴스, SEC 문서, Marketplace 전략과 Community 지식을 활용할 수 있습니다.
 
-![에이전트에 슈퍼파워를 더하세요 — 무료 연결](docs/assets/readme/botspot_mcp_superpowers.png)
+![에이전트에 슈퍼파워를 더하세요, 무료 연결](docs/assets/readme/botspot_mcp_superpowers.png)
 
 이미 도우미를 BotSpot에 연결했나요? “이 LumiBot 프로젝트를 BotSpot MCP에 연결해 줘”라고 요청하세요. 도우미가 API 키를 만들고 설정을 저장할 수 있습니다.
 

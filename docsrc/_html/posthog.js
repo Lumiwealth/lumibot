@@ -188,9 +188,11 @@
   var CHALLENGE_URL = "https://botspot.trade/challenges";
   var BOOTCAMP_URL = "https://botspot.trade/courses/ai-trading-bootcamp";
   var TRAILER_EMBED_URL = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1";
+  var CHALLENGE_REPLAY_EMBED_URL = "https://www.youtube.com/embed/iLnG8AQvjLM?autoplay=1&rel=0";
   var TRAILER_CLASS = "lumibot-bootcamp-trailer";
   var RIBBON_CLASS = "lumibot-challenge-ribbon";
   var RIBBON_DISMISS_KEY = "lumibot_challenge_ribbon_dismissed_v1";
+  var TRAILER_EMBED_AUTOPLAY_URL = TRAILER_EMBED_URL + "&autoplay=1";
   var TRAILER_COPY = {
     control: {
       eyebrow: "AI TRADING BOOTCAMP",
@@ -198,22 +200,33 @@
       text: "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
       link: "See the Bootcamp",
       url: BOOTCAMP_URL,
+      utmSource: "documentation",
+      utmMedium: "docs",
+      utmCampaign: "lumibot_ai_trading",
+      utmContent: "trailer",
       poster: "lumibot-bootcamp-trailer-poster.webp",
       posterAlt: "AI Trading Bootcamp live with Rob Grzesik",
-      playLabel: "Watch Trailer"
+      playLabel: "Watch Trailer",
+      embedUrl: TRAILER_EMBED_AUTOPLAY_URL,
+      iframeTitle: "AI Trading Bootcamp trailer"
     },
     challenge: {
-      eyebrow: "FREE WEEKLY LIVE CHALLENGE",
-      title: "Watch Rob Grzesik trade with AI live",
-      text: "Watch Rob Grzesik, creator of LumiBot, trade with AI live on Zoom every week, then compete on a free practice account.",
+      eyebrow: "FREE WEEKLY LIVE BUILD",
+      title: "Watch Last Week's Live AI Build Replay",
+      text: "Watch Rob Grzesik (creator of LumiBot) trade and backtest with AI live, then join next week's free class and competition.",
       link: "Save a Free Seat",
       url: CHALLENGE_URL,
+      utmSource: "lumibot_docs",
+      utmMedium: "docs_video_card",
+      utmCampaign: "ai_trading_challenge",
+      utmContent: "trailer",
       poster: "lumibot-live-build-poster.jpg",
-      posterAlt: "BotSpot Spot Charts live AI strategy workspace preview",
-      playLabel: "Watch Preview"
+      posterAlt: "Rob Grzesik live AI trading challenge replay thumbnail",
+      playLabel: "Watch Replay (53 min)",
+      embedUrl: CHALLENGE_REPLAY_EMBED_URL,
+      iframeTitle: "AI Trading Challenge Replay: Codex Oil Dashboard, Bitcoin Paper Trade & Backtest"
     }
   };
-  var TRAILER_EMBED_AUTOPLAY_URL = TRAILER_EMBED_URL + "&autoplay=1";
 
   function resolveStaticAssetUrl(filename) {
     if (typeof document !== "undefined" && document.querySelectorAll) {
@@ -517,7 +530,7 @@
     posterButton.className = TRAILER_CLASS + "-poster";
     posterButton.setAttribute("type", "button");
     posterButton.setAttribute("data-trailer-play", "1");
-    posterButton.setAttribute("data-embed-src", TRAILER_EMBED_AUTOPLAY_URL);
+    posterButton.setAttribute("data-embed-src", copy.embedUrl);
     posterButton.setAttribute("aria-label", copy.playLabel + ": " + copy.title);
 
     var posterImg = document.createElement("img");
@@ -535,17 +548,17 @@
     var playPill = document.createElement("span");
     playPill.className = TRAILER_CLASS + "-play-pill";
     playPill.setAttribute("aria-hidden", "true");
-    playPill.textContent = "\u25B6  " + copy.playLabel;
+    playPill.textContent = "\u25B6 " + copy.playLabel;
     posterButton.appendChild(playPill);
 
     posterButton.addEventListener("click", function () {
       var iframe = document.createElement("iframe");
-      iframe.setAttribute("title", "AI Trading Bootcamp trailer");
+      iframe.setAttribute("title", copy.iframeTitle);
       iframe.setAttribute("loading", "eager");
       iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
       iframe.setAttribute("allowfullscreen", "");
       iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-      iframe.setAttribute("src", TRAILER_EMBED_AUTOPLAY_URL);
+      iframe.setAttribute("src", copy.embedUrl);
       while (frame.firstChild) {
         frame.removeChild(frame.firstChild);
       }
@@ -556,10 +569,10 @@
     block.appendChild(frame);
 
     var linkUrl = new URL(copy.url);
-    linkUrl.searchParams.set("utm_source", "documentation");
-    linkUrl.searchParams.set("utm_medium", "docs");
-    linkUrl.searchParams.set("utm_campaign", "lumibot_ai_trading");
-    linkUrl.searchParams.set("utm_content", "trailer");
+    linkUrl.searchParams.set("utm_source", copy.utmSource);
+    linkUrl.searchParams.set("utm_medium", copy.utmMedium);
+    linkUrl.searchParams.set("utm_campaign", copy.utmCampaign);
+    linkUrl.searchParams.set("utm_content", copy.utmContent);
     var link = document.createElement("a");
     link.className = TRAILER_CLASS + "-cta";
     link.setAttribute("data-trailer-link", "1");

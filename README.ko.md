@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
+<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
 
 # LumiBot AI Trading
 
@@ -39,6 +39,12 @@ BotSpot MCP는 전략 작성 스킬, 무료 조사 데이터, 차트가 포함�
 | --- | --- | --- |
 | **BotSpot Cloud & MCP** | 호스팅 백테스트, SEC 및 시장 데이터, 예약 클라우드 실행, Claude, ChatGPT, Codex, Cursor용 MCP. | [BotSpot Cloud & MCP 살펴보기](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 | **매주 무료 라이브 빌드 (AI Trading Challenge)** | LumiBot 창시자 Rob Grzesik가 매주 Zoom에서 AI 트레이딩 전략을 직접 만들고 백테스트하며 리뷰하는 과정을 실시간으로 시청하세요. 무료, 신용카드 불필요. | [무료 좌석 예약하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
+### 지난주 라이브 AI 빌드 다시 보기
+
+[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
+
+*LumiBot 창시자 Rob Grzesik가 AI 트레이딩 워크플로를 실시간으로 구축하고 테스트하는 영상을 확인하세요: [YouTube에서 53분 다시 보기 시청](https://www.youtube.com/watch?v=iLnG8AQvjLM) 또는 [다음 주 라이브 세션 무료 좌석 예약](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
 
 ## 전략을 만드는 세 가지 방법
 

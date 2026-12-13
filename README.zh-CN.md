@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
+<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
 
 # LumiBot AI 交易框架
 
@@ -39,6 +39,12 @@ BotSpot MCP 提供策略构建技能、免费研究数据、带图表的回测�
 | --- | --- | --- |
 | **BotSpot Cloud & MCP** | 云端回测、SEC 与市场数据、定时云端运行，以及适用于 Claude、ChatGPT、Codex 和 Cursor 的 MCP。 | [探索 BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 | **免费每周直播构建（AI Trading Challenge）** | 每周在 Zoom 观看 LumiBot 创始人 Rob Grzesik 现场构建、回测并复盘 AI 交易策略。免费参加，无需信用卡。 | [免费预约席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
+### 观看上周 AI 策略直播回放
+
+[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
+
+*观看 LumiBot 创始人 Rob Grzesik 现场构建并测试 AI 交易工作流：[在 YouTube 观看 53 分钟完整回放](https://www.youtube.com/watch?v=iLnG8AQvjLM) 或 [免费预约下周直播席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview)。*
 
 ## 三种策略构建方式
 

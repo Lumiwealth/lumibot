@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
+<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
 
 # LumiBot AI Trading
 
@@ -39,6 +39,12 @@ Para ajuda local de programação, instale as [habilidades gratuitas de trading 
 | --- | --- | --- |
 | **BotSpot Cloud & MCP** | Backtests hospedados, dados da SEC e de mercado, execução agendada na nuvem e MCP para Claude, ChatGPT, Codex e Cursor. | [Explorar BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 | **Construção semanal ao vivo gratuita (AI Trading Challenge)** | Assista Rob Grzesik (criador do LumiBot) construir, testar e revisar uma estratégia de trading com IA ao vivo no Zoom toda semana. Gratuito, sem cartão de crédito. | [Garantir vaga gratuita](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
+### Assista à gravação da construção ao vivo com IA da semana passada
+
+[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
+
+*Assista Rob Grzesik, criador do LumiBot, construir e testar fluxos de trading com IA ao vivo: [Assistir à gravação de 53 minutos no YouTube](https://www.youtube.com/watch?v=iLnG8AQvjLM) ou [Garantir vaga gratuita na próxima sessão ao vivo](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
 
 ## Três maneiras de criar uma estratégia
 

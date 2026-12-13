@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
+<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
 
 # LumiBot AI Trading
 
@@ -39,6 +39,12 @@ Für lokale Programmierhilfe gibt es die [kostenlosen LumiBot-Trading-Skills](ht
 | --- | --- | --- |
 | **BotSpot Cloud & MCP** | Gehostete Backtests, SEC- und Marktdaten, geplante Cloud-Ausführung und MCP für Claude, ChatGPT, Codex und Cursor. | [BotSpot Cloud & MCP entdecken](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 | **Kostenloser wöchentlicher Live-Build (AI Trading Challenge)** | Schau Rob Grzesik (Erfinder von LumiBot) jede Woche live auf Zoom dabei zu, wie er eine KI-Trading-Strategie baut, testet und auswertet. Kostenlos, ohne Kreditkarte. | [Kostenlosen Platz sichern](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+
+### Aufzeichnung des Live-KI-Builds der letzten Woche ansehen
+
+[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
+
+*Schau Rob Grzesik, dem Erfinder von LumiBot, live beim Bauen und Testen von KI-Trading-Workflows zu: [53-minütige Aufzeichnung auf YouTube ansehen](https://www.youtube.com/watch?v=iLnG8AQvjLM) oder [Kostenlosen Platz für die nächste Live-Session sichern](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
 
 ## Drei Wege zur Strategie
 

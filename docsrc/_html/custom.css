@@ -672,6 +672,16 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     background: #fbbf24;
     transform: translate(-50%, -50%) scale(1.04);
 }
+.lumibot-bootcamp-trailer[data-experiment-arm="challenge"] .lumibot-bootcamp-trailer-play-pill {
+    top: auto;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+}
+.lumibot-bootcamp-trailer[data-experiment-arm="challenge"] .lumibot-bootcamp-trailer-poster:hover .lumibot-bootcamp-trailer-play-pill,
+.lumibot-bootcamp-trailer[data-experiment-arm="challenge"] .lumibot-bootcamp-trailer-poster:focus-visible .lumibot-bootcamp-trailer-play-pill {
+    transform: translateX(-50%) scale(1.04);
+}
 .lumibot-bootcamp-trailer-poster:focus-visible {
     outline: 2px solid #f59e0b;
     outline-offset: -2px;
@@ -743,6 +753,13 @@ body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
 @media (max-width: 600px) {
     .lumibot-bootcamp-trailer {
         padding: 1rem;
+    }
+    .lumibot-bootcamp-trailer-play-pill {
+        font-size: 0.82rem;
+        padding: 8px 15px;
+    }
+    .lumibot-bootcamp-trailer[data-experiment-arm="challenge"] .lumibot-bootcamp-trailer-play-pill {
+        bottom: 10px;
     }
     .lumibot-bootcamp-trailer-footer {
         align-items: stretch;

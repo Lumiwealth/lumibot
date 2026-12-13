@@ -244,6 +244,8 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
     split = readme.split("## Build Faster or Watch Live", 1)[1].split("## Three ways to build a strategy", 1)[0]
     assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in split
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in split
+    assert "[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)" in split
+    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in split
     assert "Rob Grzesik" in split
     assert "\u2014" not in split and "\u2013" not in split
     assert "self-paced" not in split.lower() and "no pressure" not in split.lower()
@@ -274,4 +276,7 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
         assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link" in text, language
         assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in text, language
         assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in text, language
+        assert "https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" in text, language
+        assert "https://www.youtube.com/watch?v=iLnG8AQvjLM" in text, language
+        assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in text, language
         assert "\u2014" not in text and "\u2013" not in text, language

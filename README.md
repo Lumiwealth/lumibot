@@ -58,6 +58,12 @@ Your running strategy's agents can get research tools too:
 | **BotSpot Cloud & MCP** | Hosted backtests, SEC and market data, scheduled cloud execution, and MCP for Claude, ChatGPT, Codex, and Cursor. | [Explore BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 | **Free Weekly Live Build (AI Trading Challenge)** | Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading strategy live on Zoom every week. Free, no credit card. | [Save a Free Seat](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
 
+### Watch Last Week's Live AI Build Replay
+
+[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
+
+*Watch Rob Grzesik, creator of LumiBot, build and test AI trading workflows live: [Watch the 53-minute replay on YouTube](https://www.youtube.com/watch?v=iLnG8AQvjLM) or [Save a Free Seat for next week's live session](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
+
 ## Three ways to build a strategy
 
 - **[AI-native strategies](#run-your-first-ai-backtest):** write prompts for trading agents.

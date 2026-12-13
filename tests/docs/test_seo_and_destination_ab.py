@@ -112,6 +112,7 @@ CUSTOM_CSS = DOCSRC / "_html" / "custom.css"
 DESTINATION_FLAG = "lumibot_docs_destination_ab_v1"
 CHALLENGE_FLAG = "lumibot_docs_challenge_ab_v1"
 TRAILER_SRC = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1"
+CHALLENGE_REPLAY_SRC = "https://www.youtube.com/embed/iLnG8AQvjLM?autoplay=1&rel=0"
 MCP_SETUP_URL = "https://botspot.trade/agents"
 AUTHORED_LINKS = {
     "sales": (
@@ -673,25 +674,42 @@ TRAILER_COPY = {
         "AI Trading Bootcamp Trailer",
         "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
         "See the Bootcamp",
-        "https://botspot.trade/courses/ai-trading-bootcamp",
+        "https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=trailer",
         "bootcamp",
         "lumibot-bootcamp-trailer-poster.webp",
+        "\u25b6 Watch Trailer",
+        f"{TRAILER_SRC}&autoplay=1",
+        "AI Trading Bootcamp trailer",
     ),
     "challenge": (
-        "FREE WEEKLY LIVE CHALLENGE",
-        "Watch Rob Grzesik trade with AI live",
-        "Watch Rob Grzesik, creator of LumiBot, trade with AI live on Zoom every week, then compete on a free practice account.",
+        "FREE WEEKLY LIVE BUILD",
+        "Watch Last Week's Live AI Build Replay",
+        "Watch Rob Grzesik (creator of LumiBot) trade and backtest with AI live, then join next week's free class and competition.",
         "Save a Free Seat",
-        "https://botspot.trade/challenges",
+        "https://botspot.trade/challenges?utm_source=lumibot_docs&utm_medium=docs_video_card&utm_campaign=ai_trading_challenge&utm_content=trailer",
         "challenge",
         "lumibot-live-build-poster.jpg",
+        "\u25b6 Watch Replay (53 min)",
+        CHALLENGE_REPLAY_SRC,
+        "AI Trading Challenge Replay: Codex Oil Dashboard, Bitcoin Paper Trade & Backtest",
     ),
 }
 
 
 @pytest.mark.parametrize("arm", ["control", "challenge"])
 def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
-    eyebrow, heading, text, link_text, link_base, destination, poster_file = TRAILER_COPY[arm]
+    (
+        eyebrow,
+        heading,
+        text,
+        link_text,
+        link_with_utm,
+        destination,
+        poster_file,
+        play_label,
+        embed_src,
+        iframe_title,
+    ) = TRAILER_COPY[arm]
     assert (DOCSRC / "_html" / poster_file).is_file(), f"missing local static poster {poster_file}"
     result = run_docs_experiment(
         {CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"},
@@ -708,20 +726,18 @@ def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
     assert trailer["iframe"] is None
     assert trailer["posterSrc"] == f"_static/{poster_file}"
     assert trailer["posterAlt"]
-    assert trailer["playLabel"] and "Watch" in trailer["playLabel"]
-    # Clicking Play swaps in the YouTube autoplay iframe cleanly.
+    assert trailer["playLabel"] == play_label
+    # Clicking Play swaps in the real embeddable YouTube autoplay iframe cleanly.
     iframe = trailer["iframeAfterClick"]
     assert iframe is not None
-    assert iframe["src"] == f"{TRAILER_SRC}&autoplay=1"
-    assert iframe["title"] == "AI Trading Bootcamp trailer"
+    assert iframe["src"] == embed_src
+    assert iframe["title"] == iframe_title
     assert "allowfullscreen" in iframe
     assert trailer["text"] == text
     assert trailer["linkCount"] == 1
     assert trailer["linkText"] == link_text
     assert "lumibot-bootcamp-trailer-cta" in (trailer["linkClass"] or "").split()
-    assert trailer["linkHref"] == tagged(
-        f"{link_base}?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=trailer",
-        CHALLENGE_FLAG, arm)
+    assert trailer["linkHref"] == tagged(link_with_utm, CHALLENGE_FLAG, arm)
     for copy_piece in (eyebrow, heading, trailer["text"], trailer["linkText"]):
         assert chr(0x2014) not in copy_piece and chr(0x2013) not in copy_piece  # no em/en dashes
         assert "self-paced" not in copy_piece.lower() and "no pressure" not in copy_piece.lower()

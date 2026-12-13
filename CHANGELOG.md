@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6.125 - 2026-12-13
+
+### Changed
+- Republished the consolidated `4.6.124` broker, IBKR continuous futures, `QueueClient` cancellation, and perpetual backtesting release with updated release-qualification source-compatibility metadata so PyPI publication completes cleanly.
+
 ## 4.6.124 - 2026-12-13
 
 Deploy marker: 14ae7c3c35b99d0dcb52ed0cef4056ec8667b54b

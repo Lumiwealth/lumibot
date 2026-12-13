@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.124",
+  "package_version": "4.6.125",
   "cases": [],
-  "no_cases_reason": "Only Webull account balance reads, setup and documentation change. No option guidance, execution logic or case uses the new balance method."
+  "no_cases_reason": "4.6.125 version bump republishing the consolidated 4.6.124 broker, IBKR futures, QueueClient cancellation, and perpetual backtesting release. The retained options_unequal_call_ratio_atomic_open case constructs PandasDataBacktesting directly on standard equity options and does not invoke Webull, Schwab, Bitunix, Polymarket, Tradovate, CCXT, Alpaca live adapters, live checkpoint pruning, IBKR/routed cont_future prefetching, QueueClient, SMART_LIMIT repricing, or perpetual contracts. No option guidance, agent prompt, tool, or non-perpetual PandasDataBacktesting execution logic changed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

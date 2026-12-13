@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.124",
+  "package_version": "4.6.125",
   "cases": [],
-  "no_cases_reason": "4.6.124 combined broker and backtesting review. No retained eval case invokes Webull, Schwab, Bitunix, Polymarket, live checkpoint order pruning, IBKR/routed cont_future history prefetching, perpetual contracts, extended SMART_LIMIT repricing, or the terminal cancel race. All 9 retained cases construct PandasDataBacktesting directly on non-perpetual assets; no model, agent tool, approval, or prompt contract changes. Use focused conformance, broker, IBKR futures, perpetuals, and strategy regressions for the changed execution paths. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.125 version bump republishing the consolidated 4.6.124 broker and backtesting release cleanly to PyPI (only setup.py version, CHANGELOG.md, and release-qualification compatibility metadata changed since 57a62662d). No retained eval case invokes Webull, Schwab, Bitunix, Polymarket, Tradovate, CCXT, Alpaca live adapters, live checkpoint order pruning, IBKR/routed cont_future history prefetching, QueueClient cancellation, perpetual contracts, extended SMART_LIMIT repricing, or the terminal cancel race. All 9 retained cases construct PandasDataBacktesting directly on non-perpetual assets; no model, agent tool, approval, or prompt contract changes. Preserve historical actor and judge evidence, including its original dates and versions."
 }

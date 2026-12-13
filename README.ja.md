@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
+<!-- entry-source-sha256: ffa0bda516b1ca5df928f8b7c4c50194f17f702f7d19c869800eea67fe64e25a -->
 
 # LumiBot AI Trading
 
@@ -11,6 +11,27 @@ LumiBot は無料のオープンソース Python フレームワークです。P
 **完全ドキュメント：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **マネージドクラウド：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [AI コーディングエージェント向け BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **無料ライブ構築：** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 このページは英語 README とドキュメントのホームページの要約です。完全なコードは [英語 README](README.md) と [ドキュメント](https://lumibot.lumiwealth.com/) にあります。
+
+## 先週のライブ AI 構築リプレイを見る
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
+    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Rob Grzesik が LumiBot でライブ構築・取引する様子を見る" width="560">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>無料で席を予約する</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>無料の BotSpot MCP を接続する</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">YouTube で 53 分のリプレイを見る</a>
+</p>
+
+| コース | 内容 | ここから開始 |
+| --- | --- | --- |
+| **毎週無料のライブ構築（AI Trading Challenge）** | LumiBot の開発者 Rob Grzesik が毎週 Zoom で AI 取引戦略を構築、バックテスト、レビューする様子をライブ視聴できます。無料、クレジットカード不要。 | [無料で席を予約する](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+| **BotSpot Cloud & MCP** | ホスト型バックテスト、SEC・市場データ、スケジュールされたクラウド実行、Claude・ChatGPT・Codex・Cursor 向け MCP。 | [無料の BotSpot MCP を接続する](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## LumiBot を選ぶ理由
 
@@ -33,19 +54,6 @@ BotSpot MCP では戦略構築スキル、無料の調査データ、チャー�
 
 ローカルでのコーディング支援には無料の [LumiBot トレーディングスキル](https://github.com/Lumiwealth/lumibot-trading-skills) を利用できます。戦略内の調査ツールは [BotSpot MCP ガイド](https://lumibot.lumiwealth.com/botspot_mcp.html) を参照してください。
 
-## より速く構築する、またはライブで視聴する
-
-| コース | 内容 | ここから開始 |
-| --- | --- | --- |
-| **BotSpot Cloud & MCP** | ホスト型バックテスト、SEC・市場データ、スケジュールされたクラウド実行、Claude・ChatGPT・Codex・Cursor 向け MCP。 | [BotSpot Cloud & MCP を見る](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
-| **毎週無料のライブ構築（AI Trading Challenge）** | LumiBot の開発者 Rob Grzesik が毎週 Zoom で AI 取引戦略を構築、バックテスト、レビューする様子をライブ視聴できます。無料、クレジットカード不要。 | [無料で席を予約する](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-
-### 先週のライブ AI 構築リプレイを見る
-
-[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
-
-*LumiBot の開発者 Rob Grzesik が AI 取引ワークフローをライブで構築・検証する様子を視聴できます：[YouTube で 53 分のリプレイを見る](https://www.youtube.com/watch?v=iLnG8AQvjLM) または [次回のライブセッションに無料で席を予約する](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview)。*
-
 ## 戦略を作る 3 つの方法
 
 1. **[AI ネイティブ戦略](README.md#run-your-first-ai-backtest)：** 取引エージェントのプロンプトを編集します。
@@ -67,7 +75,7 @@ AI の例にはモデルの認証情報が必要で、呼び出しには料金�
 
 LumiBot戦略にBotSpot MCPを接続すると、経済データ、ニュース、SEC文書、Marketplaceの戦略、Communityの知識を利用できます。
 
-![エージェントにスーパーパワーを。接続は無料](docs/assets/readme/botspot_mcp_superpowers.png)
+![エージェントにスーパーパワーを。接続は無料](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
 
 すでにアシスタントをBotSpotに接続していますか？「このLumiBotプロジェクトをBotSpot MCPに接続して」と伝えてください。アシスタントがAPIキーを作成し、設定を保存できます。
 

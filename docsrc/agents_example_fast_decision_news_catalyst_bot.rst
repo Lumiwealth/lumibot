@@ -15,6 +15,10 @@ Python (strictly clamped to ``self.get_datetime()`` in backtests for zero
 look-ahead), skips bars when no fresh headlines arrived, and classifies real
 catalysts in one single forward pass via ``self.agents.decide()``.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

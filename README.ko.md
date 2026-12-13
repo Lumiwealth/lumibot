@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
+<!-- entry-source-sha256: ffa0bda516b1ca5df928f8b7c4c50194f17f702f7d19c869800eea67fe64e25a -->
 
 # LumiBot AI Trading
 
@@ -11,6 +11,27 @@ LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워
 **전체 문서:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **관리형 클라우드:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [AI 코딩 에이전트용 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **무료 라이브 빌드:** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 이 페이지는 영어 README와 문서 홈페이지의 요약입니다. 전체 코드는 [영어 README](README.md)와 [문서](https://lumibot.lumiwealth.com/)에서 확인하세요.
+
+## 지난주 라이브 AI 빌드 다시 보기
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
+    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Rob Grzesik가 LumiBot으로 라이브 구축 및 거래하는 영상 보기" width="560">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>무료 좌석 예약하기</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>무료 BotSpot MCP 연결하기</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">YouTube에서 53분 다시 보기 시청</a>
+</p>
+
+| 경로 | 제공 내용 | 시작하기 |
+| --- | --- | --- |
+| **매주 무료 라이브 빌드 (AI Trading Challenge)** | LumiBot 창시자 Rob Grzesik가 매주 Zoom에서 AI 트레이딩 전략을 직접 만들고 백테스트하며 리뷰하는 과정을 실시간으로 시청하세요. 무료, 신용카드 불필요. | [무료 좌석 예약하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+| **BotSpot Cloud & MCP** | 호스팅 백테스트, SEC 및 시장 데이터, 예약 클라우드 실행, Claude, ChatGPT, Codex, Cursor용 MCP. | [무료 BotSpot MCP 연결하기](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## LumiBot을 사용하는 이유
 
@@ -33,19 +54,6 @@ BotSpot MCP는 전략 작성 스킬, 무료 조사 데이터, 차트가 포함�
 
 로컬 코딩 지원에는 무료 [LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills)을 사용할 수 있습니다. 전략 내부 조사 도구는 [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)를 참고하세요.
 
-## 더 빠르게 만들거나 라이브로 보기
-
-| 경로 | 제공 내용 | 시작하기 |
-| --- | --- | --- |
-| **BotSpot Cloud & MCP** | 호스팅 백테스트, SEC 및 시장 데이터, 예약 클라우드 실행, Claude, ChatGPT, Codex, Cursor용 MCP. | [BotSpot Cloud & MCP 살펴보기](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
-| **매주 무료 라이브 빌드 (AI Trading Challenge)** | LumiBot 창시자 Rob Grzesik가 매주 Zoom에서 AI 트레이딩 전략을 직접 만들고 백테스트하며 리뷰하는 과정을 실시간으로 시청하세요. 무료, 신용카드 불필요. | [무료 좌석 예약하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-
-### 지난주 라이브 AI 빌드 다시 보기
-
-[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
-
-*LumiBot 창시자 Rob Grzesik가 AI 트레이딩 워크플로를 실시간으로 구축하고 테스트하는 영상을 확인하세요: [YouTube에서 53분 다시 보기 시청](https://www.youtube.com/watch?v=iLnG8AQvjLM) 또는 [다음 주 라이브 세션 무료 좌석 예약](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
-
 ## 전략을 만드는 세 가지 방법
 
 1. **[AI 네이티브 전략](README.md#run-your-first-ai-backtest):** 트레이딩 에이전트의 프롬프트를 수정합니다.
@@ -67,7 +75,7 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 
 LumiBot 전략에 BotSpot MCP를 연결하면 경제 데이터, 뉴스, SEC 문서, Marketplace 전략과 Community 지식을 활용할 수 있습니다.
 
-![에이전트에 슈퍼파워를 더하세요, 무료 연결](docs/assets/readme/botspot_mcp_superpowers.png)
+![에이전트에 슈퍼파워를 더하세요, 무료 연결](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
 
 이미 도우미를 BotSpot에 연결했나요? “이 LumiBot 프로젝트를 BotSpot MCP에 연결해 줘”라고 요청하세요. 도우미가 API 키를 만들고 설정을 저장할 수 있습니다.
 

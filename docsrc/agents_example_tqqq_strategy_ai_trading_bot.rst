@@ -10,6 +10,10 @@ TQQQ Strategy AI Trading Bot
 
 This bot trades leveraged ETFs like TQQQ, which moves about 3 times the Nasdaq-100 each day, and SQQQ, which moves 3 times the opposite way. A bull agent and a bear agent debate the market, and a judge agent picks one side per index. Leveraged ETFs reset every day. ProShares warns that over any period longer than a day, your return "may be higher or lower" than 3 times the index (`ProShares <https://www.proshares.com/our-etfs/leveraged-and-inverse/tqqq>`__). That is why this bot rechecks the debate every day.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

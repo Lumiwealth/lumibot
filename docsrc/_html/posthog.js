@@ -193,6 +193,21 @@
   var RIBBON_CLASS = "lumibot-challenge-ribbon";
   var RIBBON_DISMISS_KEY = "lumibot_challenge_ribbon_dismissed_v1";
   var TRAILER_EMBED_AUTOPLAY_URL = TRAILER_EMBED_URL + "&autoplay=1";
+  var CHALLENGE_EXPANDED_PAGES = {
+    "/botspot_mcp.html": true,
+    "/examples.html": true,
+    "/deployment.html": true,
+    "/strategy_run_modes.html": true,
+    "/backtesting.html": true,
+    "/backtesting.polygon.html": true,
+    "/brokers.schwab.html": true,
+    "/brokers.html": true,
+    "/getting_started.html": true,
+    "/agents.html": true,
+    "/agents_quickstart.html": true,
+    "/agents_examples.html": true,
+    "/claude_code_codex_cursor.html": true
+  };
   var TRAILER_COPY = {
     control: {
       eyebrow: "AI TRADING BOOTCAMP",
@@ -207,6 +222,7 @@
       poster: "lumibot-bootcamp-trailer-poster.webp",
       posterAlt: "AI Trading Bootcamp live with Rob Grzesik",
       playLabel: "Watch Trailer",
+      videoId: "FitcOYOth4k",
       embedUrl: TRAILER_EMBED_AUTOPLAY_URL,
       iframeTitle: "AI Trading Bootcamp trailer"
     },
@@ -223,10 +239,107 @@
       poster: "lumibot-live-build-poster.jpg",
       posterAlt: "Rob Grzesik live AI trading challenge replay thumbnail",
       playLabel: "Watch Replay (53 min)",
+      videoId: "iLnG8AQvjLM",
       embedUrl: CHALLENGE_REPLAY_EMBED_URL,
       iframeTitle: "AI Trading Challenge Replay: Codex Oil Dashboard, Bitcoin Paper Trade & Backtest"
     }
   };
+  var CHALLENGE_TOPIC_VIDEOS = {
+    mcp: {
+      title: "Watch: Use Claude to Research a Stock and Drive Charts Live",
+      text: "Watch Rob Grzesik (creator of LumiBot) connect Claude to live market research and charts, then join next week's free AI Trading Challenge.",
+      poster: "lumibot-video-mcp.jpg",
+      posterAlt: "Rob Grzesik using Claude to research a stock live",
+      playLabel: "Watch Walkthrough (124 min)",
+      videoId: "AUhMDgN77RU",
+      embedUrl: "https://www.youtube.com/embed/AUhMDgN77RU?autoplay=1&rel=0",
+      iframeTitle: "Use Claude to Research a Stock and Drive TradingView, Live"
+    },
+    options: {
+      title: "Watch: AI Tests 0DTE Options Spreads Across 150 Backtests",
+      text: "Watch Rob Grzesik (creator of LumiBot) test AI options spreads across 150 backtests, then join next week's free live build.",
+      poster: "lumibot-video-options.jpg",
+      posterAlt: "Rob Grzesik testing 0DTE options spreads with AI",
+      playLabel: "Watch Walkthrough (85 min)",
+      videoId: "1s6BzabzdLw",
+      embedUrl: "https://www.youtube.com/embed/1s6BzabzdLw?autoplay=1&rel=0",
+      iframeTitle: "Can AI Fix a 0DTE Put Spread's Big Loss Days? 150 Backtests on BotSpot"
+    },
+    crypto: {
+      title: "Watch: Getting Started With Crypto Trading Bots",
+      text: "Watch Rob Grzesik (creator of LumiBot) walk through algorithmic crypto trading, then join next week's free live build.",
+      poster: "lumibot-video-crypto.jpg",
+      posterAlt: "Rob Grzesik getting started with algorithmic crypto trading",
+      playLabel: "Watch Walkthrough (110 min)",
+      videoId: "HOUgo2ase2M",
+      embedUrl: "https://www.youtube.com/embed/HOUgo2ase2M?autoplay=1&rel=0",
+      iframeTitle: "Getting Started with Crypto Trading Using Algorithms"
+    },
+    brokers: {
+      title: "Watch: Build a Claude Trading Bot and Run It Live",
+      text: "Watch Rob Grzesik (creator of LumiBot) build an AI trading bot and run it with real money, then join next week's free live build.",
+      poster: "lumibot-video-brokers.jpg",
+      posterAlt: "Rob Grzesik building a Claude trading bot and running it live",
+      playLabel: "Watch Walkthrough (132 min)",
+      videoId: "oBj86S5perc",
+      embedUrl: "https://www.youtube.com/embed/oBj86S5perc?autoplay=1&rel=0",
+      iframeTitle: "Watch Me Build a Claude Trading Bot, Then Run It With Real Money"
+    },
+    agents: {
+      title: "Watch: Fast AI Decisions and a Live SPY Backtest Audit",
+      text: "Watch Rob Grzesik (creator of LumiBot) audit an AI trading agent backtest live, then join next week's free class and competition.",
+      poster: "lumibot-video-agents.jpg",
+      posterAlt: "Rob Grzesik auditing fast AI trading decisions and a SPY backtest",
+      playLabel: "Watch Walkthrough (62 min)",
+      videoId: "agMDMZWOhvk",
+      embedUrl: "https://www.youtube.com/embed/agMDMZWOhvk?autoplay=1&rel=0",
+      iframeTitle: "AI Trading Lab: Fast AI Decisions and a SPY Backtest Audit"
+    }
+  };
+
+  function normalizedDocsPath(pathname) {
+    var path = String(pathname || "/").split("?")[0].split("#")[0];
+    if (!path || path.charAt(0) !== "/") {
+      path = "/" + path;
+    }
+    return path.toLowerCase();
+  }
+
+  function isChallengeExpandedPage(pathname) {
+    var path = normalizedDocsPath(pathname);
+    return Boolean(CHALLENGE_EXPANDED_PAGES[path]) || isSingleAiExamplePage(path);
+  }
+
+  function challengeTrailerUtmContent(pathname) {
+    var path = normalizedDocsPath(pathname);
+    if (path === "/" || path === "/index.html") {
+      return "trailer";
+    }
+    var slug = path.replace(/^\/+/, "").replace(/\.html$/i, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    return slug ? "trailer_" + slug : "trailer";
+  }
+
+  function resolveTrailerCopy(arm, pathname) {
+    if (arm !== "challenge") {
+      return TRAILER_COPY.control;
+    }
+    var path = normalizedDocsPath(pathname);
+    var topic = null;
+    if (path === "/botspot_mcp.html" || path === "/claude_code_codex_cursor.html") {
+      topic = CHALLENGE_TOPIC_VIDEOS.mcp;
+    } else if (/0dte|options|credit_spread|iron_condor/.test(path)) {
+      topic = CHALLENGE_TOPIC_VIDEOS.options;
+    } else if (/ccxt|crypto|coinbase|kraken|bitunix|binance|bybit|okx|kucoin|hyperliquid|bitget|deribit|phemex|dydx/.test(path)) {
+      topic = CHALLENGE_TOPIC_VIDEOS.crypto;
+    } else if (/^\/brokers(?:\.|\/|$)/.test(path) || path === "/brokers.html" || path === "/deployment.html" || path === "/strategy_run_modes.html") {
+      topic = CHALLENGE_TOPIC_VIDEOS.brokers;
+    } else if (path === "/agents.html" || path === "/agents_quickstart.html" || path === "/agents_examples.html" || isSingleAiExamplePage(path)) {
+      topic = CHALLENGE_TOPIC_VIDEOS.agents;
+    }
+    return Object.assign({}, TRAILER_COPY.challenge, topic || {}, {
+      utmContent: challengeTrailerUtmContent(path)
+    });
+  }
 
   function resolveStaticAssetUrl(filename) {
     if (typeof document !== "undefined" && document.querySelectorAll) {
@@ -506,10 +619,13 @@
   }
 
   function buildBootcampTrailer(arm) {
-    var copy = TRAILER_COPY[arm];
+    var copy = resolveTrailerCopy(arm, window.location.pathname);
     var block = document.createElement("div");
     block.className = TRAILER_CLASS;
     block.setAttribute("data-experiment-arm", arm);
+    if (copy.videoId) {
+      block.setAttribute("data-video-id", copy.videoId);
+    }
 
     var header = document.createElement("div");
     header.className = TRAILER_CLASS + "-header";
@@ -622,14 +738,35 @@
     return { parent: article, before: null };
   }
 
+  function findExpandedTrailerSpot() {
+    var article = findMainArticle();
+    if (!article) {
+      return null;
+    }
+    var viewportBottom = window.innerHeight || 0;
+    var headings = article.querySelectorAll("h2");
+    if (!headings.length) {
+      headings = article.querySelectorAll("h3");
+    }
+    for (var i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top > viewportBottom) {
+        var parent = headings[i].parentNode;
+        var target = parent && parent.tagName === "SECTION" ? parent : headings[i];
+        return { parent: target.parentNode, before: target };
+      }
+    }
+    return { parent: article, before: null };
+  }
+
   function showBootcampTrailer(arm) {
     if (!document.querySelector || !document.createElement) {
       return;
     }
     // Once per page: on pages with the shared BotSpot MCP callout
-    // (docsrc/_snippets/botspot_mcp_callout.rst), or calmly at the bottom of
+    // (docsrc/_snippets/botspot_mcp_callout.rst), calmly at the bottom of
     // individual AI example pages (agents_example_*.html) without colliding
-    // with .botspot-run-in-botspot.
+    // with .botspot-run-in-botspot, and in the challenge arm on high-traffic
+    // non-homepage docs pages that lack a shared MCP callout.
     var existing = document.querySelector("." + TRAILER_CLASS);
     if (existing) {
       if (existing.getAttribute("data-experiment-arm") !== arm) {
@@ -650,6 +787,8 @@
       if (article) {
         spot = { parent: article, before: null };
       }
+    } else if (arm === "challenge" && isChallengeExpandedPage(window.location.pathname)) {
+      spot = findExpandedTrailerSpot();
     }
     if (spot && spot.parent) {
       var card = buildBootcampTrailer(arm);
@@ -704,6 +843,7 @@
   var RUN_IN_BOTSPOT_CLASS = "botspot-run-in-botspot";
   var RUN_IN_BOTSPOT_TEXT = "Run this bot in BotSpot";
   var RUN_IN_BOTSPOT_NOTE = "Copy it to your free BotSpot account and run it on paper or live. No setup.";
+  var RUN_IN_BOTSPOT_DIRECTORY_NOTE = "Open BotSpot Marketplace with a free account to run AI trading bots on paper or live. No setup.";
 
   function buildRunInBotspotUrl(listingUrl) {
     var parsed = new URL(listingUrl);
@@ -720,7 +860,7 @@
     try {
       var parsed = new URL(value);
       return parsed.protocol === "https:" && parsed.hostname === "botspot.trade" &&
-        parsed.pathname.indexOf("/marketplace/strategy/") === 0;
+        (parsed.pathname === "/marketplace" || parsed.pathname.indexOf("/marketplace/strategy/") === 0);
     } catch (error) {
       return false;
     }
@@ -761,7 +901,9 @@
 
     var note = document.createElement("p");
     note.className = RUN_IN_BOTSPOT_CLASS + "-note";
-    note.textContent = RUN_IN_BOTSPOT_NOTE;
+    note.textContent = listingUrl.indexOf("/marketplace/strategy/") !== -1
+      ? RUN_IN_BOTSPOT_NOTE
+      : RUN_IN_BOTSPOT_DIRECTORY_NOTE;
 
     placeholder.appendChild(link);
     placeholder.appendChild(note);

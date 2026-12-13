@@ -240,15 +240,36 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
     assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link" in top_line
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link" in top_line
 
-    assert readme.index("## Connect your AI assistant") < readme.index("## Build Faster or Watch Live") < readme.index("## Three ways to build a strategy")
-    split = readme.split("## Build Faster or Watch Live", 1)[1].split("## Three ways to build a strategy", 1)[0]
-    assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in split
-    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in split
-    assert "[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)" in split
-    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in split
-    assert "Rob Grzesik" in split
-    assert "\u2014" not in split and "\u2013" not in split
-    assert "self-paced" not in split.lower() and "no pressure" not in split.lower()
+    # Replay video + Dual CTA block sits ABOVE THE FOLD before "## Why LumiBot?" for GitHub and PyPI visitors.
+    assert readme.index("Read this in") < readme.index("## Watch Last Week's Live AI Build Replay") < readme.index("## Why LumiBot?")
+    above_fold = readme.split("## Watch Last Week's Live AI Build Replay", 1)[1].split("## Why LumiBot?", 1)[0]
+    assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in above_fold
+    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in above_fold
+    assert "https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" in above_fold
+    assert "https://www.youtube.com/watch?v=iLnG8AQvjLM" in above_fold
+    assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in above_fold
+    assert "Save a Free Seat" in above_fold
+    assert "Connect Free BotSpot MCP" in above_fold
+    assert "Rob Grzesik" in above_fold
+    assert "\u2014" not in above_fold and "\u2013" not in above_fold
+    assert "self-paced" not in above_fold.lower() and "no pressure" not in above_fold.lower()
+
+    # Every image in README.md must use an absolute https:// URL so PyPI never renders broken images.
+    assert 'src="docs/assets/' not in readme
+    assert "](docs/assets/readme/" not in readme
+    for rel_img in (
+        "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png",
+        "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/ai-trading/free-challenge.png",
+        "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/community/reddit.svg",
+        "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/community/discord.svg",
+        "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/ai-trading/rob-bootcamp-teams.png",
+    ):
+        assert rel_img in readme, rel_img
+
+    # setup.py project_urls exposes Free Weekly Live Build and YouTube on PyPI sidebar.
+    setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
+    assert '"Free Weekly Live Build": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge"' in setup_py
+    assert '"YouTube": "https://www.youtube.com/@Lumiwealth"' in setup_py
 
     home = _read("index")
     assert home.index("Connect your AI assistant\n***") < home.index("Build Faster or Watch Live\n***") < home.index("Three ways to build a strategy")
@@ -269,7 +290,13 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
     assert "#ffdd57" not in note_block
     assert "botspot.trade/sales" not in note_block
     assert "botspot.trade/agents" in note_block
-    assert "botspot.trade/challenges" in note_block
+    assert "https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge" in note_block
+
+    # Furo page.html override renders the note on every non-homepage doc page without duplicating index.
+    page_tpl = (DOCSRC / "_templates" / "page.html").read_text(encoding="utf-8")
+    assert '{% extends "!page.html" %}' in page_tpl
+    assert "pagename != master_doc" in page_tpl
+    assert "{{ note }}" in page_tpl
 
     for language in ("zh-CN", "es", "fr", "de", "ja", "ko", "pt", "ru"):
         text = (ROOT / f"README.{language}.md").read_text(encoding="utf-8")
@@ -279,4 +306,6 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
         assert "https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" in text, language
         assert "https://www.youtube.com/watch?v=iLnG8AQvjLM" in text, language
         assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in text, language
+        assert "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png" in text, language
+        assert "(docs/assets/readme/botspot_mcp_superpowers.png)" not in text, language
         assert "\u2014" not in text and "\u2013" not in text, language

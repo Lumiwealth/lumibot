@@ -284,10 +284,15 @@ def _generate_sitemap(app, exception):
 
 html_context = {
     'note': """
-    <div class="important-note lumibot-site-note" style="margin-top: 20px; padding: 18px 20px; background: var(--color-background-secondary); border: 1px solid var(--color-background-border); border-radius: 10px; color: var(--color-foreground-primary);">
-        <h3 style="margin-top: 0;">Build Faster or Watch Live</h3>
-        <p><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies without wiring your own data feeds, scheduler, or monitoring stack. <a href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &amp; MCP</a>.</p>
-        <p style="margin-bottom: 0;"><strong>Free Weekly Live Build:</strong> Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card. <a href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Save a Free Seat</a>.</p>
+    <div class="important-note lumibot-site-note">
+        <div class="lumibot-site-note-eyebrow">FREE WEEKLY LIVE AI BUILD</div>
+        <h3 class="lumibot-site-note-title">Build Faster or Watch Live</h3>
+        <p class="lumibot-site-note-copy"><strong>Free Weekly Live AI Build:</strong> Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card.</p>
+        <p class="lumibot-site-note-copy"><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies with built-in market data.</p>
+        <div class="lumibot-site-note-actions">
+            <a class="lumibot-site-note-btn-primary" href="https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Save a Free Seat</a>
+            <a class="lumibot-site-note-btn-secondary" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &amp; MCP</a>
+        </div>
     </div>
     """
 }

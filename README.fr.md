@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
+<!-- entry-source-sha256: ffa0bda516b1ca5df928f8b7c4c50194f17f702f7d19c869800eea67fe64e25a -->
 
 # LumiBot AI Trading
 
@@ -11,6 +11,27 @@ LumiBot est un framework Python gratuit et open source pour créer des robots de
 **Documentation complète :** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Cloud géré :** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP :** [BotSpot pour assistants IA](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Atelier en direct gratuit :** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 Cette page résume le README anglais et la page d'accueil de la documentation. Le code complet figure dans le [README anglais](README.md) et la [documentation](https://lumibot.lumiwealth.com/).
+
+## Regardez le replay de la session en direct de la semaine dernière
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
+    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Regardez Rob Grzesik construire et trader avec LumiBot en direct" width="560">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>Réserver une place gratuite</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>Connecter BotSpot MCP gratuitement</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">Regarder le replay de 53 minutes sur YouTube</a>
+</p>
+
+| Parcours | Ce que vous obtenez | Commencer |
+| --- | --- | --- |
+| **Session hebdomadaire en direct gratuite (AI Trading Challenge)** | Regardez Rob Grzesik (créateur de LumiBot) créer, backtester et analyser une stratégie de trading IA en direct sur Zoom chaque semaine. Gratuit, sans carte bancaire. | [Réserver une place gratuite](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+| **BotSpot Cloud & MCP** | Backtests hébergés, données SEC et de marché, exécution planifiée dans le cloud et MCP pour Claude, ChatGPT, Codex et Cursor. | [Connecter BotSpot MCP gratuitement](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## Pourquoi LumiBot
 
@@ -33,19 +54,6 @@ BotSpot MCP propose des compétences de création, des données de recherche gra
 
 Pour l'aide au code en local, installez les [compétences gratuites LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills). Pour les outils de recherche dans une stratégie, voir le [guide BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
-## Construisez plus vite ou suivez en direct
-
-| Parcours | Ce que vous obtenez | Commencer |
-| --- | --- | --- |
-| **BotSpot Cloud & MCP** | Backtests hébergés, données SEC et de marché, exécution planifiée dans le cloud et MCP pour Claude, ChatGPT, Codex et Cursor. | [Découvrir BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
-| **Session hebdomadaire en direct gratuite (AI Trading Challenge)** | Regardez Rob Grzesik (créateur de LumiBot) créer, backtester et analyser une stratégie de trading IA en direct sur Zoom chaque semaine. Gratuit, sans carte bancaire. | [Réserver une place gratuite](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-
-### Regardez le replay de la session en direct de la semaine dernière
-
-[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
-
-*Regardez Rob Grzesik, créateur de LumiBot, construire et tester des workflows de trading IA en direct : [Regarder le replay de 53 minutes sur YouTube](https://www.youtube.com/watch?v=iLnG8AQvjLM) ou [Réserver une place gratuite pour la prochaine session en direct](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview).*
-
 ## Trois façons de créer une stratégie
 
 1. **[Stratégies IA natives](README.md#run-your-first-ai-backtest) :** modifiez les prompts de l'agent de trading.
@@ -67,7 +75,7 @@ Les exemples IA nécessitent les identifiants du modèle ; les appels peuvent ê
 
 Connectez BotSpot MCP à votre stratégie LumiBot : données économiques, actualités, documents SEC, stratégies du Marketplace et connaissances de la communauté.
 
-![Donnez des superpouvoirs à vos agents, gratuitement](docs/assets/readme/botspot_mcp_superpowers.png)
+![Donnez des superpouvoirs à vos agents, gratuitement](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
 
 Votre assistant est déjà connecté à BotSpot ? Dites-lui : « Connecte ce projet LumiBot à BotSpot MCP. » Il peut créer la clé API et enregistrer les paramètres pour vous.
 

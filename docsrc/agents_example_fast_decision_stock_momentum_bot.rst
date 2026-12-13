@@ -15,6 +15,10 @@ and breakout/pullback filters first, wakes LumiBot's sub-second
 quantity by the returned rubric ``score``, and enforces deterministic Python
 stop-loss and take-profit guardrails.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

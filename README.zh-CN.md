@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1e4bbb97c7517f38b5105e2b51c118a3cbdd88f6224eedf09323a6355cfa6000 -->
+<!-- entry-source-sha256: ffa0bda516b1ca5df928f8b7c4c50194f17f702f7d19c869800eea67fe64e25a -->
 
 # LumiBot AI 交易框架
 
@@ -11,6 +11,27 @@ LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编�
 **完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **免费每周直播构建：** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 这是英文 README 和文档首页的本地化摘要。完整代码与详细说明请参阅 [English README](README.md) 和[文档](https://lumibot.lumiwealth.com/)。
+
+## 观看上周 AI 策略直播回放
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
+    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="观看 LumiBot 创始人 Rob Grzesik 现场构建并测试 AI 交易策略" width="560">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>免费预约席位</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>免费连接 BotSpot MCP</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">在 YouTube 观看 53 分钟回放</a>
+</p>
+
+| 方式 | 你将获得 | 立即开始 |
+| --- | --- | --- |
+| **免费每周直播构建（AI Trading Challenge）** | 每周在 Zoom 观看 LumiBot 创始人 Rob Grzesik 现场构建、回测并复盘 AI 交易策略。免费参加，无需信用卡。 | [免费预约席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+| **BotSpot Cloud & MCP** | 云端回测、SEC 与市场数据、定时云端运行，以及适用于 Claude、ChatGPT、Codex 和 Cursor 的 MCP。 | [免费连接 BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## 为什么选择 LumiBot
 
@@ -33,19 +54,6 @@ BotSpot MCP 提供策略构建技能、免费研究数据、带图表的回测�
 
 本地编程辅助也可使用免费的 [LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills)。策略内的研究工具见 [BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
 
-## 更快构建，或观看每周直播
-
-| 方式 | 你将获得 | 立即开始 |
-| --- | --- | --- |
-| **BotSpot Cloud & MCP** | 云端回测、SEC 与市场数据、定时云端运行，以及适用于 Claude、ChatGPT、Codex 和 Cursor 的 MCP。 | [探索 BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
-| **免费每周直播构建（AI Trading Challenge）** | 每周在 Zoom 观看 LumiBot 创始人 Rob Grzesik 现场构建、回测并复盘 AI 交易策略。免费参加，无需信用卡。 | [免费预约席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-
-### 观看上周 AI 策略直播回放
-
-[![Watch Rob build and trade with LumiBot](https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg)](https://www.youtube.com/watch?v=iLnG8AQvjLM)
-
-*观看 LumiBot 创始人 Rob Grzesik 现场构建并测试 AI 交易工作流：[在 YouTube 观看 53 分钟完整回放](https://www.youtube.com/watch?v=iLnG8AQvjLM) 或 [免费预约下周直播席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview)。*
-
 ## 三种策略构建方式
 
 1. **[AI 原生策略](README.md#run-your-first-ai-backtest)：** 修改交易智能体的提示词。
@@ -67,7 +75,7 @@ AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交�
 
 将 BotSpot MCP 接入 LumiBot 策略，即可使用经济数据、新闻、SEC 文件、Marketplace 策略和 Community 知识。
 
-![为你的智能体赋予超能力，免费连接](docs/assets/readme/botspot_mcp_superpowers.png)
+![为你的智能体赋予超能力，免费连接](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
 
 你的编程助手已连接 BotSpot？告诉它：“将这个 LumiBot 项目连接到 BotSpot MCP。”助手可以为你创建 API 密钥并保存配置。
 

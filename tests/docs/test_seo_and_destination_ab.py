@@ -414,6 +414,7 @@ function describeTrailer(block) {
     placement: placementOf(block),
     insideArticle: elementsIn(article).includes(block),
     afterFirstCallout: callouts.length > 0 && block.previousSibling === callouts[0],
+    videoId: block.getAttribute('data-video-id'),
     eyebrow: eyebrow ? eyebrow.textContent : null,
     title: heading ? heading.textContent : null,
     iframe: iframe ? iframe.attributes : null,
@@ -713,6 +714,7 @@ def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
     assert (DOCSRC / "_html" / poster_file).is_file(), f"missing local static poster {poster_file}"
     result = run_docs_experiment(
         {CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"},
+        path="/index.html",
         flag_callbacks=2,
         click_trailer_poster=True,
     )
@@ -745,6 +747,51 @@ def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
     trailer_clicks = [c for c in result["clicks"] if c["utmContent"] == "trailer"]
     assert [(c["destination"], c["flag"], c["arm"]) for c in trailer_clicks] == [
         (destination, CHALLENGE_FLAG, arm)]
+
+
+@pytest.mark.parametrize(
+    "path, expected_video_id, expected_poster, expected_utm_content, has_callout",
+    [
+        ("/index.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer", True),
+        ("/backtesting.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer_backtesting", True),
+        ("/examples.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer_examples", False),
+        ("/brokers.schwab.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_brokers_schwab", True),
+        ("/deployment.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_deployment", False),
+        ("/strategy_run_modes.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_strategy_run_modes", False),
+        ("/botspot_mcp.html", "AUhMDgN77RU", "lumibot-video-mcp.jpg", "trailer_botspot_mcp", False),
+        ("/claude_code_codex_cursor.html", "AUhMDgN77RU", "lumibot-video-mcp.jpg", "trailer_claude_code_codex_cursor", True),
+        ("/agents.html", "agMDMZWOhvk", "lumibot-video-agents.jpg", "trailer_agents", True),
+        ("/agents_quickstart.html", "agMDMZWOhvk", "lumibot-video-agents.jpg", "trailer_agents_quickstart", True),
+        ("/agents_example_insider_trading_bot.html", "agMDMZWOhvk", "lumibot-video-agents.jpg", "trailer_agents_example_insider_trading_bot", False),
+        ("/agents_example_0dte_options_ai_trading_bot.html", "1s6BzabzdLw", "lumibot-video-options.jpg", "trailer_agents_example_0dte_options_ai_trading_bot", False),
+        ("/brokers.ccxt.okx.html", "HOUgo2ase2M", "lumibot-video-crypto.jpg", "trailer_brokers_ccxt_okx", True),
+    ],
+)
+def test_challenge_arm_mounts_topic_matched_videos_across_expanded_pages(
+    path, expected_video_id, expected_poster, expected_utm_content, has_callout
+):
+    assert (DOCSRC / "_html" / expected_poster).is_file(), f"missing poster {expected_poster}"
+    layout = DEFAULT_LAYOUT if has_callout else [*AUTHORED_LINKS, subsection("h2", "Below Fold", 1500)]
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: "challenge"},
+        path=path,
+        layout=layout,
+        click_trailer_poster=True,
+    )
+    assert len(result["trailers"]) == 1, f"expected 1 challenge video card on {path}"
+    trailer = result["trailers"][0]
+    assert trailer["videoId"] == expected_video_id
+    assert trailer["posterSrc"] == f"_static/{expected_poster}"
+    assert trailer["iframeAfterClick"]["src"] == f"https://www.youtube.com/embed/{expected_video_id}?autoplay=1&rel=0"
+    assert trailer["linkText"] == "Save a Free Seat"
+    assert f"utm_content={expected_utm_content}&utm_exp_flag={CHALLENGE_FLAG}&utm_exp_arm=challenge" in trailer["linkHref"]
+    assert chr(0x2014) not in trailer["title"] and chr(0x2013) not in trailer["title"]
+    assert chr(0x2014) not in trailer["text"] and chr(0x2013) not in trailer["text"]
+
+    # Control arm must stay untouched (no expanded injection on non-callout non-example pages).
+    if not has_callout and not path.startswith("/agents_example_"):
+        control = run_docs_experiment({CHALLENGE_FLAG: "control"}, path=path, layout=layout)
+        assert control["trailers"] == []
 
 
 def test_challenge_ribbon_shows_only_in_challenge_arm_and_is_dismissible():

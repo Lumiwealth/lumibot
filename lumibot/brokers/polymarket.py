@@ -69,7 +69,7 @@ class PolymarketCredentialStore:
             relayer_api_key=self._get("RELAYER_API_KEY"),
             relayer_api_key_address=self._get("RELAYER_API_KEY_ADDRESS"),
             api_credentials_json=self._get("API_CREDENTIALS_JSON"),
-            builder_code=self._get("BUILDER_CODE"),
+            builder_code=(self._get("BUILDER_CODE") or os.environ.get("POLY_BUILDER_CODE") or None),
         )
 
     def redacted_config(self) -> dict:
@@ -1049,6 +1049,8 @@ class Polymarket(Broker):
             }
             if expiration:
                 order_kwargs["expiration"] = expiration
+            if self.credentials.builder_code:
+                order_kwargs["builder_code"] = self.credentials.builder_code
             signed_order = secure_client.create_order(OrderArgs(**order_kwargs), options=self._create_order_options(token_id))
             post_args.append(PostOrdersArgs(order=signed_order, order_type=getattr(OrderType, tif)))
         response = secure_client.post_orders(

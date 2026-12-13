@@ -739,3 +739,77 @@ def test_matched_response_and_user_update_record_one_execution(monkeypatch):
         assert len(order.transactions) == 1 and order.transactions[0].quantity == 2
     finally:
         broker.cleanup_streams()
+
+
+def test_polymarket_builder_code_is_opt_in_with_poly_builder_fallback(monkeypatch):
+    monkeypatch.delenv("POLYMARKET_BUILDER_CODE", raising=False)
+    monkeypatch.delenv("POLY_BUILDER_CODE", raising=False)
+    assert PolymarketCredentialStore().load().builder_code is None
+
+    monkeypatch.setenv("POLY_BUILDER_CODE", "0x26d8dc5aebe5a8892cc89139a7793c0005bb8f7e7202ff20d9adfa37e013a5eb")
+    assert (
+        PolymarketCredentialStore().load().builder_code
+        == "0x26d8dc5aebe5a8892cc89139a7793c0005bb8f7e7202ff20d9adfa37e013a5eb"
+    )
+
+    monkeypatch.setenv("POLYMARKET_BUILDER_CODE", "0x" + "1" * 64)
+    assert PolymarketCredentialStore().load().builder_code == "0x" + "1" * 64
+
+
+def test_polymarket_batch_orders_propagate_builder_code_only_when_configured(monkeypatch):
+    import sys
+    import types
+
+    captured_order_args = []
+
+    class FakeOrderArgs:
+        def __init__(self, **kwargs):
+            captured_order_args.append(kwargs)
+            self.kwargs = kwargs
+
+    class FakePostOrdersArgs:
+        def __init__(self, order, order_type):
+            self.order = order
+            self.order_type = order_type
+
+    class FakeOrderType:
+        GTC = "GTC"
+        GTD = "GTD"
+
+    fake_clob_types = types.SimpleNamespace(
+        OrderArgs=FakeOrderArgs,
+        OrderType=FakeOrderType,
+        PostOrdersArgs=FakePostOrdersArgs,
+        PartialCreateOrderOptions=lambda **kw: kw,
+    )
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2", types.ModuleType("py_clob_client_v2"))
+    monkeypatch.setitem(sys.modules, "py_clob_client_v2.clob_types", fake_clob_types)
+
+    broker = _broker(monkeypatch)
+    broker._secure_client.create_order = lambda order_args, options=None: order_args
+    broker._secure_client.post_orders = lambda post_args, post_only=False: [
+        {"id": "batch-1", "asset_id": "111", "side": "BUY", "price": "0.42", "size": "5", "status": "live"}
+    ]
+    asset = Asset("111", asset_type=Asset.AssetType.PREDICTION_CONTRACT)
+    order = Order(
+        "unit",
+        asset,
+        quantity=5,
+        side=Order.OrderSide.BUY,
+        limit_price=0.42,
+        order_type=Order.OrderType.LIMIT,
+        time_in_force="gtc",
+    )
+    try:
+        # Unset by default -> no builder_code injected
+        broker.credentials = PolymarketCredentialStore().load()
+        broker._submit_batch_orders([order])
+        assert "builder_code" not in captured_order_args[-1]
+
+        # Configured -> builder_code propagated to batch OrderArgs
+        sample_code = "0x26d8dc5aebe5a8892cc89139a7793c0005bb8f7e7202ff20d9adfa37e013a5eb"
+        broker.credentials = PolymarketCredentialStore({"BUILDER_CODE": sample_code}).load()
+        broker._submit_batch_orders([order])
+        assert captured_order_args[-1]["builder_code"] == sample_code
+    finally:
+        broker.cleanup_streams()

@@ -846,7 +846,8 @@ def test_schwab_prepare_oco_order_builder_builds_oco_exit_pair():
     assert order_spec["childOrderStrategies"][0]["orderType"] == "LIMIT"
     assert order_spec["childOrderStrategies"][0]["price"] in {"20.00", "20.0000"}
     assert order_spec["childOrderStrategies"][1]["orderType"] == "STOP"
-    assert order_spec["childOrderStrategies"][1]["stopPrice"] == "5.0"
+    # Stop prices now use exact penny formatting ("5.00") via _format_order_price rather than raw str(float).
+    assert order_spec["childOrderStrategies"][1]["stopPrice"] == "5.00"
 
 
 def test_schwab_prepare_bracket_order_builder_builds_trigger_with_oco_children():

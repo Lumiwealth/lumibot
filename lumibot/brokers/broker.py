@@ -3532,6 +3532,20 @@ class Broker(ABC):
         Bind order_ownership_id to a stable instance value for automatic recovery;
         matching a strategy display name is never recovery authority.
         """
+        def has_active_order(order, seen=None):
+            if order is None:
+                return False
+            if seen is None:
+                seen = set()
+            order_id = id(order)
+            if order_id in seen:
+                return False
+            seen.add(order_id)
+            status_text = str(getattr(order, "status", "") or "").lower()
+            if status_text != "rejected" and order.is_active():
+                return True
+            return any(has_active_order(child, seen) for child in (getattr(order, "child_orders", None) or ()))
+
         def serialize(order):
             row = order.to_dict()
             row.pop("raw_broker_payload", None)
@@ -3545,8 +3559,12 @@ class Broker(ABC):
                 ) / quantity)
             return row
 
+        # Only persist active orders and parent orders that still have at least one
+        # active child order (e.g., filled bracket entry with live OCO exit legs).
+        # Terminal canceled/error/rejected/expired/filled orders with no active
+        # children are excluded so restart state stays bounded over long sessions.
         orders = [serialize(order) for order in self.get_tracked_orders(strategy)
-                  if not order.is_filled() or order.child_orders]
+                  if has_active_order(order)]
         return {"broker": self.name, "account": self._order_checkpoint_account_identity(),
                 "owner": getattr(self, "order_ownership_id", None), "orders": orders}
 

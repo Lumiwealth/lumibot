@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from decimal import Decimal
 
-from lumibot.entities import Asset, Position
+from lumibot.entities import Asset, Order, Position
 
 
 def dec(value):
@@ -21,6 +21,7 @@ class PerpetualAccount:
         self.funding_seen = set()
         self.last_event_time = {}
         self.processing_events = False
+        self._pending_liquidation_times = {}
         broker.backtest_assumptions = []
         broker.perpetual_events = []
         # Machine-readable: windows with no funding data, and who supplied prices and funding.
@@ -217,11 +218,34 @@ class PerpetualAccount:
         return {"quantity": dec(quantity), "price": dec(price), "margin": margin,
                 "settle": spec.settle, "mode": mode, "opened_at": opened_at}
 
-    def process_events(self, strategy):
+    def has_positions(self, strategy) -> bool:
+        strategy_name = getattr(strategy, "name", strategy)
+        return any(key[0] == strategy_name and lots for key, lots in self.lots.items())
+
+    def is_reducing_order(self, strategy, order) -> bool:
+        """True when `order` would reduce or close a currently held perpetual position."""
+        if getattr(getattr(order, "asset", None), "asset_type", None) != Asset.AssetType.CRYPTO_FUTURE:
+            return False
+        if not order.is_active() or getattr(order, "dependent_order_filled", False):
+            return False
+        if not (order.is_buy_order() or order.is_sell_order()):
+            return False
+        key = self.key(strategy, order)
+        lots = self.lots.get(key)
+        if not lots:
+            return False
+        held = sum((lot["quantity"] for lot in lots), Decimal(0))
+        if not held:
+            return False
+        signed = 1 if order.is_buy_order() else -1
+        return (held > 0 and signed < 0) or (held < 0 and signed > 0)
+
+    def process_events(self, strategy, *, liquidate: bool = True):
         if self.processing_events:
             return
         keys = [key for key in self.lots if key[0] == strategy.name]
         if not keys:
+            self._pending_liquidation_times.pop(strategy.name, None)
             return
         self.processing_events = True
         try:
@@ -229,6 +253,8 @@ class PerpetualAccount:
             first_open = min(lot["opened_at"] for key in keys for lot in self.lots[key])
             start = self.last_event_time.get(strategy.name, first_open)
             timeline = {}
+            for pending_at in self._pending_liquidation_times.get(strategy.name, ()):
+                timeline.setdefault(pending_at, [])
             for asset in {key[1] for key in keys}:
                 try:
                     events = source.get_funding_events(asset, start, now)
@@ -247,7 +273,9 @@ class PerpetualAccount:
                     if start < row["timestamp"] <= now:
                         timeline.setdefault(row["timestamp"], [])
             timeline.setdefault(now, [])
-            for at, events in sorted(timeline.items()):
+            ordered_times = sorted(timeline.keys())
+            for at in ordered_times:
+                events = timeline[at]
                 for asset, event in events:
                     identity = (strategy.name, asset, event["timestamp"])
                     if identity in self.funding_seen:
@@ -280,8 +308,29 @@ class PerpetualAccount:
                                 "symbol": asset.symbol, "timestamp": at.isoformat(), "amount": str(amount),
                                 "currency": spec.settle, "position_side": key[2], "position_id": key[3]})
                     self.funding_seen.add(identity)
-                self.liquidate(strategy, at)
+                if liquidate:
+                    self.liquidate(strategy, at)
+            if liquidate:
+                self._pending_liquidation_times.pop(strategy.name, None)
+            else:
+                self._pending_liquidation_times[strategy.name] = ordered_times
             self.last_event_time[strategy.name] = now
+        finally:
+            self.processing_events = False
+
+    def process_liquidations(self, strategy, *, canceled_on_liquidation=None):
+        """Run deferred liquidation checks after resting protective orders have been evaluated."""
+        times = self._pending_liquidation_times.pop(strategy.name, None)
+        if not times or self.processing_events:
+            return
+        if not self.has_positions(strategy):
+            return
+        self.processing_events = True
+        try:
+            for at in times:
+                if not self.has_positions(strategy):
+                    break
+                self.liquidate(strategy, at, canceled_on_liquidation=canceled_on_liquidation)
         finally:
             self.processing_events = False
 
@@ -383,7 +432,8 @@ class PerpetualAccount:
                 breach = middle
         return breach
 
-    def liquidate(self, strategy, at):
+    def _breaching_positions(self, strategy, at, *, record_assumptions: bool = True):
+        """Return `(close_items, liquidation_prices)` for positions breaching maintenance at `at`."""
         source = self.broker.data_source
         groups, close = {}, []
         for key, lots in list(self.lots.items()):
@@ -392,13 +442,14 @@ class PerpetualAccount:
             asset = key[1]
             spec = self.broker.get_contract_spec(asset)
             mark, exact = source.get_perpetual_mark(asset, at)
-            if not exact:
+            if not exact and record_assumptions:
                 self.assumption(f"{asset}: liquidation uses causal candle marks; intrabar liquidation is not modeled")
             if mark is None:
                 continue
             risk = source.get_perpetual_risk(asset)
             if risk is None:
-                self.assumption(f"{asset}: maintenance tiers and liquidation fees unavailable; liquidation uses collateral exhaustion")
+                if record_assumptions:
+                    self.assumption(f"{asset}: maintenance tiers and liquidation fees unavailable; liquidation uses collateral exhaustion")
                 risk = {}
             maintenance_rate = dec(risk.get("maintenance_margin_rate", 0))
             quantity = sum((lot["quantity"] for lot in lots), Decimal(0))
@@ -427,6 +478,115 @@ class PerpetualAccount:
                     base = self.wallet(strategy, currency) - isolated + sum(
                         (self._equity_terms(other[0], other[1], other[3], at) for other in others), Decimal(0))
                     prices[item[0]] = self.liquidation_price(item[0], item[1], item[3], at, base)
+        return close, prices
+
+    def is_solvent_at_price(self, strategy, key, price, at) -> bool:
+        """True when position `key` remains strictly above maintenance margin at `price`."""
+        lots = self.lots.get(key)
+        if not lots:
+            return True
+        source = self.broker.data_source
+        asset = key[1]
+        spec = self.broker.get_contract_spec(asset)
+        risk = source.get_perpetual_risk(asset) or {}
+        if lots[0]["mode"] == "isolated":
+            allocation = sum((lot["margin"] for lot in lots), Decimal(0))
+            return allocation + self._equity_terms(key, price, risk, at) > 0
+        currency = spec.settle
+        isolated = sum(
+            (
+                lot["margin"]
+                for other_key, other_lots in self.lots.items()
+                if other_key[0] == strategy.name
+                for lot in other_lots
+                if lot["settle"] == currency and lot["mode"] == "isolated"
+            ),
+            Decimal(0),
+        )
+        total = self.wallet(strategy, currency) - isolated + self._equity_terms(key, price, risk, at)
+        for other_key, other_lots in self.lots.items():
+            if other_key[0] != strategy.name or other_key == key:
+                continue
+            if not other_lots or other_lots[0]["mode"] == "isolated" or other_lots[0]["settle"] != currency:
+                continue
+            other_mark, _ = source.get_perpetual_mark(other_key[1], at)
+            if other_mark is None:
+                continue
+            other_risk = source.get_perpetual_risk(other_key[1]) or {}
+            total += self._equity_terms(other_key, other_mark, other_risk, at)
+        return total > 0
+
+    def should_fill_before_liquidation(
+        self,
+        strategy,
+        order,
+        *,
+        fill_price,
+        bar_open=None,
+        filled_at_open: bool = False,
+    ) -> bool:
+        """Decide whether a resting protective/closing order executes ahead of a pending liquidation.
+
+        On an exchange, a protective stop (or market/open-marketable exit) whose trigger and fill
+        lie strictly inside the solvent region before the liquidation price fills first and closes
+        (or reduces) the position. If the market gaps open at or past liquidation, or the stop is
+        placed at or beyond liquidation, or an ambiguous intrabar limit target competes with
+        liquidation on the same bar, liquidation takes precedence.
+        """
+        pending_times = self._pending_liquidation_times.get(strategy.name)
+        if not pending_times:
+            return True
+        if not self.is_reducing_order(strategy, order):
+            return True
+        key = self.key(strategy, order)
+        breach_at = None
+        for at in pending_times:
+            close_items, _ = self._breaching_positions(strategy, at, record_assumptions=False)
+            if any(item[0] == key for item in close_items):
+                breach_at = at
+                break
+        if breach_at is None:
+            return True
+
+        submitted_at = getattr(order, "_perpetual_submitted_at", None)
+        if submitted_at is not None:
+            try:
+                if submitted_at > breach_at:
+                    return False
+            except TypeError:
+                pass
+
+        # A standalone limit target touched strictly inside the bar does not prove whether
+        # price reached the target or liquidation first; conservatively let liquidation win.
+        if order.order_type == Order.OrderType.LIMIT and not filled_at_open:
+            return False
+
+        # If the bar opened at or past liquidation, the market gapped through the stop.
+        if bar_open is not None and not self.broker._is_invalid_price(bar_open):
+            if not self.is_solvent_at_price(strategy, key, bar_open, breach_at):
+                return False
+
+        # The order's fill price itself must lie strictly before the liquidation price.
+        if not self.is_solvent_at_price(strategy, key, fill_price, breach_at):
+            return False
+
+        return True
+
+    def _cancel_orders_after_liquidation(self, strategy, key, canceled_on_liquidation=None):
+        """Cancel resting reduce-only orders and orders that yielded to liquidation on `key`."""
+        yielded_ids = {id(o) for o in (canceled_on_liquidation or ())}
+        for pending in self.broker._between_run_pending_orders(strategy.name):
+            if not pending.is_active():
+                continue
+            if self.key(strategy, pending) != key:
+                continue
+            params = getattr(pending, "custom_params", None) or {}
+            is_reduce_only = bool(getattr(pending, "reduce_only", False) or params.get("reduceOnly", False))
+            if id(pending) in yielded_ids or is_reduce_only:
+                self.broker.cancel_order(pending)
+
+    def liquidate(self, strategy, at, *, canceled_on_liquidation=None):
+        close, prices = self._breaching_positions(strategy, at, record_assumptions=True)
         for key, mark, quantity, risk in close:
             if key not in self.lots:
                 continue
@@ -458,3 +618,4 @@ class PerpetualAccount:
                 "trigger_mark": str(mark),
                 "quantity": str(quantity), "fee": str(fee), "currency": spec.settle,
                 "position_side": key[2], "position_id": key[3], "insurance_credit": str(insurance_credit)})
+            self._cancel_orders_after_liquidation(strategy, key, canceled_on_liquidation=canceled_on_liquidation)

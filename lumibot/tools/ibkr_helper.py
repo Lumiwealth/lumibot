@@ -209,6 +209,13 @@ _RUNTIME_MINUTE_GAP_LAST_WARNING: Dict[str, float] = {}
 _DISABLE_CONIDS_REMOTE_UPLOAD = False
 _LOGGED_CONIDS_REMOTE_UPLOAD_DISABLE = False
 _LOGGED_HISTORY_ALIASES: set[str] = set()
+# Per-process memory for expired/cooldown roll segments whose conid cannot be resolved.
+# Keyed by (cache_folder, resolver_id, root_symbol, exchange, contract_symbol) -> (expires_monotonic, message).
+# Mirrors the 15-minute TWS identity cooldown so repeated calls do not re-read conids.json or spam ERROR logs.
+IBKR_UNRESOLVED_ROLL_SEGMENT_COOLDOWN_SECONDS = 900.0
+_RUNTIME_UNRESOLVED_ROLL_SEGMENTS: Dict[tuple[str, int, str, str, str], tuple[float, str]] = {}
+_LOGGED_CONT_FUTURE_PREFIX_WARNINGS: set[tuple[str, str, str, str]] = set()
+_LOGGED_CONT_FUTURE_EMPTY_WARNINGS: set[tuple[str, str, str]] = set()
 
 
 def _truthy_env(var_name: str, default: str = "false") -> bool:
@@ -1322,13 +1329,21 @@ def get_price_data(
         segments = _resolve_cont_future_segments(asset=asset, start_dt=start_utc, end_dt=end_utc,
                                                 exchange=effective_exchange, timestep=timestep)
         if not segments:
-            logger.error(
-                "IBKR futures roll wrapper could not resolve any roll segments for %s (type=%s exchange=%s). Returning empty bars.",
-                getattr(asset, "symbol", None),
-                asset_type,
-                effective_exchange,
+            empty_warn_key = (
+                str(LUMIBOT_CACHE_FOLDER),
+                str(getattr(asset, "symbol", "") or "").strip().upper(),
+                (effective_exchange or "").strip().upper() or "AUTO",
             )
+            if empty_warn_key not in _LOGGED_CONT_FUTURE_EMPTY_WARNINGS:
+                _LOGGED_CONT_FUTURE_EMPTY_WARNINGS.add(empty_warn_key)
+                logger.error(
+                    "IBKR futures roll wrapper could not resolve any roll segments for %s (type=%s exchange=%s). Returning empty bars.",
+                    getattr(asset, "symbol", None),
+                    asset_type,
+                    effective_exchange,
+                )
             return pd.DataFrame()
+        unresolved_prefix_start = getattr(segments[0][0], "_ibkr_unresolved_prefix_start", None)
         # Ensure the *user-facing* cont_future asset (used in orders/positions) carries the
         # correct contract metadata (multiplier/min_tick). Otherwise PnL and tick rounding will
         # be wrong even if we fetch bars for the right underlying expirations.
@@ -1416,7 +1431,11 @@ def get_price_data(
         stitched = pd.concat(frames, axis=0)
         stitched = stitched[~stitched.index.duplicated(keep="last")]
         stitched = stitched.sort_index()
-        return stitched.loc[(stitched.index >= start_local) & (stitched.index <= end_local)]
+        stitched = stitched.loc[(stitched.index >= start_local) & (stitched.index <= end_local)]
+        if unresolved_prefix_start is not None and not stitched.empty:
+            stitched = stitched.copy()
+            stitched.attrs["ibkr_cont_future_earliest_resolvable_start"] = _to_utc(unresolved_prefix_start).isoformat()
+        return stitched
 
     # IMPORTANT (IBKR crypto daily semantics):
     # IBKR's `bar=1d` history is not a clean midnight-to-midnight 24/7 day series for crypto.
@@ -2176,11 +2195,26 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
     if not schedule:
         return []
 
+    root_symbol = str(getattr(asset, "symbol", "") or "").strip().upper()
+    exchange_key = (exchange or "").strip().upper() or "AUTO"
+    cache_folder_key = str(LUMIBOT_CACHE_FOLDER)
+    resolver_id = id(_resolve_conid)
+    now_mono = time.monotonic()
+
     segments: list[tuple[Asset, datetime, datetime]] = []
+    failed_prefix_contracts: list[str] = []
     for contract_symbol, seg_start, seg_end in schedule:
         year, month = _parse_contract_year_month(contract_symbol)
         expiration = _contract_expiration_date(asset.symbol, year=year, month=month)
         contract_asset = Asset(asset.symbol, asset_type=Asset.AssetType.FUTURE, expiration=expiration)
+        memo_key = (cache_folder_key, resolver_id, root_symbol, exchange_key, contract_symbol)
+        cached_failure = _RUNTIME_UNRESOLVED_ROLL_SEGMENTS.get(memo_key)
+        if cached_failure is not None:
+            if now_mono < cached_failure[0]:
+                if not segments:
+                    failed_prefix_contracts.append(contract_symbol)
+                continue
+            _RUNTIME_UNRESOLVED_ROLL_SEGMENTS.pop(memo_key, None)
         # Validate that we can resolve an explicit conid for this contract month.
         try:
             _resolve_conid(asset=contract_asset, quote=None, exchange=exchange)
@@ -2190,6 +2224,18 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
             # This most commonly happens when:
             # - The root symbol is invalid (no contracts returned), or
             # - IBKR cannot discover a conid for an expired contract month via Client Portal.
+            exc_text = str(exc)
+            if (
+                not _is_future_or_current_expiration(expiration)
+                or isinstance(exc, IbkrFuturesConidLookupError)
+                or "contract_identity_retry_cooldown" in exc_text
+                or "contract_identity_not_found" in exc_text
+                or "negatively cached" in exc_text
+            ):
+                _RUNTIME_UNRESOLVED_ROLL_SEGMENTS[memo_key] = (
+                    now_mono + IBKR_UNRESOLVED_ROLL_SEGMENT_COOLDOWN_SECONDS,
+                    exc_text,
+                )
             logger.error(
                 "IBKR roll segment conid resolution failed for %s %s (%s): %s",
                 getattr(asset, "symbol", None),
@@ -2204,6 +2250,8 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
                 reason="unresolved_roll_contract", series_id=f"{exchange or 'AUTO'}:{contract_symbol}",
                 transient_failures=1,
             )
+            if not segments:
+                failed_prefix_contracts.append(contract_symbol)
             continue
         resolved_expiration = _expiration_date_only(getattr(contract_asset, "_ibkr_resolved_expiration", None))
         if resolved_expiration is not None and resolved_expiration != expiration:
@@ -2215,6 +2263,29 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
             )
             contract_asset = Asset(asset.symbol, asset_type=Asset.AssetType.FUTURE, expiration=resolved_expiration)
         segments.append((contract_asset, _to_utc(seg_start), _to_utc(seg_end)))
+
+    if segments and failed_prefix_contracts:
+        first_asset, first_seg_start, _ = segments[0]
+        earliest_start = max(_to_utc(first_seg_start), start_utc)
+        try:
+            setattr(first_asset, "_ibkr_unresolved_prefix_start", earliest_start)
+        except Exception:
+            pass
+        warn_key = (cache_folder_key, root_symbol, exchange_key, earliest_start.date().isoformat())
+        if warn_key not in _LOGGED_CONT_FUTURE_PREFIX_WARNINGS:
+            _LOGGED_CONT_FUTURE_PREFIX_WARNINGS.add(warn_key)
+            logger.warning(
+                "IBKR continuous future %s (%s) earliest available contract starts %s (expiration=%s); "
+                "%d earlier expired roll segment(s) unavailable (%s). "
+                "Bars before %s are unavailable and will be skipped without retrying.",
+                root_symbol,
+                exchange_key,
+                earliest_start.date().isoformat(),
+                getattr(first_asset, "expiration", None),
+                len(failed_prefix_contracts),
+                ", ".join(failed_prefix_contracts),
+                earliest_start.date().isoformat(),
+            )
     return segments
 
 
@@ -3127,7 +3198,28 @@ def frame_covers_requested_window(
     except Exception:
         pass
 
-    start_covered = coverage_start <= (start_local + tolerance)
+    effective_start_local = start_local
+    if asset_type in {"future", "cont_future"}:
+        # When leading expired roll segments had no resolvable IBKR conid, the stitched frame
+        # records the earliest resolvable segment start. Judge start coverage from that real
+        # start of available history so complete prefetches enter `_fully_loaded_series` instead
+        # of re-reading every contract parquet on each pre-history bar; tail coverage stays strict.
+        raw_earliest = (getattr(df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+        if raw_earliest:
+            try:
+                earliest_ts = pd.Timestamp(raw_earliest)
+                if coverage_start.tzinfo is not None and earliest_ts.tzinfo is None:
+                    earliest_ts = earliest_ts.tz_localize(coverage_start.tzinfo)
+                elif coverage_start.tzinfo is None and earliest_ts.tzinfo is not None:
+                    earliest_ts = earliest_ts.tz_localize(None)
+                elif coverage_start.tzinfo is not None and earliest_ts.tzinfo is not None:
+                    earliest_ts = earliest_ts.tz_convert(coverage_start.tzinfo)
+                if earliest_ts > effective_start_local:
+                    effective_start_local = earliest_ts
+            except Exception:
+                pass
+
+    start_covered = coverage_start <= (effective_start_local + tolerance)
     end_covered = coverage_end >= (end_local - tolerance)
 
     if asset_type in {"stock", "index"} and (not start_covered or not end_covered):
@@ -3184,7 +3276,7 @@ def frame_covers_requested_window(
                 return ts.tz_convert("UTC") if ts.tzinfo is not None else ts.tz_localize("UTC")
 
             if not start_covered:
-                session_start = _futures_next_open(_fut_utc(start_local))
+                session_start = _futures_next_open(_fut_utc(effective_start_local))
                 start_covered = _fut_utc(coverage_start) <= (session_start + tolerance)
             if not end_covered:
                 session_end = _futures_previous_close(_fut_utc(end_local))

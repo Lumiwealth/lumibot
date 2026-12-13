@@ -665,9 +665,15 @@ def reset_ibkr_history_health() -> None:
     # Reset the price-basis memo at the same boundary, without importing a data
     # adapter into runs that never use IBKR. Within one run it remains frozen.
     helper = sys.modules.get("lumibot.tools.ibkr_helper")
-    basis_cache = getattr(helper, "_IBKR_EQUITY_BASIS_CACHE", None)
-    if basis_cache is not None:
-        basis_cache.clear()
+    for attr_name in (
+        "_IBKR_EQUITY_BASIS_CACHE",
+        "_RUNTIME_UNRESOLVED_ROLL_SEGMENTS",
+        "_LOGGED_CONT_FUTURE_PREFIX_WARNINGS",
+        "_LOGGED_CONT_FUTURE_EMPTY_WARNINGS",
+    ):
+        cache = getattr(helper, attr_name, None)
+        if cache is not None:
+            cache.clear()
 
 
 def reset_ibkr_history_health_for_testing() -> None:

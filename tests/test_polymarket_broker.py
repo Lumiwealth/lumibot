@@ -785,6 +785,8 @@ def test_polymarket_batch_orders_propagate_builder_code_only_when_configured(mon
     monkeypatch.setitem(sys.modules, "py_clob_client_v2", types.ModuleType("py_clob_client_v2"))
     monkeypatch.setitem(sys.modules, "py_clob_client_v2.clob_types", fake_clob_types)
 
+    monkeypatch.delenv("POLYMARKET_BUILDER_CODE", raising=False)
+    monkeypatch.delenv("POLY_BUILDER_CODE", raising=False)
     broker = _broker(monkeypatch)
     broker._secure_client.create_order = lambda order_args, options=None: order_args
     broker._secure_client.post_orders = lambda post_args, post_only=False: [

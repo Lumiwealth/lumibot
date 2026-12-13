@@ -12,6 +12,8 @@ Deploy marker: 14ae7c3c35b99d0dcb52ed0cef4056ec8667b54b
 - Webull reports order support by product. Cancellation races reconcile terminal detail and duplicate executions are ignored. Option chains isolate filters and recheck expiration on cached reads.
 - SMART_LIMIT handles missed stream updates and refuses invalid extended-hours quotes. An ambiguous amendment is reconciled before further action.
 - Fixed Schwab position parsing, Bitunix replacement arguments and Polymarket order tracking. Tradovate now reconciles numeric and text order IDs and cumulative executions from repeated polls and fill lists. Added a common offline broker contract suite.
+- IBKR continuous futures and `auto_expiry` backtests no longer spin-loop on pre-history bars when leading expired contracts have no bars or no resolvable conid, and `InteractiveBrokersRESTBacktesting` now prefetches undated `auto_expiry` futures from `datetime_start` consistently with routed backtesting.
+- `QueueClient` now sends a best-effort `POST /queue/{request_id}/cancel` when abandoning a stalled, timed-out, or deadline-exceeded queue request so abandoned requests do not linger in the remote downloader queue.
 
 ### Documentation
 - Updated the Webull installation, PaperTrade and historical replay guides. They explain the tested Python environment and the differences between broker execution, historical data and a backtest.

@@ -833,6 +833,31 @@ class QueueClient:
             logger.warning("Failed to get result for %s: %s", request_id, exc)
             return None, 0, "error"
 
+    def _cancel_request_best_effort(self, request_id: str, *, reason: str) -> None:
+        """Mark the request dead locally and ask the downloader to cancel it server-side.
+
+        Best-effort only: short timeout, never raises, so an unreachable downloader
+        cannot mask DownloaderQueueStalled or DownloaderQueueTimeout.
+        """
+        with self._lock:
+            correlation = self._request_id_to_correlation.get(request_id)
+            if correlation and correlation in self._pending_requests:
+                self._pending_requests[correlation].status = "dead"
+        try:
+            self._get_session().post(
+                f"{self.base_url}/queue/{request_id}/cancel",
+                json={"reason": reason},
+                headers={self.api_key_header: self.api_key},
+                timeout=(min(2.0, QUEUE_CONNECT_HTTP_TIMEOUT), 2.0),
+            )
+        except Exception as exc:
+            logger.debug(
+                "[DOWNLOADER][QUEUE] Best-effort cancel failed for request_id=%s (reason=%s): %s",
+                request_id,
+                reason,
+                exc,
+            )
+
     def wait_for_result(
         self,
         request_id: str,
@@ -871,6 +896,7 @@ class QueueClient:
                 with self._lock:
                     correlation = self._request_id_to_correlation.get(request_id)
                     info = self._pending_requests.get(correlation) if correlation else None
+                self._cancel_request_best_effort(request_id, reason="client_deadline")
                 raise DownloaderQueueTimeout(str(exc), provider_details=info.error_details if info else None) from None
             elapsed = time.time() - start_time
 
@@ -888,6 +914,7 @@ class QueueClient:
                     last_attempts = None
                     last_estimated_wait = None
 
+                self._cancel_request_best_effort(request_id, reason="client_timeout")
                 raise DownloaderQueueTimeout(
                     "Timed out waiting for %s after %.1fs (status=%s position=%s attempts=%s est_wait=%s error=%s)"
                     % (
@@ -923,9 +950,7 @@ class QueueClient:
                     stall_since = time.time()
                 elif QUEUE_STALL_SECONDS > 0 and time.time() - stall_since >= QUEUE_STALL_SECONDS:
                     minutes = int(round((time.time() - stall_since) / 60.0))
-                    with self._lock:
-                        if info.correlation_id in self._pending_requests:
-                            self._pending_requests[info.correlation_id].status = "dead"
+                    self._cancel_request_best_effort(request_id, reason="client_queue_stalled")
                     raise DownloaderQueueStalled(
                         "The data request waited %d minutes at queue position %s and the queue did not "
                         "move, so it was stopped instead of waiting longer (request %s, %s). The data "

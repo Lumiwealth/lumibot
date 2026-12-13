@@ -371,3 +371,335 @@ def test_frame_covers_requested_window_still_rejects_underfilled_tail_with_unres
         start_dt=start_dt,
         end_dt=end_dt,
     ) is False
+
+
+def test_ibkr_rest_auto_expiry_future_prefetches_from_datetime_start_when_accessed_mid_run(monkeypatch, tmp_path):
+    """Asset(asset_type='future', expiration=None, auto_expiry='auto') must prefetch from
+    datetime_start (matching RoutedBacktestingPandas), not end_dt - 7d, even when first
+    accessed weeks into the backtest."""
+    start = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2025, 1, 2, 9, 30))
+    end = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2025, 4, 1, 16, 0))
+    ds = InteractiveBrokersRESTBacktesting(
+        datetime_start=start,
+        datetime_end=end,
+        exchange="CME",
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    # Jump 30 days into the run before first access.
+    mid_run = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2025, 2, 15, 10, 0))
+    ds._update_datetime(mid_run)
+
+    captured_starts: list[datetime] = []
+
+    def fake_get_price_data(**kwargs):
+        captured_starts.append(kwargs["start_dt"])
+        return _make_contract_bars(
+            start.astimezone(timezone.utc) - timedelta(days=2),
+            end.astimezone(timezone.utc),
+        )
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", fake_get_price_data)
+    asset = Asset("NQ", asset_type=Asset.AssetType.FUTURE, auto_expiry=Asset.AutoExpiry.AUTO)
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    bars = ds.get_historical_prices(asset, length=60, timestep="minute", quote=quote)
+    assert bars is not None and len(bars.df) >= 60
+    assert len(captured_starts) == 1
+    assert pd.Timestamp(captured_starts[0]).tz_convert("UTC") <= pd.Timestamp(start).tz_convert("UTC"), (
+        f"Expected prefetch_start <= datetime_start ({start}), got {captured_starts[0]}"
+    )
+
+
+@pytest.mark.parametrize("timestep", ["hour", "day"])
+def test_routed_cont_future_expired_prefix_no_spin_for_hour_and_day_cadences(monkeypatch, tmp_path, timestep):
+    """Expired leading roll contracts must not spin for hour or day timesteps either."""
+    cache, parquet_reads, expired_contracts, resolved_segments = _setup_expired_prefix_env(
+        monkeypatch, tmp_path, symbol="NQ", exchange="CME"
+    )
+    # Also write matching hour/day parquets for resolved segments (IBKR derives futures day bars from hour bars).
+    cadences_to_seed = [("hour", "60min")] if timestep == "hour" else [("hour", "60min"), ("day", "1D")]
+    for _contract_sym, exp, seg_start, seg_end in resolved_segments:
+        for seed_ts, freq in cadences_to_seed:
+            idx = pd.date_range(seg_start - timedelta(days=2), seg_end + timedelta(days=2), freq=freq, tz="UTC")
+            df_cadence = pd.DataFrame(
+                {"open": 20000.0, "high": 20010.0, "low": 19990.0, "close": 20005.0, "volume": 500.0},
+                index=idx,
+            )
+            p = ibkr_helper._cache_file_for(
+                asset=Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=exp),
+                quote=Asset("USD", asset_type=Asset.AssetType.FOREX),
+                timestep=seed_ts,
+                exchange="CME",
+                source="Trades",
+                include_after_hours=True,
+            )
+            p.parent.mkdir(parents=True, exist_ok=True)
+            df_cadence.to_parquet(p)
+
+    start = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2023, 12, 1, 9, 30))
+    end = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2026, 12, 10, 16, 0))
+    router = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=end,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr", "futures": "ibkr"}},
+    )
+    router.load_data()
+
+    asset = Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    price_data_calls = {"count": 0}
+    orig_get_price_data = ibkr_helper.get_price_data
+
+    def wrapped_get_price_data(**kwargs):
+        if getattr(kwargs.get("asset"), "asset_type", None) == Asset.AssetType.CONT_FUTURE:
+            price_data_calls["count"] += 1
+        return orig_get_price_data(**kwargs)
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", wrapped_get_price_data)
+
+    delta = timedelta(hours=1) if timestep == "hour" else timedelta(days=1)
+    for step in range(20):
+        router._datetime = start + delta * step
+        bars = router.get_historical_prices(asset, length=20, timestep=timestep, quote=quote)
+        assert bars is None or bars.df.empty
+
+    assert price_data_calls["count"] == 1, (
+        f"timestep={timestep}: expected 1 prefetch across 20 pre-history bars, got {price_data_calls['count']}"
+    )
+
+
+def test_ibkr_rest_last_price_before_historical_prices_does_not_spin_on_expired_prefix(monkeypatch, tmp_path):
+    """Calling get_last_price() before get_historical_prices(length=600) on a CONT_FUTURE with
+    expired leading contracts must stay O(1) (at most 2 prefetches total, never per-bar spin)."""
+    _setup_expired_prefix_env(monkeypatch, tmp_path, symbol="NQ", exchange="CME")
+    start = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2023, 12, 1, 9, 30))
+    end = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2026, 12, 10, 16, 0))
+    ds = InteractiveBrokersRESTBacktesting(
+        datetime_start=start,
+        datetime_end=end,
+        exchange="CME",
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    asset = Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    price_data_calls = {"count": 0}
+    orig_get_price_data = ibkr_helper.get_price_data
+
+    def wrapped_get_price_data(**kwargs):
+        if getattr(kwargs.get("asset"), "asset_type", None) == Asset.AssetType.CONT_FUTURE:
+            price_data_calls["count"] += 1
+        return orig_get_price_data(**kwargs)
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", wrapped_get_price_data)
+
+    for step in range(25):
+        ds._update_datetime(start + timedelta(minutes=step * 5))
+        assert ds.get_last_price(asset, quote=quote) is None
+        bars = ds.get_historical_prices(asset, length=600, timestep="minute", quote=quote)
+        assert bars is None or bars.df.empty
+
+    # First call prefetches for get_last_price, second extends lookback for length=600, then 0 forever.
+    assert price_data_calls["count"] <= 2, f"Expected <= 2 prefetches, got {price_data_calls['count']}"
+
+
+def test_routed_cont_future_leading_expired_segment_with_conid_but_empty_bars_does_not_spin(
+    monkeypatch, tmp_path
+):
+    """If an expired leading contract has a conid in conids.json but returns 0 bars from IBKR,
+    the stitched frame must still anchor start coverage at the first non-empty segment so
+    RoutedBacktestingPandas enters _fully_loaded_series instead of spinning per bar."""
+    cache, parquet_reads, expired_contracts, resolved_segments = _setup_expired_prefix_env(
+        monkeypatch, tmp_path, symbol="NQ", exchange="CME", cutoff_date=date(2024, 12, 1)
+    )
+    assert len(resolved_segments) >= 4
+
+    # Remove the parquet for the FIRST resolved (already-expired) segment and make recursive
+    # get_price_data return an empty DataFrame for that expired segment (simulating IBKR having
+    # purged bars for an expired contract whose conid still sits in conids.json).
+    first_expired_sym, first_expired_exp, _, _ = resolved_segments[0]
+    second_resolved_start = resolved_segments[1][2]
+    orig_get_price_data = ibkr_helper.get_price_data
+
+    cont_calls = {"count": 0}
+
+    def wrapped_get_price_data(**kwargs):
+        a = kwargs.get("asset")
+        if getattr(a, "asset_type", None) == Asset.AssetType.CONT_FUTURE:
+            cont_calls["count"] += 1
+        elif (
+            getattr(a, "asset_type", None) == Asset.AssetType.FUTURE
+            and getattr(a, "expiration", None) == first_expired_exp
+        ):
+            return pd.DataFrame()
+        return orig_get_price_data(**kwargs)
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", wrapped_get_price_data)
+
+    start = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2023, 12, 1, 9, 30))
+    end = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2026, 12, 10, 16, 0))
+    router = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=end,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr", "futures": "ibkr"}},
+    )
+    router.load_data()
+
+    asset = Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    for step in range(20):
+        router._datetime = start + timedelta(minutes=step)
+        bars = router.get_historical_prices(asset, length=600, timestep="minute", quote=quote)
+        assert bars is None or bars.df.empty
+
+    assert cont_calls["count"] == 1, (
+        f"Expected 1 prefetch even when expired segment {first_expired_sym} returned empty bars; "
+        f"got {cont_calls['count']}"
+    )
+
+    # Advancing into the second resolved segment serves bars from memory with zero extra fetches.
+    router._datetime = second_resolved_start.astimezone(LUMIBOT_DEFAULT_PYTZ) + timedelta(minutes=650)
+    post_bars = router.get_historical_prices(asset, length=600, timestep="minute", quote=quote)
+    assert post_bars is not None and len(post_bars.df) >= 600
+    assert cont_calls["count"] == 1
+
+
+def test_all_expired_window_empty_prefetch_does_not_spin_for_cont_future_and_auto_expiry(
+    monkeypatch, tmp_path
+):
+    """When the ENTIRE backtest range predates IBKR's earliest retained contract (0 segments),
+    both CONT_FUTURE and FUTURE(auto_expiry='auto') must short-circuit after 1 prefetch."""
+    _setup_expired_prefix_env(monkeypatch, tmp_path, symbol="NQ", exchange="CME", cutoff_date=date(2024, 12, 1))
+    start = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2023, 12, 1, 9, 30))
+    end = LUMIBOT_DEFAULT_PYTZ.localize(datetime(2024, 6, 1, 16, 0))
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    orig_get_price_data = ibkr_helper.get_price_data
+    for asset in [
+        Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE),
+        Asset("NQ", asset_type=Asset.AssetType.FUTURE, auto_expiry="auto"),
+    ]:
+        reset_ibkr_history_health_for_testing()
+        ds = InteractiveBrokersRESTBacktesting(
+            datetime_start=start,
+            datetime_end=end,
+            exchange="CME",
+            show_progress_bar=False,
+            log_backtest_progress_to_file=False,
+        )
+        calls = {"count": 0}
+
+        def counting_get_price_data(**kwargs):
+            calls["count"] += 1
+            return orig_get_price_data(**kwargs)
+
+        monkeypatch.setattr(ibkr_helper, "get_price_data", counting_get_price_data)
+
+        for step in range(15):
+            ds._update_datetime(start + timedelta(minutes=step))
+            assert ds.get_historical_prices(asset, length=600, timestep="minute", quote=quote) is None
+            assert ds.get_last_price(asset, quote=quote) is None
+
+        assert calls["count"] == 1, f"{asset}: expected 1 empty prefetch, got {calls['count']}"
+
+
+@pytest.mark.parametrize("symbol", ["NQ", "MNQ", "ES", "MES", "RTY", "M2K", "YM", "MYM", "GC", "MGC", "CL", "MCL"])
+def test_major_futures_expirations_2024_2028_avoid_exchange_holidays(symbol):
+    """No major future's computed expiration date across 2024-2028 may land on a US exchange holiday
+    (specifically Juneteenth 2026-06-19 must resolve to 2026-06-18 for CME equity-index futures)."""
+    import pandas_market_calendars as mcal
+    from lumibot.tools import futures_roll
+
+    cal = mcal.get_calendar("CME_Equity")
+    holidays = {pd.Timestamp(d).date() for d in cal.holidays().holidays}
+
+    asset = Asset(symbol, asset_type=Asset.AssetType.CONT_FUTURE)
+    schedule = futures_roll.build_roll_schedule(
+        asset,
+        datetime(2024, 1, 2, tzinfo=timezone.utc),
+        datetime(2028, 12, 31, tzinfo=timezone.utc),
+        year_digits=2,
+    )
+    assert schedule
+    expirations = []
+    for contract_symbol, _, _ in schedule:
+        year, month = ibkr_helper._parse_contract_year_month(contract_symbol)
+        exp = ibkr_helper._contract_expiration_date(symbol, year=year, month=month)
+        assert exp.weekday() < 5, f"{symbol} {contract_symbol} expired on weekend {exp}"
+        assert exp not in holidays, f"{symbol} {contract_symbol} expired on exchange holiday {exp}"
+        expirations.append(exp)
+
+    if symbol in {"NQ", "MNQ", "ES", "MES", "RTY", "M2K", "YM", "MYM"}:
+        assert date(2026, 6, 18) in expirations, f"{symbol}: June 2026 must resolve to 2026-06-18 (Juneteenth shift)"
+        assert date(2026, 6, 19) not in expirations, f"{symbol}: June 2026 must never resolve to Juneteenth 2026-06-19"
+        assert date(2026, 9, 18) in expirations, f"{symbol}: normal third Friday 2026-09-18 must stay unchanged"
+
+
+def test_non_expired_leading_empty_segment_does_not_falsely_shift_earliest_resolvable_start(
+    monkeypatch, tmp_path
+):
+    """Positive control: if a CURRENT/FUTURE (non-expired) leading segment returns empty bars,
+    ibkr_helper must NOT advance ibkr_cont_future_earliest_resolvable_start across it."""
+    reset_ibkr_history_health_for_testing()
+    monkeypatch.setenv("DATADOWNLOADER_BASE_URL", "http://localhost:8080")
+    monkeypatch.setenv("DATADOWNLOADER_API_KEY", "test-key")
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(ibkr_helper, "_FUTURES_EXCHANGE_CACHE", {"NQ": "CME"})
+    monkeypatch.setattr(ibkr_helper, "_FUTURES_EXCHANGE_CACHE_LOADED", True)
+    monkeypatch.setattr(ibkr_helper, "_maybe_apply_future_contract_metadata", lambda **kw: None)
+
+    # Use dates in the past so get_price_data does not clamp to now, while contract expirations
+    # remain strictly in the future relative to today (non-expired active contracts).
+    future_exp_1 = date(2028, 3, 17)
+    future_exp_2 = date(2028, 6, 16)
+    seg1_start = datetime(2026, 9, 15, 0, 0, tzinfo=timezone.utc)
+    seg1_end = datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc)
+    seg2_start = datetime(2026, 10, 15, 0, 0, tzinfo=timezone.utc)
+    seg2_end = datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(
+        ibkr_helper,
+        "_resolve_cont_future_segments",
+        lambda **kw: [
+            (Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=future_exp_1), seg1_start, seg1_end),
+            (Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=future_exp_2), seg2_start, seg2_end),
+        ],
+    )
+
+    orig_get_price_data = ibkr_helper.get_price_data
+
+    def fake_get_price_data(**kwargs):
+        a = kwargs.get("asset")
+        if getattr(a, "asset_type", None) == Asset.AssetType.FUTURE:
+            if a.expiration == future_exp_1:
+                return pd.DataFrame()
+            return _make_contract_bars(seg2_start, seg2_end, freq="1min")
+        return orig_get_price_data(**kwargs)
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", fake_get_price_data)
+
+    stitched = ibkr_helper.get_price_data(
+        asset=Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE),
+        quote=Asset("USD", asset_type=Asset.AssetType.FOREX),
+        timestep="minute",
+        start_dt=seg1_start,
+        end_dt=seg2_end,
+        exchange="CME",
+    )
+    assert not stitched.empty
+    assert "ibkr_cont_future_earliest_resolvable_start" not in stitched.attrs
+    assert ibkr_helper.frame_covers_requested_window(
+        stitched,
+        asset=Asset("NQ", asset_type=Asset.AssetType.CONT_FUTURE),
+        timestep="minute",
+        start_dt=seg1_start,
+        end_dt=seg2_end,
+    ) is False

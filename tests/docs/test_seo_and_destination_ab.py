@@ -395,10 +395,20 @@ function placementOf(block) {
 function describeTrailer(block) {
   const inside = elementsIn(block);
   const iframe = inside.find((el) => el.tagName === 'IFRAME');
+  const posterBtn = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-poster'));
+  const posterImg = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-poster-img'));
+  const playPill = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-play-pill'));
   const eyebrow = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-eyebrow'));
   const heading = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-title'));
   const paragraph = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-text')) || inside.find((el) => el.tagName === 'P');
   const links = inside.filter((el) => el.tagName === 'A');
+  let iframeAfterClick = null;
+  if (posterBtn && scenario.clickTrailerPoster) {
+    posterBtn.dispatchClick();
+    const afterClick = elementsIn(block);
+    const loaded = afterClick.find((el) => el.tagName === 'IFRAME');
+    iframeAfterClick = loaded ? loaded.attributes : null;
+  }
   return {
     placement: placementOf(block),
     insideArticle: elementsIn(article).includes(block),
@@ -406,6 +416,10 @@ function describeTrailer(block) {
     eyebrow: eyebrow ? eyebrow.textContent : null,
     title: heading ? heading.textContent : null,
     iframe: iframe ? iframe.attributes : null,
+    iframeAfterClick,
+    posterSrc: posterImg ? posterImg.getAttribute('src') : null,
+    posterAlt: posterImg ? posterImg.getAttribute('alt') : null,
+    playLabel: playPill ? playPill.textContent : null,
     text: paragraph ? paragraph.textContent : null,
     linkCount: links.length,
     linkText: links.length ? links[0].textContent : null,
@@ -452,7 +466,7 @@ console.log(JSON.stringify({
 
 def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1,
                         callout_bottom=1400, inner_height=800, host="https://lumibot.lumiwealth.com",
-                        dismissed_ribbon=False, dismiss_ribbon_click=False):
+                        dismissed_ribbon=False, dismiss_ribbon_click=False, click_trailer_poster=False):
     """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback).
 
     By default every callout ends below an 800px viewport, so the trailer goes right after the first.
@@ -469,6 +483,7 @@ def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, fl
         "innerHeight": inner_height,
         "dismissedRibbon": dismissed_ribbon,
         "dismissRibbonClick": dismiss_ribbon_click,
+        "clickTrailerPoster": click_trailer_poster,
     }
     result = subprocess.run(
         [node, "-e", EXPERIMENT_HARNESS, str(POSTHOG_JS), json.dumps(scenario)],
@@ -660,32 +675,45 @@ TRAILER_COPY = {
         "See the Bootcamp",
         "https://botspot.trade/courses/ai-trading-bootcamp",
         "bootcamp",
+        "lumibot-bootcamp-trailer-poster.webp",
     ),
     "challenge": (
-        "FREE WEEKLY LIVE BUILD",
-        "Watch Rob Grzesik build an AI trading bot live",
-        "Watch Rob Grzesik, creator of LumiBot, build, backtest, and review a strategy live on Zoom every week. Free, no credit card.",
+        "FREE WEEKLY LIVE CHALLENGE",
+        "Watch Rob Grzesik trade with AI live",
+        "Watch Rob Grzesik, creator of LumiBot, trade with AI live on Zoom every week, then compete on a free practice account.",
         "Save a Free Seat",
         "https://botspot.trade/challenges",
         "challenge",
+        "lumibot-live-build-poster.jpg",
     ),
 }
 
 
 @pytest.mark.parametrize("arm", ["control", "challenge"])
 def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
-    eyebrow, heading, text, link_text, link_base, destination = TRAILER_COPY[arm]
-    result = run_docs_experiment({CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"}, flag_callbacks=2)
+    eyebrow, heading, text, link_text, link_base, destination, poster_file = TRAILER_COPY[arm]
+    assert (DOCSRC / "_html" / poster_file).is_file(), f"missing local static poster {poster_file}"
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"},
+        flag_callbacks=2,
+        click_trailer_poster=True,
+    )
 
     assert len(result["trailers"]) == 1, "one trailer per page, even when flags load twice"
     trailer = result["trailers"][0]
     assert trailer["afterFirstCallout"]
     assert trailer["eyebrow"] == eyebrow
     assert trailer["title"] == heading
-    iframe = trailer["iframe"]
-    assert iframe["src"] == TRAILER_SRC
+    # Click-to-play local poster renders immediately (never a blank iframe box).
+    assert trailer["iframe"] is None
+    assert trailer["posterSrc"] == f"_static/{poster_file}"
+    assert trailer["posterAlt"]
+    assert trailer["playLabel"] and "Watch" in trailer["playLabel"]
+    # Clicking Play swaps in the YouTube autoplay iframe cleanly.
+    iframe = trailer["iframeAfterClick"]
+    assert iframe is not None
+    assert iframe["src"] == f"{TRAILER_SRC}&autoplay=1"
     assert iframe["title"] == "AI Trading Bootcamp trailer"
-    assert iframe["loading"] == "lazy"
     assert "allowfullscreen" in iframe
     assert trailer["text"] == text
     assert trailer["linkCount"] == 1

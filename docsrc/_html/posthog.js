@@ -197,16 +197,37 @@
       title: "AI Trading Bootcamp Trailer",
       text: "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
       link: "See the Bootcamp",
-      url: BOOTCAMP_URL
+      url: BOOTCAMP_URL,
+      poster: "lumibot-bootcamp-trailer-poster.webp",
+      posterAlt: "AI Trading Bootcamp live with Rob Grzesik",
+      playLabel: "Watch Trailer"
     },
     challenge: {
-      eyebrow: "FREE WEEKLY LIVE BUILD",
-      title: "Watch Rob Grzesik build an AI trading bot live",
-      text: "Watch Rob Grzesik, creator of LumiBot, build, backtest, and review a strategy live on Zoom every week. Free, no credit card.",
+      eyebrow: "FREE WEEKLY LIVE CHALLENGE",
+      title: "Watch Rob Grzesik trade with AI live",
+      text: "Watch Rob Grzesik, creator of LumiBot, trade with AI live on Zoom every week, then compete on a free practice account.",
       link: "Save a Free Seat",
-      url: CHALLENGE_URL
+      url: CHALLENGE_URL,
+      poster: "lumibot-live-build-poster.jpg",
+      posterAlt: "BotSpot Spot Charts live AI strategy workspace preview",
+      playLabel: "Watch Preview"
     }
   };
+  var TRAILER_EMBED_AUTOPLAY_URL = TRAILER_EMBED_URL + "&autoplay=1";
+
+  function resolveStaticAssetUrl(filename) {
+    if (typeof document !== "undefined" && document.querySelectorAll) {
+      var scripts = document.querySelectorAll("script");
+      for (var i = 0; i < scripts.length; i++) {
+        var src = scripts[i].getAttribute("src") || "";
+        var match = src.match(/^(.*\/)?posthog\.js(?:\?.*)?$/);
+        if (match) {
+          return (match[1] || "_static/") + filename;
+        }
+      }
+    }
+    return "_static/" + filename;
+  }
   // Click events report the experiment that actually shaped this page.
   var activeDestinationFlag = DESTINATION_AB_FLAG;
   var activeChallengeArm = "";
@@ -491,14 +512,47 @@
 
     var frame = document.createElement("div");
     frame.className = TRAILER_CLASS + "-frame";
-    var iframe = document.createElement("iframe");
-    iframe.setAttribute("title", "AI Trading Bootcamp trailer");
-    iframe.setAttribute("loading", "lazy");
-    iframe.setAttribute("allow", "accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
-    iframe.setAttribute("allowfullscreen", "");
-    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-    iframe.setAttribute("src", TRAILER_EMBED_URL);
-    frame.appendChild(iframe);
+
+    var posterButton = document.createElement("button");
+    posterButton.className = TRAILER_CLASS + "-poster";
+    posterButton.setAttribute("type", "button");
+    posterButton.setAttribute("data-trailer-play", "1");
+    posterButton.setAttribute("data-embed-src", TRAILER_EMBED_AUTOPLAY_URL);
+    posterButton.setAttribute("aria-label", copy.playLabel + ": " + copy.title);
+
+    var posterImg = document.createElement("img");
+    posterImg.className = TRAILER_CLASS + "-poster-img";
+    posterImg.setAttribute("src", resolveStaticAssetUrl(copy.poster));
+    posterImg.setAttribute("alt", copy.posterAlt);
+    posterImg.setAttribute("loading", "eager");
+    posterButton.appendChild(posterImg);
+
+    var scrim = document.createElement("span");
+    scrim.className = TRAILER_CLASS + "-scrim";
+    scrim.setAttribute("aria-hidden", "true");
+    posterButton.appendChild(scrim);
+
+    var playPill = document.createElement("span");
+    playPill.className = TRAILER_CLASS + "-play-pill";
+    playPill.setAttribute("aria-hidden", "true");
+    playPill.textContent = "\u25B6  " + copy.playLabel;
+    posterButton.appendChild(playPill);
+
+    posterButton.addEventListener("click", function () {
+      var iframe = document.createElement("iframe");
+      iframe.setAttribute("title", "AI Trading Bootcamp trailer");
+      iframe.setAttribute("loading", "eager");
+      iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
+      iframe.setAttribute("allowfullscreen", "");
+      iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+      iframe.setAttribute("src", TRAILER_EMBED_AUTOPLAY_URL);
+      while (frame.firstChild) {
+        frame.removeChild(frame.firstChild);
+      }
+      frame.appendChild(iframe);
+    });
+
+    frame.appendChild(posterButton);
     block.appendChild(frame);
 
     var linkUrl = new URL(copy.url);

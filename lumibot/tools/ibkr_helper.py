@@ -1418,14 +1418,33 @@ def get_price_data(
                 thread_name_prefix="ibkr-cont-fut",
             ) as pool:
                 ordered_results = list(pool.map(_load_segment, segment_jobs))
-            for df_seg in ordered_results:
-                if df_seg is not None and not df_seg.empty:
-                    frames.append(df_seg)
         else:
-            for job in segment_jobs:
-                df_seg = _load_segment(job)
-                if df_seg is not None and not df_seg.empty:
-                    frames.append(df_seg)
+            ordered_results = [_load_segment(job) for job in segment_jobs]
+
+        # If leading already-expired contract(s) resolved a conid (e.g. from conids.json)
+        # but IBKR no longer serves bars for them, anchor earliest_resolvable_start at the
+        # first segment that actually returned bars so full-window prefetches still enter
+        # `_fully_loaded_series` instead of re-reading every parquet on every pre-history bar.
+        # Never advance across an empty current/future contract: that indicates a real gap.
+        all_skipped_leading_expired = True
+        first_non_empty_seg_start: Optional[datetime] = None
+        skipped_leading_count = 0
+        for (seg_asset, seg_start, _seg_end), df_seg in zip(segment_jobs, ordered_results):
+            if df_seg is not None and not df_seg.empty:
+                if first_non_empty_seg_start is None:
+                    first_non_empty_seg_start = seg_start
+                frames.append(df_seg)
+            elif first_non_empty_seg_start is None:
+                skipped_leading_count += 1
+                seg_exp = getattr(seg_asset, "expiration", None)
+                if seg_exp is None or _is_future_or_current_expiration(seg_exp):
+                    all_skipped_leading_expired = False
+
+        if skipped_leading_count > 0 and all_skipped_leading_expired and first_non_empty_seg_start is not None:
+            candidate_start = max(_to_utc(first_non_empty_seg_start), start_utc)
+            if unresolved_prefix_start is None or candidate_start > _to_utc(unresolved_prefix_start):
+                unresolved_prefix_start = candidate_start
+
         if not frames:
             return pd.DataFrame()
         stitched = pd.concat(frames, axis=0)

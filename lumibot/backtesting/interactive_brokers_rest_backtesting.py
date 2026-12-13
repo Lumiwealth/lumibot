@@ -983,7 +983,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 # with a longer lookback is still served: it misses the fast path above and
                 # fetches its own window.
                 anchor = self.datetime_start
-                if asset_type == "future":
+                if asset_type == "future" and getattr(asset_separated, "expiration", None) is not None:
                     anchor = max(self.datetime_start, end_dt - timedelta(days=7))
                 prev_open = self._previous_us_futures_session_open(anchor)
                 if prev_open is not None:
@@ -1008,7 +1008,15 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 data_prefetched = self._data_store.get(key)
                 df_prefetched = getattr(data_prefetched, "df", None) if data_prefetched is not None else None
                 if df_prefetched is None or df_prefetched.empty:
-                    if asset_type == "cont_future":
+                    is_roll_wrapper_asset = bool(
+                        asset_type == "cont_future"
+                        or (
+                            asset_type == "future"
+                            and getattr(asset_separated, "expiration", None) is None
+                            and getattr(asset_separated, "auto_expiry", None)
+                        )
+                    )
+                    if is_roll_wrapper_asset:
                         self._empty_prefetch_series.add(key)
                 elif ibkr_helper.frame_covers_requested_window(
                     df_prefetched,
@@ -1125,6 +1133,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     end_dt=self.datetime_end,
                 ):
                     self._fully_loaded_series.add(key)
+                    self._prefetch_start_by_series[key] = self.datetime_start
         else:
                 self._update_pandas_data(
                     asset_separated,

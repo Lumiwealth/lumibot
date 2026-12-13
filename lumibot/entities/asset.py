@@ -356,7 +356,33 @@ class Asset:
         auto_expiry_key = (
             self.auto_expiry if (self.asset_type == self.AssetType.FUTURE and self.expiration is None) else None
         )
+        futures_underlier_key = None
+        if (
+            self.asset_type == self.AssetType.OPTION
+            and self.underlying_asset is not None
+            and self.underlying_asset.asset_type
+            in (
+                self.AssetType.FUTURE,
+                self.AssetType.CONT_FUTURE,
+                self.AssetType.CRYPTO_FUTURE,
+            )
+        ):
+            underlier = self.underlying_asset
+            underlier_auto_expiry = (
+                underlier.auto_expiry
+                if (underlier.asset_type == self.AssetType.FUTURE and underlier.expiration is None)
+                else None
+            )
+            futures_underlier_key = (
+                underlier.symbol,
+                underlier.asset_type,
+                underlier.expiration,
+                underlier_auto_expiry,
+            )
+        self._futures_underlier_key = futures_underlier_key
         identity = (self.symbol, self.asset_type, self.expiration, self.strike, self.right, auto_expiry_key)
+        if futures_underlier_key is not None:
+            identity = (*identity, ("futures_underlier", futures_underlier_key))
         if self.chain_id is not None:
             identity = ("evm", self.chain_id, self.token_address)
         self._cached_hash = hash(identity if self.outcome is None else (*identity, self.outcome))
@@ -376,6 +402,8 @@ class Asset:
                 minimal_dict["right"] = str(self.right)
             if self.multiplier:
                 minimal_dict["mult"] = self.multiplier
+            if futures_underlier_key is not None:
+                minimal_dict["underlying_asset"] = self.underlying_asset.to_minimal_dict()
         elif self.asset_type in (
             self.AssetType.FUTURE,
             self.AssetType.CONT_FUTURE,
@@ -388,6 +416,8 @@ class Asset:
                 minimal_dict["exp"] = (
                     self.expiration.isoformat() if hasattr(self.expiration, "isoformat") else str(self.expiration)
                 )
+            elif self.auto_expiry is not None:
+                minimal_dict["auto_expiry"] = str(self.auto_expiry)
             if self.multiplier and self.multiplier != 1:
                 minimal_dict["mult"] = self.multiplier
         if self.chain_id is not None:
@@ -446,7 +476,10 @@ class Asset:
                 return f"{self.symbol} ({self.auto_expiry})"
             return f"{self.symbol}"
         elif self.asset_type == "option":
-            return f"{self.symbol} {self.expiration} {self.strike} {self.right}"
+            base = f"{self.symbol} {self.expiration} {self.strike} {self.right}"
+            if getattr(self, "_futures_underlier_key", None) is not None and self.underlying_asset is not None:
+                return f"{base} ({self.underlying_asset})"
+            return base
         else:
             return f"{self.symbol}"
 
@@ -460,7 +493,10 @@ class Asset:
                 return f"{self.symbol} ({self.auto_expiry})"
             return f"{self.symbol}"
         elif self.asset_type == "option":
-            return f"{self.symbol} {self.expiration} {self.strike} {self.right}"
+            base = f"{self.symbol} {self.expiration} {self.strike} {self.right}"
+            if getattr(self, "_futures_underlier_key", None) is not None and self.underlying_asset is not None:
+                return f"{base} ({self.underlying_asset})"
+            return base
         else:
             return f"{self.symbol}"
 
@@ -501,6 +537,7 @@ class Asset:
             and self.strike == other.strike
             and self.right == other.right
             and getattr(self, "outcome", None) == getattr(other, "outcome", None)
+            and getattr(self, "_futures_underlier_key", None) == getattr(other, "_futures_underlier_key", None)
         ):
             return False
 

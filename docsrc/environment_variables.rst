@@ -1541,3 +1541,26 @@ Webull OpenAPI
    additional verification flow. Use an operator-owned private directory.
 
 See :doc:`brokers.webull` for the setup steps and qualification limits.
+
+
+tastytrade Open API
+-------------------
+
+``TASTYTRADE_CLIENT_SECRET`` and ``TASTYTRADE_REFRESH_TOKEN``
+   OAuth 2.0 refresh-grant credentials issued for the selected environment
+   (certification sandbox or production).
+
+``TASTYTRADE_CLIENT_ID``
+   Optional OAuth application client ID when required by your grant.
+
+``TASTYTRADE_ACCOUNT_NUMBER``
+   Explicit tastytrade account number to trade. Standalone ``TastytradeData``
+   reads do not require an account number.
+
+``TASTYTRADE_IS_SANDBOX``
+   Select the certification sandbox with ``true`` (the default) or production
+   with ``false``. Grants are environment-specific and never fall back across
+   environments.
+
+See :doc:`brokers.tastytrade` for setup steps, supported order classes, and
+sandbox limitations.

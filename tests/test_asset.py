@@ -290,6 +290,99 @@ def test_continuous_futures_string_representation():
     """Test string representation of continuous futures assets."""
     asset = Asset(symbol="ES", asset_type=Asset.AssetType.CONT_FUTURE)
     str_repr = str(asset)
-    
+
     # Should contain the symbol at minimum
     assert "ES" in str_repr
+
+
+def test_futures_options_different_underlier_months_do_not_collide():
+    """Options sharing root/expiry/strike/right on different futures months must have distinct dict keys."""
+    from lumibot.entities import Order, Position
+
+    es_mar = Asset("ES", asset_type=Asset.AssetType.FUTURE, expiration=datetime.date(2027, 3, 19), multiplier=50)
+    es_jun = Asset("ES", asset_type=Asset.AssetType.FUTURE, expiration=datetime.date(2027, 6, 18), multiplier=50)
+
+    opt_mar = Asset(
+        "ES",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=datetime.date(2027, 2, 19),
+        strike=6000,
+        right="CALL",
+        multiplier=50,
+        underlying_asset=es_mar,
+    )
+    opt_mar_dup = Asset(
+        "ES",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=datetime.date(2027, 2, 19),
+        strike=6000,
+        right="CALL",
+        multiplier=50,
+        underlying_asset=Asset(
+            "ES", asset_type=Asset.AssetType.FUTURE, expiration=datetime.date(2027, 3, 19), multiplier=50
+        ),
+    )
+    opt_jun = Asset(
+        "ES",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=datetime.date(2027, 2, 19),
+        strike=6000,
+        right="CALL",
+        multiplier=50,
+        underlying_asset=es_jun,
+    )
+    opt_equity_es = Asset(
+        "ES",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=datetime.date(2027, 2, 19),
+        strike=6000,
+        right="CALL",
+        multiplier=100,
+    )
+
+    assert opt_mar == opt_mar_dup
+    assert hash(opt_mar) == hash(opt_mar_dup)
+    assert opt_mar != opt_jun
+    assert opt_mar != opt_equity_es
+    assert opt_jun != opt_equity_es
+
+    quotes = {opt_mar: 120.5, opt_jun: 145.0, opt_equity_es: 5.0}
+    assert len(quotes) == 3
+    assert quotes[opt_mar_dup] == 120.5
+    assert quotes[opt_jun] == 145.0
+    assert quotes[opt_equity_es] == 5.0
+
+    for asset in (opt_mar, opt_jun):
+        assert Asset.from_dict(asset.to_dict()) == asset
+        assert Asset.from_dict(asset.to_minimal_dict()) == asset
+        order = Order("strat", asset, 1, "buy", limit_price=120.5)
+        assert Order.from_dict(order.to_dict()).asset == asset
+        pos = Position("strat", asset, 1)
+        assert Position.from_dict(pos.to_dict()).asset == asset
+
+    # Legacy equity & index option equality/hash must remain 100% unchanged regardless of underlying_asset.
+    spy_plain = Asset("SPY", asset_type="option", expiration=datetime.date(2027, 1, 15), strike=500, right="CALL")
+    spy_with_underlier = Asset(
+        "SPY",
+        asset_type="option",
+        expiration=datetime.date(2027, 1, 15),
+        strike=500,
+        right="CALL",
+        underlying_asset=Asset("SPY", asset_type="stock"),
+    )
+    assert spy_plain == spy_with_underlier
+    assert hash(spy_plain) == hash(spy_with_underlier)
+    assert "underlying_asset" not in spy_with_underlier.to_minimal_dict()
+
+    spx_plain = Asset("SPX", asset_type="option", expiration=datetime.date(2027, 1, 15), strike=6000, right="PUT")
+    spx_with_underlier = Asset(
+        "SPX",
+        asset_type="option",
+        expiration=datetime.date(2027, 1, 15),
+        strike=6000,
+        right="PUT",
+        underlying_asset=Asset("SPX", asset_type="index"),
+    )
+    assert spx_plain == spx_with_underlier
+    assert hash(spx_plain) == hash(spx_with_underlier)
+    assert "underlying_asset" not in spx_with_underlier.to_minimal_dict()

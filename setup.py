@@ -135,6 +135,7 @@ setuptools.setup(
         ] + (["resources/ThetaTerminal.jar"] if theta_jar_path.exists() else []),
     },
     extras_require={
+        "tastytrade": ["requests>=2.31", "websockets>=15.0.1"],
         "webull": ["webull-openapi-python-sdk==3.1.0"],
         "metamask": [
             "hyperliquid-python-sdk==0.24.0",

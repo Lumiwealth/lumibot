@@ -696,8 +696,8 @@ POLYMARKET_RELAYER_API_KEY / POLYMARKET_RELAYER_API_KEY_ADDRESS
 POLYMARKET_BUILDER_CODE
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-- Purpose: Optional Polymarket builder attribution code.
-- Values: Builder code.
+- Purpose: Optional Polymarket V2 ``bytes32`` builder attribution code (falls back to ``POLY_BUILDER_CODE`` if unset).
+- Values: ``0x``-prefixed 64-character hex string. Unset by default (zero silent attribution).
 
 POLYMARKET_AUTO_APPROVE
 ^^^^^^^^^^^^^^^^^^^^^^^

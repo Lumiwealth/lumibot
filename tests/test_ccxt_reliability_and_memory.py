@@ -289,12 +289,16 @@ def test_closed_order_parsing_infers_fill_when_remaining_zero_and_falls_back_to_
 
 
 def test_binance_and_binanceusdm_sandbox_use_enable_demo_trading():
+    import inspect
+
     for ex_id in ("binance", "binanceusdm"):
         ds = CcxtData({"exchange_id": ex_id, "apiKey": "k", "secret": "s", "sandbox": True})
         assert ds.api.options.get("enableDemoTrading") is True
         assert not getattr(ds.api, "isSandboxModeEnabled", False)
         endpoint_type = "fapiPrivateV2" if ex_id == "binanceusdm" else "private"
-        signed = ds.api.sign("account", endpoint_type, "GET")
+        api_param = inspect.signature(ds.api.sign).parameters.get("api")
+        sign_api = [endpoint_type] if api_param is not None and isinstance(api_param.default, list) else endpoint_type
+        signed = ds.api.sign("account", sign_api, "GET")
         assert "demo-" in signed["url"]
 
 

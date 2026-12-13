@@ -306,6 +306,35 @@ class Alpaca(Broker):
         "advanced_entry_types": {"market", "limit"},
         "stop_limit_leg": ORDER_NATIVE,
     }
+    _NO_COMPOUND_OR_MULTILEG = {
+        "bracket": ORDER_UNSUPPORTED,
+        "oto": ORDER_UNSUPPORTED,
+        "oco": ORDER_UNSUPPORTED,
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+        "multileg": ORDER_UNSUPPORTED,
+    }
+    ORDER_SUPPORT_BY_ASSET = {
+        "stock": {
+            "multileg": (ORDER_UNSUPPORTED, "Alpaca multi-leg orders require option legs."),
+        },
+        "option": {
+            "stop": (ORDER_UNSUPPORTED, "Stop orders are not supported for options by Alpaca."),
+            "stop_limit": (ORDER_UNSUPPORTED, "Stop-limit orders are not supported for options by Alpaca."),
+            "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported for options by Alpaca."),
+            "bracket": (ORDER_UNSUPPORTED, "Bracket orders are not supported for options by Alpaca."),
+            "oto": (ORDER_UNSUPPORTED, "OTO orders are not supported for options by Alpaca."),
+            "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported for options by Alpaca."),
+            "trailing_leg": ORDER_UNSUPPORTED,
+            "stop_limit_leg": ORDER_UNSUPPORTED,
+            "multileg": ORDER_NATIVE,
+        },
+        "crypto": {
+            **_NO_COMPOUND_OR_MULTILEG,
+            "stop": (ORDER_UNSUPPORTED, "Plain stop orders are not supported for crypto by Alpaca; use stop_limit instead."),
+            "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported for crypto by Alpaca."),
+        },
+    }
 
 
     ASSET_TYPE_MAP = dict(
@@ -1289,8 +1318,11 @@ class Alpaca(Broker):
         # For Alpaca, only "gtc" and "ioc" orders are supported for crypto
         # TODO: change this if Alpaca allows new order types for crypto
         if order.asset.asset_type == Asset.AssetType.CRYPTO:
-            if order.time_in_force != "gtc" or "ioc":
+            tif_lower = str(order.time_in_force or "").lower()
+            if tif_lower not in ("gtc", "ioc"):
                 order.time_in_force = "gtc"
+            else:
+                order.time_in_force = tif_lower
         # For Alpaca, only "day" is supported for option orders
         elif order.asset.asset_type == Asset.AssetType.OPTION:
             order.time_in_force = "day"
@@ -1359,7 +1391,10 @@ class Alpaca(Broker):
         elif side in ("sell_to_open", "sell_to_close"):
             side = "sell"
 
-        # Build kwargs with rounded values and mapped side
+        # Build kwargs with rounded values and mapped side.
+        # Alpaca rejects OCO submissions that carry top-level limit_price/stop_price
+        # alongside the nested take_profit / stop_loss legs.
+        is_oco = order.order_class == Order.OrderClass.OCO
         kwargs = {
             "symbol": trade_symbol,
             "qty": str(order.quantity),
@@ -1368,10 +1403,10 @@ class Alpaca(Broker):
             "order_class": order.order_class,
             "time_in_force": order.time_in_force,
             # Crypto can use 9 decimal places on Alpaca
-            "limit_price": str(limit_price) if limit_price is not None else None,
-            "stop_price": str(stop_price) if stop_price is not None else None,
-            "trail_price": str(trail_price) if trail_price is not None else None,
-            "trail_percent": str(trail_percent) if trail_percent is not None else None,
+            "limit_price": None if is_oco else (str(limit_price) if limit_price is not None else None),
+            "stop_price": None if is_oco else (str(stop_price) if stop_price is not None else None),
+            "trail_price": None if is_oco else (str(trail_price) if trail_price is not None else None),
+            "trail_percent": None if is_oco else (str(trail_percent) if trail_percent is not None else None),
         }
         if order.asset.asset_type == Asset.AssetType.OPTION:
             kwargs["position_intent"] = str(order.side)
@@ -1394,6 +1429,8 @@ class Alpaca(Broker):
                     "limit_price": float(round(child_limit.limit_price, 2))
                     if isinstance(child_limit.limit_price, Decimal) else child_limit.limit_price,
                 }
+            elif is_oco and limit_price is not None:
+                kwargs["take_profit"] = {"limit_price": float(limit_price)}
 
             if child_stop:
                 kwargs["stop_loss"] = {
@@ -1405,6 +1442,10 @@ class Alpaca(Broker):
                         round(child_stop.stop_limit_price, 2)
                         if isinstance(child_stop.stop_limit_price, Decimal) else child_stop.stop_limit_price
                     )
+            elif is_oco and stop_price is not None:
+                kwargs["stop_loss"] = {"stop_price": float(stop_price)}
+                if order.stop_limit_price is not None:
+                    kwargs["stop_loss"]["limit_price"] = float(_round_price(float(order.stop_limit_price)))
 
         try:
             # Conform stop/stop_limit prices for stocks to Alpaca's minimum increment (0.01)
@@ -1567,17 +1608,28 @@ class Alpaca(Broker):
             order: Order,
             limit_price: float | None = None,
             stop_price: float | None = None,
+            quantity: float | Decimal | None = None,
         ):
             """
             Modify an existing Alpaca order via TradingClient.
-            No‑ops if already filled or canceled. Only limit and/or stop price
-            can be changed—quantity changes still require cancel + new submit.
+            No-ops if already filled or canceled. Supports modifying limit_price,
+            stop_price, and/or whole-number quantity (qty) via ReplaceOrderRequest.
             """
             # Must have been submitted
             if not order.identifier:
                 raise ValueError(
                     "Order identifier is missing; cannot modify. Did you submit the order?"
                 )
+
+            qty_dec: Decimal | None = None
+            qty_int: int | None = None
+            if quantity is not None:
+                qty_dec = Decimal(str(quantity))
+                if not qty_dec.is_finite() or qty_dec <= 0:
+                    raise ValueError("Order quantity must be positive")
+                if qty_dec != qty_dec.to_integral_value():
+                    raise ValueError("Alpaca ReplaceOrderRequest requires a positive whole-number quantity")
+                qty_int = int(qty_dec)
 
             # Fetch latest order status from Alpaca
             try:
@@ -1602,7 +1654,9 @@ class Alpaca(Broker):
                 return
 
             # Gather only provided fields
-            update_kwargs: dict[str, float] = {}
+            update_kwargs: dict[str, int | float] = {}
+            if qty_int is not None:
+                update_kwargs["qty"] = qty_int
             if limit_price is not None:
                 if order.order_class == Order.OrderClass.MULTILEG:
                     package_type = (getattr(order, "_smart_limit_state", None) or {}).get("multileg_order_type")
@@ -1648,6 +1702,12 @@ class Alpaca(Broker):
                         order.update_raw(replaced)
                     except Exception:
                         pass
+                if qty_dec is not None:
+                    order.quantity = qty_dec
+                if limit_price is not None and order.order_class != Order.OrderClass.MULTILEG:
+                    order.limit_price = limit_price
+                if stop_price is not None:
+                    order.stop_price = stop_price
             except Exception as e:
                 # If error is "cannot replace order in accepted status", just log and skip
                 if hasattr(e, "args") and e.args and "cannot replace order in accepted status" in str(e.args[0]):

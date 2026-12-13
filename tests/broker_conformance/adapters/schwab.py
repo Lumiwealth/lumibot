@@ -92,6 +92,8 @@ class SchwabConformanceAdapter:
         monkeypatch.setattr(Broker, "_launch_stream", lambda self: None)
         transport = _ExtendedSchwabTransport()
         broker, queues = _TRANSPORT_MOD.data_only_schwab_broker(transport, name=self.strategy_name)
+        # Skip wall-clock pacing sleeps against the in-memory conformance transport.
+        monkeypatch.setattr(broker, "_schwab_pace", lambda *args, **kwargs: None)
         # Replace subscriber with CallbackRecorder so tests can drain events uniformly.
         recorder = CallbackRecorder(self.strategy_name)
         broker._subscribers = [recorder]

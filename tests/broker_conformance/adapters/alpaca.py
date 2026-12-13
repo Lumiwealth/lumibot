@@ -68,6 +68,10 @@ class _FakeAlpacaTradingClient:
         order_id = self._next_uuid()
         now = datetime(2026, 6, 1, 14, 30, tzinfo=timezone.utc)
         order_class = str(fields.get("order_class") or "simple")
+        if order_class == "oco":
+            assert "limit_price" not in fields and "stop_price" not in fields, (
+                f"Alpaca OCO must not send top-level limit_price/stop_price alongside legs: {fields}"
+            )
         symbol = fields.get("symbol")
         legs_raw = fields.get("legs") or []
         parsed_legs = []
@@ -142,6 +146,7 @@ class _FakeAlpacaTradingClient:
         new_id = UUID(self._replace_next_id) if self._replace_next_id else self._next_uuid()
         self._replace_next_id = None
         fields = order_data.to_request_fields()
+        new_qty = str(fields["qty"]) if fields.get("qty") is not None else existing.qty
         new_limit = (
             str(fields["limit_price"]) if fields.get("limit_price") is not None else existing.limit_price
         )
@@ -151,6 +156,7 @@ class _FakeAlpacaTradingClient:
         replaced = existing.model_copy(
             update={
                 "id": new_id,
+                "qty": new_qty,
                 "limit_price": new_limit,
                 "stop_price": new_stop,
                 "status": "new",

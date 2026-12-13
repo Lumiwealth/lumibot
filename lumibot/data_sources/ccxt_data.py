@@ -14,6 +14,79 @@ ccxt = LazyModule("ccxt")
 Asset = lazy_class("lumibot.entities", "Asset")
 
 
+_BINANCE_DEMO_EXCHANGES = frozenset({"binance", "binanceusdm", "binancecoinm"})
+
+# Keys inside CCXT market["info"] that LumiBot or CCXT adapters inspect at runtime.
+_CCXT_MARKET_INFO_KEEP_KEYS = frozenset({
+    "type",
+    "markSymbol",
+    "contractUnderlyingAssets",
+    "fundingInterval",
+    "fundingRate8hSymbol",
+    "fundingRateSymbol",
+    "instType",
+    "instId",
+    "instFamily",
+    "symbol",
+    "status",
+    "priceScale",
+    "ratioScale",
+    "valueScale",
+    "ctVal",
+    "ctMult",
+    "lotSz",
+    "tickSz",
+    "contractType",
+    "settleCurrency",
+    "quoteCurrency",
+    "baseCurrency",
+    "filters",
+    "stepSize",
+    "tickSize",
+})
+
+
+def configure_ccxt_sandbox_mode(api, is_sandbox: bool) -> None:
+    """Enable sandbox/demo mode safely across CCXT exchanges.
+
+    CCXT deprecated ``set_sandbox_mode(True)`` for Binance futures/demo endpoints
+    in favor of ``enable_demo_trading(True)``. Use demo trading on the Binance
+    exchange family when available and ``sandbox=True`` is requested.
+    """
+    exchange_id = str(getattr(api, "id", "") or "").lower()
+    if (
+        is_sandbox
+        and exchange_id in _BINANCE_DEMO_EXCHANGES
+        and callable(getattr(api, "enable_demo_trading", None))
+        and "demo" in (getattr(api, "urls", None) or {})
+    ):
+        if getattr(api, "isSandboxModeEnabled", False):
+            api.set_sandbox_mode(False)
+        api.enable_demo_trading(True)
+        return
+    api.set_sandbox_mode(is_sandbox)
+
+
+def slim_ccxt_market_info(market: dict) -> dict:
+    """Return a shallow copy of a CCXT market dict with bloated unused raw ``info`` fields stripped."""
+    if not isinstance(market, dict):
+        return market
+    info = market.get("info")
+    if not isinstance(info, dict) or not info:
+        return dict(market)
+    slim_info = {k: v for k, v in info.items() if k in _CCXT_MARKET_INFO_KEEP_KEYS}
+    copied = dict(market)
+    copied["info"] = slim_info
+    return copied
+
+
+def slim_ccxt_markets(markets: dict | None) -> dict:
+    """Return a copy of a CCXT markets mapping with unused raw ``info`` blobs removed."""
+    if not isinstance(markets, dict):
+        return {}
+    return {symbol: slim_ccxt_market_info(market) for symbol, market in markets.items()}
+
+
 class CcxtData(DataSource):
     SOURCE = "CCXT"
     MIN_TIMESTEP = "minute"
@@ -54,13 +127,18 @@ class CcxtData(DataSource):
             )
 
         self.config = config
-        self.api = exchange_class(config)
+        is_sandbox = True if "sandbox" not in config else config["sandbox"]
+        init_config = config
+        if is_sandbox and str(config.get("exchange_id") or "").lower() in _BINANCE_DEMO_EXCHANGES:
+            # CCXT's Exchange.__init__ flips isSandboxModeEnabled when config["sandbox"] is True,
+            # which causes enable_demo_trading(True) to raise NotSupported on Binance.
+            init_config = {**config, "sandbox": False}
+        self.api = exchange_class(init_config)
         # Remove CCXT's own partner IDs and builder fees; attach only LumiBot's configured ones.
         from lumibot.tools.ccxt_partner_ids import apply_partner_config
 
         apply_partner_config(self.api)
-        is_sandbox = True if "sandbox" not in config else config["sandbox"]
-        self.api.set_sandbox_mode(is_sandbox)
+        configure_ccxt_sandbox_mode(self.api, is_sandbox)
         # Recommended two or less api calls per second.
         self.api.enableRateLimit = True
 
@@ -74,6 +152,12 @@ class CcxtData(DataSource):
                 self.api.load_markets()
                 from lumibot.tools.ccxt_phemex import normalize_markets
                 normalize_markets(self.api)
+                if isinstance(getattr(self.api, "markets", None), dict):
+                    for market in self.api.markets.values():
+                        if isinstance(market, dict) and isinstance(market.get("info"), dict) and market["info"]:
+                            market["info"] = {
+                                k: v for k, v in market["info"].items() if k in _CCXT_MARKET_INFO_KEEP_KEYS
+                            }
                 self._markets_loaded = True
             except Exception as exc:
                 logger.warning(

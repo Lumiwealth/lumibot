@@ -2798,7 +2798,7 @@ class Broker(ABC):
                 return
 
         quote_quantity = Decimal(quantity) * Decimal(price)
-        if order.side == "buy":
+        if order.is_buy_order():
             quote_quantity = -quote_quantity
         position = self.get_tracked_position(order.strategy, order.quote)
         if position is None:

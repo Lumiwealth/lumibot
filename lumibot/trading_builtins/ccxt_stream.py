@@ -5,8 +5,10 @@ from copy import deepcopy
 import json
 import threading
 import time
+import weakref
 
 from lumibot._lazy_imports import LazyLogger
+from lumibot.data_sources.ccxt_data import configure_ccxt_sandbox_mode, slim_ccxt_markets
 
 logger = LazyLogger(__name__)
 
@@ -50,12 +52,24 @@ class CcxtStream:
         try:
             await self._shutdown.wait()
         finally:
-            for task in self._tasks.values():
+            for task in list(self._tasks.values()):
                 task.cancel()
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
-            if self._client is not None:
-                await self._client.close()
+            if self._tasks:
+                await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+            self._tasks.clear()
+            client = self._client
+            self._client = None
+            if client is not None:
+                try:
+                    await client.close()
+                finally:
+                    for attr in ("markets", "currencies", "markets_by_id"):
+                        mapping = getattr(client, attr, None)
+                        if isinstance(mapping, dict):
+                            mapping.clear()
             with self._condition:
+                self._private_request_scopes.clear()
+                self._private_acks.clear()
                 self._condition.notify_all()
 
     def stop(self):
@@ -156,20 +170,25 @@ class CcxtStream:
 
                 raise ccxt.NotSupported(f"No CCXT Pro adapter for {self.api.id}")
             if self.api.id == "phemex":
-                stream = self
+                stream_ref = weakref.ref(self)
 
                 class PhemexClient(exchange_class):
                     def handle_message(self, socket, message):
                         super().handle_message(socket, message)
-                        stream._phemex_message(self, message)
+                        stream = stream_ref()
+                        if stream is not None:
+                            stream._phemex_message(self, message)
 
                 exchange_class = PhemexClient
-            client = exchange_class({**self.config, "newUpdates": True})
+            client_config = {**self.config, "newUpdates": True}
+            if client_config.get("sandbox", True) and str(self.api.id or "").lower() in ("binance", "binanceusdm", "binancecoinm"):
+                client_config["sandbox"] = False
+            client = exchange_class(client_config)
             from lumibot.tools.ccxt_partner_ids import apply_partner_config
 
             apply_partner_config(client)
-        client.set_sandbox_mode(self.config.get("sandbox", True))
-        client.set_markets(self.api.markets or {}, self.api.currencies or {})
+        configure_ccxt_sandbox_mode(client, self.config.get("sandbox", True))
+        client.set_markets(slim_ccxt_markets(self.api.markets or {}), self.api.currencies or {})
         self._client = client
         return client
 

@@ -1167,6 +1167,11 @@ class BacktestingBroker(Broker):
             elif order.order_class is Order.OrderClass.OCO:
                 stop_limit_price = getattr(order, "stop_limit_price", None)
                 stop_child_type = Order.OrderType.STOP_LIMIT if stop_limit_price else Order.OrderType.STOP
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": getattr(order, "reduce_only", False),
+                }
                 stop_loss_order = Order(
                     order.strategy,
                     order.asset,
@@ -1176,6 +1181,7 @@ class BacktestingBroker(Broker):
                     stop_limit_price=stop_limit_price,
                     quote=order.quote,
                     order_type=stop_child_type,
+                    **child_pos,
                 )
                 orders.append(stop_loss_order)
 
@@ -1187,6 +1193,7 @@ class BacktestingBroker(Broker):
                     limit_price=order.limit_price,
                     quote=order.quote,
                     order_type=Order.OrderType.LIMIT,
+                    **child_pos,
                 )
                 orders.append(limit_order)
 
@@ -1195,6 +1202,12 @@ class BacktestingBroker(Broker):
 
             elif order.order_class in [Order.OrderClass.BRACKET, Order.OrderClass.OTO]:
                 side = Order.OrderSide.SELL if order.is_buy_order() else Order.OrderSide.BUY
+                is_perpetual = getattr(order.asset, "asset_type", None) == Asset.AssetType.CRYPTO_FUTURE
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": True if is_perpetual else getattr(order, "reduce_only", False),
+                }
                 if (order.order_class is Order.OrderClass.BRACKET or
                         (order.order_class is Order.OrderClass.OTO and order.secondary_stop_price)):
                     secondary_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
@@ -1219,6 +1232,7 @@ class BacktestingBroker(Broker):
                         trail_percent=secondary_trail_percent,
                         quote=order.quote,
                         order_type=child_order_type,
+                        **child_pos,
                     )
                     orders.append(stop_loss_order)
 
@@ -1232,6 +1246,7 @@ class BacktestingBroker(Broker):
                         limit_price=order.secondary_limit_price,
                         quote=order.quote,
                         order_type=Order.OrderType.LIMIT,
+                        **child_pos,
                     )
                     orders.append(limit_order)
 

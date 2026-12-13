@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from tests.broker_conformance.adapters.alpaca import AlpacaConformanceAdapter
 from tests.broker_conformance.adapters.bitunix import BitunixConformanceAdapter
+from tests.broker_conformance.adapters.ccxt import build_ccxt_archetype_adapters
+from tests.broker_conformance.adapters.kalshi import KalshiConformanceAdapter
 from tests.broker_conformance.adapters.polymarket import PolymarketConformanceAdapter
+from tests.broker_conformance.adapters.projectx import ProjectXConformanceAdapter
 from tests.broker_conformance.adapters.schwab import SchwabConformanceAdapter
 from tests.broker_conformance.adapters.tradier import TradierConformanceAdapter
 from tests.broker_conformance.adapters.tradovate import TradovateConformanceAdapter
@@ -19,4 +22,7 @@ REGISTERED_ADAPTERS: tuple[BrokerConformanceAdapter, ...] = (
     BitunixConformanceAdapter(),
     PolymarketConformanceAdapter(),
     TradovateConformanceAdapter(),
+    ProjectXConformanceAdapter(),
+    KalshiConformanceAdapter(),
+    *build_ccxt_archetype_adapters(),
 )

@@ -658,6 +658,26 @@ class Tradovate(Broker):
         """
         self._check_and_renew_token()
 
+    @staticmethod
+    def _parse_tradovate_timestamp(value):
+        """Parse a Tradovate ISO-8601 or epoch timestamp into a UTC-aware datetime."""
+        if value in (None, ""):
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, (int, float)):
+            ts = float(value)
+            if abs(ts) > 1e11:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return None
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return None
+
     def _parse_broker_order(self, response: dict, strategy_name: str, strategy_object=None) -> Order:
         """
         Convert a Tradeovate order dictionary into a Lumibot Order object.
@@ -669,12 +689,12 @@ class Tradovate(Broker):
         - action: "Buy" or "Sell" (will be normalized to lowercase)
         - ordStatus: order status; possible values include "Working", "Filled", "PartialFill",
                     "Canceled", "Rejected", "Expired", "Submitted", etc.
-        - timestamp: an ISO timestamp string (with a trailing 'Z' for UTC)
-        - orderType, price, stopPrice: if provided
+        - timestamp / createdAt / updatedAt / filledAt: ISO timestamp strings (UTC)
+        - orderType, price, stopPrice, avgFillPrice / avgPx: if provided
         
         This function retrieves contract details (using _get_contract_details) to create an Asset,
-        maps raw statuses to Lumibot's expected statuses, converts the timestamp into a datetime object,
-        and creates the Order. The quote is set to USD.
+        maps raw statuses to Lumibot's expected statuses, converts timestamps into datetime objects,
+        populates all price fields, and creates the Order. The quote is set to USD.
         """
         try:
             order_id = response.get("id")
@@ -692,9 +712,30 @@ class Tradovate(Broker):
 
             quantity = response.get("orderQty", 0)
             action = response.get("action", "").lower()
-            order_type = response.get("orderType", "market").lower()
+            raw_order_type = str(response.get("orderType") or "market").strip().lower()
+            order_type = {
+                "stoplimit": Order.OrderType.STOP_LIMIT,
+                "stop_limit": Order.OrderType.STOP_LIMIT,
+                "trailingstop": Order.OrderType.TRAIL,
+                "trailing_stop": Order.OrderType.TRAIL,
+                "trailingstoplimit": Order.OrderType.TRAIL,
+                "mit": Order.OrderType.STOP,
+                "market": Order.OrderType.MARKET,
+                "limit": Order.OrderType.LIMIT,
+                "stop": Order.OrderType.STOP,
+            }.get(raw_order_type, raw_order_type)
             limit_price = response.get("price")
             stop_price = response.get("stopPrice")
+            stop_limit_price = limit_price if order_type == Order.OrderType.STOP_LIMIT else None
+            avg_fill_price = (
+                response.get("avgFillPrice")
+                if response.get("avgFillPrice") is not None
+                else response.get("avgPx")
+                if response.get("avgPx") is not None
+                else response.get("fillPrice")
+                if response.get("fillPrice") is not None
+                else response.get("avgPrice")
+            )
 
             # Map raw status to Lumibot's order status using common aliases.
             raw_status = response.get("ordStatus", "").lower()
@@ -715,23 +756,54 @@ class Tradovate(Broker):
             else:
                 status = raw_status
 
-            timestamp_str = response.get("timestamp")
-            date_created = None
-            if timestamp_str:
-                # Replace the trailing 'Z' with '+00:00' to properly parse UTC time.
-                date_created = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+            created_at = self._parse_tradovate_timestamp(
+                response.get("createdAt") or response.get("created_at") or response.get("timestamp")
+            )
+            updated_at = self._parse_tradovate_timestamp(
+                response.get("updatedAt")
+                or response.get("updated_at")
+                or response.get("lastUpdateTimestamp")
+                or response.get("timestamp")
+            )
+            filled_at = self._parse_tradovate_timestamp(
+                response.get("filledAt") or response.get("filled_at") or response.get("fillTimestamp")
+            )
+            if filled_at is None and status == Order.OrderStatus.FILLED:
+                filled_at = updated_at or created_at
 
-            # Create the Lumibot Order. For unknown fields, we simply leave them out.
+            # Create the Lumibot Order with full price and timestamp metadata.
             order_obj = Order(
                 strategy=strategy_name,
                 asset=asset,
                 quantity=quantity,
                 side=action,
-                order_type=order_type,  # Fixed: use order_type instead of deprecated 'type'
+                limit_price=limit_price,
+                stop_price=stop_price,
+                stop_limit_price=stop_limit_price,
+                order_type=order_type,
                 identifier=order_id,
-                quote=Asset("USD", asset_type=Asset.AssetType.FOREX)
+                avg_fill_price=avg_fill_price,
+                date_created=created_at,
+                quote=Asset("USD", asset_type=Asset.AssetType.FOREX),
             )
             order_obj.status = status
+            filled_qty = (
+                response.get("filledQuantity")
+                if response.get("filledQuantity") is not None
+                else response.get("cumQty")
+            )
+            if filled_qty is not None:
+                from decimal import Decimal
+
+                filled_dec = Decimal(str(filled_qty))
+                if filled_dec > 0:
+                    order_obj.filled_quantity = filled_dec
+            order_obj.created_at = created_at
+            order_obj.updated_at = updated_at
+            order_obj.filled_at = filled_at
+            order_obj.broker_create_date = created_at
+            order_obj.broker_update_date = updated_at
+            order_obj.update_raw(response)
             return order_obj
         except Exception as e:
             logger.error(colored(f"Error parsing order: {e}", "red"))
@@ -1443,11 +1515,11 @@ class Tradovate(Broker):
             self.stream.dispatch(self.CANCELED_ORDER, order=target_order)
 
     def _pull_all_orders(self, strategy_name, strategy_object) -> list[Order]:
-        """Skip returning legacy orders during the initial sync to avoid duplicate NEW events."""
+        """Return all open and recent Tradovate orders, including on initial sync / restart / reconnect."""
+        orders = super()._pull_all_orders(strategy_name, strategy_object)
         if getattr(self, "_first_iteration", False):
-            logger.debug("Tradovate initial order sync skipped to allow polling to reconcile legacy orders")
-            return []
-        return super()._pull_all_orders(strategy_name, strategy_object)
+            self._first_iteration = False
+        return orders
 
     def _modify_order(self, order: Order, limit_price: Union[float, None] = None,
                       stop_price: Union[float, None] = None):

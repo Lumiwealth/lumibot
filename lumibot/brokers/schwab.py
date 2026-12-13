@@ -4101,13 +4101,13 @@ class Schwab(Broker):
             logger.error(_format_exc())
             return None
 
-    def _prepare_stock_order_spec(self, order, limit_price=None, stop_price=None, tag=None):
+    def _prepare_stock_order_spec(self, order, limit_price=None, stop_price=None, tag=None, quantity=None):
         """
         Prepare a Schwab replacement order spec for a stock order.
 
         Schwab modifies orders by replacing them, so this reuses the same
         builder path used for new stock submissions and only temporarily applies
-        the requested replacement prices while building the spec.
+        the requested replacement prices and quantity while building the spec.
         """
         try:
             from schwab.orders.equities import (
@@ -4128,8 +4128,11 @@ class Schwab(Broker):
         original_stop_price = order.stop_price
         original_stop_limit_price = order.stop_limit_price
         original_tag = order.tag
+        original_quantity = order.quantity
 
         try:
+            if quantity is not None:
+                order.quantity = quantity
             if limit_price is not None:
                 order.limit_price = limit_price
                 if order.order_type == Order.OrderType.STOP_LIMIT:
@@ -4156,12 +4159,13 @@ class Schwab(Broker):
                 session=self._schwab_session_for_order(order),
             )
         finally:
+            order.quantity = original_quantity
             order.limit_price = original_limit_price
             order.stop_price = original_stop_price
             order.stop_limit_price = original_stop_limit_price
             order.tag = original_tag
 
-    def _prepare_option_order_spec(self, order, limit_price=None, stop_price=None, tag=None):
+    def _prepare_option_order_spec(self, order, limit_price=None, stop_price=None, tag=None, quantity=None):
         """
         Prepare a Schwab replacement order spec for an option order.
 
@@ -4189,8 +4193,11 @@ class Schwab(Broker):
         original_stop_price = order.stop_price
         original_stop_limit_price = order.stop_limit_price
         original_tag = order.tag
+        original_quantity = order.quantity
 
         try:
+            if quantity is not None:
+                order.quantity = quantity
             if limit_price is not None:
                 order.limit_price = limit_price
                 if order.order_type == Order.OrderType.STOP_LIMIT:
@@ -4218,6 +4225,7 @@ class Schwab(Broker):
                 session=self._schwab_session_for_order(order),
             )
         finally:
+            order.quantity = original_quantity
             order.limit_price = original_limit_price
             order.stop_price = original_stop_price
             order.stop_limit_price = original_stop_limit_price
@@ -4309,14 +4317,13 @@ class Schwab(Broker):
             return None
 
     def _modify_order(self, order: Order, limit_price: Union[float, None] = None,
-                      stop_price: Union[float, None] = None):
+                      stop_price: Union[float, None] = None,
+                      quantity: Union[float, int, Decimal, None] = None):
         """
         Modify an order at the broker by sending an explicit replace request to
         Schwab. The broker response is the source of truth even if local status
-        appears terminal. Only limit and/or stop price can be changed. If you
-        want to change the quantity, you must cancel the order and submit a new
-        one.
-        
+        appears terminal. Supports modifying limit_price, stop_price, and/or quantity.
+
         Parameters
         ----------
         order : Order
@@ -4325,39 +4332,63 @@ class Schwab(Broker):
             The new limit price for the order.
         stop_price : float, optional
             The new stop price for the order.
+        quantity : float | int | Decimal, optional
+            The new total quantity for the replacement order.
         """
+        if not order.identifier:
+            error_msg = "Order identifier is not set, unable to modify order. Did you remember to submit it?"
+            logger.error(colored(error_msg, "red"))
+            raise ValueError(error_msg)
+
+        qty_dec = None
+        if quantity is not None:
+            from decimal import Decimal
+
+            qty_dec = Decimal(str(quantity))
+            if not qty_dec.is_finite() or qty_dec <= 0:
+                raise ValueError("Order quantity must be positive")
+
         # Add check for authorization error first
         if self.schwab_authorization_error:
-            logger.error(colored(f"Schwab authorization failed previously. Cannot modify order {order.identifier}.", "red"))
-            return
+            error_msg = f"Schwab authorization failed previously. Cannot modify order {order.identifier}."
+            logger.error(colored(error_msg, "red"))
+            raise LumibotBrokerAPIError(error_msg)
 
         # Add check for valid client and hash_value
         if not self.client or not self.hash_value:
-            logger.error(colored(f"Schwab client or account hash not initialized. Cannot modify order {order.identifier}.", "red"))
-            return # Return early
-
-        if not order.identifier:
-            logger.error(colored("Order identifier is not set, unable to modify order. Did you remember to submit it?", "red"))
-            return
+            error_msg = f"Schwab client or account hash not initialized. Cannot modify order {order.identifier}."
+            logger.error(colored(error_msg, "red"))
+            raise LumibotBrokerAPIError(error_msg)
 
         try:
             # Get the original order first to use as base for modification
-            original_order_data = self._pull_broker_order(order.identifier) # Already checks hash_value
+            original_order_data = self._pull_broker_order(order.identifier)  # Already checks hash_value
 
             if not original_order_data:
-                logger.error(colored(f"Unable to fetch original order {order.identifier} for modification", "red"))
-                return
+                error_msg = f"Unable to fetch original order {order.identifier} for modification"
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Create a new order spec based on the original order
-            new_order_spec = self._prepare_replacement_order_spec(order, original_order_data, limit_price, stop_price)
+            new_order_spec = self._prepare_replacement_order_spec(
+                order, original_order_data, limit_price, stop_price, quantity=qty_dec
+            )
 
             if not new_order_spec:
-                logger.error(colored(f"Failed to create replacement order specification for {order}", "red"))
-                return
+                error_msg = f"Failed to create replacement order specification for {order}"
+                logger.error(colored(error_msg, "red"))
+                raise ValueError(error_msg)
 
             # Replace the order
             self._schwab_pace("order")
             response = self.client.replace_order(self.hash_value, order.identifier, new_order_spec)
+
+            status_code = getattr(response, "status_code", None)
+            if status_code is not None and not (200 <= int(status_code) < 300):
+                response_text = getattr(response, "text", "")
+                error_msg = f"Failed to modify Schwab order {order.identifier}: HTTP {status_code} {response_text}".strip()
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Extract new order ID from response (the replaced order will have a new ID)
             new_order_id = None
@@ -4366,23 +4397,25 @@ class Schwab(Broker):
                     # Extract order ID from the Location header
                     location = response.headers['Location']
                     new_order_id = location.split('/')[-1]
-                elif response.status_code == 200 or response.status_code == 201:
+                elif status_code in (200, 201):
                     # Try to extract from text if possible
                     new_order_id = response.text.strip() if response.text else None
             except Exception as e:
                 logger.error(colored(f"Error extracting new order ID: {e}", "red"))
 
             if not new_order_id:
-                logger.error(colored("Failed to get new order ID after replacement", "red"))
-                return
+                error_msg = f"Failed to get new order ID after replacing Schwab order {order.identifier}"
+                logger.error(colored(error_msg, "red"))
+                raise LumibotBrokerAPIError(error_msg)
 
             # Update the order with the new identifier
-
             order.previous_identifiers = getattr(order, "previous_identifiers", None) or []
             order.previous_identifiers.append(order.identifier)
             order.identifier = new_order_id
             order._local_order_ownership = True
-            # Update price information
+            # Update price and quantity information
+            if qty_dec is not None:
+                order.quantity = qty_dec
             if limit_price is not None:
                 order.limit_price = limit_price
                 if order.order_type == Order.OrderType.STOP_LIMIT:
@@ -4392,11 +4425,15 @@ class Schwab(Broker):
 
             # No need to dispatch any events as the order is still considered the same from Lumibot's perspective
 
+        except (LumibotBrokerAPIError, ValueError):
+            raise
         except Exception as e:
-            logger.error(colored(f"Error modifying order {order.identifier}: {str(e)}", "red"))
+            error_msg = f"Error modifying order {order.identifier}: {str(e)}"
+            logger.error(colored(error_msg, "red"))
             logger.error(_format_exc())
+            raise LumibotBrokerAPIError(error_msg) from e
 
-    def _prepare_replacement_order_spec(self, order, original_order_data, limit_price, stop_price):
+    def _prepare_replacement_order_spec(self, order, original_order_data, limit_price, stop_price, quantity=None):
         """
         Prepare a replacement order specification for order modification.
         
@@ -4410,6 +4447,8 @@ class Schwab(Broker):
             The new limit price, or None to keep original
         stop_price : float or None
             The new stop price, or None to keep original
+        quantity : Decimal or float or None
+            The new order quantity, or None to keep original
             
         Returns
         -------
@@ -4429,9 +4468,9 @@ class Schwab(Broker):
 
         # Create the replacement order spec based on asset type
         if order.asset.asset_type == Asset.AssetType.STOCK:
-            return self._prepare_stock_order_spec(order, final_limit_price, final_stop_price, tag)
+            return self._prepare_stock_order_spec(order, final_limit_price, final_stop_price, tag, quantity=quantity)
         elif order.asset.asset_type == Asset.AssetType.OPTION:
-            return self._prepare_option_order_spec(order, final_limit_price, final_stop_price, tag)
+            return self._prepare_option_order_spec(order, final_limit_price, final_stop_price, tag, quantity=quantity)
         else:
             logger.error(colored(f"Asset type {order.asset.asset_type} is not supported for order modification", "red"))
             return None

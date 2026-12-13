@@ -891,16 +891,20 @@ class TestTradovateLifecycle:
         assert any(event == broker.CANCELED_ORDER for event, _ in dispatched) is with_stream
 
     def test_pull_all_orders_skips_first_iteration(self):
+        # Updated: _pull_all_orders must not drop open/recent orders on startup or reconnect
+        # when _first_iteration is True (otherwise single-shot readers and restarted bots lose working orders).
         broker = self._make_broker()
         broker._first_iteration = True
-        result = broker._pull_all_orders("Strategy", None)
-        assert result == []
-
-        broker._first_iteration = False
         with patch("lumibot.brokers.broker.Broker._pull_all_orders", return_value=["order"]) as mock_super:
             result = broker._pull_all_orders("Strategy", None)
             mock_super.assert_called_once()
         assert result == ["order"]
+        assert broker._first_iteration is False
+
+        with patch("lumibot.brokers.broker.Broker._pull_all_orders", return_value=["order-2"]) as mock_super:
+            result = broker._pull_all_orders("Strategy", None)
+            mock_super.assert_called_once()
+        assert result == ["order-2"]
 
     def test_do_polling_dispatches_new_for_active_order(self):
         from lumibot.entities import Asset, Order

@@ -1009,6 +1009,12 @@ class Order:
             or secondary_trail_percent is not None
         )
 
+        is_perpetual = getattr(self.asset, "asset_type", None) == entities.Asset.AssetType.CRYPTO_FUTURE
+        child_position_kwargs = {
+            "position_side": self.position_side,
+            "position_id": self.position_id,
+        }
+
         if self.order_class is self.OrderClass.OCO:
             # This is a "One-Cancel-Other" advanced order. All info needed to calculate the child orders exists
             # so they will be created automatically here unless specified directly by the user. It is expected that
@@ -1024,6 +1030,8 @@ class Order:
                     limit_price=self.limit_price,
                     order_type=Order.OrderType.LIMIT,
                     quote=self.quote,
+                    reduce_only=self.reduce_only,
+                    **child_position_kwargs,
                 )
                 stop_order = Order(
                     # Stop Type will be filled in automatically for child based on the Stop Modifiers
@@ -1036,6 +1044,8 @@ class Order:
                     trail_price=self.trail_price,
                     trail_percent=self.trail_percent,
                     quote=self.quote,
+                    reduce_only=self.reduce_only,
+                    **child_position_kwargs,
                 )
                 # Set dependencies so that the two orders will cancel the other in BackTesting
                 limit_order.dependent_order = stop_order
@@ -1061,6 +1071,7 @@ class Order:
             # have been provided.
             if not self.child_orders:
                 child_side = self.OrderSide.SELL_TO_CLOSE if self.is_buy_order() else self.OrderSide.BUY_TO_CLOSE
+                exit_reduce_only = True if is_perpetual else self.reduce_only
                 if secondary_limit_price is not None:
                     self.child_orders.append(
                         Order(
@@ -1071,6 +1082,8 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
                 if has_stop_leg:
@@ -1086,6 +1099,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
 
@@ -1114,6 +1129,7 @@ class Order:
                                      "'secondary_limit_price' or 'secondary_stop_price'.")
 
                 child_side = self.OrderSide.SELL_TO_CLOSE if self.is_buy_order() else self.OrderSide.BUY_TO_CLOSE
+                exit_reduce_only = True if is_perpetual else self.reduce_only
                 if secondary_limit_price is not None:
                     self.child_orders.append(
                         Order(
@@ -1124,6 +1140,8 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
                 elif has_stop_leg:
@@ -1139,6 +1157,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
             elif len(self.child_orders) == 1:

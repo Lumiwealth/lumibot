@@ -32,7 +32,7 @@ from lumibot.brokers.broker import (
     OrderSubmissionUncertain,
 )
 from lumibot.entities import Asset, Order, Position
-from tests.broker_conformance.expectations import EXPECTED, WEBULL, check_capabilities
+from tests.broker_conformance.expectations import ALPACA, EXPECTED, WEBULL, check_capabilities
 from tests.broker_conformance.contract import (
     BrokerConformanceAdapter,
     ConformanceContext,
@@ -56,6 +56,10 @@ def test_01_order_capabilities_declaration_is_pure_explicit_and_consistent(
 
     caps = broker_cls.order_capabilities(execution_mode=execution_mode)
     check_capabilities(caps, EXPECTED[broker_adapter.name], execution_mode)
+    if broker_adapter.name == "alpaca":
+        assert set(caps["byAsset"]) == set(ALPACA)
+        for asset, expected in ALPACA.items():
+            check_capabilities(caps["byAsset"][asset], expected, execution_mode)
     if broker_adapter.name == "webull":
         assert set(caps["byAsset"]) == set(WEBULL)
         for asset, expected in WEBULL.items():
@@ -308,14 +312,17 @@ def test_04_cancel_order_contacts_broker_and_handles_already_terminal(
 
 
 def test_04_modify_order_and_replacement_id_tracking(broker_ctx: ConformanceContext):
-    limit_order = broker_ctx.adapter.make_order(Order.OrderType.LIMIT, side="buy", quantity=2, limit_price=100.0)
+    is_prediction = broker_ctx.adapter.primary_asset().asset_type == Asset.AssetType.PREDICTION_CONTRACT
+    init_price = 0.45 if is_prediction else 100.0
+    updated_price = 0.48 if is_prediction else 101.25
+    limit_order = broker_ctx.adapter.make_order(Order.OrderType.LIMIT, side="buy", quantity=2, limit_price=init_price)
     submitted = broker_ctx.broker.submit_order(limit_order)
     drain_broker_stream(broker_ctx.broker)
     original_id = submitted.identifier
 
     if not broker_ctx.adapter.supports_modify:
         try:
-            res = broker_ctx.broker.modify_order(submitted, limit_price=101.0)
+            res = broker_ctx.broker.modify_order(submitted, limit_price=updated_price)
         except NotImplementedError:
             return
         assert res is None
@@ -326,11 +333,11 @@ def test_04_modify_order_and_replacement_id_tracking(broker_ctx: ConformanceCont
     broker_ctx.adapter.setup_replace_response(
         broker_ctx,
         submitted,
-        new_limit_price=101.25,
+        new_limit_price=updated_price,
         new_identifier=new_id,
     )
     before_mod = broker_ctx.adapter.count_modify_calls(broker_ctx)
-    broker_ctx.broker.modify_order(submitted, limit_price=101.25)
+    broker_ctx.broker.modify_order(submitted, limit_price=updated_price)
     drain_broker_stream(broker_ctx.broker)
     assert broker_ctx.adapter.count_modify_calls(broker_ctx) == before_mod + 1
 
@@ -416,14 +423,26 @@ def test_06_ambiguous_timeout_on_submit_never_duplicates_order(
     )
     if raised is None:
         # Adapters that swallow a submit timeout must never pretend success with a fabricated ID:
-        # they must either return None (recording unresolved submit for reconciliation) or an errored Order.
+        # they must either return None (recording unresolved submit for reconciliation) or an
+        # errored/unknown Order whose uncertainty is explicitly recorded.
         if result is None:
             assert getattr(broker_ctx.broker, "_unresolved_submit_until", 0.0) > 0.0, (
                 f"{broker_ctx.adapter.name} returned None on submit timeout without recording unresolved submit"
             )
         else:
-            assert str(result.status).lower() in {"error", "rejected"} or isinstance(
-                getattr(result, "_error", None), Exception
+            status_lower = str(result.status).lower()
+            outcome = getattr(result, "submission_outcome", None)
+            is_uncertain_state = (
+                status_lower == "unknown"
+                or (isinstance(outcome, dict) and outcome.get("broker_state_certainty") == "unknown")
+            )
+            assert (
+                status_lower in {"error", "rejected"}
+                or isinstance(getattr(result, "_error", None), Exception)
+                or (
+                    is_uncertain_state
+                    and bool(getattr(result, "error_message", None) or getattr(result, "error", None))
+                )
             )
     else:
         assert isinstance(raised, (TimeoutError, OrderSubmissionUncertain, LumibotBrokerAPIError))
@@ -511,6 +530,58 @@ def test_adapter_inventory_matches_independent_expectations():
     from tests.broker_conformance.adapters import REGISTERED_ADAPTERS
 
     assert sorted(a.name for a in REGISTERED_ADAPTERS) == sorted(EXPECTED)
+
+
+def test_ccxt_archetype_specific_invariants(monkeypatch):
+    """Verify archetype-specific CCXT invariants (demo trading, fetchClosedOrders fallback, restricted side)."""
+    from tests.broker_conformance.adapters import REGISTERED_ADAPTERS
+
+    by_name = {a.name: a for a in REGISTERED_ADAPTERS}
+
+    # 1. BinanceUSDM sandbox archetype activates enable_demo_trading(True) instead of deprecated sandbox mode
+    demo_ctx = by_name["ccxt_demo_usdm"].create_context(monkeypatch)
+    try:
+        assert demo_ctx.broker.api.options.get("enableDemoTrading") is True
+        assert not getattr(demo_ctx.broker.api, "isSandboxModeEnabled", False)
+    finally:
+        by_name["ccxt_demo_usdm"].cleanup(demo_ctx)
+
+    # 2. Restricted-side archetype rejects invalid side cleanly without fabricating an order ID
+    restricted_ctx = by_name["ccxt_restricted_side"].create_context(monkeypatch)
+    try:
+        bad_side_order = by_name["ccxt_restricted_side"].make_order(
+            Order.OrderType.LIMIT, side="sell_short", quantity=1, limit_price=100.0
+        )
+        res = restricted_ctx.broker.submit_order(bad_side_order)
+        assert str(res.status).lower() in {"error", "rejected"}
+    finally:
+        by_name["ccxt_restricted_side"].cleanup(restricted_ctx)
+
+    # 3. No-fetchClosedOrders archetype falls back cleanly to fetchOrders when reading recent closed orders
+    fallback_ctx = by_name["ccxt_no_closed_fallback"].create_context(monkeypatch)
+    try:
+        fallback_ctx.transport.orders["closed-fb-1"] = {
+            "id": "closed-fb-1",
+            "symbol": "BTC/USDT",
+            "type": "limit",
+            "side": "buy",
+            "amount": 1.0,
+            "filled": 1.0,
+            "remaining": 0.0,
+            "price": 100.0,
+            "average": 100.0,
+            "cost": 100.0,
+            "status": "closed",
+            "timestamp": 1763600000000,
+            "info": {},
+        }
+        fallback_ctx.broker.set_order_read_markets(["BTC/USDT"])
+        fallback_ctx.broker.set_closed_order_read_window(7)
+        pulled = fallback_ctx.broker._pull_all_orders(fallback_ctx.strategy_name, None)
+        assert [o.identifier for o in pulled] == ["closed-fb-1"]
+        assert pulled[0].status == "fill"
+    finally:
+        by_name["ccxt_no_closed_fallback"].cleanup(fallback_ctx)
 
 
 def test_shared_strategy_replay_has_fills_and_no_broker_io():

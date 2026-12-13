@@ -616,14 +616,65 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     border-radius: 8px;
     background: var(--color-background-primary);
 }
-.lumibot-bootcamp-trailer-frame iframe {
+.lumibot-bootcamp-trailer-frame iframe,
+.lumibot-bootcamp-trailer-poster {
     position: absolute;
     top: 0;
     left: 0;
     width: 100%;
     height: 100%;
     border: 0;
-    background: var(--color-background-primary);
+    padding: 0;
+    background: #0b1120;
+}
+.lumibot-bootcamp-trailer-poster {
+    cursor: pointer;
+    display: block;
+    overflow: hidden;
+    text-align: left;
+}
+.lumibot-bootcamp-trailer-poster-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.lumibot-bootcamp-trailer-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(11, 17, 32, 0.14) 0%, rgba(11, 17, 32, 0.48) 100%);
+    pointer-events: none;
+}
+.lumibot-bootcamp-trailer-play-pill {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 11px 22px;
+    border-radius: 999px;
+    background: #f59e0b;
+    border: 1px solid #d97706;
+    color: #08111f;
+    font-size: 0.94rem;
+    font-weight: 800;
+    line-height: 1.2;
+    white-space: nowrap;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    transition: transform 150ms ease, background-color 150ms ease;
+    pointer-events: none;
+}
+.lumibot-bootcamp-trailer-poster:hover .lumibot-bootcamp-trailer-play-pill,
+.lumibot-bootcamp-trailer-poster:focus-visible .lumibot-bootcamp-trailer-play-pill {
+    background: #fbbf24;
+    transform: translate(-50%, -50%) scale(1.04);
+}
+.lumibot-bootcamp-trailer-poster:focus-visible {
+    outline: 2px solid #f59e0b;
+    outline-offset: -2px;
 }
 .lumibot-bootcamp-trailer-footer {
     align-items: center;

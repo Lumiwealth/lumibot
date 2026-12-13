@@ -141,6 +141,7 @@ class Bitunix(Broker):
         # Track current leverage per symbol to avoid redundant API calls
         self.current_leverage: dict[str, int] = {}
         self._trading_pair_rules: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
+        self._trading_pair_meta: dict[str, dict] = {}
         # Override default market setting for to be 24/7, but still respect config/env if set
         self.market = (config.get("MARKET") if config else None) or os.environ.get("MARKET") or "24/7"
 
@@ -170,6 +171,17 @@ class Bitunix(Broker):
             config=config,
             max_workers=max_workers,
         )
+
+    @staticmethod
+    def _normalize_symbol(symbol_or_asset) -> str:
+        """Normalize user/CCXT pair spellings (BTC/USDT, BTC/USDT:USDT, BTC-USDT) to Bitunix's BTCUSDT."""
+        raw = getattr(symbol_or_asset, "symbol", symbol_or_asset)
+        text = str(raw or "").strip().upper()
+        if not text:
+            return ""
+        if ":" in text:
+            text = text.split(":", 1)[0]
+        return text.replace("/", "").replace("-", "")
 
     def _safe_stream_dispatch(self, event, **kwargs):
         stream = getattr(self, "stream", None)
@@ -259,6 +271,7 @@ class Bitunix(Broker):
                 side = p.get("side")
                 if not isinstance(sym, str) or not sym.strip() or not isinstance(side, str):
                     raise LumibotBrokerAPIError("Invalid Bitunix position identity")
+                sym = self._normalize_symbol(sym)
                 side = side.upper()
                 if side not in ("LONG", "SHORT", "BUY", "SELL"):
                     raise LumibotBrokerAPIError("Invalid Bitunix position side")
@@ -362,7 +375,9 @@ class Bitunix(Broker):
         return tp, sl, sl_limit
 
     def _read_position_mode(self):
-        """Account mode belongs to the caller; order submission only reads it."""
+        """Account mode belongs to the caller; read once and cache for the broker session."""
+        if self._position_mode in ("HEDGE", "ONE_WAY"):
+            return self._position_mode
         try:
             response = self.api.get_position_mode()
             mode = (response.get("data") or {}).get("positionMode")
@@ -386,12 +401,15 @@ class Bitunix(Broker):
         """Bitunix quantities remain base coin; currency names come from metadata."""
         from lumibot.entities import ContractSpec
 
-        symbol = getattr(asset, "symbol", asset)
+        symbol = self._normalize_symbol(asset)
         response = self.api.get_trading_pairs(symbols=symbol)
         if not response or response.get("code") != 0:
             raise LumibotBrokerAPIError("Cannot read Bitunix contract metadata")
         try:
-            pair = next(item for item in response["data"] if item["symbol"] == symbol)
+            pair = next(
+                item for item in response["data"]
+                if self._normalize_symbol(item.get("symbol")) == symbol
+            )
             return ContractSpec(pair["base"], pair["quote"], pair.get("marginCoin") or pair["quote"],
                                 quantity_unit="base")
         except (KeyError, TypeError, StopIteration, ValueError):
@@ -399,12 +417,16 @@ class Bitunix(Broker):
 
     def _get_trading_pair_rules(self, symbol: str) -> tuple[Decimal, Decimal, Decimal]:
         """Cache validated quantity/price steps and minimum size for this broker session."""
-        if symbol not in self._trading_pair_rules:
+        normalized = self._normalize_symbol(symbol)
+        if normalized not in self._trading_pair_rules:
             try:
-                response = self.api.get_trading_pairs(symbols=symbol)
+                response = self.api.get_trading_pairs(symbols=normalized)
                 if not response or response.get("code") != 0:
                     raise ValueError("metadata request failed")
-                pair = next(pair for pair in response["data"] if pair["symbol"] == symbol)
+                pair = next(
+                    item for item in response["data"]
+                    if self._normalize_symbol(item.get("symbol")) == normalized
+                )
                 base_precision = pair["basePrecision"]
                 quote_precision = pair["quotePrecision"]
                 if any(type(value) is not int or value < 0 for value in (base_precision, quote_precision)):
@@ -413,25 +435,63 @@ class Bitunix(Broker):
                 if not minimum.is_finite() or minimum <= 0:
                     raise ValueError("minTradeVolume must be positive")
                 rules = (Decimal(1).scaleb(-base_precision), Decimal(1).scaleb(-quote_precision), minimum)
+
+                raw_min_notional = pair.get("minTradeAmount")
+                if raw_min_notional is None:
+                    raw_min_notional = pair.get("minNotional")
+                min_notional = None
+                if raw_min_notional not in (None, ""):
+                    parsed_notional = Decimal(str(raw_min_notional))
+                    if parsed_notional.is_finite() and parsed_notional > 0:
+                        min_notional = parsed_notional
+
+                raw_max_lev = pair.get("maxLeverage")
+                max_leverage = None
+                if raw_max_lev not in (None, ""):
+                    try:
+                        max_leverage = int(float(str(raw_max_lev)))
+                    except (ValueError, TypeError):
+                        max_leverage = None
+
+                self._trading_pair_meta[normalized] = {
+                    "min_notional": min_notional,
+                    "max_leverage": max_leverage,
+                }
             except Exception as exc:
                 # Never guess precision or cache a failed lookup; a subsequent order can retry.
-                raise LumibotBrokerAPIError(f"Cannot load valid Bitunix trading pair rules for {symbol}") from exc
-            self._trading_pair_rules[symbol] = rules
-        return self._trading_pair_rules[symbol]
+                raise LumibotBrokerAPIError(f"Cannot load valid Bitunix trading pair rules for {normalized}") from exc
+            self._trading_pair_rules[normalized] = rules
+        return self._trading_pair_rules[normalized]
+
+    def get_order_size_rules(self, asset, quote=None) -> dict:
+        """Return Bitunix order sizing constraints from cached trading pair metadata."""
+        symbol = self._normalize_symbol(asset)
+        quantity_step, price_step, minimum = self._get_trading_pair_rules(symbol)
+        meta = self._trading_pair_meta.get(symbol, {})
+        return {
+            "min_quantity": minimum,
+            "quantity_step": quantity_step,
+            "price_step": price_step,
+            "min_notional": meta.get("min_notional"),
+            "max_leverage": meta.get("max_leverage"),
+            "contract_size": None,
+            "quantity_unit": "base",
+        }
 
     def _get_close_position(self, symbol: str, position_side: str, position_id: str | None = None) -> dict:
+        normalized = self._normalize_symbol(symbol)
         response = self.api.get_positions()
         if not response or response.get("code") != 0:
-            raise LumibotBrokerAPIError(f"Cannot read Bitunix position for closing {symbol}")
+            raise LumibotBrokerAPIError(f"Cannot read Bitunix position for closing {normalized}")
         matches = [
             position for position in response.get("data", [])
-            if position.get("symbol") == symbol
+            if self._normalize_symbol(position.get("symbol")) == normalized
             and position.get("side") in (position_side, "BUY" if position_side == "LONG" else "SELL")
             and Decimal(str(position.get("qty", "0"))) > 0
             and (position_id is None or str(position.get("positionId")) == str(position_id))
         ]
         if len(matches) != 1 or not matches[0].get("positionId"):
-            raise LumibotBrokerAPIError(f"Cannot identify a unique Bitunix {position_side} position for {symbol}")
+            raise LumibotBrokerAPIError(f"Cannot identify a unique Bitunix {position_side} position for {normalized}")
         return matches[0]
 
     def _get_close_position_id(self, symbol: str, position_side: str) -> str:
@@ -459,16 +519,27 @@ class Bitunix(Broker):
 
         # Determine symbol format based on asset type
         if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
-            symbol = order.asset.symbol
+            symbol = self._normalize_symbol(order.asset.symbol)
         else:
             error_msg = "Invalid asset type: asset can only be CRYPTO_FUTURE"
             order.set_error(LumibotBrokerAPIError(error_msg))
             order.status = Order.OrderStatus.ERROR  # ensure status is enum
             return order
 
-        # Generate a client order ID for tracking
-        client_order_id = f"lmbot_{int(time.time() * 1000)}_{hash(str(order)) % 10000}"
+        # Honor caller-supplied idempotency key (client_order_id / clientId / tag) when provided.
+        custom_params = getattr(order, "custom_params", None) or {}
+        explicit_client_id = (
+            custom_params.get("client_order_id")
+            or custom_params.get("clientId")
+            or getattr(order, "tag", None)
+        )
+        client_order_id = (
+            str(explicit_client_id).strip()
+            if explicit_client_id
+            else f"lmbot_{int(time.time() * 1000)}_{hash(str(order)) % 10000}"
+        )
 
+        submission_started = False
         try:
             from decimal import ROUND_DOWN
 
@@ -516,11 +587,19 @@ class Bitunix(Broker):
             else:
                 # Name the leg an opening order trades so its fill lands on that leg.
                 order.position_side = opening_leg if mode == "HEDGE" else None
-            # Only opening orders set leverage. Reconstructed close assets may
-            # default to 1x, which must not change an existing position's margin.
-            leverage = order.asset.leverage
+            # Only opening orders with an explicit leverage (> 1, or explicitly requested in
+            # custom_params) mutate leverage. Default Asset leverage=1 or reduce_only closes
+            # must never silently reset an account's configured leverage down to 1x.
+            explicit_leverage = custom_params.get("leverage")
+            leverage = explicit_leverage if explicit_leverage is not None else order.asset.leverage
             try:
-                if not reduce_only and self.current_leverage.get(symbol) != leverage:
+                should_change_leverage = (
+                    not reduce_only
+                    and leverage is not None
+                    and (explicit_leverage is not None or leverage > 1)
+                    and self.current_leverage.get(symbol) != leverage
+                )
+                if should_change_leverage:
                     lev_resp = self.api.change_leverage(
                         symbol=symbol, leverage=leverage, margin_coin=self.get_quote_asset().symbol
                     )  # Use quote_asset.symbol
@@ -567,6 +646,7 @@ class Bitunix(Broker):
                 order.limit_price = price
 
             # Submit order
+            submission_started = True
             response = self.api.place_order(**params)
             self.logger.info(response)
             # Immediately handle any non-zero API codes as errors
@@ -598,10 +678,39 @@ class Bitunix(Broker):
                 order.status = Order.OrderStatus.ERROR  # ensure status is enum
                 self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=error_msg)
         except Exception as e:
-            error_msg = f"Exception placing order: {str(e)}"
-            order.set_error(LumibotBrokerAPIError(error_msg))
-            order.status = Order.OrderStatus.ERROR  # ensure status is enum
-            self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=error_msg)
+            is_uncertain_transport = False
+            if submission_started:
+                uncertain_types: tuple[type[BaseException], ...] = (TimeoutError, ConnectionError)
+                try:
+                    import requests
+
+                    uncertain_types = (
+                        TimeoutError,
+                        ConnectionError,
+                        requests.Timeout,
+                        requests.ConnectionError,
+                    )
+                except Exception:
+                    pass
+                is_uncertain_transport = isinstance(e, uncertain_types)
+            if is_uncertain_transport:
+                error_msg = (
+                    f"Submission outcome unknown after {type(e).__name__}: {e}; "
+                    f"reconcile clientId={client_order_id} before retrying"
+                )
+                order.status = Order.OrderStatus.UNKNOWN
+                order.error_message = error_msg
+                order.submission_outcome = {
+                    "broker_state_certainty": "unknown",
+                    "client_order_id": client_order_id,
+                }
+                self._unprocessed_orders.append(order)
+                logger.error(error_msg)
+            else:
+                error_msg = f"Exception placing order: {str(e)}"
+                order.set_error(LumibotBrokerAPIError(error_msg))
+                order.status = Order.OrderStatus.ERROR  # ensure status is enum
+                self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=error_msg)
         return order
 
     # ------------------------------------------------------------------
@@ -663,38 +772,46 @@ class Bitunix(Broker):
 
     def cancel_order(self, order: Order):
         """
-        Cancels a FUTURES order.
+        Cancels a FUTURES order. Raises LumibotBrokerAPIError if Bitunix rejects or fails cancellation.
         """
         if not order.identifier:
             self.logger.warning("Specified order doesn't exist")
             return
 
-        try:
-            # Retry up to 5 times on network error
-            symbol = getattr(order, "symbol", None)
-            if not symbol and getattr(order, "asset", None) is not None:
-                symbol = getattr(order.asset, "symbol", None)
-            response = self.api.cancel_order(order_id=order.identifier, symbol=symbol)
+        symbol = getattr(order, "symbol", None)
+        if not symbol and getattr(order, "asset", None) is not None:
+            symbol = getattr(order.asset, "symbol", None)
+        symbol = self._normalize_symbol(symbol)
 
-            # Check response
-            if response and response.get("code") == 0:
-                # Use self._process_trade_event for consistency
-                self._process_trade_event(order, self.CANCELED_ORDER)
-            else:
-                # Log error but don't raise, let polling handle final state
-                logger.error(f"Failed to cancel order {order.identifier}: {response}")
-                # Dispatch an error event if immediate feedback is needed
-                self._process_trade_event(
-                    order, self.ERROR_ORDER, error=LumibotBrokerAPIError(f"Failed to cancel order: {response}")
-                )
+        try:
+            response = self.api.cancel_order(order_id=order.identifier, symbol=symbol)
         except Exception as e:
-            # Log error but don't raise, let polling handle final state
-            logger.error(f"Error canceling order {order.identifier}: {str(e)}")
-            # Dispatch an error event
-            self._process_trade_event(
-                order, self.ERROR_ORDER, error=LumibotBrokerAPIError(f"Error canceling order: {str(e)}")
-            )
-            pass
+            err = LumibotBrokerAPIError(f"Error canceling order {order.identifier}: {e}")
+            logger.error(str(err))
+            self._process_trade_event(order, self.ERROR_ORDER, error=err)
+            raise err from e
+
+        # Confirm Bitunix actually accepted cancellation and did not reject in failureList.
+        failure_hit = False
+        if isinstance(response, dict):
+            data = response.get("data")
+            if isinstance(data, dict):
+                for item in data.get("failureList") or []:
+                    if isinstance(item, dict) and str(item.get("orderId")) == str(order.identifier):
+                        failure_hit = True
+                        break
+                    if isinstance(item, str) and item == str(order.identifier):
+                        failure_hit = True
+                        break
+
+        if isinstance(response, dict) and response.get("code") == 0 and not failure_hit:
+            self._process_trade_event(order, self.CANCELED_ORDER)
+            return response
+
+        err = LumibotBrokerAPIError(f"Failed to cancel order {order.identifier}: {response}")
+        logger.error(str(err))
+        self._process_trade_event(order, self.ERROR_ORDER, error=err)
+        raise err
 
     def _pull_broker_order(self, identifier: str, asset_type="crypto") -> dict | None:
         """
@@ -711,18 +828,55 @@ class Bitunix(Broker):
 
     def _pull_broker_all_orders(self, symbol: str | None = None, status: str | None = None) -> list[dict]:
         all_orders = []
+        normalized_symbol = self._normalize_symbol(symbol) if symbol else None
         # Fetch FUTURES open orders
         try:
-            fut_open_resp = self.api.get_pending_orders(symbol=symbol)
+            fut_open_resp = self.api.get_pending_orders(symbol=normalized_symbol)
             if fut_open_resp and fut_open_resp.get("code") == 0:
 
                 data = fut_open_resp.get("data") or {}
-                fut_orders = data.get("orderList", [])
+                fut_orders = data.get("orderList", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 if len(fut_orders) > 0:
                     all_orders.extend(fut_orders)
         except Exception:
             logger.warning("Error fetching futures open orders")
         return all_orders
+
+    def get_history_orders(self, symbol: str | None = None, **kwargs) -> list[dict]:
+        """Safely fetch historical futures orders without affecting the open-orders contract."""
+        normalized_symbol = self._normalize_symbol(symbol) if symbol else None
+        try:
+            resp = self.api.get_history_orders(symbol=normalized_symbol, **kwargs)
+            if not isinstance(resp, dict) or resp.get("code") != 0:
+                return []
+            data = resp.get("data")
+            if isinstance(data, list):
+                return list(data)
+            if isinstance(data, dict):
+                rows = data.get("orderList") or data.get("list") or []
+                return list(rows) if isinstance(rows, list) else []
+        except Exception as exc:
+            logger.warning("Error fetching Bitunix history orders: %s", exc)
+        return []
+
+    def get_pending_tpsl_orders(self, symbol: str | None = None, **kwargs) -> list[dict]:
+        """Safely fetch pending futures TP/SL conditional orders when supported."""
+        if not hasattr(self.api, "get_pending_tpsl_orders"):
+            return []
+        normalized_symbol = self._normalize_symbol(symbol) if symbol else None
+        try:
+            resp = self.api.get_pending_tpsl_orders(symbol=normalized_symbol, **kwargs)
+            if not isinstance(resp, dict) or resp.get("code") != 0:
+                return []
+            data = resp.get("data")
+            if isinstance(data, list):
+                return list(data)
+            if isinstance(data, dict):
+                rows = data.get("orderList") or data.get("tpslList") or data.get("list") or []
+                return list(rows) if isinstance(rows, list) else []
+        except Exception as exc:
+            logger.warning("Error fetching Bitunix pending TP/SL orders: %s", exc)
+        return []
 
     def _map_status_from_bitunix(self, broker_status) -> Order.OrderStatus:
         """Maps BitUnix order status string to Lumibot OrderStatus enum."""
@@ -778,7 +932,11 @@ class Bitunix(Broker):
             if ap:
                 price_avg = Decimal(str(ap))
 
-            leverage=int(str(response.get("leverage", "1")))
+            raw_lev = response.get("leverage")
+            try:
+                leverage = max(1, int(float(str(raw_lev)))) if raw_lev not in (None, "") else 1
+            except (ValueError, TypeError):
+                leverage = 1
 
             asset = Asset(symbol, Asset.AssetType.CRYPTO_FUTURE, leverage=leverage)
             quote = None
@@ -993,41 +1151,57 @@ class Bitunix(Broker):
             raise LumibotBrokerAPIError("Cannot modify order without order ID")
 
         try:
+            from decimal import ROUND_DOWN
+
             # Determine symbol format based on asset type
             if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
-                symbol = order.asset.symbol
+                symbol = self._normalize_symbol(order.asset.symbol)
             else:
                 logger.error(f"Cannot modify order for asset type {order.asset.asset_type}")
                 return order
 
-            # Prepare modification parameters
-            params = {
-                "orderId": order.identifier,
-                "symbol": symbol
-            }
+            quantity_step, price_step, minimum = self._get_trading_pair_rules(symbol)
 
-            # Add optional modifications
+            changes: dict[str, str] = {}
+            quantized_price = None
             if price is not None:
-                params["price"] = str(price)
-            if quantity is not None:
-                params["quantity"] = str(quantity)
+                quantized_price = Decimal(str(price)).quantize(price_step, rounding=ROUND_DOWN)
+                if not quantized_price.is_finite() or quantized_price <= 0:
+                    raise LumibotBrokerAPIError(
+                        f"Bitunix {symbol} replacement price must be positive after precision rounding"
+                    )
+                changes["price"] = format(quantized_price, "f")
 
-            # Send modification request
-            response = self.api.modify_order(**params)
+            quantized_qty = None
+            if quantity is not None:
+                quantized_qty = abs(Decimal(str(quantity))).quantize(quantity_step, rounding=ROUND_DOWN)
+                if not quantized_qty.is_finite() or quantized_qty <= 0 or quantized_qty < minimum:
+                    raise LumibotBrokerAPIError(
+                        f"Bitunix {symbol} replacement qty {quantized_qty} is below minTradeVolume {minimum}"
+                    )
+                changes["qty"] = format(quantized_qty, "f")
+
+            # Send modification request matching BitUnixClient.modify_order(order_id, symbol, **changes)
+            response = self.api.modify_order(
+                order_id=str(order.identifier),
+                symbol=symbol,
+                **changes,
+            )
 
             # Process response
             if response and response.get("code") == 0:
-                # Update the order object with new values
-                if price is not None:
-                    order.limit_price = Decimal(str(price))
-                if quantity is not None:
-                    order.quantity = Decimal(str(quantity))
+                if quantized_price is not None:
+                    order.limit_price = quantized_price
+                if quantized_qty is not None:
+                    order.quantity = quantized_qty
 
                 # Update raw data
                 order.update_raw(response)
                 return order
             else:
                 raise LumibotBrokerAPIError(f"Failed to modify order: {response}")
+        except LumibotBrokerAPIError:
+            raise
         except Exception as e:
             raise LumibotBrokerAPIError(f"Error modifying order: {str(e)}") from e
 

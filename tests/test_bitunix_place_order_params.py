@@ -52,7 +52,7 @@ def submission():
     )
     with patch("lumibot.brokers.bitunix.BitUnixClient", return_value=client), patch(
         "lumibot.brokers.bitunix.BitunixData"
-    ), patch("requests.request") as request:
+    ), patch.object(client.session, "request") as request:
         request.return_value.json.return_value = {"code": 0, "data": {"orderId": "test-order"}}
         broker = Bitunix({"API_KEY": "test-key", "API_SECRET": "test-secret"}, connect_stream=False)
         broker._process_trade_event = MagicMock()
@@ -138,7 +138,7 @@ def test_generic_broker_submit_orders_rejects_a_null_entry(submission):
 @pytest.mark.parametrize("value", [0.00000001, Decimal("0.00000001"), "0.00000001"])
 def test_client_serializes_numeric_fields_as_plain_decimal_strings(value):
     client = BitUnixClient(api_key="test-key", secret_key="test-secret")
-    with patch("requests.request") as request:
+    with patch.object(client.session, "request") as request:
         client.place_order(
             "BTCUSDT", "BUY", "LIMIT", value, price=value, take_profit_price=value, stop_loss_price=value
         )

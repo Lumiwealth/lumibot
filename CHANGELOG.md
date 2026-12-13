@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.6.127 - 2026-12-13
+
+### Fixed
+- **Bitunix (`BitUnixClient`, `Bitunix`, `BitunixData`):**
+  - Pooled HTTP keep-alive `requests.Session` on `BitUnixClient`, fixed single-pass JSON serialization so empty-body `{}` signatures match the transmitted payload byte-for-byte, and removed duplicate `resp.json()` parsing.
+  - Fixed `cancel_order` and `cancel_orders` wire payloads to Bitunix Futures OpenAPI format (`{"symbol": ..., "orderList": [{"orderId": ...}]}`), validate `failureList`, and propagate cancellation failures instead of silently swallowing errors or emitting `CANCELED_ORDER`.
+  - Fixed `Bitunix._modify_order` -> `BitUnixClient.modify_order` parameter binding (`order_id`, `symbol`, quantized `qty` and `price`) and mapped `"quantity"` -> `"qty"` on the wire.
+  - Added pair symbol normalization (`BTC/USDT`, `BTC/USDT:USDT`, `BTC-USDT`, `BTCUSDT` -> `BTCUSDT`) across broker and `BitunixData` (`get_last_price`, `get_quote`, `get_historical_prices`) so `CRYPTO_FUTURE` symbols never become `BTCUSDTUSDT`.
+  - Cached session `position_mode`, prevented default `1x` leverage or `reduce_only` closes from silently resetting exchange leverage, honored `client_order_id`/`tag` as `clientId`, marked submit network timeouts as `OrderStatus.UNKNOWN` for safe reconciliation, guarded decimal/empty leverage parsing, added `get_order_size_rules()`, and added safe `get_history_orders()` and `get_pending_tpsl_orders()` helpers.
+- **CCXT & Mode Trade (`Ccxt`):**
+  - Exposed `min_notional` from `market["limits"]["cost"]["min"]` in `get_order_size_rules()`.
+  - Valued major USD stablecoins (`USDC`, `USDT`, `DAI`, `FDUSD`, `USDP`, `TUSD`, `PYUSD`) 1:1 against `USD` when an exchange has no conversion pair so equity never reports `$0.00`.
+  - Normalized Mode Trade snake_case algo/stop order responses (`algo_order_id`, `trigger_price`, `algo_status`, `root_algo_status`) and passed `params={"trigger": True}` (plus `trigger_price` on edits) for Mode Trade stop/trigger fetch, modify, and cancel calls.
+  - Cached applied `(pair, leverage)` across explicit `set_leverage()` and opening submits to eliminate duplicate `set_leverage` round-trips.
+- **Alpaca (`Alpaca._modify_order`):** Always propagate the stringified replacement `order.identifier = str(replaced.id)`, record `order.custom_params["replaced_order_id"]`, invalidate order caches, and return the updated order.
+- **Tradier (`Tradier._submit_order` / `_submit_multileg_order`):** Synchronously mark orders `OrderStatus.ERROR` with the broker error detail whenever Tradier raises an API/response error or returns a null/missing broker order ID so orders never remain stuck in `unprocessed`.
+- **Conformance:** Upgraded `tests/broker_conformance/adapters/bitunix.py` to exercise the real `BitUnixClient` signing and JSON wire serialization (mocking only `client.session.request`).
+
 ## 4.6.125 - 2026-12-13
 
 ### Changed

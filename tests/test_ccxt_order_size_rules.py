@@ -50,7 +50,7 @@ def test_phemex_perpetual_step_is_the_minimum_when_no_minimum_is_published():
     rules = broker.get_order_size_rules(Asset("BTC/USDT:USDT", asset_type="crypto_future"))
 
     assert rules == {"min_quantity": Decimal("0.001"), "quantity_step": Decimal("0.001"),
-                     "contract_size": Decimal("1"), "quantity_unit": "contracts"}
+                     "min_notional": None, "contract_size": Decimal("1"), "quantity_unit": "contracts"}
 
 
 def test_published_minimum_wins_and_a_split_pair_resolves_the_same_market():
@@ -75,7 +75,17 @@ def test_decimal_places_precision_becomes_a_step():
     rules = broker.get_order_size_rules(Asset("BTC", asset_type="crypto"), Asset("USDT", asset_type="crypto"))
 
     assert rules == {"min_quantity": Decimal("0.0001"), "quantity_step": Decimal("0.0001"),
-                     "contract_size": None, "quantity_unit": "base"}
+                     "min_notional": None, "contract_size": None, "quantity_unit": "base"}
+
+
+def test_published_cost_minimum_is_exposed_as_min_notional():
+    market = _market(limits={"amount": {"min": 0.001, "max": None}, "price": {"min": None, "max": None},
+                             "cost": {"min": 10.0, "max": None}, "leverage": {"min": None, "max": None}})
+    broker = _broker("modetrade", market)
+
+    rules = broker.get_order_size_rules(Asset("BTC/USDT:USDT", asset_type="crypto_future"))
+
+    assert rules["min_notional"] == Decimal("10.0")
 
 
 def test_base_broker_has_no_rules():

@@ -93,7 +93,7 @@ def _bitunix(stack):
     client.change_leverage = MagicMock(return_value={"code": 0})
     stack.enter_context(patch("lumibot.brokers.bitunix.BitUnixClient", return_value=client))
     stack.enter_context(patch("lumibot.brokers.bitunix.BitunixData"))
-    request = stack.enter_context(patch("requests.request"))
+    request = stack.enter_context(patch.object(client.session, "request"))
     request.return_value.json.return_value = {"code": 0, "data": {"orderId": "b-1"}}
     broker = Bitunix({"API_KEY": "test-key", "API_SECRET": "test-secret"}, connect_stream=False)
     broker._process_trade_event = MagicMock()

@@ -8,6 +8,7 @@ from tests.broker_conformance.adapters.ccxt import build_ccxt_archetype_adapters
 from tests.broker_conformance.adapters.kalshi import KalshiConformanceAdapter
 from tests.broker_conformance.adapters.polymarket import PolymarketConformanceAdapter
 from tests.broker_conformance.adapters.projectx import ProjectXConformanceAdapter
+from tests.broker_conformance.adapters.public import PublicConformanceAdapter
 from tests.broker_conformance.adapters.schwab import SchwabConformanceAdapter
 from tests.broker_conformance.adapters.tradier import TradierConformanceAdapter
 from tests.broker_conformance.adapters.tradovate import TradovateConformanceAdapter
@@ -19,6 +20,7 @@ REGISTERED_ADAPTERS: tuple[BrokerConformanceAdapter, ...] = (
     TradierConformanceAdapter(),
     SchwabConformanceAdapter(),
     WebullConformanceAdapter(),
+    PublicConformanceAdapter(),
     BitunixConformanceAdapter(),
     PolymarketConformanceAdapter(),
     TradovateConformanceAdapter(),

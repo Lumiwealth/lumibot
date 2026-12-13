@@ -16,6 +16,7 @@ _NAME_TO_MODULE = {
     "InteractiveBrokersREST": "interactive_brokers_rest",
     "ProjectX": "projectx",
     "Polymarket": "polymarket",
+    "Public": "public",
     "Schwab": "schwab",
     "Tradier": "tradier",
     "Tradovate": "tradovate",

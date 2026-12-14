@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: c37b98df1a477bc49f7e2d557a6f7327a004288c84cad1a3e965354ed0b03e2d -->
+<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
 
 # LumiBot AI Trading
 
@@ -8,30 +8,9 @@
 
 LumiBot は無料のオープンソース Python フレームワークです。Python のルール、AI エージェントの判断、または両方を組み合わせて取引ボットを作れます。過去データで検証し、判断と取引を確認して、模擬取引や実取引のブローカーに接続できます。
 
-**完全ドキュメント：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **マネージドクラウド：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [AI コーディングエージェント向け BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **毎週無料の AI Trading Challenge：** [$50 を獲得](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
+**完全ドキュメント：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **マネージドクラウド：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [AI コーディングエージェント向け BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **毎週無料の競技会（$50 を獲得）：** [無料で参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)
 
 このページは英語 README とドキュメントのホームページの要約です。完全なコードは [英語 README](README.md) と [ドキュメント](https://lumibot.lumiwealth.com/) にあります。
-
-## 先週の AI Trading Challenge リプレイを見る
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
-    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="LumiBot の開発者 Rob Grzesik の AI Trading Challenge リプレイ" width="560">
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>無料で参加（$50 を獲得）</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>無料の BotSpot MCP を接続する</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">YouTube で 53 分のリプレイを見る</a>
-</p>
-
-| コース | 内容 | ここから開始 |
-| --- | --- | --- |
-| **無料 1 週間 AI トレーディング競技会（$50 を獲得）** | 毎週木曜 20:00 ET に Zoom で LumiBot 開発者 Rob Grzesik や他のトレーダーと AI 取引ボットで競い合います。無料、クレジットカード不要。 | [無料で参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-| **BotSpot Cloud & MCP** | ホスト型バックテスト、SEC・市場データ、スケジュールされたクラウド実行、Claude・ChatGPT・Codex・Cursor 向け MCP。 | [無料の BotSpot MCP を接続する](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## LumiBot を選ぶ理由
 
@@ -59,6 +38,10 @@ BotSpot MCP では戦略構築スキル、無料の調査データ、チャー�
 1. **[AI ネイティブ戦略](README.md#run-your-first-ai-backtest)：** 取引エージェントのプロンプトを編集します。
 2. **[Python 戦略](README.md#backtest-a-strategy)：** ルールを Python で記述します。
 3. **[ハイブリッド戦略](README.md#build-a-hybrid-strategy)：** Python ルールと AI の判断を組み合わせます。
+
+## 毎週無料の AI トレーディング競技会
+
+お持ちのブローカー口座または無料の模擬口座で、LumiBot 開発者 Rob Grzesik と競い合う無料 1 週間 AI トレーディング競技会に参加し、$50 獲得を目指しましょう。**[無料競技会に参加する](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## はじめに
 

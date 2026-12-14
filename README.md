@@ -14,30 +14,9 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Free Weekly AI Trading Challenge:** [Win $50](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
+**Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
-
-## Watch Last Week's AI Trading Challenge Replay
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
-    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="AI Trading Challenge replay with Rob Grzesik (creator of LumiBot)" width="560">
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>Join Free (Win $50)</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>Connect Free BotSpot MCP</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">Watch 53-Min Replay on YouTube</a>
-</p>
-
-| Path | What you get | Start here |
-| --- | --- | --- |
-| **Free 1-Week AI Trading Competition (Win $50)** | Compete against Rob Grzesik (creator of LumiBot) and other traders every Thursday at 8 PM ET on Zoom. Free, no credit card. | [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-| **BotSpot Cloud & MCP** | Hosted backtests, SEC and market data, scheduled cloud execution, and MCP for Claude, ChatGPT, Codex, and Cursor. | [Connect Free BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## Why LumiBot?
 
@@ -77,6 +56,10 @@ Your running strategy's agents can get research tools too:
 - **[AI-native strategies](#run-your-first-ai-backtest):** write prompts for trading agents.
 - **[Python strategies](#backtest-a-strategy):** write your rules in Python.
 - **[Hybrid strategies](#build-a-hybrid-strategy):** combine Python rules and AI decisions.
+
+## Free Weekly AI Trading Competition
+
+Compete against Rob Grzesik (creator of LumiBot) in our free 1-week AI trading competition using your broker or a free practice account for a chance to win $50. **[Join the Free Competition](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Run your first AI backtest
 

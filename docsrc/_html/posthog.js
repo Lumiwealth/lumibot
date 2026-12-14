@@ -107,24 +107,6 @@
     return /\/agents_example[^/]*\.html$/i.test(path) || /\/agents_examples\.html$/i.test(path);
   }
 
-  function isSingleAiExamplePage(pathname) {
-    var path = String(pathname || "");
-    return /\/agents_example_[^/]+\.html$/i.test(path);
-  }
-
-  function findMainArticle() {
-    if (typeof document === "undefined" || !document.querySelector) {
-      return null;
-    }
-    var main = null;
-    try {
-      main = document.querySelector('article[role="main"]');
-    } catch (error) {
-      main = null;
-    }
-    return main || document.querySelector("article");
-  }
-
   function rewriteBotspotDestinationUrl(href, pagePathname, arm) {
     if (!href) {
       return href;
@@ -161,7 +143,6 @@
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
       if (
-        anchor.getAttribute("data-trailer-link") === "1" ||
         anchor.getAttribute("data-ribbon-link") === "1" ||
         isRunInBotspotLink(anchor)
       ) {
@@ -186,174 +167,8 @@
   // unlaunched draft), the destination test runs exactly as before.
   var CHALLENGE_AB_FLAG = "lumibot_docs_challenge_ab_v1";
   var CHALLENGE_URL = "https://botspot.trade/challenges";
-  var BOOTCAMP_URL = "https://botspot.trade/courses/ai-trading-bootcamp";
-  var TRAILER_EMBED_URL = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1";
-  var CHALLENGE_REPLAY_EMBED_URL = "https://www.youtube.com/embed/iLnG8AQvjLM?autoplay=1&rel=0";
-  var TRAILER_CLASS = "lumibot-bootcamp-trailer";
   var RIBBON_CLASS = "lumibot-challenge-ribbon";
   var RIBBON_DISMISS_KEY = "lumibot_challenge_ribbon_dismissed_v1";
-  var TRAILER_EMBED_AUTOPLAY_URL = TRAILER_EMBED_URL + "&autoplay=1";
-  var CHALLENGE_EXPANDED_PAGES = {
-    "/botspot_mcp.html": true,
-    "/examples.html": true,
-    "/deployment.html": true,
-    "/strategy_run_modes.html": true,
-    "/backtesting.html": true,
-    "/backtesting.polygon.html": true,
-    "/brokers.schwab.html": true,
-    "/brokers.html": true,
-    "/getting_started.html": true,
-    "/agents.html": true,
-    "/agents_quickstart.html": true,
-    "/agents_examples.html": true,
-    "/claude_code_codex_cursor.html": true
-  };
-  var TRAILER_COPY = {
-    control: {
-      eyebrow: "AI TRADING BOOTCAMP",
-      title: "AI Trading Bootcamp Trailer",
-      text: "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
-      link: "See the Bootcamp",
-      url: BOOTCAMP_URL,
-      utmSource: "documentation",
-      utmMedium: "docs",
-      utmCampaign: "lumibot_ai_trading",
-      utmContent: "trailer",
-      poster: "lumibot-bootcamp-trailer-poster.webp",
-      posterAlt: "AI Trading Bootcamp live with Rob Grzesik",
-      playLabel: "Watch Trailer",
-      videoId: "FitcOYOth4k",
-      embedUrl: TRAILER_EMBED_AUTOPLAY_URL,
-      iframeTitle: "AI Trading Bootcamp trailer"
-    },
-    challenge: {
-      eyebrow: "FREE WEEKLY AI TRADING CHALLENGE",
-      title: "Watch Last Week's AI Trading Challenge Replay",
-      text: "See how Rob Grzesik (creator of LumiBot) runs AI trading bots and backtests, then join next week's free 1-week AI Trading Competition (Win $50).",
-      link: "Join Free",
-      url: CHALLENGE_URL,
-      utmSource: "lumibot_docs",
-      utmMedium: "docs_video_card",
-      utmCampaign: "ai_trading_challenge",
-      utmContent: "trailer",
-      poster: "lumibot-challenge-replay-poster.jpg",
-      posterAlt: "Rob Grzesik AI Trading Challenge replay thumbnail",
-      playLabel: "Watch Replay (53 min)",
-      videoId: "iLnG8AQvjLM",
-      embedUrl: CHALLENGE_REPLAY_EMBED_URL,
-      iframeTitle: "AI Trading Challenge Replay: Codex Oil Dashboard, Bitcoin Paper Trade & Backtest"
-    }
-  };
-  var CHALLENGE_TOPIC_VIDEOS = {
-    mcp: {
-      title: "Watch: Use Claude to Research a Stock and Drive Charts Live",
-      text: "See how Rob Grzesik (creator of LumiBot) connects Claude to live market research and charts, then join next week's free AI Trading Challenge (Win $50).",
-      poster: "lumibot-video-mcp.jpg",
-      posterAlt: "Rob Grzesik using Claude to research a stock live",
-      playLabel: "Watch Walkthrough (124 min)",
-      videoId: "AUhMDgN77RU",
-      embedUrl: "https://www.youtube.com/embed/AUhMDgN77RU?autoplay=1&rel=0",
-      iframeTitle: "Use Claude to Research a Stock and Drive TradingView, Live"
-    },
-    options: {
-      title: "Watch: AI Tests 0DTE Options Spreads Across 150 Backtests",
-      text: "See how Rob Grzesik (creator of LumiBot) tests AI options spreads across 150 backtests, then join next week's free AI Trading Challenge (Win $50).",
-      poster: "lumibot-video-options.jpg",
-      posterAlt: "Rob Grzesik testing 0DTE options spreads with AI",
-      playLabel: "Watch Walkthrough (85 min)",
-      videoId: "1s6BzabzdLw",
-      embedUrl: "https://www.youtube.com/embed/1s6BzabzdLw?autoplay=1&rel=0",
-      iframeTitle: "Can AI Fix a 0DTE Put Spread's Big Loss Days? 150 Backtests on BotSpot"
-    },
-    crypto: {
-      title: "Watch: Getting Started With Crypto Trading Bots",
-      text: "See how Rob Grzesik (creator of LumiBot) walks through algorithmic crypto trading, then join next week's free AI Trading Challenge (Win $50).",
-      poster: "lumibot-video-crypto.jpg",
-      posterAlt: "Rob Grzesik getting started with algorithmic crypto trading",
-      playLabel: "Watch Walkthrough (110 min)",
-      videoId: "HOUgo2ase2M",
-      embedUrl: "https://www.youtube.com/embed/HOUgo2ase2M?autoplay=1&rel=0",
-      iframeTitle: "Getting Started with Crypto Trading Using Algorithms"
-    },
-    brokers: {
-      title: "Watch: Build a Claude Trading Bot and Run It Live",
-      text: "See how Rob Grzesik (creator of LumiBot) builds an AI trading bot and runs it with real money, then join next week's free AI Trading Challenge (Win $50).",
-      poster: "lumibot-video-brokers.jpg",
-      posterAlt: "Rob Grzesik building a Claude trading bot and running it live",
-      playLabel: "Watch Walkthrough (132 min)",
-      videoId: "oBj86S5perc",
-      embedUrl: "https://www.youtube.com/embed/oBj86S5perc?autoplay=1&rel=0",
-      iframeTitle: "Watch Me Build a Claude Trading Bot, Then Run It With Real Money"
-    },
-    agents: {
-      title: "Watch: Fast AI Decisions and a Live SPY Backtest Audit",
-      text: "See how Rob Grzesik (creator of LumiBot) audits an AI trading agent backtest, then join next week's free AI Trading Challenge (Win $50).",
-      poster: "lumibot-video-agents.jpg",
-      posterAlt: "Rob Grzesik auditing fast AI trading decisions and a SPY backtest",
-      playLabel: "Watch Walkthrough (62 min)",
-      videoId: "agMDMZWOhvk",
-      embedUrl: "https://www.youtube.com/embed/agMDMZWOhvk?autoplay=1&rel=0",
-      iframeTitle: "AI Trading Lab: Fast AI Decisions and a SPY Backtest Audit"
-    }
-  };
-
-  function normalizedDocsPath(pathname) {
-    var path = String(pathname || "/").split("?")[0].split("#")[0];
-    if (!path || path.charAt(0) !== "/") {
-      path = "/" + path;
-    }
-    return path.toLowerCase();
-  }
-
-  function isChallengeExpandedPage(pathname) {
-    var path = normalizedDocsPath(pathname);
-    return Boolean(CHALLENGE_EXPANDED_PAGES[path]) || isSingleAiExamplePage(path);
-  }
-
-  function challengeTrailerUtmContent(pathname) {
-    var path = normalizedDocsPath(pathname);
-    if (path === "/" || path === "/index.html") {
-      return "trailer";
-    }
-    var slug = path.replace(/^\/+/, "").replace(/\.html$/i, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-    return slug ? "trailer_" + slug : "trailer";
-  }
-
-  function resolveTrailerCopy(arm, pathname) {
-    if (arm !== "challenge") {
-      return TRAILER_COPY.control;
-    }
-    var path = normalizedDocsPath(pathname);
-    var topic = null;
-    if (path === "/botspot_mcp.html" || path === "/claude_code_codex_cursor.html") {
-      topic = CHALLENGE_TOPIC_VIDEOS.mcp;
-    } else if (/0dte|options|credit_spread|iron_condor/.test(path)) {
-      topic = CHALLENGE_TOPIC_VIDEOS.options;
-    } else if (/ccxt|crypto|coinbase|kraken|bitunix|binance|bybit|okx|kucoin|hyperliquid|bitget|deribit|phemex|dydx/.test(path)) {
-      topic = CHALLENGE_TOPIC_VIDEOS.crypto;
-    } else if (/^\/brokers(?:\.|\/|$)/.test(path) || path === "/brokers.html" || path === "/deployment.html" || path === "/strategy_run_modes.html") {
-      topic = CHALLENGE_TOPIC_VIDEOS.brokers;
-    } else if (path === "/agents.html" || path === "/agents_quickstart.html" || path === "/agents_examples.html" || isSingleAiExamplePage(path)) {
-      topic = CHALLENGE_TOPIC_VIDEOS.agents;
-    }
-    return Object.assign({}, TRAILER_COPY.challenge, topic || {}, {
-      utmContent: challengeTrailerUtmContent(path)
-    });
-  }
-
-  function resolveStaticAssetUrl(filename) {
-    if (typeof document !== "undefined" && document.querySelectorAll) {
-      var scripts = document.querySelectorAll("script");
-      for (var i = 0; i < scripts.length; i++) {
-        var src = scripts[i].getAttribute("src") || "";
-        var match = src.match(/^(.*\/)?posthog\.js(?:\?.*)?$/);
-        if (match) {
-          return (match[1] || "_static/") + filename;
-        }
-      }
-    }
-    return "_static/" + filename;
-  }
   // Click events report the experiment that actually shaped this page.
   var activeDestinationFlag = DESTINATION_AB_FLAG;
   var activeChallengeArm = "";
@@ -471,7 +286,6 @@
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
       if (
-        anchor.getAttribute("data-trailer-link") === "1" ||
         anchor.getAttribute("data-ribbon-link") === "1" ||
         isRunInBotspotLink(anchor)
       ) {
@@ -481,6 +295,19 @@
         anchor.setAttribute("data-orig-href", anchor.href);
       }
       var originalHref = anchor.getAttribute("data-orig-href") || anchor.href;
+      if (anchor.getAttribute("data-footer-challenge-link") === "1") {
+        try {
+          var taggedFooterHref = arm === "challenge"
+            ? tagChallengeExperiment(new URL(originalHref), "challenge")
+            : originalHref;
+          if (taggedFooterHref && taggedFooterHref !== anchor.href) {
+            anchor.href = taggedFooterHref;
+          }
+        } catch (error) {
+          // Keep original footer link if URL parsing fails.
+        }
+        continue;
+      }
       if (arm === "challenge" && isEducationHref(originalHref) && hasSiblingChallengeLink(anchor)) {
         if (anchor.href !== originalHref) {
           anchor.href = originalHref;
@@ -618,188 +445,6 @@
     }
   }
 
-  function buildBootcampTrailer(arm) {
-    var copy = resolveTrailerCopy(arm, window.location.pathname);
-    var block = document.createElement("div");
-    block.className = TRAILER_CLASS;
-    block.setAttribute("data-experiment-arm", arm);
-    if (copy.videoId) {
-      block.setAttribute("data-video-id", copy.videoId);
-    }
-
-    var header = document.createElement("div");
-    header.className = TRAILER_CLASS + "-header";
-    var eyebrow = document.createElement("div");
-    eyebrow.className = TRAILER_CLASS + "-eyebrow";
-    eyebrow.textContent = copy.eyebrow;
-    var heading = document.createElement("div");
-    heading.className = TRAILER_CLASS + "-title";
-    heading.textContent = copy.title;
-    header.appendChild(eyebrow);
-    header.appendChild(heading);
-    block.appendChild(header);
-
-    var frame = document.createElement("div");
-    frame.className = TRAILER_CLASS + "-frame";
-
-    var posterButton = document.createElement("button");
-    posterButton.className = TRAILER_CLASS + "-poster";
-    posterButton.setAttribute("type", "button");
-    posterButton.setAttribute("data-trailer-play", "1");
-    posterButton.setAttribute("data-embed-src", copy.embedUrl);
-    posterButton.setAttribute("aria-label", copy.playLabel + ": " + copy.title);
-
-    var posterImg = document.createElement("img");
-    posterImg.className = TRAILER_CLASS + "-poster-img";
-    posterImg.setAttribute("src", resolveStaticAssetUrl(copy.poster));
-    posterImg.setAttribute("alt", copy.posterAlt);
-    posterImg.setAttribute("loading", "eager");
-    posterButton.appendChild(posterImg);
-
-    var scrim = document.createElement("span");
-    scrim.className = TRAILER_CLASS + "-scrim";
-    scrim.setAttribute("aria-hidden", "true");
-    posterButton.appendChild(scrim);
-
-    var playPill = document.createElement("span");
-    playPill.className = TRAILER_CLASS + "-play-pill";
-    playPill.setAttribute("aria-hidden", "true");
-    playPill.textContent = "\u25B6 " + copy.playLabel;
-    posterButton.appendChild(playPill);
-
-    posterButton.addEventListener("click", function () {
-      var iframe = document.createElement("iframe");
-      iframe.setAttribute("title", copy.iframeTitle);
-      iframe.setAttribute("loading", "eager");
-      iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share");
-      iframe.setAttribute("allowfullscreen", "");
-      iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-      iframe.setAttribute("src", copy.embedUrl);
-      while (frame.firstChild) {
-        frame.removeChild(frame.firstChild);
-      }
-      frame.appendChild(iframe);
-    });
-
-    frame.appendChild(posterButton);
-    block.appendChild(frame);
-
-    var linkUrl = new URL(copy.url);
-    linkUrl.searchParams.set("utm_source", copy.utmSource);
-    linkUrl.searchParams.set("utm_medium", copy.utmMedium);
-    linkUrl.searchParams.set("utm_campaign", copy.utmCampaign);
-    linkUrl.searchParams.set("utm_content", copy.utmContent);
-    var link = document.createElement("a");
-    link.className = TRAILER_CLASS + "-cta";
-    link.setAttribute("data-trailer-link", "1");
-    link.href = tagChallengeExperiment(linkUrl, arm);
-    link.textContent = copy.link;
-
-    var footer = document.createElement("div");
-    footer.className = TRAILER_CLASS + "-footer";
-    var text = document.createElement("p");
-    text.className = TRAILER_CLASS + "-text";
-    text.textContent = copy.text;
-    footer.appendChild(text);
-    footer.appendChild(link);
-    block.appendChild(footer);
-    return block;
-  }
-
-  // Where the trailer goes, chosen so it never moves anything the reader can
-  // currently see (no layout shift): always below the bottom of the viewport.
-  function findTrailerSpot(callout) {
-    var viewportBottom = window.innerHeight || 0;
-    // 1. The callout ends below the viewport: right after it.
-    if (callout.getBoundingClientRect().bottom > viewportBottom) {
-      return { parent: callout.parentNode, before: callout.nextSibling };
-    }
-    var article = findMainArticle();
-    if (!article) {
-      return null;
-    }
-    // 2. Before the first section heading below the viewport: h2, or h3 when
-    // the page has no h2.
-    var headings = article.querySelectorAll("h2");
-    if (!headings.length) {
-      headings = article.querySelectorAll("h3");
-    }
-    for (var i = 0; i < headings.length; i++) {
-      if (headings[i].getBoundingClientRect().top > viewportBottom) {
-        // Sphinx wraps each heading in its own section. Going before that
-        // section keeps "#section" links landing on the heading.
-        var parent = headings[i].parentNode;
-        var target = parent && parent.tagName === "SECTION" ? parent : headings[i];
-        return { parent: target.parentNode, before: target };
-      }
-    }
-    // 3. Otherwise the end of the article, before the footer and the
-    // previous/next links (both sit outside the article).
-    return { parent: article, before: null };
-  }
-
-  function findExpandedTrailerSpot() {
-    var article = findMainArticle();
-    if (!article) {
-      return null;
-    }
-    var viewportBottom = window.innerHeight || 0;
-    var headings = article.querySelectorAll("h2");
-    if (!headings.length) {
-      headings = article.querySelectorAll("h3");
-    }
-    for (var i = 0; i < headings.length; i++) {
-      if (headings[i].getBoundingClientRect().top > viewportBottom) {
-        var parent = headings[i].parentNode;
-        var target = parent && parent.tagName === "SECTION" ? parent : headings[i];
-        return { parent: target.parentNode, before: target };
-      }
-    }
-    return { parent: article, before: null };
-  }
-
-  function showBootcampTrailer(arm) {
-    if (!document.querySelector || !document.createElement) {
-      return;
-    }
-    // Once per page: on pages with the shared BotSpot MCP callout
-    // (docsrc/_snippets/botspot_mcp_callout.rst), calmly at the bottom of
-    // individual AI example pages (agents_example_*.html) without colliding
-    // with .botspot-run-in-botspot, and in the challenge arm on high-traffic
-    // non-homepage docs pages that lack a shared MCP callout.
-    var existing = document.querySelector("." + TRAILER_CLASS);
-    if (existing) {
-      if (existing.getAttribute("data-experiment-arm") !== arm) {
-        // Same spot, new copy: nothing else on the page moves.
-        if (existing.parentNode && existing.parentNode.insertBefore) {
-          existing.parentNode.insertBefore(buildBootcampTrailer(arm), existing);
-          existing.parentNode.removeChild(existing);
-        }
-      }
-      return;
-    }
-    var callout = document.querySelector(".botspot-mcp-callout");
-    var spot = null;
-    if (callout && callout.parentNode) {
-      spot = findTrailerSpot(callout);
-    } else if (isSingleAiExamplePage(window.location.pathname)) {
-      var article = findMainArticle();
-      if (article) {
-        spot = { parent: article, before: null };
-      }
-    } else if (arm === "challenge" && isChallengeExpandedPage(window.location.pathname)) {
-      spot = findExpandedTrailerSpot();
-    }
-    if (spot && spot.parent) {
-      var card = buildBootcampTrailer(arm);
-      if (spot.before == null) {
-        spot.parent.appendChild(card);
-      } else {
-        spot.parent.insertBefore(card, spot.before);
-      }
-    }
-  }
-
   // Returns true when this visitor is in the challenge experiment. Once a page
   // has used it, later flag refreshes keep it, so the destination test is never
   // read (and never exposed) on that page.
@@ -824,7 +469,6 @@
       if (typeof document !== "undefined" && document.querySelectorAll) {
         applyChallengeAbLinks(arm);
         showChallengeRibbon(arm);
-        showBootcampTrailer(arm);
       }
     } catch (error) {
       // Stay out of the destination test even if this page is unusual.
@@ -929,7 +573,6 @@
           if (typeof document !== "undefined" && document.querySelectorAll) {
             applyChallengeAbLinks(localChallengePreview);
             showChallengeRibbon(localChallengePreview);
-            showBootcampTrailer(localChallengePreview);
           }
         } catch (error) {
           // Preview errors must never break local docs inspection.

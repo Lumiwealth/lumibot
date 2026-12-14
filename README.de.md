@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: c37b98df1a477bc49f7e2d557a6f7327a004288c84cad1a3e965354ed0b03e2d -->
+<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
 
 # LumiBot AI Trading
 
@@ -8,30 +8,9 @@
 
 LumiBot ist ein kostenloses Open-Source-Python-Framework für Trading-Bots. Schreibe Regeln in Python, lass KI-Agenten entscheiden oder kombiniere beides. Führe historische Backtests aus, prüfe Entscheidungen und Trades und verbinde einen Broker für simulierten oder echten Handel.
 
-**Vollständige Doku:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed Cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot für KI-Coding-Agenten](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Kostenlose wöchentliche AI Trading Challenge:** [50 $ gewinnen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
+**Vollständige Doku:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed Cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot für KI-Coding-Agenten](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Kostenloser wöchentlicher Wettbewerb (50 $ gewinnen):** [Kostenlos teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)
 
 Diese Seite fasst die englische README und die Startseite der Dokumentation zusammen. Vollständige Beispiele stehen in der [englischen README](README.md) und der [Dokumentation](https://lumibot.lumiwealth.com/).
-
-## Aufzeichnung der AI Trading Challenge der letzten Woche ansehen
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
-    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Aufzeichnung der AI Trading Challenge mit Rob Grzesik (Erfinder von LumiBot)" width="560">
-  </a>
-</p>
-
-<p align="center">
-  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>Kostenlos teilnehmen (50 $ gewinnen)</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>BotSpot MCP kostenlos verbinden</strong></a>
-  &nbsp;&middot;&nbsp;
-  <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">53-minütige Aufzeichnung auf YouTube ansehen</a>
-</p>
-
-| Weg | Was du bekommst | Hier starten |
-| --- | --- | --- |
-| **Kostenloser 1-Wochen-KI-Trading-Wettbewerb (50 $ gewinnen)** | Tritt jeden Donnerstag um 20 Uhr ET auf Zoom mit KI-Trading-Bots gegen Rob Grzesik (Erfinder von LumiBot) und andere Trader an. Kostenlos, ohne Kreditkarte. | [Kostenlos teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-| **BotSpot Cloud & MCP** | Gehostete Backtests, SEC- und Marktdaten, geplante Cloud-Ausführung und MCP für Claude, ChatGPT, Codex und Cursor. | [BotSpot MCP kostenlos verbinden](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## Warum LumiBot
 
@@ -59,6 +38,10 @@ Für lokale Programmierhilfe gibt es die [kostenlosen LumiBot-Trading-Skills](ht
 1. **[KI-native Strategien](README.md#run-your-first-ai-backtest):** Bearbeite die Prompts des Trading-Agenten.
 2. **[Python-Strategien](README.md#backtest-a-strategy):** Schreibe deine Regeln in Python.
 3. **[Hybride Strategien](README.md#build-a-hybrid-strategy):** Kombiniere Python-Regeln und KI-Entscheidungen.
+
+## Kostenloser wöchentlicher KI-Trading-Wettbewerb
+
+Tritt in unserem kostenlosen 1-Wochen-KI-Trading-Wettbewerb mit deinem Broker oder einem kostenlosen Demokonto gegen Rob Grzesik (Erfinder von LumiBot) an und gewinne mit etwas Glück 50 $. **[Kostenlos am Wettbewerb teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Einstieg
 

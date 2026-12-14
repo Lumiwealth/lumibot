@@ -59,7 +59,7 @@ Build Faster or Compete With AI
 
       **Free 1-Week AI Trading Competition (Win $50)**
 
-      Compete against Rob Grzesik (creator of LumiBot) and other traders every Thursday at 8 PM ET on Zoom. Free, no credit card.
+      Compete against Rob Grzesik (creator of LumiBot) using your broker or a free practice account for a chance to win $50. Free, no credit card.
 
       .. raw:: html
 

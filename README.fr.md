@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
+<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
 
 # LumiBot AI Trading
 
@@ -21,27 +21,29 @@ Cette page résume le README anglais et la page d'accueil de la documentation. L
 - **Données fondamentales gratuites :** comptes de résultat, bilans et flux de trésorerie des rapports SEC, et ratios prêts à l'emploi (PER, marges, croissance) tels qu'ils étaient connus à chaque date. Les backtests ne voient pas le futur. [Données fondamentales](https://lumibot.lumiwealth.com/fundamentals.html).
 - **La décision atteint un courtier.** Consultez les ordres, les exécutions et les journaux de décision. [Fonctionnement de l’exécution](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## Connectez votre assistant IA
-
-**Construisez plus vite avec BotSpot MCP**
-
-Utilisez Claude, ChatGPT, Codex, Cursor, VS Code ou un autre assistant compatible MCP. L'assistant de programmation vous aide à écrire et tester le code ; les agents dans la stratégie prennent ses décisions à l'exécution.
-
-BotSpot MCP propose des compétences de création, des données de recherche gratuites, des backtests avec graphiques, l'hébergement planifié, une communauté, une marketplace et la connexion de comptes de courtage. La connexion est gratuite ; l'utilisation hébergée dépend du forfait.
-
-**[Connectez votre assistant IA](https://botspot.trade/agents)**
-
-Pour l'aide au code en local, installez les [compétences gratuites LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills). Pour les outils de recherche dans une stratégie, voir le [guide BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
-
 ## Trois façons de créer une stratégie
 
 1. **[Stratégies IA natives](README.md#run-your-first-ai-backtest) :** modifiez les prompts de l'agent de trading.
 2. **[Stratégies Python](README.md#backtest-a-strategy) :** écrivez les règles en Python.
 3. **[Stratégies hybrides](README.md#build-a-hybrid-strategy) :** combinez règles Python et décisions IA.
 
-## Compétition hebdomadaire gratuite de trading IA
+## Connectez votre assistant IA
 
-Affrontez Rob Grzesik (créateur de LumiBot) dans notre compétition hebdomadaire gratuite de trading IA avec votre courtier ou un compte de démonstration gratuit pour tenter de gagner 50 $. **[Rejoindre la compétition gratuite](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**Construisez plus vite avec BotSpot MCP.** Utilisez Claude, ChatGPT, Codex, Cursor, VS Code ou un autre assistant compatible MCP pour accéder aux compétences LumiBot, aux données gratuites d'actualités et de la SEC, aux backtests cloud avec graphiques, à l'hébergement planifié, à la communauté, à la marketplace et à la connexion de courtiers. L'assistant aide à coder ; les agents dans la stratégie prennent les décisions à l'exécution.
+
+**[Connecter Claude, ChatGPT ou Codex →](https://botspot.trade/agents)** · Connexion gratuite (l'utilisation hébergée dépend du forfait) · Local : [compétences gratuites LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Recherche en stratégie : [guide BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## Compétition hebdomadaire gratuite de trading IA (Gagnez 50 $)
+
+> **GAGNEZ 50 $ · Affrontez Rob Grzesik (créateur de LumiBot)**
+>
+> Affrontez Rob Grzesik dans notre compétition hebdomadaire gratuite de trading IA avec votre courtier ou un compte de démonstration gratuit. Terminez n° 1 devant le rendement hebdomadaire de Rob pour tenter de gagner 50 $ (la prime est reportée si personne ne bat Rob).
+>
+> | Format | Comptes éligibles | Prix | Coût |
+> | :--- | :--- | :--- | :--- |
+> | Classement hebdomadaire face à Rob Grzesik | Votre courtier ou un compte de démo gratuit | **50 $** pour le #1 devant Rob (prime reportable) | **0 $** (Gratuit, sans carte) |
+>
+> **[Rejoindre la compétition gratuite →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Commencer
 

@@ -346,9 +346,20 @@ article img:not(.sidebar-logo):not(.only-light):not(.only-dark),
 }
 
 /* Entry routes are documentation UI; generated artwork is displayed unchanged. */
-.lumibot-entry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 1.25rem 0; }
-[role="main"] .lumibot-entry-card { padding: 1rem; border: 1px solid var(--color-background-border); border-radius: 10px; background: var(--color-background-secondary); }
-.lumibot-entry-card p:first-child { margin-top: 0; }
+.lumibot-entry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 1.15rem 0 1.5rem; }
+[role="main"] .lumibot-entry-card {
+    padding: 1.05rem 1.15rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 12px;
+    background: var(--color-background-secondary);
+    transition: border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+[role="main"] .lumibot-entry-card:hover {
+    border-color: var(--color-brand-primary);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px -14px rgba(11, 17, 32, 0.28);
+}
+.lumibot-entry-card p:first-child { margin-top: 0; margin-bottom: 0.35rem; }
 .lumibot-entry-card p:last-child { margin-bottom: 0; }
 .lumibot-entry-hero, .lumibot-learning-image { display: block; width: min(100%, 640px); max-width: 100%; height: auto; margin: 1.5rem auto; }
 /* Linked images need their wrapper centered too. Artwork corners are generator-rendered. */
@@ -358,15 +369,355 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
 /* Keep navigation visible near the top, including on narrow screens. */
 .sidebar-brand img.sidebar-logo { max-width: 128px; margin: 0 auto; }
 
-/* Shared MCP callout: compact benefits, using the existing docs CTA styles. */
-.botspot-mcp-callout ul {
+/* Shared BotSpot MCP obsidian hero card across the homepage, broker pages,
+   backtesting guides, and comparisons. Fully replaces Furo's default green
+   tip box with a high-contrast semantic HTML/CSS dark card that works cleanly
+   in both light and dark documentation themes. */
+article .admonition.botspot-mcp-callout,
+.admonition.botspot-mcp-callout {
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    margin: 1.5rem 0 !important;
+    padding: 1.55rem 1.7rem 1.6rem !important;
+    border: 1px solid rgba(56, 189, 248, 0.32) !important;
+    border-radius: 16px !important;
+    background:
+        radial-gradient(circle at 92% 14%, rgba(56, 189, 248, 0.16), transparent 45%),
+        radial-gradient(circle at 8% 92%, rgba(99, 102, 241, 0.18), transparent 48%),
+        linear-gradient(135deg, #0b1120 0%, #111c33 58%, #152442 100%) !important;
+    box-shadow: 0 20px 44px -22px rgba(8, 17, 31, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    color: #e2e8f0 !important;
+}
+article .admonition.botspot-mcp-callout::before,
+.admonition.botspot-mcp-callout::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #38bdf8 0%, #818cf8 55%, #34d399 100%);
+    pointer-events: none;
+}
+article .admonition.botspot-mcp-callout > .admonition-title,
+.admonition.botspot-mcp-callout > .admonition-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    position: static !important;
+    margin: 0 0 0.7rem 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    color: #f8fafc !important;
+    font-size: clamp(1.18rem, 2vw, 1.38rem) !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.015em;
+    line-height: 1.25 !important;
+}
+article .admonition.botspot-mcp-callout > .admonition-title::before,
+.admonition.botspot-mcp-callout > .admonition-title::before {
+    content: "BOTSPOT MCP" !important;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: auto !important;
+    height: auto !important;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    color: #38bdf8 !important;
+    font-size: 0.74rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.1em;
+    line-height: 1.25;
+    padding: 0 !important;
+    text-transform: uppercase;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+}
+.admonition.botspot-mcp-callout > p {
+    color: #cbd5e1 !important;
+    font-size: 0.96rem;
+    line-height: 1.55;
+    margin: 0 0 0.9rem 0;
+}
+.admonition.botspot-mcp-callout strong {
+    color: #f8fafc !important;
+    font-weight: 700;
+}
+.admonition.botspot-mcp-callout a:not(.botspot-mcp-cta-btn) {
+    color: #7dd3fc !important;
+}
+.admonition.botspot-mcp-callout ul {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 20px;
+    gap: 10px 24px;
+    list-style: none !important;
+    margin: 0.85rem 0 1.35rem !important;
+    padding: 0 !important;
 }
-.botspot-mcp-callout li > p { margin: 0; }
+.admonition.botspot-mcp-callout li {
+    position: relative;
+    margin: 0 !important;
+    padding-left: 1.15rem;
+    color: #cbd5e1 !important;
+    font-size: 0.92rem;
+    line-height: 1.45;
+}
+.admonition.botspot-mcp-callout li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.48em;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+}
+.admonition.botspot-mcp-callout li > p {
+    margin: 0 !important;
+    color: #cbd5e1 !important;
+}
+.botspot-mcp-cta-row {
+    margin: 0 !important;
+}
+.botspot-mcp-cta-btn,
+.botspot-mcp-cta-btn:visited {
+    align-items: center;
+    background: linear-gradient(135deg, #38bdf8 0%, #22d3ee 100%) !important;
+    border: 1px solid #7dd3fc !important;
+    border-radius: 10px;
+    box-shadow: 0 8px 22px -6px rgba(56, 189, 248, 0.45);
+    box-sizing: border-box;
+    color: #08111f !important;
+    display: inline-flex;
+    font-size: 0.95rem;
+    font-weight: 800;
+    justify-content: center;
+    letter-spacing: 0.005em;
+    line-height: 1.25;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 11px 22px;
+    text-align: center;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+}
+.botspot-mcp-cta-btn:hover,
+.botspot-mcp-cta-btn:focus {
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 12px 28px -6px rgba(56, 189, 248, 0.62);
+    transform: translateY(-1px);
+}
+.botspot-mcp-cta-btn:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 3px;
+}
+
+/* Full-width obsidian hero banner cards for Homepage Competition Spotlight
+   and BotSpot Cloud Managed Hosting. Pure semantic HTML/CSS for SEO and crisp
+   rendering in both light and dark modes. */
+.lumibot-banner-card {
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    margin: 1.65rem 0;
+    padding: 1.6rem 1.75rem 1.65rem;
+    border-radius: 16px;
+    color: #e2e8f0;
+    box-shadow: 0 22px 46px -22px rgba(8, 17, 31, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.lumibot-banner-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    pointer-events: none;
+}
+.lumibot-banner-competition {
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    background:
+        radial-gradient(circle at 90% 15%, rgba(251, 191, 36, 0.17), transparent 46%),
+        radial-gradient(circle at 10% 90%, rgba(16, 185, 129, 0.16), transparent 48%),
+        linear-gradient(135deg, #0b1120 0%, #101b30 55%, #0d2427 100%);
+}
+.lumibot-banner-competition::before {
+    background: linear-gradient(90deg, #fbbf24 0%, #f59e0b 50%, #10b981 100%);
+}
+.lumibot-banner-cloud {
+    border: 1px solid rgba(52, 211, 153, 0.34);
+    background:
+        radial-gradient(circle at 90% 18%, rgba(16, 185, 129, 0.17), transparent 46%),
+        radial-gradient(circle at 12% 92%, rgba(56, 189, 248, 0.12), transparent 46%),
+        linear-gradient(135deg, #09131c 0%, #0f1f2d 56%, #0c2627 100%);
+}
+.lumibot-banner-cloud::before {
+    background: linear-gradient(90deg, #10b981 0%, #34d399 58%, #38bdf8 100%);
+}
+.lumibot-banner-kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 0.7rem;
+}
+.lumibot-banner-prize-tag {
+    display: inline-flex;
+    align-items: center;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+    border-radius: 6px;
+    color: #08111f;
+    font-size: 0.75rem;
+    font-weight: 900;
+    letter-spacing: 0.05em;
+    line-height: 1.2;
+    padding: 4px 10px;
+    text-transform: uppercase;
+}
+.lumibot-banner-eyebrow {
+    color: #fde68a;
+    font-size: 0.73rem;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    line-height: 1.3;
+    text-transform: uppercase;
+}
+.lumibot-banner-eyebrow-cloud {
+    color: #34d399;
+    font-size: 0.74rem;
+    letter-spacing: 0.1em;
+    padding: 0;
+}
+article .lumibot-banner-card .lumibot-banner-title,
+.lumibot-banner-card .lumibot-banner-title {
+    margin: 0 0 0.65rem !important;
+    padding: 0 !important;
+    border: 0 !important;
+    color: #f8fafc !important;
+    font-size: clamp(1.25rem, 2.2vw, 1.52rem) !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.02em;
+    line-height: 1.24 !important;
+}
+.lumibot-banner-copy {
+    color: #cbd5e1 !important;
+    font-size: 0.97rem;
+    line-height: 1.58;
+    margin: 0 0 1.05rem;
+    max-width: 68ch;
+}
+.lumibot-banner-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    list-style: none !important;
+    margin: 0 0 1.3rem !important;
+    padding: 0 !important;
+}
+.lumibot-banner-meta li {
+    position: relative;
+    margin: 0 !important;
+    padding-left: 0.95rem;
+    color: #f1f5f9;
+    font-size: 0.89rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.lumibot-banner-meta li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.47em;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fbbf24;
+}
+.lumibot-banner-meta-cloud li::before {
+    background: #34d399;
+}
+.lumibot-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+.lumibot-banner-btn,
+.lumibot-banner-btn:visited {
+    align-items: center;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-sizing: border-box;
+    display: inline-flex;
+    font-size: 0.96rem;
+    font-weight: 800;
+    justify-content: center;
+    letter-spacing: 0.005em;
+    line-height: 1.25;
+    max-width: 100%;
+    min-height: 45px;
+    padding: 11px 24px;
+    text-align: center;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease, background-color 150ms ease;
+}
+.lumibot-banner-btn-gold,
+.lumibot-banner-btn-gold:visited {
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
+    border-color: #fcd34d !important;
+    box-shadow: 0 10px 24px -6px rgba(245, 158, 11, 0.48);
+    color: #08111f !important;
+}
+.lumibot-banner-btn-gold:hover,
+.lumibot-banner-btn-gold:focus {
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(245, 158, 11, 0.65);
+    transform: translateY(-1px);
+}
+.lumibot-banner-btn-emerald,
+.lumibot-banner-btn-emerald:visited {
+    background: linear-gradient(135deg, #34d399 0%, #10b981 100%) !important;
+    border-color: #6ee7b7 !important;
+    box-shadow: 0 10px 24px -6px rgba(16, 185, 129, 0.45);
+    color: #06131a !important;
+}
+.lumibot-banner-btn-emerald:hover,
+.lumibot-banner-btn-emerald:focus {
+    color: #06131a !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(16, 185, 129, 0.62);
+    transform: translateY(-1px);
+}
 @media (max-width: 680px) {
-    .botspot-mcp-callout ul { grid-template-columns: 1fr; }
+    article .admonition.botspot-mcp-callout,
+    .admonition.botspot-mcp-callout {
+        padding: 1.25rem 1.15rem 1.3rem !important;
+    }
+    .admonition.botspot-mcp-callout ul {
+        grid-template-columns: 1fr;
+        gap: 8px;
+    }
+    .botspot-mcp-cta-btn,
+    .botspot-mcp-cta-btn:visited {
+        width: 100%;
+        font-size: 0.88rem;
+        padding: 11px 14px;
+    }
+    .lumibot-banner-card {
+        padding: 1.3rem 1.15rem 1.35rem;
+    }
+    .lumibot-banner-btn,
+    .lumibot-banner-btn:visited {
+        width: 100%;
+    }
 }
 
 /* Compact variant of the shared docs button, including Furo's manual theme. */
@@ -390,72 +741,6 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
 .course-button-compact:focus-visible {
     outline: 2px solid var(--color-brand-primary);
     outline-offset: 3px;
-}
-
-/* Two-lane homepage cards separating BotSpot Cloud/MCP and Free Weekly AI Trading Challenge. */
-.lumibot-two-lane-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-    margin: 1rem 0 1.5rem;
-}
-[role="main"] .lumibot-lane-card {
-    display: flex;
-    flex-direction: column;
-    padding: 1.1rem 1.2rem;
-}
-.lumibot-lane-cta-wrap {
-    margin: auto 0 0;
-    padding-top: 0.75rem;
-}
-.lumibot-lane-btn,
-.lumibot-lane-btn:visited {
-    align-items: center;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    box-sizing: border-box;
-    display: inline-flex;
-    font-size: 0.92rem;
-    font-weight: 700;
-    justify-content: center;
-    line-height: 1.25;
-    min-height: 40px;
-    padding: 8px 16px;
-    text-decoration: none;
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-.lumibot-lane-btn-cloud,
-.lumibot-lane-btn-cloud:visited {
-    background: #2563eb;
-    border-color: #2563eb;
-    color: #ffffff;
-}
-.lumibot-lane-btn-cloud:hover,
-.lumibot-lane-btn-cloud:focus {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #ffffff;
-}
-.lumibot-lane-btn-challenge,
-.lumibot-lane-btn-challenge:visited {
-    background: #f59e0b;
-    border-color: #d97706;
-    color: #08111f;
-}
-.lumibot-lane-btn-challenge:hover,
-.lumibot-lane-btn-challenge:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
-}
-@media (max-width: 680px) {
-    .lumibot-two-lane-grid {
-        grid-template-columns: 1fr;
-    }
-    .lumibot-lane-btn,
-    .lumibot-lane-btn:visited {
-        width: 100%;
-    }
 }
 
 /* Standout top announcement banner shown only in the challenge arm of
@@ -640,110 +925,171 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     }
 }
 
-/* Calm bottom-of-page Free Weekly AI Trading Challenge & BotSpot Cloud card
-   rendered via docsrc/_templates/page.html on every non-homepage doc page. */
+/* Sleek obsidian bottom-of-page Free Weekly AI Trading Competition & BotSpot Cloud
+   card rendered via docsrc/_templates/page.html on every non-homepage doc page.
+   Matches the homepage spotlight design system cleanly in both light and dark modes. */
 .lumibot-page-footer-note {
-    margin: 2rem 0 1.5rem;
+    margin: 2.2rem 0 1.6rem;
 }
 .lumibot-site-note {
-    padding: 1.2rem 1.3rem;
-    background: var(--color-background-secondary);
-    border: 1px solid var(--color-background-border);
-    border-radius: 10px;
-    color: var(--color-foreground-primary);
+    position: relative;
+    overflow: hidden;
     box-sizing: border-box;
+    padding: 1.55rem 1.7rem 1.6rem;
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    border-radius: 16px;
+    background:
+        radial-gradient(circle at 92% 14%, rgba(251, 191, 36, 0.16), transparent 46%),
+        radial-gradient(circle at 10% 92%, rgba(16, 185, 129, 0.16), transparent 48%),
+        linear-gradient(135deg, #0b1120 0%, #111c33 56%, #0d2427 100%);
+    box-shadow: 0 20px 44px -22px rgba(8, 17, 31, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+}
+.lumibot-site-note::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #fbbf24 0%, #f59e0b 52%, #10b981 100%);
+    pointer-events: none;
+}
+.lumibot-site-note-kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 0.65rem;
 }
 .lumibot-site-note-eyebrow {
-    color: #a16207;
+    color: #fde68a;
     font-size: 0.72rem;
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.09em;
     line-height: 1.3;
-    margin: 0 0 0.25rem;
+    margin: 0;
     text-transform: uppercase;
 }
 .lumibot-site-note-title {
-    color: var(--color-foreground-primary);
-    font-size: 1.1rem;
-    font-weight: 700;
-    line-height: 1.3;
-    margin: 0 0 0.55rem;
+    color: #f8fafc !important;
+    font-size: clamp(1.15rem, 2vw, 1.35rem);
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    line-height: 1.26;
+    margin: 0 0 0.6rem !important;
     padding: 0;
+    border: 0;
 }
 .lumibot-site-note-copy {
-    color: var(--color-foreground-secondary);
-    font-size: 0.92rem;
-    line-height: 1.5;
-    margin: 0 0 0.5rem;
+    color: #cbd5e1 !important;
+    font-size: 0.94rem;
+    line-height: 1.56;
+    margin: 0 0 0.55rem;
+    max-width: 68ch;
+}
+.lumibot-site-note-cloud {
+    padding-top: 0.45rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    margin-top: 0.7rem;
 }
 .lumibot-site-note-copy strong {
-    color: var(--color-foreground-primary);
+    color: #34d399 !important;
+    font-weight: 700;
 }
 .lumibot-site-note-actions {
     align-items: center;
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 0.85rem;
+    gap: 12px;
+    margin-top: 1.15rem;
 }
 .lumibot-site-note-btn-primary,
 .lumibot-site-note-btn-primary:visited {
     align-items: center;
-    background: #f59e0b;
-    border: 1px solid #d97706;
-    border-radius: 8px;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
+    border: 1px solid #fcd34d !important;
+    border-radius: 10px;
+    box-shadow: 0 10px 24px -6px rgba(245, 158, 11, 0.48);
     box-sizing: border-box;
-    color: #08111f;
+    color: #08111f !important;
     display: inline-flex;
-    font-size: 0.9rem;
-    font-weight: 700;
+    font-size: 0.94rem;
+    font-weight: 800;
     justify-content: center;
     line-height: 1.25;
-    min-height: 40px;
-    padding: 8px 16px;
-    text-decoration: none;
-    transition: background-color 150ms ease, border-color 150ms ease;
+    min-height: 44px;
+    padding: 10px 22px;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
 }
 .lumibot-site-note-btn-primary:hover,
 .lumibot-site-note-btn-primary:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(245, 158, 11, 0.65);
+    transform: translateY(-1px);
 }
 .lumibot-site-note-btn-secondary,
 .lumibot-site-note-btn-secondary:visited {
     align-items: center;
-    background: transparent;
-    border: 1px solid var(--color-background-border);
-    border-radius: 8px;
+    background: rgba(16, 185, 129, 0.12) !important;
+    border: 1px solid rgba(52, 211, 153, 0.48) !important;
+    border-radius: 10px;
     box-sizing: border-box;
-    color: var(--color-brand-primary);
+    color: #a7f3d0 !important;
     display: inline-flex;
-    font-size: 0.9rem;
-    font-weight: 600;
+    font-size: 0.92rem;
+    font-weight: 700;
     justify-content: center;
     line-height: 1.25;
-    min-height: 40px;
-    padding: 8px 14px;
-    text-decoration: none;
-    transition: background-color 150ms ease, border-color 150ms ease;
+    min-height: 44px;
+    padding: 10px 18px;
+    text-decoration: none !important;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
 }
 .lumibot-site-note-btn-secondary:hover,
 .lumibot-site-note-btn-secondary:focus {
-    background: var(--color-background-hover);
-    border-color: var(--color-brand-primary);
+    background: rgba(16, 185, 129, 0.22) !important;
+    border-color: #34d399 !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
 }
-body[data-theme="dark"] .lumibot-site-note-eyebrow {
-    color: #fbbf24;
+body[data-theme="dark"] .admonition.botspot-mcp-callout,
+body[data-theme="dark"] .lumibot-banner-card,
+body[data-theme="dark"] .lumibot-site-note {
+    box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+body[data-theme="dark"] .admonition.botspot-mcp-callout {
+    border-color: rgba(56, 189, 248, 0.44) !important;
+}
+body[data-theme="dark"] .lumibot-banner-competition,
+body[data-theme="dark"] .lumibot-site-note {
+    border-color: rgba(251, 191, 36, 0.44);
+}
+body[data-theme="dark"] .lumibot-banner-cloud {
+    border-color: rgba(52, 211, 153, 0.42);
 }
 @media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) .lumibot-site-note-eyebrow {
-        color: #fbbf24;
+    body:not([data-theme="light"]) .admonition.botspot-mcp-callout,
+    body:not([data-theme="light"]) .lumibot-banner-card,
+    body:not([data-theme="light"]) .lumibot-site-note {
+        box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+    }
+    body:not([data-theme="light"]) .admonition.botspot-mcp-callout {
+        border-color: rgba(56, 189, 248, 0.44) !important;
+    }
+    body:not([data-theme="light"]) .lumibot-banner-competition,
+    body:not([data-theme="light"]) .lumibot-site-note {
+        border-color: rgba(251, 191, 36, 0.44);
+    }
+    body:not([data-theme="light"]) .lumibot-banner-cloud {
+        border-color: rgba(52, 211, 153, 0.42);
     }
 }
 @media (max-width: 600px) {
     .lumibot-site-note {
-        padding: 1rem;
+        padding: 1.25rem 1.15rem 1.3rem;
     }
     .lumibot-site-note-actions {
         align-items: stretch;

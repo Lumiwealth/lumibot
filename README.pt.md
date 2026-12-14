@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
+<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
 
 # LumiBot AI Trading
 
@@ -21,27 +21,29 @@ Esta página resume o README em inglês e a página inicial da documentação. O
 - **Dados fundamentalistas grátis:** demonstrações de resultados, balanços e fluxo de caixa dos relatórios da SEC, e indicadores prontos (P/L, margens, crescimento) como eram conhecidos em cada data. Os backtests não veem o futuro. [Dados fundamentalistas](https://lumibot.lumiwealth.com/fundamentals.html).
 - **A decisão chega a uma corretora.** Consulte ordens, execuções e registros de decisão. [Como a execução funciona](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## Conecte seu assistente de IA
-
-**Desenvolva mais rápido com BotSpot MCP**
-
-Use Claude, ChatGPT, Codex, Cursor, VS Code ou outro assistente compatível com MCP. O assistente de programação ajuda a escrever e testar o código; os agentes dentro da estratégia tomam as decisões durante a execução.
-
-O BotSpot MCP oferece habilidades de criação, dados de pesquisa gratuitos, backtests com gráficos, hospedagem agendada, comunidade, marketplace e conexão de contas de corretora. A conexão é gratuita; o uso hospedado depende do plano.
-
-**[Conecte seu assistente de IA](https://botspot.trade/agents)**
-
-Para ajuda local de programação, instale as [habilidades gratuitas de trading LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills). Para ferramentas de pesquisa dentro da estratégia, consulte o [guia BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
-
 ## Três maneiras de criar uma estratégia
 
 1. **[Estratégias nativas de IA](README.md#run-your-first-ai-backtest):** edite os prompts do agente de trading.
 2. **[Estratégias Python](README.md#backtest-a-strategy):** escreva as regras em Python.
 3. **[Estratégias híbridas](README.md#build-a-hybrid-strategy):** combine regras Python e decisões da IA.
 
-## Competição semanal gratuita de trading com IA
+## Conecte seu assistente de IA
 
-Compita contra Rob Grzesik (criador do LumiBot) em nossa competição semanal gratuita de trading com IA usando sua corretora ou uma conta de prática gratuita para concorrer a US$ 50. **[Participar da competição gratuita](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**Desenvolva mais rápido com BotSpot MCP.** Use Claude, ChatGPT, Codex, Cursor, VS Code ou outro assistente compatível com MCP para ter habilidades LumiBot, dados gratuitos de notícias e da SEC, backtests na nuvem com gráficos, hospedagem agendada, comunidade, marketplace e conexão de corretoras. O assistente ajuda no código; os agentes dentro da estratégia tomam as decisões durante a execução.
+
+**[Conectar Claude, ChatGPT ou Codex →](https://botspot.trade/agents)** · Conexão gratuita (uso hospedado depende do plano) · Local: [habilidades gratuitas LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Pesquisa na estratégia: [guia BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## Competição semanal gratuita de trading com IA (Ganhe US$ 50)
+
+> **GANHE US$ 50 · Desafie Rob Grzesik (criador do LumiBot)**
+>
+> Participe da nossa competição semanal gratuita de trading com IA com sua corretora ou uma conta de prática gratuita. Termine em 1º lugar superando o retorno semanal de Rob para concorrer a US$ 50 (prêmio acumulado quando ninguém vence Rob).
+>
+> | Formato | Contas elegíveis | Prêmio | Custo |
+> | :--- | :--- | :--- | :--- |
+> | Ranking semanal contra Rob Grzesik | Sua corretora ou conta de prática gratuita | **US$ 50** para o #1 acima de Rob (prêmio acumulável) | **US$ 0** (Grátis, sem cartão) |
+>
+> **[Participar da competição gratuita →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Primeiros passos
 

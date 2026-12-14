@@ -17,6 +17,7 @@
   if (localChallengePreview !== "control" && localChallengePreview !== "challenge") {
     localChallengePreview = "";
   }
+  var localRibbonCopyPreview = isLocalPreview ? getParam("ribbon_copy") : "";
   var localRunInBotspotPreview =
     isLocalPreview && getParam("run_in_botspot") === "button" ? "button" : "";
 
@@ -356,19 +357,108 @@
     }
   }
 
-  function buildChallengeRibbon() {
+  // Optional PostHog flag payload copy presets for future approved banner
+  // wording tests on lumibot_docs_challenge_ab_v1 without altering the active
+  // #684550 flag call sequence or control/challenge exposure counts.
+  var RIBBON_COPY_VARIANTS = {
+    default: {
+      prize: "Win $50",
+      desktopCopy: "Beat Rob in the Free Weekly AI Trading Competition",
+      mobileCopy: "Free AI Trading Competition",
+      ctaDesktop: "Join Free \u2192",
+      ctaMobile: "Join Free \u2192"
+    },
+    curiosity_no_dollar: {
+      prize: "Can You Beat Rob?",
+      desktopCopy: "Enter the Free Weekly AI Trading Competition",
+      mobileCopy: "Free AI Trading Competition",
+      ctaDesktop: "Enter Free \u2192",
+      ctaMobile: "Enter Free \u2192"
+    },
+    bounty_rollover: {
+      prize: "$50 Bounty",
+      desktopCopy: "Beat Rob With a Free Practice Account \u00b7 Unclaimed Prizes Roll Over",
+      mobileCopy: "Beat Rob (Free Practice)",
+      ctaDesktop: "Claim Your Spot \u2192",
+      ctaMobile: "Join Free \u2192"
+    },
+    creator_duel: {
+      prize: "Win $50",
+      desktopCopy: "Your AI Strategy vs. Rob Grzesik \u00b7 Free Weekly Competition",
+      mobileCopy: "Your AI vs. Rob Grzesik",
+      ctaDesktop: "Compete Free \u2192",
+      ctaMobile: "Compete \u2192"
+    }
+  };
+  var activeRibbonCopyVariant = "default";
+
+  function resolveRibbonCopy(posthog, overrideVariant) {
+    var variantKey = "default";
+    var payload = null;
+    if (overrideVariant && Object.prototype.hasOwnProperty.call(RIBBON_COPY_VARIANTS, overrideVariant)) {
+      variantKey = overrideVariant;
+    } else if (posthog && typeof posthog.getFeatureFlagPayload === "function") {
+      try {
+        payload = posthog.getFeatureFlagPayload(CHALLENGE_AB_FLAG);
+      } catch (error) {
+        payload = null;
+      }
+      if (payload && typeof payload === "object") {
+        var named = typeof payload.copy_variant === "string"
+          ? payload.copy_variant
+          : (typeof payload.ribbon_copy === "string" ? payload.ribbon_copy : "");
+        if (named && Object.prototype.hasOwnProperty.call(RIBBON_COPY_VARIANTS, named)) {
+          variantKey = named;
+        }
+      }
+    }
+    var base = RIBBON_COPY_VARIANTS[variantKey] || RIBBON_COPY_VARIANTS.default;
+    var resolved = {
+      key: variantKey,
+      prize: base.prize,
+      desktopCopy: base.desktopCopy,
+      mobileCopy: base.mobileCopy,
+      ctaDesktop: base.ctaDesktop,
+      ctaMobile: base.ctaMobile
+    };
+    if (payload && typeof payload === "object") {
+      if (typeof payload.prize === "string" && payload.prize.trim()) {
+        resolved.prize = payload.prize.trim();
+      }
+      if (typeof payload.desktop_copy === "string" && payload.desktop_copy.trim()) {
+        resolved.desktopCopy = payload.desktop_copy.trim();
+      }
+      if (typeof payload.mobile_copy === "string" && payload.mobile_copy.trim()) {
+        resolved.mobileCopy = payload.mobile_copy.trim();
+      }
+      if (typeof payload.cta_desktop === "string" && payload.cta_desktop.trim()) {
+        resolved.ctaDesktop = payload.cta_desktop.trim();
+      }
+      if (typeof payload.cta_mobile === "string" && payload.cta_mobile.trim()) {
+        resolved.ctaMobile = payload.cta_mobile.trim();
+      }
+    }
+    return resolved;
+  }
+
+  function buildChallengeRibbon(copyConfig) {
+    var copy = copyConfig || RIBBON_COPY_VARIANTS.default;
+    var copyKey = (copyConfig && copyConfig.key) || "default";
+    activeRibbonCopyVariant = copyKey;
+
     var ribbon = document.createElement("div");
     ribbon.className = RIBBON_CLASS;
     ribbon.setAttribute("role", "region");
     ribbon.setAttribute("aria-label", "Free Weekly AI Trading Competition");
     ribbon.setAttribute("data-experiment-arm", "challenge");
+    ribbon.setAttribute("data-ribbon-copy-variant", copyKey);
 
     var inner = document.createElement("div");
     inner.className = RIBBON_CLASS + "-inner";
 
     var prize = document.createElement("span");
     prize.className = RIBBON_CLASS + "-prize";
-    prize.textContent = "Win $50";
+    prize.textContent = copy.prize;
     inner.appendChild(prize);
 
     var sep = document.createElement("span");
@@ -379,12 +469,12 @@
 
     var desktopCopy = document.createElement("span");
     desktopCopy.className = RIBBON_CLASS + "-copy-desktop";
-    desktopCopy.textContent = "Beat Rob in the Free Weekly AI Trading Competition";
+    desktopCopy.textContent = copy.desktopCopy;
     inner.appendChild(desktopCopy);
 
     var mobileCopy = document.createElement("span");
     mobileCopy.className = RIBBON_CLASS + "-copy-mobile";
-    mobileCopy.textContent = "Free AI Trading Competition";
+    mobileCopy.textContent = copy.mobileCopy;
     inner.appendChild(mobileCopy);
 
     var ctaUrl = new URL(CHALLENGE_URL);
@@ -400,12 +490,12 @@
 
     var ctaDesktop = document.createElement("span");
     ctaDesktop.className = RIBBON_CLASS + "-cta-desktop";
-    ctaDesktop.textContent = "Join Free \u2192";
+    ctaDesktop.textContent = copy.ctaDesktop;
     cta.appendChild(ctaDesktop);
 
     var ctaMobile = document.createElement("span");
     ctaMobile.className = RIBBON_CLASS + "-cta-mobile";
-    ctaMobile.textContent = "Join Free \u2192";
+    ctaMobile.textContent = copy.ctaMobile;
     cta.appendChild(ctaMobile);
     inner.appendChild(cta);
 
@@ -428,7 +518,7 @@
     return ribbon;
   }
 
-  function showChallengeRibbon(arm) {
+  function showChallengeRibbon(arm, copyConfig) {
     if (!document.querySelector || !document.createElement || !document.body) {
       return;
     }
@@ -442,7 +532,7 @@
     if (existing) {
       return;
     }
-    var ribbon = buildChallengeRibbon();
+    var ribbon = buildChallengeRibbon(copyConfig);
     var first = document.body.firstChild || (document.body.childNodes && document.body.childNodes[0]) || null;
     if (document.body.insertBefore) {
       document.body.insertBefore(ribbon, first);
@@ -471,10 +561,11 @@
     activeChallengeArm = arm;
     activeDestinationFlag = CHALLENGE_AB_FLAG;
     activeDestinationArm = arm;
+    var ribbonCopy = arm === "challenge" ? resolveRibbonCopy(posthog, "") : null;
     try {
       if (typeof document !== "undefined" && document.querySelectorAll) {
         applyChallengeAbLinks(arm);
-        showChallengeRibbon(arm);
+        showChallengeRibbon(arm, ribbonCopy);
       }
     } catch (error) {
       // Stay out of the destination test even if this page is unusual.
@@ -578,7 +669,12 @@
         try {
           if (typeof document !== "undefined" && document.querySelectorAll) {
             applyChallengeAbLinks(localChallengePreview);
-            showChallengeRibbon(localChallengePreview);
+            showChallengeRibbon(
+              localChallengePreview,
+              localChallengePreview === "challenge"
+                ? resolveRibbonCopy(null, localRibbonCopyPreview)
+                : null
+            );
           }
         } catch (error) {
           // Preview errors must never break local docs inspection.
@@ -689,7 +785,7 @@
     }
 
     if (link.hostname === "botspot.trade" || link.hostname.endsWith(".botspot.trade")) {
-      capture("lumibot_docs_botspot_click", {
+      var botspotClickProps = {
         link_text: (link.textContent || "").trim().slice(0, 120),
         link_href: href,
         link_path: link.pathname || "",
@@ -700,7 +796,11 @@
         link_utm_content: new URLSearchParams(link.search).get("utm_content") || "",
         destination_ab_flag: activeDestinationFlag,
         destination_ab_arm: activeDestinationArm
-      });
+      };
+      if (link.getAttribute && link.getAttribute("data-ribbon-link") === "1") {
+        botspotClickProps.ribbon_copy_variant = activeRibbonCopyVariant;
+      }
+      capture("lumibot_docs_botspot_click", botspotClickProps);
       return;
     }
 

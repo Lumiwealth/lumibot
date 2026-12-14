@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
+<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
 
 # LumiBot AI Trading
 
@@ -21,27 +21,29 @@ LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워
 - **무료 펀더멘털 데이터:** SEC 보고서의 손익계산서, 재무상태표, 현금흐름과 바로 쓰는 지표(PER, 마진, 성장률)를 각 날짜에 공개된 값 그대로 제공합니다. 백테스트에 미래 정보가 섞이지 않습니다. [펀더멘털 데이터](https://lumibot.lumiwealth.com/fundamentals.html).
 - **의사결정이 브로커에게 전달됩니다.** 주문, 체결 및 의사결정 기록을 확인하세요. [실행 방식](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## AI 어시스턴트 연결
-
-**BotSpot MCP로 더 빠르게 구축**
-
-Claude, ChatGPT, Codex, Cursor, VS Code 또는 다른 MCP 호환 어시스턴트를 사용할 수 있습니다. 코딩 어시스턴트는 코드 작성과 테스트를 돕고, 전략 내부 에이전트는 실행 중 거래 판단을 합니다.
-
-BotSpot MCP는 전략 작성 스킬, 무료 조사 데이터, 차트가 포함된 백테스트, 예약 클라우드 실행, 커뮤니티, 마켓플레이스 및 브로커 계정 연결을 제공합니다. 연결은 무료이며 호스팅된 기능의 사용량은 요금제에 따라 다릅니다.
-
-**[AI 어시스턴트 연결](https://botspot.trade/agents)**
-
-로컬 코딩 지원에는 무료 [LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills)을 사용할 수 있습니다. 전략 내부 조사 도구는 [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)를 참고하세요.
-
 ## 전략을 만드는 세 가지 방법
 
 1. **[AI 네이티브 전략](README.md#run-your-first-ai-backtest):** 트레이딩 에이전트의 프롬프트를 수정합니다.
 2. **[Python 전략](README.md#backtest-a-strategy):** Python으로 규칙을 작성합니다.
 3. **[하이브리드 전략](README.md#build-a-hybrid-strategy):** Python 규칙과 AI 판단을 결합합니다.
 
-## 매주 무료 AI 트레이딩 대회
+## AI 어시스턴트 연결
 
-보유한 브로커 계정 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 경쟁하는 매주 무료 AI 트레이딩 대회에 참가해 $50 상금에 도전하세요. **[무료 대회 참가하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**BotSpot MCP로 더 빠르게 구축.** Claude, ChatGPT, Codex, Cursor, VS Code 또는 다른 MCP 호환 어시스턴트를 연결해 LumiBot 전략 스킬, 무료 뉴스·경제·SEC 조사 데이터, 차트 포함 클라우드 백테스트, 예약 클라우드 호스팅, 커뮤니티, 마켓플레이스, 브로커 계좌 연결을 활용하세요. 코딩 어시스턴트는 코드 작성을 돕고, 전략 내부 에이전트가 실행 중 거래 판단을 수행합니다.
+
+**[Claude, ChatGPT 또는 Codex 연결 →](https://botspot.trade/agents)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## 매주 무료 AI 트레이딩 대회 ($50 상금)
+
+> **$50 상금 · LumiBot 창시자 Rob Grzesik에게 도전하세요**
+>
+> 보유한 브로커 계좌 또는 무료 모의 계좌로 매주 무료 AI 트레이딩 대회에 참가할 수 있습니다. 1위로 Rob의 주간 수익률을 넘기면 $50 상금 기회가 주어지며, 아무도 Rob을 이기지 못하면 상금이 이월됩니다.
+>
+> | 형식 | 참가 계좌 | 상금 | 참가비 |
+> | :--- | :--- | :--- | :--- |
+> | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (이월 상금) | **$0** (무료, 카드 불필요) |
+>
+> **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## 시작하기
 

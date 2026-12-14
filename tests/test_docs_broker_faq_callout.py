@@ -196,11 +196,14 @@ def test_exchanges_sit_directly_under_crypto_exchanges_with_plain_names():
 def test_callout_says_free_and_never_paid_plan_required():
     text = SNIPPET.read_text(encoding="utf-8")
     # Keep the benefits heading distinct from the surrounding connection section;
-    # the shared include supplies the one setup button.
+    # the shared include supplies the one setup button, styled as a dark obsidian
+    # card rather than Furo's default green tip box.
     assert "free" in text.lower() and "What BotSpot MCP adds" in text
+    assert ":class: tip" not in text
+    assert "botspot-mcp-callout" in text
     assert ".. include:: /_snippets/botspot_mcp_connect.rst" in text
     button = (DOCSRC / "_snippets" / "botspot_mcp_connect.rst").read_text(encoding="utf-8")
-    assert "Connect ChatGPT, Claude or another agent to your broker" in button
+    assert "Connect Claude, ChatGPT or Codex" in button
     assert "Add custom connector" not in text
     assert "paid plan is required" not in text.lower()
     mcp = (DOCSRC / "botspot_mcp.rst").read_text(encoding="utf-8")
@@ -208,7 +211,7 @@ def test_callout_says_free_and_never_paid_plan_required():
     assert "paid botspot plan is required" not in mcp.lower()
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "paid botspot plan is required" not in readme.lower()
-    # October 26: connection is a separate section after the strategy examples.
+    # Connection section links the free BotSpot MCP clearly.
     connection = readme.split("## Connect your AI assistant")[1].split("## Explore LumiBot")[0]
     assert "Connect the free [BotSpot MCP]" in connection
 

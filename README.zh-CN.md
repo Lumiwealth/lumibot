@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
+<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
 
 # LumiBot AI 交易框架
 
@@ -21,27 +21,29 @@ LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编�
 - **免费基本面数据：** 来自 SEC 报告的利润表、资产负债表、现金流量表，以及现成指标（市盈率、利润率、增长率），按每个日期当时已公开的数据提供。回测不会看到未来。[基本面数据](https://lumibot.lumiwealth.com/fundamentals.html)。
 - **决策会传达到券商。** 查看订单、成交和决策记录。[执行机制说明](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## 连接你的 AI 助手
-
-**借助 BotSpot MCP 更快构建**
-
-支持 Claude、ChatGPT、Codex、Cursor、VS Code 或其他兼容 MCP 的助手。编程助手帮助你构建和测试代码；策略内的智能体负责运行时的交易决策。
-
-BotSpot MCP 提供策略构建技能、免费研究数据、带图表的回测、定时云托管、社区、策略市场和券商账户连接。连接免费；托管使用额度取决于套餐。
-
-**[连接你的 AI 助手](https://botspot.trade/agents)**
-
-本地编程辅助也可使用免费的 [LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills)。策略内的研究工具见 [BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
-
 ## 三种策略构建方式
 
 1. **[AI 原生策略](README.md#run-your-first-ai-backtest)：** 修改交易智能体的提示词。
 2. **[Python 策略](README.md#backtest-a-strategy)：** 用 Python 编写交易规则。
 3. **[混合策略](README.md#build-a-hybrid-strategy)：** 结合 Python 规则与 AI 决策。
 
-## 免费每周 AI 交易竞赛
+## 连接你的 AI 助手
 
-使用你自己的券商账户或免费模拟账户，参加免费的每周 AI 交易竞赛，与 LumiBot 创始人 Rob Grzesik 同台竞技，赢取 $50 奖金。**[免费参加竞赛](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**借助 BotSpot MCP 更快构建。** 连接 Claude、ChatGPT、Codex、Cursor、VS Code 或其他兼容 MCP 的助手，获取 LumiBot 策略构建技能、免费新闻与 SEC 研究数据、带图表的云端回测、定时云托管、社区、策略市场与券商连接。编程助手帮助你编写和测试代码；策略内的智能体负责运行时的交易决策。
+
+**[连接 Claude、ChatGPT 或 Codex →](https://botspot.trade/agents)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
+
+## 免费每周 AI 交易竞赛（赢取 $50）
+
+> **赢取 $50 · 挑战 LumiBot 创始人 Rob Grzesik**
+>
+> 使用你自己的券商账户或免费模拟账户参加每周免费的 AI 交易竞赛。在排行榜拿下第 1 名并击败 Rob 的当周收益，即有机会赢取 $50 奖金（无人击败 Rob 时奖金自动滚存累积）。
+>
+> | 赛制 | 参赛账户 | 奖金 | 费用 |
+> | :--- | :--- | :--- | :--- |
+> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（滚存奖金） | **$0**（免费，无需信用卡） |
+>
+> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## 开始使用
 

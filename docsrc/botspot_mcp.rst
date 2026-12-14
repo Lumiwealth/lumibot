@@ -6,7 +6,9 @@ Give your LumiBot agents superpowers
 
 Your trading agent can do more than reason about prices. **Connect BotSpot MCP
 for free** and give it research data, source documents and a community of
-strategy builders—all through one connection.
+strategy builders, all through one connection.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. image:: ../docs/assets/readme/botspot_mcp_superpowers.png
    :alt: Connect LumiBot to BotSpot MCP to add Research, Marketplace and Community tools. Free to connect.

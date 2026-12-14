@@ -2,4 +2,4 @@
 
 .. raw:: html
 
-   <p><a class="course-button course-button-secondary course-button-compact" href="https://botspot.trade/agents">Connect ChatGPT, Claude or another agent to your broker</a></p>
+   <p class="botspot-mcp-cta-row"><a class="botspot-mcp-cta-btn" href="https://botspot.trade/agents">Connect Claude, ChatGPT or Codex&nbsp;&#8594;</a></p>

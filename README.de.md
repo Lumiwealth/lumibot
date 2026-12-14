@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
+<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
 
 # LumiBot AI Trading
 
@@ -21,27 +21,29 @@ Diese Seite fasst die englische README und die Startseite der Dokumentation zusa
 - **Kostenlose Fundamentaldaten:** Gewinn- und Verlustrechnungen, Bilanzen und Cashflow aus SEC-Berichten sowie fertige Kennzahlen (KGV, Margen, Wachstum), so wie sie an jedem Datum bekannt waren. Backtests sehen keine Zukunft. [Fundamentaldaten](https://lumibot.lumiwealth.com/fundamentals.html).
 - **Die Entscheidung erreicht einen Broker.** Prüfe Orders, Ausführungen und Entscheidungsprotokolle. [So funktioniert die Ausführung](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## Verbinde deinen KI-Assistenten
-
-**Schneller entwickeln mit BotSpot MCP**
-
-Nutze Claude, ChatGPT, Codex, Cursor, VS Code oder einen anderen MCP-kompatiblen Assistenten. Der Programmierassistent hilft beim Schreiben und Testen des Codes; die Agenten in der Strategie treffen ihre Entscheidungen während der Ausführung.
-
-BotSpot MCP bietet Strategie-Skills, kostenlose Forschungsdaten, Backtests mit Charts, geplantes Cloud-Hosting, Community, Marktplatz und die Verknüpfung von Brokerkonten. Die Verbindung ist kostenlos; gehostete Nutzung hängt vom Tarif ab.
-
-**[Verbinde deinen KI-Assistenten](https://botspot.trade/agents)**
-
-Für lokale Programmierhilfe gibt es die [kostenlosen LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills). Forschungswerkzeuge innerhalb einer Strategie erklärt der [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html).
-
 ## Drei Wege zur Strategie
 
 1. **[KI-native Strategien](README.md#run-your-first-ai-backtest):** Bearbeite die Prompts des Trading-Agenten.
 2. **[Python-Strategien](README.md#backtest-a-strategy):** Schreibe deine Regeln in Python.
 3. **[Hybride Strategien](README.md#build-a-hybrid-strategy):** Kombiniere Python-Regeln und KI-Entscheidungen.
 
-## Kostenloser wöchentlicher KI-Trading-Wettbewerb
+## Verbinde deinen KI-Assistenten
 
-Tritt in unserem kostenlosen wöchentlichen KI-Trading-Wettbewerb mit deinem Broker oder einem kostenlosen Demokonto gegen Rob Grzesik (Erfinder von LumiBot) an und gewinne mit etwas Glück 50 $. **[Kostenlos am Wettbewerb teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**Schneller entwickeln mit BotSpot MCP.** Nutze Claude, ChatGPT, Codex, Cursor, VS Code oder einen anderen MCP-kompatiblen Assistenten für LumiBot-Skills, kostenlose Forschungsdaten, Cloud-Backtests mit Charts, geplantes Cloud-Hosting, Community, Marktplatz und Broker-Verknüpfung. Der Assistent hilft beim Code; die Agenten in der Strategie treffen die Handelsentscheidungen.
+
+**[Claude, ChatGPT oder Codex verbinden →](https://botspot.trade/agents)** · Verbindung kostenlos (gehostete Nutzung hängt vom Tarif ab) · Lokal: [kostenlose LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills) · Strategie-Forschung: [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## Kostenloser wöchentlicher KI-Trading-Wettbewerb (50 $ gewinnen)
+
+> **50 $ GEWINNEN · Tritt gegen Rob Grzesik (Erfinder von LumiBot) an**
+>
+> Tritt in unserem kostenlosen wöchentlichen KI-Trading-Wettbewerb mit deinem Broker oder einem kostenlosen Demokonto gegen Rob Grzesik an. Schlage Robs Wochenrendite auf Platz 1 und gewinne 50 $ (nicht gewonnene Preise werden in die nächste Woche übertragen).
+>
+> | Format | Zulässige Konten | Preis | Teilnahme |
+> | :--- | :--- | :--- | :--- |
+> | Wöchentliche Rangliste gegen Rob Grzesik | Eigener Broker oder kostenloses Demokonto | **50 $** für Platz 1 vor Rob (Rollover-Preis) | **0 $** (Kostenlos, keine Kreditkarte) |
+>
+> **[Kostenlos am Wettbewerb teilnehmen →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Einstieg
 

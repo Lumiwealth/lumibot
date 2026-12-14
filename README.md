@@ -27,39 +27,31 @@ Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français
 - **Free fundamental data:** SEC income statements, balance sheets, cash flow and ready-made ratios (P/E, margins, growth) as they were known on each date, so backtests never see the future. [Fundamental data](https://lumibot.lumiwealth.com/fundamentals.html).
 - **The decision reaches a broker.** Inspect the orders, fills and decision records. [How execution works](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## Connect your AI assistant
-
-**Build faster with BotSpot MCP.** Claude, ChatGPT, Codex, Cursor, VS Code or
-another MCP-compatible assistant can help you write and test LumiBot strategies.
-Your coding assistant builds the code; the agents **inside** an AI-native
-strategy make its trading decisions while it runs.
-
-Connect the free [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free) for:
-
-- **Skills:** build LumiBot strategies.
-- **Free data:** news, economics and SEC filings.
-- **Backtests:** run tests and inspect charts, trades and logs.
-- **Cloud hosting:** run bots on a schedule.
-- **Community:** share ideas and learn from other builders.
-- **Marketplace:** discover and publish strategies.
-- **Broker linking:** connect accounts through BotSpot.
-
-**[Connect your AI assistant](https://botspot.trade/agents)**
-
-Connecting is free; hosted usage depends on your plan.
-For local coding help, install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills).
-Your running strategy's agents can get research tools too:
-[give them BotSpot MCP superpowers](#strategy-botspot-research).
-
 ## Three ways to build a strategy
 
 - **[AI-native strategies](#run-your-first-ai-backtest):** write prompts for trading agents.
 - **[Python strategies](#backtest-a-strategy):** write your rules in Python.
 - **[Hybrid strategies](#build-a-hybrid-strategy):** combine Python rules and AI decisions.
 
-## Free Weekly AI Trading Competition
+## Connect your AI assistant
 
-Compete against Rob Grzesik (creator of LumiBot) in our free weekly AI trading competition using your broker or a free practice account for a chance to win $50. **[Join the Free Competition](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**Build faster with BotSpot MCP.** Use Claude, ChatGPT, Codex, Cursor, VS Code, or another MCP-compatible assistant to write, backtest, and deploy LumiBot strategies. Your coding assistant builds the code; agents **inside** an AI-native strategy make its trading decisions while it runs.
+
+Connect the free [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free) for **LumiBot skills**, **free news, economics & SEC filings**, **cloud backtests with charts & logs**, **scheduled cloud hosting**, **Community & Marketplace**, and **broker linking**.
+
+**[Connect Claude, ChatGPT or Codex →](https://botspot.trade/agents)** · Free to connect (hosted usage depends on your plan) · Local-only? Install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills) · In-strategy research tools: [give your agents BotSpot MCP superpowers](#strategy-botspot-research).
+
+## Free Weekly AI Trading Competition (Win $50)
+
+> **WIN $50 · Beat Rob Grzesik (creator of LumiBot)**
+>
+> Put your AI trading ideas or Python strategy head to head against Rob Grzesik (creator of LumiBot) in our free weekly AI trading competition. Enter with your own broker or a free practice account, finish #1, and beat Rob's weekly return for a chance to win $50 (unclaimed prizes roll over when nobody beats Rob).
+>
+> | Format | Eligible Accounts | Prize | Entry Cost |
+> | :--- | :--- | :--- | :--- |
+> | Weekly return leaderboard vs. Rob Grzesik | Your own broker or a free practice account | **$50** to #1 who beats Rob (rollover bounty) | **$0** (Free, no credit card) |
+>
+> **[Join the Free Competition →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Run your first AI backtest
 

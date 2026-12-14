@@ -23,48 +23,6 @@ Why build with LumiBot?
 * **Free fundamental data:** SEC income statements, balance sheets, cash flow and ready-made ratios (P/E, margins, growth) as they were known on each date, so backtests never see the future. :doc:`Fundamental data <fundamentals>`.
 * **The decision reaches a broker.** Inspect orders, fills and decision records. :doc:`How execution works <execution_gap>`.
 
-.. _connect-your-ai-assistant:
-
-Connect your AI assistant
-**************************
-
-**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
-research data and tools to build, backtest and deploy strategies. The assistant
-helps write and test your code; agents **inside** your strategy make its trading
-decisions while it runs.
-
-.. include:: _snippets/botspot_mcp_callout.rst
-
-Connecting is free; hosted usage depends on your plan.
-For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
-Your running strategy's agents can get research tools too:
-:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
-
-Build Faster or Compete With AI
-*******************************
-
-.. container:: lumibot-two-lane-grid
-
-   .. container:: lumibot-entry-card lumibot-lane-card
-
-      **BotSpot Cloud & MCP**
-
-      Run hosted backtests, access SEC and market data, schedule live cloud bots, and connect Claude, ChatGPT, Codex, or Cursor.
-
-      .. raw:: html
-
-         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-cloud" href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot&amp;utm_content=home_top_cloud">Explore BotSpot Cloud &amp; MCP</a></p>
-
-   .. container:: lumibot-entry-card lumibot-lane-card lumibot-lane-card-challenge
-
-      **Free Weekly AI Trading Competition (Win $50)**
-
-      Compete against Rob Grzesik (creator of LumiBot) using your broker or a free practice account for a chance to win $50. Free, no credit card.
-
-      .. raw:: html
-
-         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-challenge" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Join Free</a></p>
-
 Three ways to build a strategy
 *******************************
 
@@ -87,6 +45,60 @@ Three ways to build a strategy
       **Hybrid strategies**
 
       :ref:`Combine Python rules and AI decisions <first-hybrid-strategy>`.
+
+.. raw:: html
+
+   <section class="lumibot-banner-card lumibot-banner-competition" aria-label="Free Weekly AI Trading Competition">
+     <div class="lumibot-banner-kicker">
+       <span class="lumibot-banner-prize-tag">WIN $50</span>
+       <span class="lumibot-banner-eyebrow">FREE WEEKLY AI TRADING COMPETITION</span>
+     </div>
+     <h2 class="lumibot-banner-title">Beat Rob in the Free Weekly AI Trading Competition</h2>
+     <p class="lumibot-banner-copy">Compete against Rob Grzesik (creator of LumiBot) with a free practice account or your own broker. Beat Rob's weekly return for $50, with a rollover bounty whenever nobody beats him.</p>
+     <ul class="lumibot-banner-meta">
+       <li>Free practice or real account</li>
+       <li>Beat Rob's weekly return for $50</li>
+       <li>Rollover bounty</li>
+     </ul>
+     <div class="lumibot-banner-actions">
+       <a class="lumibot-banner-btn lumibot-banner-btn-gold" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Join Free &#8594;</a>
+     </div>
+   </section>
+
+.. _connect-your-ai-assistant:
+
+Connect your AI assistant
+**************************
+
+**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
+research data and tools to build, backtest and deploy strategies. The assistant
+helps write and test your code; agents **inside** your strategy make its trading
+decisions while it runs.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Connecting is free; hosted usage depends on your plan.
+For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
+Your running strategy's agents can get research tools too:
+:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
+
+.. raw:: html
+
+   <section class="lumibot-banner-card lumibot-banner-cloud" aria-label="BotSpot Cloud Managed Hosting">
+     <div class="lumibot-banner-kicker">
+       <span class="lumibot-banner-eyebrow lumibot-banner-eyebrow-cloud">BOTSPOT CLOUD</span>
+     </div>
+     <h2 class="lumibot-banner-title">Run LumiBot 24/7 in Managed Cloud Hosting</h2>
+     <p class="lumibot-banner-copy">Deploy scheduled or always-on LumiBot strategies without managing servers, cron scripts, or broker token refreshes. Monitor live deployment logs, alerts, and built-in market data in one workspace.</p>
+     <ul class="lumibot-banner-meta lumibot-banner-meta-cloud">
+       <li>24/7 managed hosting</li>
+       <li>Live deployment logs &amp; alerts</li>
+       <li>Built-in market &amp; SEC data</li>
+     </ul>
+     <div class="lumibot-banner-actions">
+       <a class="lumibot-banner-btn lumibot-banner-btn-emerald" href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot&amp;utm_content=home_top_cloud">Explore BotSpot Cloud &#8594;</a>
+     </div>
+   </section>
 
 .. _first-ai-strategy:
 

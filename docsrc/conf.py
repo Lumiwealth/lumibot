@@ -285,13 +285,16 @@ def _generate_sitemap(app, exception):
 html_context = {
     'note': """
     <div class="important-note lumibot-site-note">
-        <div class="lumibot-site-note-eyebrow">FREE WEEKLY AI TRADING COMPETITION</div>
-        <h3 class="lumibot-site-note-title">Free Weekly AI Trading Competition (Win $50)</h3>
-        <p class="lumibot-site-note-copy">Compete against Rob Grzesik (creator of LumiBot) using your broker or a free practice account for a chance to win $50. Free, no credit card.</p>
-        <p class="lumibot-site-note-copy"><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies with built-in market data.</p>
+        <div class="lumibot-site-note-kicker">
+            <span class="lumibot-banner-prize-tag">WIN $50</span>
+            <span class="lumibot-site-note-eyebrow">FREE WEEKLY AI TRADING COMPETITION</span>
+        </div>
+        <h3 class="lumibot-site-note-title">Beat Rob in the Free Weekly AI Trading Competition (Win $50)</h3>
+        <p class="lumibot-site-note-copy">Compete against Rob Grzesik (creator of LumiBot) using your own broker or a free practice account. Beat Rob's weekly return for a chance to win $50, with rollover bounty when nobody beats him.</p>
+        <p class="lumibot-site-note-copy lumibot-site-note-cloud"><strong>BotSpot Cloud:</strong> Run 24/7 managed LumiBot strategies with live deployment logs, alerts, and built-in market data.</p>
         <div class="lumibot-site-note-actions">
-            <a class="lumibot-site-note-btn-primary" data-footer-challenge-link="1" href="https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Join Free</a>
-            <a class="lumibot-site-note-btn-secondary" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &amp; MCP</a>
+            <a class="lumibot-site-note-btn-primary" data-footer-challenge-link="1" href="https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Join Free &#8594;</a>
+            <a class="lumibot-site-note-btn-secondary" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &#8594;</a>
         </div>
     </div>
     """

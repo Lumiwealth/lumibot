@@ -336,6 +336,10 @@ const posthog = {
     const flags = flagsNow();
     return Object.prototype.hasOwnProperty.call(flags, key) ? flags[key] : undefined;
   },
+  getFeatureFlagPayload: (key) => {
+    const payloads = scenario.payloads || {};
+    return Object.prototype.hasOwnProperty.call(payloads, key) ? payloads[key] : undefined;
+  },
 };
 const store = {};
 if (scenario.dismissedRibbon) {
@@ -372,6 +376,7 @@ function describeRibbon(el) {
   const closeBtn = inside.find((n) => n.matches('.lumibot-challenge-ribbon-close'));
   return {
     arm: el.getAttribute('data-experiment-arm'),
+    copyVariant: el.getAttribute('data-ribbon-copy-variant'),
     ariaLabel: el.getAttribute('aria-label'),
     hasBadge: Boolean(badge),
     prize: prize ? prize.textContent : null,
@@ -435,13 +440,14 @@ console.log(JSON.stringify({
 
 def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1,
                         callout_bottom=1400, inner_height=800, host="https://lumibot.lumiwealth.com",
-                        dismissed_ribbon=False, dismiss_ribbon_click=False):
+                        dismissed_ribbon=False, dismiss_ribbon_click=False, payloads=None):
     """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback)."""
     node = shutil.which("node")
     assert node, "Node.js is required for the documentation JavaScript contract test"
     scenario = {
         "url": f"{host}{path}",
         "flags": flags,
+        "payloads": payloads or {},
         "layout": DEFAULT_LAYOUT if layout is None else layout,
         "links": AUTHORED_LINKS,
         "footerChallengeUrl": FOOTER_CHALLENGE_URL,
@@ -787,10 +793,47 @@ def test_local_preview_query_params_work_only_on_localhost_without_posthog():
     assert prod["trailersCount"] == 0
 
 
-def test_challenge_ribbon_and_footer_styles_use_docs_theme_variables():
+def test_challenge_ribbon_supports_optional_payload_copy_variants_without_extra_flags():
+    for variant, expected_prize, expected_cta in (
+        ("curiosity_no_dollar", "Can You Beat Rob?", "Enter Free \u2192"),
+        ("bounty_rollover", "$50 Bounty", "Claim Your Spot \u2192"),
+        ("creator_duel", "Win $50", "Compete Free \u2192"),
+    ):
+        res = run_docs_experiment(
+            {CHALLENGE_FLAG: "challenge"},
+            payloads={CHALLENGE_FLAG: {"copy_variant": variant}},
+        )
+        # Never calls any extra feature flag; #684550 exposures stay identical.
+        assert res["flagCalls"] == [
+            {"key": CHALLENGE_FLAG, "options": {"send_event": False}},
+            {"key": CHALLENGE_FLAG, "options": None},
+        ]
+        assert len(res["ribbons"]) == 1
+        ribbon = res["ribbons"][0]
+        assert ribbon["copyVariant"] == variant
+        assert ribbon["prize"] == expected_prize
+        assert ribbon["ctaDesktop"] == expected_cta
+        for text in (ribbon["prize"], ribbon["desktopCopy"], ribbon["mobileCopy"], ribbon["ctaDesktop"]):
+            assert "\u2014" not in text and "\u2013" not in text and " - " not in text
+            assert "1-week" not in text.lower() and "live build" not in text.lower()
+
+    # Localhost preview supports ?ribbon_copy= without touching PostHog.
+    local_var = run_docs_experiment(
+        {},
+        host="http://127.0.0.1:8765",
+        path="/index.html?challenge_ab=challenge&ribbon_copy=creator_duel",
+        flag_callbacks=0,
+    )
+    assert local_var["flagCalls"] == []
+    assert local_var["ribbons"][0]["copyVariant"] == "creator_duel"
+    assert local_var["ribbons"][0]["ctaDesktop"] == "Compete Free \u2192"
+
+
+def test_challenge_ribbon_and_footer_styles_use_obsidian_design_system():
     css = CUSTOM_CSS.read_text(encoding="utf-8")
     assert ".lumibot-bootcamp-trailer" not in css
     assert ".lumibot-challenge-ribbon-badge" not in css
+    assert ".lumibot-two-lane-grid" not in css
     ribbon = re.search(r"\.lumibot-challenge-ribbon\s*\{([^}]*)\}", css)
     assert ribbon
     ribbon_body = ribbon.group(1).lower()
@@ -806,10 +849,17 @@ def test_challenge_ribbon_and_footer_styles_use_docs_theme_variables():
     assert ribbon_cta
     cta_body = ribbon_cta.group(1).lower()
     assert "#f59e0b" in cta_body and "#0b1220" in cta_body
+
+    # Obsidian hero system for MCP callout, homepage banners, and inner-page footer.
+    mcp_card = re.search(r"\.admonition\.botspot-mcp-callout\s*\{([^}]*)\}", css)
+    assert mcp_card and "#0b1120" in mcp_card.group(1).lower() and "16px" in mcp_card.group(1).lower()
+    mcp_btn = re.search(r"(?m)^\.botspot-mcp-cta-btn,[^{]*\{([^}]*)\}", css)
+    assert mcp_btn and "#38bdf8" in mcp_btn.group(1).lower() and "#08111f" in mcp_btn.group(1).lower()
+
     site_note = re.search(r"\.lumibot-site-note\s*\{([^}]*)\}", css)
-    assert site_note and "var(--color-background-secondary)" in site_note.group(1)
-    assert "var(--color-background-border)" in site_note.group(1)
+    assert site_note and "#0b1120" in site_note.group(1).lower() and "16px" in site_note.group(1).lower()
     note_primary = re.search(r"\.lumibot-site-note-btn-primary[^{]*\{([^}]*)\}", css)
-    assert note_primary and "#f59e0b" in note_primary.group(1) and "#08111f" in note_primary.group(1)
+    assert note_primary and "#f59e0b" in note_primary.group(1).lower() and "#08111f" in note_primary.group(1).lower()
+
     for forbidden_rust in ("#c2410c", "#ea580c", "#9a3412"):
         assert forbidden_rust not in css.lower()

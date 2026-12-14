@@ -105,9 +105,22 @@ def test_home_strategy_choices_link_to_sections_in_the_same_order():
     home = _read("index")
     labels = ("first-ai-strategy", "first-python-backtest", "first-hybrid-strategy")
     assert home.index("Native AI trading") < home.index("Three ways to build a strategy")
-    assert home.index("Why build with LumiBot?") < home.index("Connect your AI assistant\n***") < home.index("Three ways to build a strategy")
+    assert (
+        home.index("Why build with LumiBot?")
+        < home.index("Three ways to build a strategy")
+        < home.index("lumibot-banner-competition")
+        < home.index("Connect your AI assistant\n***")
+        < home.index("lumibot-banner-cloud")
+        < home.index("Build an AI-native strategy")
+    )
     readme = (ROOT / "README.md").read_text()
-    assert readme.index("## Why LumiBot?") < readme.index("## Connect your AI assistant") < readme.index("## Three ways to build a strategy")
+    assert (
+        readme.index("## Why LumiBot?")
+        < readme.index("## Three ways to build a strategy")
+        < readme.index("## Connect your AI assistant")
+        < readme.index("## Free Weekly AI Trading Competition")
+        < readme.index("## Run your first AI backtest")
+    )
     choices = home[home.index("Three ways to build a strategy"):home.index(".. _first-ai-strategy:")]
     for label in labels:
         assert f"<{label}>`" in choices
@@ -120,12 +133,12 @@ def test_home_strategy_choices_link_to_sections_in_the_same_order():
     )
 
 
-# October 26: replace broken client deep links and duplicate rows with one guide CTA.
+# Replace broken client deep links and duplicate rows with one bold setup CTA.
 def test_connect_cta_has_one_destination_and_no_client_install_badges():
     snippet = (DOCSRC / "_snippets" / "botspot_mcp_connect.rst").read_text()
     assert snippet.count('<a ') == 1
     assert 'href="https://botspot.trade/agents"' in snippet
-    assert "Connect ChatGPT, Claude or another agent to your broker" in snippet
+    assert "Connect Claude, ChatGPT or Codex" in snippet
     assert "<img" not in snippet
     assert not (DOCSRC / "_snippets" / "botspot_mcp_install_buttons.rst").exists()
     for source in [*_all_doc_sources(), ROOT / "README.md"]:
@@ -248,19 +261,22 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "ytimg" not in above_why.lower()
     assert "watch last week" not in readme.lower()
 
-    # Crisp text-only Competition callout sits BELOW the core product explanation and strategy paths.
+    # Exact Rob Dec 14 README order: Why -> Three ways -> tight MCP -> prominent Competition -> AI code.
     assert (
         readme.index("## Why LumiBot?")
-        < readme.index("## Connect your AI assistant")
         < readme.index("## Three ways to build a strategy")
-        < readme.index("## Free Weekly AI Trading Competition")
+        < readme.index("## Connect your AI assistant")
+        < readme.index("## Free Weekly AI Trading Competition (Win $50)")
         < readme.index("## Run your first AI backtest")
     )
+    mcp_section = readme.split("## Connect your AI assistant", 1)[1].split("## Free Weekly AI Trading Competition", 1)[0]
+    assert len([line for line in mcp_section.splitlines() if line.strip()]) <= 6
     competition = readme.split("## Free Weekly AI Trading Competition", 1)[1].split("## Run your first AI backtest", 1)[0]
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition" in competition
     assert "Join the Free Competition" in competition
     assert "Rob Grzesik (creator of LumiBot)" in competition
     assert "free weekly AI trading competition" in competition
+    assert "rollover" in competition.lower() or "roll over" in competition.lower()
     assert "1-week" not in competition.lower()
     assert "$50" in competition
     assert "<img" not in competition.lower()
@@ -287,16 +303,33 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "youtube.com" not in setup_py.lower()
 
     home = _read("index")
-    assert home.index("Connect your AI assistant\n***") < home.index("Build Faster or Compete With AI\n***") < home.index("Three ways to build a strategy")
-    home_split = home.split("Build Faster or Compete With AI\n", 1)[1].split("Three ways to build a strategy", 1)[0]
-    assert "https://botspot.trade/agents?" in home_split
-    assert "https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge" in home_split or "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=home_top_challenge" in home_split
-    assert "Free Weekly AI Trading Competition (Win $50)" in home_split
-    assert "1-week" not in home_split.lower()
-    assert "Rob Grzesik" in home_split
-    assert "Win $50" in home_split
-    assert "\u2014" not in home_split and "\u2013" not in home_split and " - " not in home_split
-    assert "self-paced" not in home_split.lower() and "no pressure" not in home_split.lower()
+    assert "Build Faster or Compete With AI" not in home
+    assert "lumibot-two-lane-grid" not in home
+    assert (
+        home.index("Why build with LumiBot?")
+        < home.index("Three ways to build a strategy")
+        < home.index("lumibot-banner-competition")
+        < home.index("Connect your AI assistant\n***")
+        < home.index("lumibot-banner-cloud")
+        < home.index("Build an AI-native strategy")
+    )
+    home_comp = home.split("lumibot-banner-competition", 1)[1].split("Connect your AI assistant\n", 1)[0]
+    assert "https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge" in home_comp
+    assert "Beat Rob in the Free Weekly AI Trading Competition" in home_comp
+    assert "WIN $50" in home_comp
+    assert "Rob Grzesik" in home_comp
+    assert "rollover bounty" in home_comp.lower()
+    assert "1-week" not in home_comp.lower()
+    assert "\u2014" not in home_comp and "\u2013" not in home_comp and " - " not in home_comp
+    assert "self-paced" not in home_comp.lower() and "no pressure" not in home_comp.lower()
+
+    home_cloud = home.split("lumibot-banner-cloud", 1)[1].split("Build an AI-native strategy", 1)[0]
+    assert "https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot&amp;utm_content=home_top_cloud" in home_cloud
+    assert "Explore BotSpot Cloud" in home_cloud
+    # BotSpot Cloud card must NOT duplicate the BotSpot MCP pitch.
+    assert "MCP" not in home_cloud
+    assert "Claude" not in home_cloud and "ChatGPT" not in home_cloud and "Codex" not in home_cloud
+    assert "\u2014" not in home_cloud and "\u2013" not in home_cloud and " - " not in home_cloud
 
     start_here = home.split(":caption: Start here", 1)[1].split(".. toctree::", 1)[0]
     assert "https://botspot.trade/sales" not in start_here
@@ -311,6 +344,7 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge" in note_block
     assert 'data-footer-challenge-link="1"' in note_block
     assert "Free Weekly AI Trading Competition (Win $50)" in note_block
+    assert "Explore BotSpot Cloud" in note_block
     assert "1-week" not in note_block.lower()
     assert "Join Free" in note_block
     assert "youtube" not in note_block.lower()

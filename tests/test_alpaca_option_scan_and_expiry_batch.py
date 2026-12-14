@@ -57,7 +57,7 @@ class _RecordingOptionClient:
 
 
 def test_sibling_strike_scan_batches_remaining_strikes_with_identical_prices(monkeypatch, tmp_path):
-    """A naive 1-by-1 strike loop after get_chains() auto-batches on the 2nd miss."""
+    """A naive 1-by-1 strike loop after get_chains() auto-batches on the 3rd miss (preserving 2-leg spreads)."""
     expiry = date(2026, 8, 21)
     strikes = [600.0, 605.0, 610.0, 615.0, 620.0, 625.0, 630.0, 635.0]
     rows = {
@@ -83,9 +83,10 @@ def test_sibling_strike_scan_batches_remaining_strikes_with_identical_prices(mon
     scanned._datetime = _NY_TZ.localize(datetime(2026, 8, 4, 15, 0))
     got = [scanned.get_last_price(_opt(s, expiry, "PUT")) for s in strikes]
     assert got == expected
-    # Miss 1 loads 1 contract; miss 2 detects the scan and batches the remaining 7 contracts,
-    # and empty-contract backfills batch together instead of firing 1 request per strike!
-    assert len(scanned._option_client.requests) <= 4, scanned._option_client.requests
+    # Misses 1 and 2 load 1 contract each (so 2-leg vertical spreads and Iron Condors never trigger
+    # a 150-324 strike dump); miss 3 detects a strike scan and batches the remaining 6 contracts,
+    # and repeated empty-contract backfills batch together instead of firing 1 request per strike!
+    assert len(scanned._option_client.requests) <= 7, scanned._option_client.requests
     assert any(len(req) >= 5 for req in scanned._option_client.requests), scanned._option_client.requests
 
 

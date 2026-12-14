@@ -499,6 +499,17 @@ def _remote_get(client, manager, path: Path) -> bytes | None:
     return body
 
 
+def _is_precondition_failed(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = str((response.get("Error") or {}).get("Code") or "")
+        status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        if code in {"PreconditionFailed", "ConditionalRequestConflict"} or status in {409, 412}:
+            return True
+    text = str(exc)
+    return "PreconditionFailed" in text or "412" in text
+
+
 def _remote_put(client, manager, path: Path, body: bytes) -> None:
     key = manager.remote_key_for(path)
     if key is None:
@@ -519,6 +530,35 @@ def _remote_put(client, manager, path: Path, body: bytes) -> None:
         raise
     _count(uploads=1, upload_bytes=len(body), upload_ms=(time.perf_counter() - started) * 1000)
     _telemetry("upload", "shared_bars_s3", path, nbytes=len(body), seconds=time.perf_counter() - started)
+
+
+def _remote_put_if_absent(client, manager, path: Path, body: bytes) -> bool:
+    """Upload ``body`` directly using S3 ``IfNoneMatch='*'`` to skip a redundant pre-PUT GET.
+
+    Returns True when the conditional upload succeeded. Returns False when the object already
+    exists (412 PreconditionFailed) or the client does not accept ``IfNoneMatch`` so the caller
+    can fall back to GET + merge + PUT safely.
+    """
+    if not hasattr(client, "put_object"):
+        return False
+    key = manager.remote_key_for(path)
+    if key is None:
+        return True
+    bucket = manager._settings.bucket
+    started = time.perf_counter()
+    try:
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+    except TypeError:
+        return False
+    except Exception as exc:
+        if _is_precondition_failed(exc):
+            return False
+        _count(upload_errors=1)
+        _telemetry("upload_error", "shared_bars_s3", path)
+        raise
+    _count(uploads=1, upload_bytes=len(body), upload_ms=(time.perf_counter() - started) * 1000)
+    _telemetry("upload", "shared_bars_s3", path, nbytes=len(body), seconds=time.perf_counter() - started)
+    return True
 
 
 # --------------------------------------------------------------------------- partition files
@@ -947,6 +987,14 @@ class _Store:
     # Local partition files this process downloaded or wrote itself. Such a file is read from
     # disk instead of S3 whenever it already answers the requested range (see ``_local_covering``).
     _downloaded: set[str] = set()
+    # Remote keys confirmed absent during ``load()`` so ``save()`` can use conditional PUT
+    # (``IfNoneMatch="*"``) instead of issuing a second S3 GET before every PUT.
+    _remote_known_absent: set[str] = set()
+    # Consecutive 404 miss counts per legacy (provider, scope) with 0 hits; after the threshold,
+    # stop burning S3 GETs probing a dead pre-shared legacy scope for the rest of this process.
+    LEGACY_SCOPE_MAX_CONSECUTIVE_MISSES = 32
+    _legacy_miss_counts: dict[tuple[str, str], int] = {}
+    _legacy_has_hit: set[tuple[str, str]] = set()
 
     def __init__(self):
         self.client, self.manager = _remote()
@@ -963,9 +1011,14 @@ class _Store:
                     _write_local(path, body)
                     with self._memory_lock:
                         self._downloaded.add(str(path))
+                        self._remote_known_absent.discard(str(path))
                 except OSError:
                     pass
                 return body
+            with self._memory_lock:
+                if len(self._remote_known_absent) > 32_768:
+                    self._remote_known_absent.clear()
+                self._remote_known_absent.add(str(path))
         try:
             return path.read_bytes() if path.exists() else None
         except OSError:
@@ -1034,10 +1087,23 @@ class _Store:
             adjusted series); an adopted partition is then written once under the shared path.
             """
             for old in part.series.legacy:
+                scope_key = (old.provider, str(old.effective_scope or ""))
+                with self._memory_lock:
+                    if (
+                        scope_key not in self._legacy_has_hit
+                        and self._legacy_miss_counts.get(scope_key, 0) >= self.LEGACY_SCOPE_MAX_CONSECUTIVE_MISSES
+                    ):
+                        continue
                 old_path = _series_dir(old) / part.path.name
                 old_body = self._load_bytes(old_path)
                 if not old_body:
+                    with self._memory_lock:
+                        if scope_key not in self._legacy_has_hit:
+                            self._legacy_miss_counts[scope_key] = self._legacy_miss_counts.get(scope_key, 0) + 1
                     continue
+                with self._memory_lock:
+                    self._legacy_has_hit.add(scope_key)
+                    self._legacy_miss_counts.pop(scope_key, None)
                 old_part = _decode_partition(_Partition(old, part.start, part.stop, old_path), old_body)
                 if not old_part.coverage and not old_part.empty:
                     continue
@@ -1174,6 +1240,12 @@ class _Store:
         def write_and_upload(remote_allowed: bool = True):
             local, encoded = self._write_merged(part)
             if not remote_allowed:
+                return
+            with self._memory_lock:
+                was_absent = str(path) in self._remote_known_absent
+                if was_absent:
+                    self._remote_known_absent.discard(str(path))
+            if was_absent and _remote_put_if_absent(client, manager, path, encoded):
                 return
             remote_bytes = _remote_get(client, manager, path)
             if remote_bytes is None:
@@ -1589,3 +1661,6 @@ def _reset_process_memory() -> None:
         _Store._memory_bytes = 0
         _Store._manifests.clear()
         _Store._downloaded.clear()
+        _Store._remote_known_absent.clear()
+        _Store._legacy_miss_counts.clear()
+        _Store._legacy_has_hit.clear()

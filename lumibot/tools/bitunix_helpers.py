@@ -27,6 +27,45 @@ class BitUnixClient:
         self.timeout = timeout
         self._session = session
 
+    def _nonce(self) -> str:
+        return os.urandom(16).hex()
+
+    def _timestamp(self) -> str:
+        return str(int(time.time() * 1000))
+
+    def _sign(self, params: Dict[str, Any], body: Optional[Dict[str, Any] | str], nonce: str, timestamp: str) -> str:
+        """
+        Generate signature per BitUnix API docs:
+        digest = SHA256(nonce + timestamp + apiKey + queryParams + bodyJson)
+        sign = SHA256(digest + secretKey)
+        """
+        # Prepare sorted query string: concatenated key and value, sorted by key
+        qp = ''.join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
+        # Prepare compact JSON body string without spaces; empty dict `{}` serializes as "{}"
+        body_str = self._serialize_body(body)
+        # Never log the digest input, digest, sign input, or signature: they contain or are
+        # derived from the API key and secret key, and debug logs are shipped to log sinks.
+        digest_input = nonce + timestamp + self.api_key + qp + body_str
+        # First SHA-256 hash
+        digest = hashlib.sha256(digest_input.encode('utf-8')).hexdigest()
+        # Second SHA-256 hash over digest + secret. Bitunix's API spec requires this
+        # double SHA-256 request signature; it is not password hashing.
+        sign_input = digest + self.secret_key
+        return hashlib.sha256(sign_input.encode('utf-8')).hexdigest()
+
+    def _headers(self, params: Dict[str, Any], body: Optional[Dict[str, Any] | str]) -> Dict[str, str]:
+        nonce     = self._nonce()
+        timestamp = self._timestamp()
+        sign      = self._sign(params, body, nonce, timestamp)
+
+        return {
+            **self.DEFAULT_HEADERS,
+            "api-key":   self.api_key,
+            "nonce":     nonce,
+            "timestamp": timestamp,
+            "sign":      sign,
+        }
+
     @property
     def session(self):
         if self._session is None:
@@ -44,12 +83,6 @@ class BitUnixClient:
     def session(self, value: Any) -> None:
         self._session = value
 
-    def _nonce(self) -> str:
-        return os.urandom(16).hex()
-
-    def _timestamp(self) -> str:
-        return str(int(time.time() * 1000))
-
     @staticmethod
     def _serialize_body(body: Optional[Dict[str, Any] | str]) -> str:
         if isinstance(body, str):
@@ -57,50 +90,6 @@ class BitUnixClient:
         if body is None:
             return ""
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False)
-
-    def _sign(
-        self,
-        params: Dict[str, Any],
-        body: Optional[Dict[str, Any] | str],
-        nonce: str,
-        timestamp: str,
-    ) -> str:
-        """
-        Generate signature per BitUnix API docs:
-        digest = SHA256(nonce + timestamp + apiKey + queryParams + bodyJson)
-        sign = SHA256(digest + secretKey)
-        """
-        # Prepare sorted query string: concatenated key and value, sorted by key
-        qp = "".join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
-        # Prepare compact JSON body string without spaces; empty dict `{}` serializes as "{}"
-        # so the signed string always matches the transmitted body byte-for-byte.
-        body_str = self._serialize_body(body)
-        # Never log the digest input, digest, sign input, or signature: they contain or are
-        # derived from the API key and secret key, and debug logs are shipped to log sinks.
-        digest_input = nonce + timestamp + self.api_key + qp + body_str
-        # First SHA-256 hash
-        digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
-        # Second SHA-256 hash over digest + secret. Bitunix's API spec requires this
-        # double SHA-256 request signature; it is not password hashing.
-        sign_input = digest + self.secret_key
-        return hashlib.sha256(sign_input.encode("utf-8")).hexdigest()
-
-    def _headers(
-        self,
-        params: Dict[str, Any],
-        body: Optional[Dict[str, Any] | str],
-    ) -> Dict[str, str]:
-        nonce = self._nonce()
-        timestamp = self._timestamp()
-        sign = self._sign(params, body, nonce, timestamp)
-
-        return {
-            **self.DEFAULT_HEADERS,
-            "api-key": self.api_key,
-            "nonce": nonce,
-            "timestamp": timestamp,
-            "sign": sign,
-        }
 
     def _request(
         self,

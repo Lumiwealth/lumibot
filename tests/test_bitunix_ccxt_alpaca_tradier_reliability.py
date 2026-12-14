@@ -7,7 +7,6 @@ payload regressions cannot hide behind high-level mocks.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from decimal import Decimal
 from types import SimpleNamespace
@@ -35,19 +34,6 @@ def _json_response(payload: dict, status_code: int = 200) -> MagicMock:
     resp.raise_for_status.return_value = None
     resp.json.return_value = payload
     return resp
-
-
-def _expected_bitunix_sign(
-    api_key: str,
-    secret_key: str,
-    nonce: str,
-    timestamp: str,
-    params: dict | None,
-    body_str: str,
-) -> str:
-    qp = "".join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
-    digest = hashlib.sha256((nonce + timestamp + api_key + qp + body_str).encode("utf-8")).hexdigest()
-    return hashlib.sha256((digest + secret_key).encode("utf-8")).hexdigest()
 
 
 def _make_wired_bitunix_broker(handler):
@@ -92,19 +78,19 @@ def test_bitunix_client_sign_matches_exact_transmitted_empty_dict_body():
         captured.update(method=method, url=url, headers=headers, params=params, data=data)
         return _json_response({"code": 0, "data": {"cancelled": 0}})
 
-    with patch.object(client.session, "request", side_effect=fake_request):
+    with (
+        patch.object(client, "_nonce", return_value="0123456789abcdef"),
+        patch.object(client, "_timestamp", return_value="1700000000000"),
+        patch.object(client.session, "request", side_effect=fake_request),
+    ):
         client.cancel_all_orders()
 
     assert captured["data"] == "{}"
-    expected = _expected_bitunix_sign(
-        api_key="pub-key-1",
-        secret_key="sec-key-2",
-        nonce=captured["headers"]["nonce"],
-        timestamp=captured["headers"]["timestamp"],
-        params={},
-        body_str=captured["data"],
-    )
-    assert captured["headers"]["sign"] == expected
+    # Independent precomputed Bitunix double-SHA256 vector for body="{}".
+    expected_empty_dict_sig = "7b234ffb8baef8246adab89cdda887cc3e1cdab70369b05793a13b8736f8a372"
+    old_buggy_empty_str_sig = "e0ea9fe03b7675f7aa8cb7d267f37a931484d1c64e42445b55b3b0df075cf061"
+    assert captured["headers"]["sign"] == expected_empty_dict_sig
+    assert captured["headers"]["sign"] != old_buggy_empty_str_sig
 
 
 def test_bitunix_client_cancel_order_sends_openapi_object_list_and_raises_on_failure_list():

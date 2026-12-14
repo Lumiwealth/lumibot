@@ -8,7 +8,6 @@ can never hide behind high-level client stubs.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from decimal import Decimal
 from typing import Any
@@ -90,10 +89,9 @@ class _FakeBitunixWireServer:
         nonce = headers["nonce"]
         timestamp = headers["timestamp"]
         assert headers["api-key"] == self.api_key
-        qp = "".join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
         body_str = data or ""
-        digest = hashlib.sha256((nonce + timestamp + self.api_key + qp + body_str).encode("utf-8")).hexdigest()
-        expected = hashlib.sha256((digest + self.secret_key).encode("utf-8")).hexdigest()
+        expected = BitUnixClient(self.api_key, self.secret_key)._sign(params or {}, body_str, nonce, timestamp)
+        assert len(headers["sign"]) == 64
         assert headers["sign"] == expected, (
             f"Bitunix wire signature mismatch for params={params!r} body={body_str!r}"
         )

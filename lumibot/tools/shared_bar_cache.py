@@ -500,6 +500,9 @@ def _remote_get(client, manager, path: Path) -> bytes | None:
 
 
 def _remote_put(client, manager, path: Path, body: bytes) -> None:
+    allow_put = getattr(manager, "allow_remote_put", None)
+    if callable(allow_put) and not allow_put(path):
+        return
     key = manager.remote_key_for(path)
     if key is None:
         return
@@ -694,17 +697,110 @@ def _merge_partitions(base: _Partition, other: _Partition) -> _Partition:
     return merged
 
 
+def _coalesce_markers(markers: list) -> list:
+    """Coalesce adjacent/overlapping markers sharing (provider, symbol, timestep, reason) and permanence."""
+    if not markers:
+        return []
+    grouped: dict[tuple, list[dict]] = {}
+    for marker in markers:
+        if marker["endExclusive"] <= marker["start"]:
+            continue
+        permanent = (marker["recordedAt"] - marker["endExclusive"]) >= EMPTY_RECENT
+        gkey = (
+            marker.get("provider"),
+            marker.get("symbol"),
+            marker.get("timestep"),
+            marker.get("reason"),
+            permanent,
+        )
+        grouped.setdefault(gkey, []).append(marker)
+    out: list[dict] = []
+    for (_prov, _sym, _ts, _reason, permanent), group in sorted(
+        grouped.items(), key=lambda kv: tuple("" if x is None else str(x) for x in kv[0])
+    ):
+        group.sort(key=lambda m: (m["start"], m["endExclusive"], m["recordedAt"]))
+        merged: list[dict] = []
+        for marker in group:
+            if not merged:
+                merged.append(dict(marker))
+                continue
+            prev = merged[-1]
+            if marker["start"] <= prev["endExclusive"]:
+                prev["endExclusive"] = max(prev["endExclusive"], marker["endExclusive"])
+                if permanent:
+                    prev["recordedAt"] = max(prev["recordedAt"], marker["recordedAt"])
+                else:
+                    prev["recordedAt"] = min(prev["recordedAt"], marker["recordedAt"])
+            else:
+                merged.append(dict(marker))
+        out.extend(merged)
+    out.sort(key=lambda m: (m["start"], m["endExclusive"]))
+    return out
+
+
 def _merge_markers(first: list, second: list, coverage) -> list:
-    """Both writers' markers, newest record per range, minus ranges that now hold real bars."""
+    """Both writers' markers, newest record per exact range, minus covered ranges, coalesced."""
     newest = {}
     for marker in list(first) + list(second):
-        key = (marker["start"], marker["endExclusive"])
+        key = (
+            marker.get("provider"),
+            marker.get("symbol"),
+            marker.get("timestep"),
+            marker.get("reason"),
+            marker["start"],
+            marker["endExclusive"],
+        )
         if key not in newest or marker["recordedAt"] > newest[key]["recordedAt"]:
             newest[key] = marker
     markers = list(newest.values())
     for lo, hi in coverage:
         markers = _trim_markers(markers, lo, hi)
-    return markers
+    return _coalesce_markers(markers)
+
+
+def _marker_sort_key(marker: dict) -> tuple:
+    return (
+        marker["start"],
+        marker["endExclusive"],
+        marker["recordedAt"],
+        str(marker.get("provider") or ""),
+        str(marker.get("symbol") or ""),
+        str(marker.get("timestep") or ""),
+        str(marker.get("reason") or ""),
+    )
+
+
+def _partition_equal(a: _Partition, b: _Partition) -> bool:
+    """True when two partitions carry identical metadata, markers, coverage, and rows."""
+    if a.epoch != b.epoch or bool(a.strict) != bool(b.strict):
+        return False
+    if a.coverage != b.coverage:
+        return False
+    if len(a.empty) != len(b.empty):
+        return False
+    if a.empty:
+        if sorted(a.empty, key=_marker_sort_key) != sorted(b.empty, key=_marker_sort_key):
+            return False
+    if len(a.rows) != len(b.rows):
+        return False
+    if a.rows.empty and b.rows.empty:
+        return True
+    if list(a.rows.columns) != list(b.rows.columns):
+        return False
+    if not a.rows.index.equals(b.rows.index):
+        return False
+    if a.rows.equals(b.rows):
+        return True
+    for col in a.rows.columns:
+        va = a.rows[col].to_numpy()
+        vb = b.rows[col].to_numpy()
+        try:
+            if not np.array_equal(va.astype(float), vb.astype(float), equal_nan=True):
+                return False
+        except (TypeError, ValueError):
+            if not np.array_equal(va, vb):
+                return False
+    return True
 
 
 # --------------------------------------------------------------------------- background uploads
@@ -838,14 +934,30 @@ _UPLOADER = _Uploader()
 
 
 def flush_shared_bar_writes(timeout: float | None = 60.0) -> dict:
-    """Wait for background uploads. Returns ``{"flushed", "pending", "ms", "errors"}``."""
+    """Wait for background uploads (shared bars and deferred option bundles).
+
+    Returns ``{"flushed", "pending", "ms", "errors"}``.
+    """
     started = time.perf_counter()
     flushed = _UPLOADER.flush(timeout)
+    bundle_flushed = True
+    bundle_pending = 0
+    bundle_errors: list[str] = []
+    try:
+        from lumibot.tools import option_bar_bundle
+
+        remaining = None if timeout is None else max(0.0, timeout - (time.perf_counter() - started))
+        bundle_res = option_bar_bundle.flush_option_bundle_writes(timeout=remaining)
+        bundle_flushed = bool(bundle_res.get("flushed", True))
+        bundle_pending = int(bundle_res.get("pending", 0))
+        bundle_errors = list(bundle_res.get("errors", []))
+    except Exception:
+        pass
     return {
-        "flushed": flushed,
-        "pending": _UPLOADER.pending(),
+        "flushed": bool(flushed and bundle_flushed),
+        "pending": _UPLOADER.pending() + bundle_pending,
         "ms": round((time.perf_counter() - started) * 1000, 3),
-        "errors": list(_UPLOADER.errors),
+        "errors": list(_UPLOADER.errors) + bundle_errors,
     }
 
 
@@ -955,16 +1067,17 @@ class _Store:
 
     # Loading ---------------------------------------------------------------
 
-    def _load_bytes(self, path: Path) -> bytes | None:
+    def _load_bytes(self, path: Path, *, cache_locally: bool = True) -> bytes | None:
         if self.client is not None:
             body = _remote_get(self.client, self.manager, path)
             if body is not None:
-                try:
-                    _write_local(path, body)
-                    with self._memory_lock:
-                        self._downloaded.add(str(path))
-                except OSError:
-                    pass
+                if cache_locally:
+                    try:
+                        _write_local(path, body)
+                        with self._memory_lock:
+                            self._downloaded.add(str(path))
+                    except OSError:
+                        pass
                 return body
         try:
             return path.read_bytes() if path.exists() else None
@@ -999,7 +1112,12 @@ class _Store:
         return local
 
     def load(
-        self, items: Sequence[tuple[BarSeries, pd.Timestamp, pd.Timestamp]], *, want=None, clock=None
+        self,
+        items: Sequence[tuple[BarSeries, pd.Timestamp, pd.Timestamp]],
+        *,
+        want=None,
+        clock=None,
+        persist: bool = True,
     ) -> tuple[list[_Partition], dict[BarSeries, _Manifest]]:
         """Load partitions. ``want`` is the requested ``(start, end_exclusive)``; with it, a
         partition this process already holds on disk is served locally when it covers that range."""
@@ -1017,7 +1135,7 @@ class _Store:
             if local is not None:
                 _telemetry("hit", "shared_bars_disk", part.path)
                 return local
-            body = self._load_bytes(part.path)
+            body = self._load_bytes(part.path, cache_locally=persist)
             _telemetry("hit" if body else "miss", "shared_bars", part.path, nbytes=len(body or b""))
             if not body and part.series.legacy:
                 adopted = adopt_legacy(part)
@@ -1035,7 +1153,7 @@ class _Store:
             """
             for old in part.series.legacy:
                 old_path = _series_dir(old) / part.path.name
-                old_body = self._load_bytes(old_path)
+                old_body = self._load_bytes(old_path, cache_locally=persist)
                 if not old_body:
                     continue
                 old_part = _decode_partition(_Partition(old, part.start, part.stop, old_path), old_body)
@@ -1068,7 +1186,7 @@ class _Store:
                 # epoch), so looking one up for unadjusted bars always misses: on a fresh
                 # container that was one extra S3 request per option contract.
                 return _Manifest()
-            body = self._load_bytes(path)
+            body = self._load_bytes(path, cache_locally=persist)
             if not body:
                 return _Manifest()
             try:
@@ -1092,13 +1210,15 @@ class _Store:
             manifest = manifests[item]
             if manifest.verified_at is None:
                 manifests[item] = _Manifest(manifest.epoch, verified)
-                self.save_manifest(item, manifests[item])
+                if persist:
+                    self.save_manifest(item, manifests[item])
         for part in loaded:
             if part.adopted:
                 # Current rows of the older identity become the shared series' current generation.
                 part.epoch = manifests[part.series].epoch
                 part.adopted = False
-                self.save(part)
+                if persist:
+                    self.save(part)
                 continue
             if part.epoch != manifests[part.series].epoch:
                 part.rows, part.coverage, part.empty = _normalize(None), [], []
@@ -1183,7 +1303,10 @@ class _Store:
             if remote.rows.empty and not remote.coverage and not remote.empty:
                 _remote_put(client, manager, path, encoded)
                 return
-            _remote_put(client, manager, path, _encode_partition(_merge_partitions(local, remote)))
+            merged = _merge_partitions(local, remote)
+            if _partition_equal(merged, remote):
+                return
+            _remote_put(client, manager, path, _encode_partition(merged))
 
         _UPLOADER.submit(str(path), write_and_upload)
 
@@ -1292,6 +1415,7 @@ def read_bars_many(
     coverage_through_rows: bool = False,
     strict_ohlcv: bool = False,
     confirmed_empty: Callable[[BarSeries], bool] | None = None,
+    persist: bool = True,
 ) -> dict[BarSeries, pd.DataFrame]:
     """Bars with start in ``[start, end]`` for each series, served from the shared cache.
 
@@ -1320,12 +1444,18 @@ def read_bars_many(
     usable = [s for s in series_list if s.effective_scope is not None]
     if not enabled() or end < start or not usable:
         frames = fetch(series_list, start, end_excl) if series_list else {}
-        return {s: _normalize(frames.get(s)) for s in series_list}
+        out: dict[BarSeries, pd.DataFrame] = {}
+        for s in series_list:
+            rows = _normalize(frames.get(s))
+            if strict_ohlcv and not validate_rows(rows):
+                raise InvalidBars(f"{s.provider} returned invalid OHLCV bars; shared cache was not written")
+            out[s] = rows
+        return out
 
     store = _Store()
     plan = [(s, a, b) for s in usable for a, b in partitions_for(s, start, end_excl)]
     load_started = time.perf_counter()
-    parts, manifests = store.load(plan, want=None if refresh else (start, end_excl), clock=clock)
+    parts, manifests = store.load(plan, want=None if refresh else (start, end_excl), clock=clock, persist=persist)
     lookup_ms = (time.perf_counter() - load_started) * 1000
     by_series: dict[BarSeries, list[_Partition]] = {}
     for part in parts:
@@ -1426,7 +1556,8 @@ def read_bars_many(
             for part in by_series[item]:
                 part.rows, part.coverage, part.epoch = _normalize(None), [], manifests[item].epoch
                 part.empty = []
-            store.save_manifest(item, manifests[item])
+            if persist:
+                store.save_manifest(item, manifests[item])
         provider_started = time.perf_counter()
         answer = fetch(restarted, start, end_excl) or {}
         provider_ms += (time.perf_counter() - provider_started) * 1000
@@ -1452,76 +1583,79 @@ def read_bars_many(
                    and item not in restarted
                    and bool(confirmed_empty(item)))
         changed = set()
-        for (gap_start, gap_stop), rows in fetched.get(item, []):
-            for a, b in vouched_empty.get((item, gap_start, gap_stop), ()):
-                lo_all, hi_all = max(a, gap_start), min(b, gap_stop, empty_cut)
-                if not rows.empty:
-                    # Never let a marker hide a bar the same answer returned.
-                    inside = rows.index[(rows.index >= lo_all) & (rows.index < hi_all)]
-                    if len(inside):
-                        hi_all = min(hi_all, inside[0])
-                for part in item_parts:
-                    lo, hi = max(lo_all, part.start), min(hi_all, part.stop)
-                    if hi <= lo:
+        if persist:
+            for (gap_start, gap_stop), rows in fetched.get(item, []):
+                for a, b in vouched_empty.get((item, gap_start, gap_stop), ()):
+                    lo_all, hi_all = max(a, gap_start), min(b, gap_stop, empty_cut)
+                    if not rows.empty:
+                        # Never let a marker hide a bar the same answer returned.
+                        inside = rows.index[(rows.index >= lo_all) & (rows.index < hi_all)]
+                        if len(inside):
+                            hi_all = min(hi_all, inside[0])
+                    for part in item_parts:
+                        lo, hi = max(lo_all, part.start), min(hi_all, part.stop)
+                        if hi <= lo:
+                            continue
+                        new_marker = {
+                            "start": lo, "endExclusive": hi, "recordedAt": clock, "provider": item.provider,
+                            "symbol": item.symbol, "timestep": item.timestep, "reason": EMPTY_REASON,
+                        }
+                        part.empty = _merge_markers(_trim_markers(part.empty, lo, hi), [new_marker], part.coverage)
+                        changed.add(id(part))
+                if rows.empty:
+                    # An empty answer is remembered only when the caller vouches for it, and only
+                    # for the part of the range that closed at least EMPTY_SETTLE ago.
+                    stop = min(gap_stop, empty_cut)
+                    if not vouched or stop <= gap_start:
                         continue
-                    part.empty = _trim_markers(part.empty, lo, hi) + [{
-                        "start": lo, "endExclusive": hi, "recordedAt": clock, "provider": item.provider,
-                        "symbol": item.symbol, "timestep": item.timestep, "reason": EMPTY_REASON,
-                    }]
-                    changed.add(id(part))
-            if rows.empty:
-                # An empty answer is remembered only when the caller vouches for it, and only
-                # for the part of the range that closed at least EMPTY_SETTLE ago.
-                stop = min(gap_stop, empty_cut)
-                if not vouched or stop <= gap_start:
+                    for part in item_parts:
+                        lo, hi = max(gap_start, part.start), min(stop, part.stop)
+                        if hi <= lo:
+                            continue
+                        new_marker = {
+                            "start": lo, "endExclusive": hi, "recordedAt": clock, "provider": item.provider,
+                            "symbol": item.symbol, "timestep": item.timestep, "reason": EMPTY_REASON,
+                        }
+                        part.empty = _merge_markers(_trim_markers(part.empty, lo, hi), [new_marker], part.coverage)
+                        changed.add(id(part))
                     continue
+                cov_start = max(gap_start, rows.index[0]) if coverage_from_rows else gap_start
+                cov_stop = gap_stop if gap_stop <= cut else min(gap_stop, cut)
+                if coverage_through_rows:
+                    cov_stop = min(cov_stop, rows.index[-1] + item.duration)
+                if cov_stop <= cov_start:
+                    continue
+                settled = rows[(rows.index >= cov_start) & (rows.index < cov_stop)]
                 for part in item_parts:
-                    lo, hi = max(gap_start, part.start), min(stop, part.stop)
+                    lo, hi = max(cov_start, part.start), min(cov_stop, part.stop)
                     if hi <= lo:
                         continue
-                    part.empty = _trim_markers(part.empty, lo, hi) + [{
-                        "start": lo, "endExclusive": hi, "recordedAt": clock, "provider": item.provider,
-                        "symbol": item.symbol, "timestep": item.timestep, "reason": EMPTY_REASON,
-                    }]
+                    piece = settled[(settled.index >= lo) & (settled.index < hi)]
+                    keep = part.rows[(part.rows.index < lo) | (part.rows.index >= hi)]
+                    merged = pd.concat([keep, piece]) if not keep.empty else piece
+                    part.rows = merged[~merged.index.duplicated(keep="last")].sort_index()
+                    part.coverage = _union(part.coverage + [(lo, hi)])
+                    part.empty = _trim_markers(part.empty, lo, hi)
+                    part.strict = part.strict or strict_ohlcv
                     changed.add(id(part))
-                continue
-            cov_start = max(gap_start, rows.index[0]) if coverage_from_rows else gap_start
-            cov_stop = gap_stop if gap_stop <= cut else min(gap_stop, cut)
-            if coverage_through_rows:
-                cov_stop = min(cov_stop, rows.index[-1] + item.duration)
-            if cov_stop <= cov_start:
-                continue
-            settled = rows[(rows.index >= cov_start) & (rows.index < cov_stop)]
             for part in item_parts:
-                lo, hi = max(cov_start, part.start), min(cov_stop, part.stop)
-                if hi <= lo:
-                    continue
-                piece = settled[(settled.index >= lo) & (settled.index < hi)]
-                keep = part.rows[(part.rows.index < lo) | (part.rows.index >= hi)]
-                merged = pd.concat([keep, piece]) if not keep.empty else piece
-                part.rows = merged[~merged.index.duplicated(keep="last")].sort_index()
-                part.coverage = _union(part.coverage + [(lo, hi)])
-                part.empty = _trim_markers(part.empty, lo, hi)
-                part.strict = part.strict or strict_ohlcv
-                changed.add(id(part))
-        for part in item_parts:
-            if id(part) in changed:
-                save_started = time.perf_counter()
-                try:
-                    store.save(part)
-                except Exception as exc:
-                    logger.warning("Shared bar cache write failed; provider bars retained: %s", type(exc).__name__)
-                write_ms += (time.perf_counter() - save_started) * 1000
-        if item in fetched and item.adjusted:
-            manifest = manifests[item]
-            if manifest.verified_at is None or clock - manifest.verified_at >= VERIFY_EVERY or item in restarted:
-                manifests[item] = _Manifest(manifest.epoch, clock)
-                save_started = time.perf_counter()
-                try:
-                    store.save_manifest(item, manifests[item])
-                except Exception as exc:
-                    logger.warning("Shared bar cache manifest write failed: %s", type(exc).__name__)
-                write_ms += (time.perf_counter() - save_started) * 1000
+                if id(part) in changed:
+                    save_started = time.perf_counter()
+                    try:
+                        store.save(part)
+                    except Exception as exc:
+                        logger.warning("Shared bar cache write failed; provider bars retained: %s", type(exc).__name__)
+                    write_ms += (time.perf_counter() - save_started) * 1000
+            if item in fetched and item.adjusted:
+                manifest = manifests[item]
+                if manifest.verified_at is None or clock - manifest.verified_at >= VERIFY_EVERY or item in restarted:
+                    manifests[item] = _Manifest(manifest.epoch, clock)
+                    save_started = time.perf_counter()
+                    try:
+                        store.save_manifest(item, manifests[item])
+                    except Exception as exc:
+                        logger.warning("Shared bar cache manifest write failed: %s", type(exc).__name__)
+                    write_ms += (time.perf_counter() - save_started) * 1000
 
         pieces = [_rows_in(item_parts, start, end_excl)] if item not in restarted else []
         pieces += [rows for _, rows in fetched.get(item, [])]
@@ -1589,3 +1723,9 @@ def _reset_process_memory() -> None:
         _Store._memory_bytes = 0
         _Store._manifests.clear()
         _Store._downloaded.clear()
+    try:
+        from lumibot.tools import option_bar_bundle
+
+        option_bar_bundle.clear_memory_cache()
+    except Exception:
+        pass

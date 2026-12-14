@@ -1279,19 +1279,41 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
             ) from exc
 
     def funding_events(self, asset, start, end):
-        # Prefetch the run window once through the shared owner. Querying each
-        # empty simulated minute must not repeat HTTP or hide later settlements.
-        rows = self._cache_for(asset).get_funding_events(
-            asset, self._router.datetime_start, self._router.datetime_end)
-        if rows is None:
+        # Prefetch the run window once through the shared owner, then bisect in-memory on
+        # every simulated bar instead of calling get_funding_events / iterrows() every minute.
+        cache = self._cache_for(asset)
+        getter = cache.__dict__.get("get_funding_events")
+        win_start, win_end = self._router.datetime_start, self._router.datetime_end
+        memo_key = (id(cache), getter, asset, win_start, win_end)
+        memo = self.__dict__.setdefault("_funding_sorted", {})
+        if memo_key not in memo:
+            rows = cache.get_funding_events(asset, win_start, win_end)
+            if rows is None:
+                memo[memo_key] = None
+            else:
+                sorted_rows = sorted(rows, key=lambda r: r["timestamp"])
+                memo[memo_key] = (sorted_rows, [row["timestamp"] for row in sorted_rows])
+        hit = memo[memo_key]
+        if hit is None:
             return None
-        return [row for row in rows if start <= row["timestamp"] <= end]
+        sorted_rows, stamps = hit
+        lo = bisect.bisect_left(stamps, pd.Timestamp(start)) if stamps else 0
+        out = []
+        for row in sorted_rows[lo:]:
+            if not row["timestamp"] <= end:
+                break
+            if start <= row["timestamp"]:
+                out.append(dict(row))
+        return out
 
     def funding_coverage(self, asset):
         return self._cache_for(asset).get_funding_coverage(asset)
 
     def mark_at(self, asset, at):
-        return self._cache_for(asset).get_perpetual_mark(asset, at)
+        cache = self._cache_for(asset)
+        if getattr(cache, "_mark_prefetch_window", None) is None and self._router.datetime_start and self._router.datetime_end:
+            cache._mark_prefetch_window = (self._router.datetime_start, self._router.datetime_end)
+        return cache.get_perpetual_mark(asset, at)
 
     def _fetch_df(
         self,
@@ -1420,8 +1442,24 @@ class _BitunixPerpetualRoutingAdapter(_DataFrameRoutingAdapter):
             raise self._unavailable(exc, symbol) from exc
 
     def funding_events(self, asset: Asset, start, end):
-        rows = self._funding_rows(self.symbol_for(asset))
-        return [row for row in DataSourceBacktesting._perpetual_rows(rows) if start <= row["timestamp"] <= end]
+        symbol = self.symbol_for(asset)
+        fetcher = self.__dict__.get("_funding_rows")
+        cache = self.__dict__.setdefault("_funding_sorted", {})
+        hit = cache.get(symbol)
+        if hit is None or hit[0] is not fetcher:
+            rows = self._funding_rows(symbol)
+            normalized = DataSourceBacktesting._perpetual_rows(rows)
+            hit = (fetcher, normalized, [row["timestamp"] for row in normalized])
+            cache[symbol] = hit
+        _, normalized, stamps = hit
+        lo = bisect.bisect_left(stamps, pd.Timestamp(start)) if stamps else 0
+        out = []
+        for row in normalized[lo:]:
+            if not row["timestamp"] <= end:
+                break
+            if start <= row["timestamp"]:
+                out.append(dict(row))
+        return out
 
     def funding_coverage(self, asset: Asset) -> dict:
         """First and last settlement Bitunix publishes in the run window, and the usual spacing.

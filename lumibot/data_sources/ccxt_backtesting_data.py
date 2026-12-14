@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Any, Dict, Union
 
 import numpy as np
+import pandas as pd
 import pytz
 from pandas import DataFrame
 
@@ -153,6 +154,21 @@ class CcxtBacktestingData(DataSourceBacktesting):
         # CCXT stamps candles at their OPEN. Research may consume their OHLCV
         # only after the whole interval closes, not its future close/high/low.
         bar_duration, _ = self.convert_timestep_str_to_timedelta(timestep)
+        cutoff = end - bar_duration
+        if isinstance(data.index, pd.DatetimeIndex) and data.index.is_monotonic_increasing:
+            # PERF: O(log N) searchsorted + zero-mask slice instead of copying the entire
+            # history frame on every bar. Equivalent to `data[data.index + bar_duration <= end]`.
+            cutoff_ts = pd.Timestamp(cutoff)
+            if data.index.tz is not None:
+                cutoff_ts = cutoff_ts.tz_localize(data.index.tz) if cutoff_ts.tzinfo is None else cutoff_ts.tz_convert(data.index.tz)
+            elif cutoff_ts.tzinfo is not None:
+                cutoff_ts = cutoff_ts.tz_localize(None)
+            pos = int(data.index.searchsorted(cutoff_ts, side="right"))
+            if length is None:
+                return data.iloc[:pos]
+            start_pos = max(0, pos - int(length)) if length > 0 else pos
+            return data.iloc[start_pos:pos]
+
         result_data = data[data.index + bar_duration <= end]
 
         if length is None:
@@ -269,21 +285,29 @@ class CcxtBacktestingData(DataSourceBacktesting):
 
     def get_last_price(self, asset, timestep=None, quote=None, exchange=None, **kwargs) -> Union[float, Decimal, None]:
         """Takes an asset and returns the last known price of close"""
+        if isinstance(asset, str):
+            asset = Asset(symbol=asset, asset_type="crypto")
         if timestep is None:
             timestep = self.get_timestep()
 
-        bars = self.get_historical_prices(asset, 1, timestep=timestep, quote=quote, timeshift=None)
+        response = self._pull_source_symbol_bars(
+            asset,
+            1,
+            timestep=timestep,
+            timeshift=None,
+            quote=quote,
+            exchange=exchange,
+        )
 
-        if isinstance(bars, float):
-            return bars
-        elif bars is None or bars.df.empty:
+        if isinstance(response, float):
+            return response
+        if response is None or getattr(response, "empty", True):
             return None
 
-        df_local = bars.df
-        if hasattr(df_local, "iloc"):
-            close_ = df_local["close"].iat[0]
+        if hasattr(response, "iloc"):
+            close_ = response["close"].iat[-1]
         else:
-            close_ = df_local["close"][0]
+            close_ = response["close"][0]
         if isinstance(close_, np.int64):
             close_ = Decimal(close_.item())
         return close_

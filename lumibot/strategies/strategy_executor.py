@@ -1419,33 +1419,46 @@ class StrategyExecutor(Thread):
         )
 
         # Add positions column
-        positions_list = []
+        # PERF: Reuse the serialized minimal positions snapshot while tracked positions
+        # and their quantities have not changed (avoids hundreds of thousands of
+        # `Asset.to_minimal_dict()` allocations on high-frequency backtests).
         positions = self.strategy.get_positions()
-        for position in positions:
-            # IMPORTANT: Never put raw Asset objects into stats rows.
-            # They break parquet export (pyarrow cannot serialize arbitrary Python objects),
-            # and they bloat logs. Keep this minimal and JSON/parquet-friendly.
-            asset_value = getattr(position, "asset", None)
-            try:
-                if asset_value is not None and hasattr(asset_value, "to_minimal_dict"):
-                    asset_value = asset_value.to_minimal_dict()
-            except Exception:
-                # Fall back to a string representation to keep tracing resilient.
-                asset_value = str(asset_value)
+        filled_positions = getattr(getattr(self.strategy, "broker", None), "_filled_positions", None)
+        positions_rev = getattr(filled_positions, "revision", None)
+        pos_sig = (
+            positions_rev,
+            tuple((id(getattr(p, "asset", None)), getattr(p, "quantity", None)) for p in positions),
+        )
+        cached_positions = getattr(self, "_trace_positions_cache", None)
+        if cached_positions is not None and cached_positions[0] == pos_sig:
+            result["positions"] = list(cached_positions[1])
+        else:
+            positions_list = []
+            for position in positions:
+                # IMPORTANT: Never put raw Asset objects into stats rows.
+                # They break parquet export (pyarrow cannot serialize arbitrary Python objects),
+                # and they bloat logs. Keep this minimal and JSON/parquet-friendly.
+                asset_value = getattr(position, "asset", None)
+                try:
+                    if asset_value is not None and hasattr(asset_value, "to_minimal_dict"):
+                        asset_value = asset_value.to_minimal_dict()
+                except Exception:
+                    # Fall back to a string representation to keep tracing resilient.
+                    asset_value = str(asset_value)
 
-            quantity_value = getattr(position, "quantity", None)
-            try:
-                quantity_value = float(quantity_value) if quantity_value is not None else 0.0
-            except Exception:
-                quantity_value = 0.0
+                quantity_value = getattr(position, "quantity", None)
+                try:
+                    quantity_value = float(quantity_value) if quantity_value is not None else 0.0
+                except Exception:
+                    quantity_value = 0.0
 
-            pos_dict = {
-                "asset": asset_value,
-                "quantity": quantity_value,
-            }
-            positions_list.append(pos_dict)
-
-        result["positions"] = positions_list
+                pos_dict = {
+                    "asset": asset_value,
+                    "quantity": quantity_value,
+                }
+                positions_list.append(pos_dict)
+            self._trace_positions_cache = (pos_sig, tuple(positions_list))
+            result["positions"] = positions_list
 
         self.strategy._append_row(result)
         return result

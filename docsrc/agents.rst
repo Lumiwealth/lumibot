@@ -497,6 +497,8 @@ See :doc:`agents_canonical_demos` for all of them.
 
 The demo files are located at ``lumibot/example_strategies/agent_*.py`` and can be run directly after setting the required environment variables.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Frequently asked questions
 --------------------------
 

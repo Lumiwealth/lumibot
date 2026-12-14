@@ -194,11 +194,7 @@ Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_
 - **Monitor what the bot is doing.** Review logs, trades, account state, alerts, and decisions in one place so you can understand why a strategy acted.
 - **Use AI and MCP with broker context.** BotSpot can work from the web app, your phone, Telegram, Discord, Claude, ChatGPT, Codex, Cursor, and other MCP clients while keeping the broker and strategy context together.
 
-.. image:: ../docs/assets/readme/cta_deploy_on_botspot.png
-   :alt: Try connecting a broker and deploying a sample Lumibot strategy on BotSpot
-   :align: center
-   :width: 520px
-   :target: https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=brokers&utm_campaign=lumibot&utm_content=broker_setup_button&sample=lumibot_deploy_sample
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 .. image:: ../docs/assets/readme/lumibot_brokers_data_sources.png
    :alt: Lumibot broker and data source integrations

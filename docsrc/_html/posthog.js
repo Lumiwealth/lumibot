@@ -13,6 +13,76 @@
     return new URLSearchParams(window.location.search).get(name) || "";
   }
 
+  var COMPONENT_AB_CONFIG = {
+    mcp: {
+      flag: "lumibot_docs_mcp_card_abc_v1",
+      queryParam: "mcp_ab",
+      variants: {
+        control: {},
+        skip_setup: {
+          title: "Build, Backtest, and Deploy LumiBot Bots Without Wiring Data or Servers",
+          copy: "Plug BotSpot MCP into Claude, ChatGPT, Codex, or Cursor in 60 seconds. Your assistant gets verified LumiBot skills, free news and SEC filings, cloud tear sheets, and one-click broker linking.",
+          cta: "Connect BotSpot MCP Free \u2192"
+        },
+        superpowers: {
+          title: "Give Claude and Codex Live Market Data, Cloud Backtests, and Broker Tools",
+          copy: "Generic AI assistants only guess Python code. Connect the free BotSpot MCP so your assistant tests strategies on real history, reads trade logs, browses Marketplace bots, and prepares live deployments.",
+          cta: "Add Free MCP Tools \u2192"
+        }
+      }
+    },
+    hosting: {
+      flag: "lumibot_docs_hosting_card_abc_v1",
+      queryParam: "hosting_ab",
+      variants: {
+        control: {},
+        close_laptop: {
+          title: "Close Your Laptop and Keep Your LumiBot Trading on Schedule",
+          copy: "Stop running bots from a local terminal or paying for idle cloud VMs. Run scheduled or always-on LumiBot strategies in managed cloud infrastructure with built-in SEC data, charts, and broker connections.",
+          cta: "Host on BotSpot Cloud \u2192"
+        },
+        same_code: {
+          title: "Bring Your LumiBot Code to Managed Cloud Hosting in Minutes",
+          copy: "Keep the exact Strategy class you backtested locally. Skip Docker configs, server patching, and manual secret files with built-in broker linking, live fill audits, and 24/7 uptime monitoring.",
+          cta: "Start Hosting Free \u2192"
+        }
+      }
+    },
+    competition: {
+      flag: "lumibot_docs_competition_card_abc_v1",
+      queryParam: "competition_ab",
+      variants: {
+        control: {},
+        prove_strategy: {
+          badge: "FREE WEEKLY COMPETITION",
+          title: "Put Your LumiBot Strategy Against Rob Grzesik for a $50 Cash Bounty",
+          copy: "Don't just backtest in private. Enter any AI or Python strategy using a free practice account or your own broker, climb the live leaderboard, and win $50 when you beat Rob's weekly return.",
+          cta: "Challenge Rob Free \u2192"
+        },
+        rollover_jackpot: {
+          badge: "$50 ROLLOVER BOUNTY",
+          title: "Beat Rob's Weekly Return and Claim the $50 AI Trading Bounty",
+          copy: "Free to enter, no credit card required. Trade with your broker or a free practice account against Rob Grzesik (creator of LumiBot). If nobody beats Rob, the prize rolls over into next week's pot.",
+          cta: "Claim Your Free Spot \u2192"
+        }
+      }
+    }
+  };
+
+  function getValidLocalComponentPreview(componentName) {
+    if (!isLocalPreview) {
+      return "";
+    }
+    var config = COMPONENT_AB_CONFIG[componentName];
+    if (!config) {
+      return "";
+    }
+    var candidate = getParam(config.queryParam);
+    return candidate && Object.prototype.hasOwnProperty.call(config.variants, candidate)
+      ? candidate
+      : "";
+  }
+
   var localChallengePreview = isLocalPreview ? getParam("challenge_ab") : "";
   if (localChallengePreview !== "control" && localChallengePreview !== "challenge") {
     localChallengePreview = "";
@@ -20,8 +90,23 @@
   var localRibbonCopyPreview = isLocalPreview ? getParam("ribbon_copy") : "";
   var localRunInBotspotPreview =
     isLocalPreview && getParam("run_in_botspot") === "button" ? "button" : "";
+  var localComponentPreviews = {
+    mcp: getValidLocalComponentPreview("mcp"),
+    hosting: getValidLocalComponentPreview("hosting"),
+    competition: getValidLocalComponentPreview("competition")
+  };
+  var hasLocalComponentPreview = Boolean(
+    localComponentPreviews.mcp ||
+    localComponentPreviews.hosting ||
+    localComponentPreviews.competition
+  );
 
-  if (!isProductionDocs && !localChallengePreview && !localRunInBotspotPreview) {
+  if (
+    !isProductionDocs &&
+    !localChallengePreview &&
+    !localRunInBotspotPreview &&
+    !hasLocalComponentPreview
+  ) {
     return;
   }
 
@@ -652,6 +737,150 @@
     placeholder.removeAttribute("hidden");
   }
 
+  // Independent A/B/C controllers for the 3 reusable obsidian visual cards
+  // (BotSpot MCP, BotSpot Cloud Hosting, and Free Weekly AI Trading Competition).
+  // Each flag is read ONLY when a matching [data-ab-component="..."] node
+  // exists on the page, and never alters #684550 or #708442 behavior.
+  var COMPONENT_AB_ORDER = ["mcp", "hosting", "competition"];
+  var COMPONENT_AB_FIELDS = ["badge", "eyebrow", "title", "copy", "cta"];
+
+  function findComponentCards(componentName) {
+    if (typeof document === "undefined" || !document.querySelectorAll) {
+      return [];
+    }
+    var found = [];
+    try {
+      var byAttr = document.querySelectorAll('[data-ab-component="' + componentName + '"]');
+      for (var i = 0; i < byAttr.length; i++) {
+        found.push(byAttr[i]);
+      }
+      return found;
+    } catch (error) {
+      // Minimal fake DOMs in unrelated unit tests may not support [attr="val"].
+    }
+    try {
+      var byClass = document.querySelectorAll(".lumibot-ab-" + componentName);
+      for (var j = 0; j < byClass.length; j++) {
+        found.push(byClass[j]);
+      }
+    } catch (error) {
+      return [];
+    }
+    return found;
+  }
+
+  function findComponentFields(card, fieldName) {
+    if (!card || !card.querySelectorAll) {
+      return [];
+    }
+    var found = [];
+    try {
+      var nodes = card.querySelectorAll('[data-ab-field="' + fieldName + '"]');
+      for (var i = 0; i < nodes.length; i++) {
+        found.push(nodes[i]);
+      }
+    } catch (error) {
+      return [];
+    }
+    return found;
+  }
+
+  function tagComponentCtaUrl(href, flagKey, arm) {
+    if (!href) {
+      return href;
+    }
+    try {
+      var parsed = new URL(href);
+      if (parsed.hostname !== "botspot.trade" && !parsed.hostname.endsWith(".botspot.trade")) {
+        return href;
+      }
+      parsed.searchParams.set("utm_exp_flag", flagKey);
+      parsed.searchParams.set("utm_exp_arm", arm);
+      return parsed.toString();
+    } catch (error) {
+      return href;
+    }
+  }
+
+  function applyComponentAbVariant(componentName, variant) {
+    var config = COMPONENT_AB_CONFIG[componentName];
+    if (!config || !Object.prototype.hasOwnProperty.call(config.variants, variant)) {
+      return;
+    }
+    var cards = findComponentCards(componentName);
+    if (!cards.length) {
+      return;
+    }
+    var copyOverrides = config.variants[variant] || {};
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      if (card.setAttribute) {
+        card.setAttribute("data-ab-active-flag", config.flag);
+        card.setAttribute("data-ab-active-arm", variant);
+      }
+      for (var f = 0; f < COMPONENT_AB_FIELDS.length; f++) {
+        var fieldName = COMPONENT_AB_FIELDS[f];
+        var elements = findComponentFields(card, fieldName);
+        for (var e = 0; e < elements.length; e++) {
+          var el = elements[e];
+          if (el.getAttribute && el.getAttribute("data-ab-default-text") === null) {
+            el.setAttribute("data-ab-default-text", el.textContent || "");
+          }
+          var nextText = Object.prototype.hasOwnProperty.call(copyOverrides, fieldName)
+            ? copyOverrides[fieldName]
+            : (el.getAttribute ? el.getAttribute("data-ab-default-text") : el.textContent);
+          if (typeof nextText === "string" && el.textContent !== nextText) {
+            el.textContent = nextText;
+          }
+          if (fieldName === "cta" && el.tagName === "A") {
+            if (el.setAttribute) {
+              el.setAttribute("data-ab-component-cta", componentName);
+              el.setAttribute("data-ab-flag", config.flag);
+              el.setAttribute("data-ab-variant", variant);
+            }
+            var isFooterChallengeOwned =
+              el.getAttribute &&
+              el.getAttribute("data-footer-challenge-link") === "1" &&
+              activeChallengeArm === "challenge";
+            if (!isFooterChallengeOwned) {
+              if (el.getAttribute && !el.getAttribute("data-ab-orig-href")) {
+                el.setAttribute("data-ab-orig-href", el.href);
+              }
+              var baseHref = (el.getAttribute && el.getAttribute("data-ab-orig-href")) || el.href;
+              var taggedHref = tagComponentCtaUrl(baseHref, config.flag, variant);
+              if (taggedHref && taggedHref !== el.href) {
+                el.href = taggedHref;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function runComponentAbExperiments(posthog) {
+    if (!posthog || typeof posthog.getFeatureFlag !== "function") {
+      return;
+    }
+    for (var i = 0; i < COMPONENT_AB_ORDER.length; i++) {
+      var componentName = COMPONENT_AB_ORDER[i];
+      var config = COMPONENT_AB_CONFIG[componentName];
+      var cards = findComponentCards(componentName);
+      if (!cards.length) {
+        continue;
+      }
+      var variant;
+      try {
+        variant = posthog.getFeatureFlag(config.flag);
+      } catch (error) {
+        continue;
+      }
+      if (typeof variant === "string" && Object.prototype.hasOwnProperty.call(config.variants, variant)) {
+        applyComponentAbVariant(componentName, variant);
+      }
+    }
+  }
+
   if (!isProductionDocs) {
     // Local preview helper on localhost / 127.0.0.1 only. Never initializes
     // PostHog, never loads remote scripts, and never emits analytics events.
@@ -678,6 +907,16 @@
           }
         } catch (error) {
           // Preview errors must never break local docs inspection.
+        }
+      }
+      for (var i = 0; i < COMPONENT_AB_ORDER.length; i++) {
+        var name = COMPONENT_AB_ORDER[i];
+        if (localComponentPreviews[name]) {
+          try {
+            applyComponentAbVariant(name, localComponentPreviews[name]);
+          } catch (error) {
+            // Preview errors must never break local docs inspection.
+          }
         }
       }
     };
@@ -726,14 +965,19 @@
             }
             // The challenge experiment is checked first; the destination test
             // below only runs when that flag returns nothing.
-            if (runChallengeExperiment(posthog)) {
-              return;
+            var inChallengeExperiment = runChallengeExperiment(posthog);
+            if (!inChallengeExperiment) {
+              try {
+                var variant = posthog.getFeatureFlag(DESTINATION_AB_FLAG);
+                applyDestinationAbLinks(variant === "test" ? "test" : "control");
+              } catch (error) {
+                applyDestinationAbLinks("control");
+              }
             }
             try {
-              var variant = posthog.getFeatureFlag(DESTINATION_AB_FLAG);
-              applyDestinationAbLinks(variant === "test" ? "test" : "control");
+              runComponentAbExperiments(posthog);
             } catch (error) {
-              applyDestinationAbLinks("control");
+              // Component copy tests must never block the page or active experiments.
             }
           });
         }
@@ -799,6 +1043,30 @@
       };
       if (link.getAttribute && link.getAttribute("data-ribbon-link") === "1") {
         botspotClickProps.ribbon_copy_variant = activeRibbonCopyVariant;
+      }
+      var abComponent = link.getAttribute ? link.getAttribute("data-ab-component-cta") : "";
+      var abFlag = link.getAttribute ? link.getAttribute("data-ab-flag") : "";
+      var abVariant = link.getAttribute ? link.getAttribute("data-ab-variant") : "";
+      if (!abComponent && link.closest) {
+        try {
+          var abHost = link.closest("[data-ab-component]");
+          if (abHost && abHost.getAttribute) {
+            abComponent = abHost.getAttribute("data-ab-component") || "";
+            abFlag = abHost.getAttribute("data-ab-active-flag") || "";
+            abVariant = abHost.getAttribute("data-ab-active-arm") || "";
+          }
+        } catch (error) {
+          // Ignore minimal test mocks without attribute selector support.
+        }
+      }
+      if (abComponent) {
+        botspotClickProps.ab_component = abComponent;
+      }
+      if (abFlag) {
+        botspotClickProps.ab_flag = abFlag;
+      }
+      if (abVariant) {
+        botspotClickProps.ab_variant = abVariant;
       }
       capture("lumibot_docs_botspot_click", botspotClickProps);
       return;

@@ -515,6 +515,8 @@ point-in-time rules.
 .. image:: ../docs/assets/ai_committee/docs_filing_search_workflow.png
    :alt: SEC filing search workflow for Lumibot agents
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Related
 -------
 

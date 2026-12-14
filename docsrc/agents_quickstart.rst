@@ -368,6 +368,8 @@ Where to Go Next
 - :doc:`agents_canonical_demos` -- the four reference demo strategies
 - :doc:`agents_observability` -- traces, replay cache, and debugging workflow
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Frequently Asked Questions
 --------------------------
 

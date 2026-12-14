@@ -1422,6 +1422,8 @@ TELEGRAM_CHAT_ID
 - Purpose: Telegram chat/channel/user id for strategy notifications.
 - Values: Telegram chat id.
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

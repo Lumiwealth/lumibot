@@ -71,6 +71,8 @@ AI agents that debate
 * :doc:`agents_example_bull_vs_bear_ai_stock_trading_bot`: a bull agent and a bear agent argue about the biggest US stocks before the trade.
 * :doc:`agents_example_tqqq_strategy_ai_trading_bot`: the same debate for leveraged ETFs like TQQQ and SQQQ.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Options
 -------
 

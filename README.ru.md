@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
+<!-- entry-source-sha256: 7b008189adfb6bf46412cf6781c089ee7925def21b592c96eea0b2e90bcad9a3 -->
 
 # LumiBot AI Trading
 
@@ -23,27 +23,9 @@ LumiBot: бесплатный Python-фреймворк с открытым ис
 
 ## Три способа создать стратегию
 
-1. **[ИИ-стратегии](README.md#run-your-first-ai-backtest):** редактируйте инструкции торгового агента.
-2. **[Стратегии на Python](README.md#backtest-a-strategy):** пишите правила на Python.
-3. **[Гибридные стратегии](README.md#build-a-hybrid-strategy):** сочетайте правила Python и решения ИИ.
-
-## Подключите ИИ-ассистента
-
-**Создавайте быстрее с BotSpot MCP.** Подключите Claude, ChatGPT, Codex, Cursor, VS Code или другой MCP-совместимый ассистент, чтобы получить навыки LumiBot, бесплатные новости и данные SEC, облачные бэктесты с графиками, запуск в облаке по расписанию, сообщество, маркетплейс и подключение брокеров. Ассистент помогает с кодом; агенты внутри стратегии принимают торговые решения.
-
-**[Подключить Claude, ChatGPT или Codex →](https://botspot.trade/agents)** · Подключение бесплатно (облачные лимиты зависят от тарифа) · Локально: [бесплатные навыки LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Инструменты в стратегии: [руководство BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
-
-## Бесплатный еженедельный конкурс ИИ-трейдинга (Выиграйте $50)
-
-> **ВЫИГРАЙТЕ $50 · Сразитесь с Rob Grzesik (создателем LumiBot)**
->
-> Участвуйте в бесплатном еженедельном конкурсе ИИ-трейдинга со своим брокерским или бесплатным учебным счётом. Займите 1-е место и обгоните недельную доходность Rob за шанс выиграть $50 (приз переносится на следующую неделю, если никто не обогнал Rob).
->
-> | Формат | Подходящие счета | Приз | Участие |
-> | :--- | :--- | :--- | :--- |
-> | Еженедельный рейтинг против Rob Grzesik | Свой брокер или бесплатный учебный счёт | **$50** за 1-е место выше Rob (переносимый приз) | **$0** (Бесплатно, без карты) |
->
-> **[Присоединиться к бесплатному конкурсу →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+1. **[ИИ-стратегии](README.md#run-your-first-ai-backtest):** пишите промпты для торговых агентов, которые исследуют рынки и выставляют заявки.
+2. **[Стратегии на Python](README.md#backtest-a-strategy):** пишите детерминированные правила, индикаторы и отбор по отчётам SEC на Python.
+3. **[Гибридные стратегии](README.md#build-a-hybrid-strategy):** сочетайте сигналы и управление риском на Python с ИИ-проверкой.
 
 ## Начало работы
 
@@ -74,8 +56,32 @@ lumibot connect botspot
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
 
+## Подключите ИИ-ассистента
+
+**Поручите Claude, ChatGPT или Codex разработку и бэктестинг ваших стратегий LumiBot.** Подключите бесплатный BotSpot MCP один раз, чтобы Claude, ChatGPT, Codex, Cursor или VS Code могли писать рабочие стратегии LumiBot, запускать облачные бэктесты с графиками, получать бесплатные новости и отчёты SEC и подключать вашего брокера. Ассистент помогает с кодом; агенты внутри стратегии принимают торговые решения.
+
+**[Подключить ИИ-ассистента →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Подключение бесплатно (облачные лимиты зависят от тарифа) · Локально: [бесплатные навыки LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Инструменты в стратегии: [руководство BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## Хостинг и запуск стратегии 24/7
+
+Запускайте один и тот же код LumiBot локально для быстрых тестов, на собственном сервере Render или Replit ([руководство по размещению](https://lumibot.lumiwealth.com/deployment.html)) или в управляемом облаке BotSpot Cloud без обслуживания серверов, cron-скриптов и ручного обновления токенов брокера.
+
+**[Развернуть стратегию →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [Полное руководство по хостингу](https://lumibot.lumiwealth.com/deployment.html)
+
+## Бесплатный еженедельный конкурс ИИ-трейдинга (Выиграйте $50)
+
+> **ВЫИГРЫВАЙТЕ $50 КАЖДУЮ НЕДЕЛЮ · Сможет ли ваш бот обогнать создателя LumiBot?**
+>
+> Сразитесь с Rob Grzesik (создателем LumiBot) в бесплатном еженедельном конкурсе ИИ-трейдинга со своим брокерским или бесплатным учебным счётом. Займите 1-е место выше недельной доходности Rob и получите приз $50 (если никто не обогнал Rob, приз переносится на следующую неделю).
+>
+> | Формат | Подходящие счета | Приз | Участие |
+> | :--- | :--- | :--- | :--- |
+> | Еженедельный рейтинг против Rob Grzesik | Свой брокер или бесплатный учебный счёт | **$50** за 1-е место выше Rob (переносимый приз) | **$0** (Бесплатно, без карты) |
+>
+> **[Участвовать в конкурсе бесплатно →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+
 ## Изучите фреймворк
 
-[Примеры Python](https://lumibot.lumiwealth.com/examples.html) · [ИИ-примеры](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Брокеры](https://lumibot.lumiwealth.com/brokers.all.html) · [Фундаментальные данные](https://lumibot.lumiwealth.com/fundamentals.html)
+[Примеры Python](https://lumibot.lumiwealth.com/examples.html) · [ИИ-примеры](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Брокеры](https://lumibot.lumiwealth.com/brokers.all.html) · [Фундаментальные данные](https://lumibot.lumiwealth.com/fundamentals.html) · [Хостинг 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
 Торговля связана с риском потерь. Историческая симуляция не гарантирует доходность.

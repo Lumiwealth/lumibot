@@ -29,29 +29,37 @@ Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français
 
 ## Three ways to build a strategy
 
-- **[AI-native strategies](#run-your-first-ai-backtest):** write prompts for trading agents.
-- **[Python strategies](#backtest-a-strategy):** write your rules in Python.
-- **[Hybrid strategies](#build-a-hybrid-strategy):** combine Python rules and AI decisions.
-
-## Connect your AI assistant
-
-**Build faster with BotSpot MCP.** Use Claude, ChatGPT, Codex, Cursor, VS Code, or another MCP-compatible assistant to write, backtest, and deploy LumiBot strategies. Your coding assistant builds the code; agents **inside** an AI-native strategy make its trading decisions while it runs.
-
-Connect the free [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free) for **LumiBot skills**, **free news, economics & SEC filings**, **cloud backtests with charts & logs**, **scheduled cloud hosting**, **Community & Marketplace**, and **broker linking**.
-
-**[Connect Claude, ChatGPT or Codex →](https://botspot.trade/agents)** · Free to connect (hosted usage depends on your plan) · Local-only? Install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills) · In-strategy research tools: [give your agents BotSpot MCP superpowers](#strategy-botspot-research).
-
-## Free Weekly AI Trading Competition (Win $50)
-
-> **WIN $50 · Beat Rob Grzesik (creator of LumiBot)**
->
-> Put your AI trading ideas or Python strategy head to head against Rob Grzesik (creator of LumiBot) in our free weekly AI trading competition. Enter with your own broker or a free practice account, finish #1, and beat Rob's weekly return for a chance to win $50 (unclaimed prizes roll over when nobody beats Rob).
->
-> | Format | Eligible Accounts | Prize | Entry Cost |
-> | :--- | :--- | :--- | :--- |
-> | Weekly return leaderboard vs. Rob Grzesik | Your own broker or a free practice account | **$50** to #1 who beats Rob (rollover bounty) | **$0** (Free, no credit card) |
->
-> **[Join the Free Competition →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <a href="#run-your-first-ai-backtest">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/three-ways-ai-native.png" alt="AI-native trading strategies powered by prompts and LLM reasoning" width="100%">
+      </a>
+      <br><br>
+      <strong><a href="#run-your-first-ai-backtest">1. AI-native strategies</a></strong><br>
+      Write prompts for trading agents that research markets, reason over live data, and place broker orders.<br><br>
+      <a href="#run-your-first-ai-backtest"><strong>Start With AI &#8594;</strong></a>
+    </td>
+    <td width="33%" valign="top">
+      <a href="#backtest-a-strategy">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/three-ways-python.png" alt="Deterministic Python trading strategies with backtesting and indicators" width="100%">
+      </a>
+      <br><br>
+      <strong><a href="#backtest-a-strategy">2. Python strategies</a></strong><br>
+      Write deterministic rules, technical indicators, and SEC fundamental screens directly in Python.<br><br>
+      <a href="#backtest-a-strategy"><strong>Start With Python &#8594;</strong></a>
+    </td>
+    <td width="33%" valign="top">
+      <a href="#build-a-hybrid-strategy">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/three-ways-hybrid.png" alt="Hybrid strategies combining deterministic Python signals with AI review" width="100%">
+      </a>
+      <br><br>
+      <strong><a href="#build-a-hybrid-strategy">3. Hybrid strategies</a></strong><br>
+      Pair Python signal logic and risk sizing with read-only AI research or approval gates.<br><br>
+      <a href="#build-a-hybrid-strategy"><strong>Build a Hybrid &#8594;</strong></a>
+    </td>
+  </tr>
+</table>
 
 ## Run your first AI backtest
 
@@ -167,6 +175,32 @@ available at the strategy time.
 The [connection guide](https://lumibot.lumiwealth.com/botspot_mcp.html) explains
 assistant-led setup, manual key settings and available research tools.
 
+## Connect your AI assistant
+
+<table>
+  <tr>
+    <td width="64%" valign="middle">
+      <strong>FREE BOTSPOT MCP</strong><br>
+      <h3>Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies</h3>
+      <p>Stop pasting docs and wrangling market data by hand. Connect the free BotSpot MCP once so Claude, ChatGPT, Codex, Cursor, or VS Code can write LumiBot strategies, run cloud backtests with charts, pull free news and SEC filings, and link your broker. Your coding assistant builds the code; agents <strong>inside</strong> your strategy make trading decisions while it runs.</p>
+      <ul>
+        <li><strong>Skills &amp; free data:</strong> valid LumiBot strategies plus news, economics, and SEC filings.</li>
+        <li><strong>Cloud backtests &amp; hosting:</strong> run cloud tests with charts and deploy scheduled bots.</li>
+        <li><strong>Broker linking &amp; live logs:</strong> connect accounts and inspect orders, fills, and errors.</li>
+        <li><strong>Community &amp; Marketplace:</strong> discover, share, and publish runnable strategies.</li>
+      </ul>
+      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=top_mcp_free">Connect Your AI Assistant &#8594;</a></strong></p>
+    </td>
+    <td width="36%" align="center" valign="middle">
+      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=top_mcp_free">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png" alt="BotSpot MCP connecting AI coding assistants, market charts, and broker execution" width="250">
+      </a>
+    </td>
+  </tr>
+</table>
+
+Free to connect (hosted usage depends on your plan) · Local-only? Install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills) · In-strategy research tools: [give your agents BotSpot MCP superpowers](#strategy-botspot-research).
+
 ## Backtest a strategy
 
 This is a traditional rules-based strategy: buy 10 AAPL shares on the first iteration and hold. It uses Yahoo historical prices, requires internet access, and makes no AI calls. Use Python 3.10 or later.
@@ -260,6 +294,35 @@ trader.run_all()
 
 Start with paper trading. When you are ready for live trading, use the same strategy class and switch your broker account/configuration intentionally.
 
+## Host and run your strategy 24/7
+
+Once your strategy works in backtests and paper trading, choose how to keep it running:
+
+- **Local terminal:** quick for short tests while you monitor logs on your machine.
+- **Self-hosted VPS (Render or Replit):** own the server, scheduler, environment variables, and uptime. See the [full hosting and deployment guide](https://lumibot.lumiwealth.com/deployment.html).
+- **Managed cloud hosting:** skip servers, cron scripts, and broker token refreshes while keeping the same LumiBot code.
+
+<table>
+  <tr>
+    <td width="64%" valign="middle">
+      <strong>BOTSPOT CLOUD HOSTING</strong><br>
+      <h3>Run Your LumiBot Strategy 24/7 Without Babysitting Servers or Cron Jobs</h3>
+      <p>Deploy the exact LumiBot Python strategy you wrote locally. BotSpot handles market data, scheduled or always-on runs, broker token refreshes, live order logs, alerts, and instant kill switches in one place.</p>
+      <ul>
+        <li><strong>Same LumiBot code:</strong> bring the strategy class you backtested locally.</li>
+        <li><strong>Built-in broker linking:</strong> skip manual secret files and OAuth refresh scripts.</li>
+        <li><strong>24/7 observability:</strong> live order logs, alerts, and instant kill switches.</li>
+      </ul>
+      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting">Deploy Your Strategy &#8594;</a></strong> &nbsp;&middot;&nbsp; <a href="https://lumibot.lumiwealth.com/deployment.html">Read the Hosting Guide</a></p>
+    </td>
+    <td width="36%" align="center" valign="middle">
+      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-cloud.png" alt="BotSpot Cloud 24/7 managed LumiBot hosting" width="250">
+      </a>
+    </td>
+  </tr>
+</table>
+
 For full setup guides, broker tutorials, AI-agent docs, examples, and deployment notes, use the **[Lumibot documentation](https://lumibot.lumiwealth.com/)**.
 
 ## Explore LumiBot
@@ -269,15 +332,29 @@ For full setup guides, broker tutorials, AI-agent docs, examples, and deployment
 - [Fundamental data (SEC filings)](https://lumibot.lumiwealth.com/fundamentals.html) and [macro data](https://lumibot.lumiwealth.com/macro_data.html)
 - [Compare frameworks](https://lumibot.lumiwealth.com/ai_trading_project_comparison.html) and [migrate from Backtrader](docsrc/MIGRATING_FROM_BACKTRADER.rst)
 - [CLI setup](https://lumibot.lumiwealth.com/cli.html), including `lumibot demo` and `lumibot init`
-- [Run locally or deploy](https://lumibot.lumiwealth.com/deployment.html) and [cash accounting](https://lumibot.lumiwealth.com/cash_accounting.html)
+- [Run locally or deploy 24/7](https://lumibot.lumiwealth.com/deployment.html) and [cash accounting](https://lumibot.lumiwealth.com/cash_accounting.html)
 
-## Want help building your first AI trading bot?
+## Free Weekly AI Trading Competition (Win $50)
 
-**[Join the free challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=free_challenge)** with Rob Grzesik, creator of LumiBot. Follow the training and learn how to turn an idea into an AI trading strategy.
+<table>
+  <tr>
+    <td width="66%" valign="middle">
+      <strong>WIN $50 EVERY WEEK &middot; FREE WEEKLY AI TRADING COMPETITION</strong><br>
+      <h3>Think Your Bot Can Beat the Creator of LumiBot? Win $50</h3>
+      <p>Go head to head against <strong>Rob Grzesik (creator of LumiBot)</strong> in our free weekly AI trading competition. Connect your own broker or use a free practice account, finish #1 above Rob's weekly return, and take the $50 cash prize. Unclaimed weeks roll over.</p>
+      <p><strong><a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition">Enter the Competition Free &#8594;</a></strong></p>
+    </td>
+    <td width="34%" align="center" valign="middle">
+      <a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition">
+        <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-competition-trophy.png" alt="Gold championship trophy for the Free Weekly AI Trading Competition" width="230">
+      </a>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-<a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=free_challenge_image"><img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/ai-trading/free-challenge.png" alt="Build your first AI trading bot with Rob Grzesik. Join the FREE challenge." width="640"></a>
-</p>
+| Format | Eligible Accounts | Prize | Entry Cost |
+| :--- | :--- | :--- | :--- |
+| Weekly return leaderboard vs. Rob Grzesik | Your own broker or a free practice account | **$50** to #1 above Rob (unclaimed prizes roll over) | **$0** (Free, no credit card) |
 
 Looking for deeper training? [Explore the AI Trading Bootcamp](https://botspot.trade/courses/ai-trading-bootcamp?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=bootcamp). Prefer a hosted workspace? [Explore BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=hosted).
 

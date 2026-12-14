@@ -152,6 +152,8 @@ Example Strategy
   trader.add_strategy(strategy)
   trader.run_all()
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

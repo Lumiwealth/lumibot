@@ -399,6 +399,8 @@ Troubleshooting
     * Check if your account is approved for the asset type you're trading
     * Verify ``ALPACA_IS_PAPER=false`` for live trading
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 API Reference
 -------------
 

@@ -52,6 +52,8 @@ These exchanges work from a crypto wallet instead of a normal account. Each guid
 .. lumibot-broker-index::
    :only: ccxt-dex
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

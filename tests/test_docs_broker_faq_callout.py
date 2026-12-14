@@ -101,7 +101,8 @@ def test_broker_page_has_faq(page):
 def test_callout_snippet_is_single_and_links_the_agents_page():
     assert len(list(DOCSRC.rglob("botspot_mcp_callout.rst"))) == 1
     text = SNIPPET.read_text(encoding="utf-8")
-    assert ".. admonition::" in text
+    assert 'data-ab-component="mcp"' in text
+    assert "botspot-mcp-callout" in text
     assert "https://botspot.trade/agents" in text
     for client in ("Claude", "ChatGPT", "Codex", "Cursor"):
         assert client in text
@@ -195,15 +196,15 @@ def test_exchanges_sit_directly_under_crypto_exchanges_with_plain_names():
 
 def test_callout_says_free_and_never_paid_plan_required():
     text = SNIPPET.read_text(encoding="utf-8")
-    # Keep the benefits heading distinct from the surrounding connection section;
-    # the shared include supplies the one setup button, styled as a dark obsidian
-    # card rather than Furo's default green tip box.
-    assert "free" in text.lower() and "What BotSpot MCP adds" in text
+    # Shared obsidian hero card with strong conversion headline and single setup button.
+    assert "free" in text.lower()
+    assert "What BotSpot MCP adds" not in text
+    assert "Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies" in text
     assert ":class: tip" not in text
     assert "botspot-mcp-callout" in text
     assert ".. include:: /_snippets/botspot_mcp_connect.rst" in text
     button = (DOCSRC / "_snippets" / "botspot_mcp_connect.rst").read_text(encoding="utf-8")
-    assert "Connect Claude, ChatGPT or Codex" in button
+    assert "Connect Your AI Assistant" in button
     assert "Add custom connector" not in text
     assert "paid plan is required" not in text.lower()
     mcp = (DOCSRC / "botspot_mcp.rst").read_text(encoding="utf-8")
@@ -212,8 +213,9 @@ def test_callout_says_free_and_never_paid_plan_required():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "paid botspot plan is required" not in readme.lower()
     # Connection section links the free BotSpot MCP clearly.
-    connection = readme.split("## Connect your AI assistant")[1].split("## Explore LumiBot")[0]
-    assert "Connect the free [BotSpot MCP]" in connection
+    connection = readme.split("## Connect your AI assistant")[1].split("## Backtest a strategy")[0]
+    assert "Connect the free BotSpot MCP" in connection
+    assert "Connect Your AI Assistant" in connection
 
 
 def test_exchange_pages_never_use_exchange_id_as_backtesting_data_source():

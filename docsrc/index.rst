@@ -26,79 +26,43 @@ Why build with LumiBot?
 Three ways to build a strategy
 *******************************
 
-.. container:: lumibot-entry-grid lumibot-start-routes
-
-   .. container:: lumibot-entry-card
-
-      **AI-native strategies**
-
-      :ref:`Write prompts for trading agents <first-ai-strategy>`.
-
-   .. container:: lumibot-entry-card
-
-      **Python strategies**
-
-      :ref:`Write your rules in Python <first-python-backtest>`.
-
-   .. container:: lumibot-entry-card
-
-      **Hybrid strategies**
-
-      :ref:`Combine Python rules and AI decisions <first-hybrid-strategy>`.
-
 .. raw:: html
 
-   <section class="lumibot-banner-card lumibot-banner-competition" aria-label="Free Weekly AI Trading Competition">
-     <div class="lumibot-banner-kicker">
-       <span class="lumibot-banner-prize-tag">WIN $50</span>
-       <span class="lumibot-banner-eyebrow">FREE WEEKLY AI TRADING COMPETITION</span>
-     </div>
-     <h2 class="lumibot-banner-title">Beat Rob in the Free Weekly AI Trading Competition</h2>
-     <p class="lumibot-banner-copy">Compete against Rob Grzesik (creator of LumiBot) with a free practice account or your own broker. Beat Rob's weekly return for $50, with a rollover bounty whenever nobody beats him.</p>
-     <ul class="lumibot-banner-meta">
-       <li>Free practice or real account</li>
-       <li>Beat Rob's weekly return for $50</li>
-       <li>Rollover bounty</li>
-     </ul>
-     <div class="lumibot-banner-actions">
-       <a class="lumibot-banner-btn lumibot-banner-btn-gold" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Join Free &#8594;</a>
-     </div>
-   </section>
-
-.. _connect-your-ai-assistant:
-
-Connect your AI assistant
-**************************
-
-**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
-research data and tools to build, backtest and deploy strategies. The assistant
-helps write and test your code; agents **inside** your strategy make its trading
-decisions while it runs.
-
-.. include:: _snippets/botspot_mcp_callout.rst
-
-Connecting is free; hosted usage depends on your plan.
-For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
-Your running strategy's agents can get research tools too:
-:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
-
-.. raw:: html
-
-   <section class="lumibot-banner-card lumibot-banner-cloud" aria-label="BotSpot Cloud Managed Hosting">
-     <div class="lumibot-banner-kicker">
-       <span class="lumibot-banner-eyebrow lumibot-banner-eyebrow-cloud">BOTSPOT CLOUD</span>
-     </div>
-     <h2 class="lumibot-banner-title">Run LumiBot 24/7 in Managed Cloud Hosting</h2>
-     <p class="lumibot-banner-copy">Deploy scheduled or always-on LumiBot strategies without managing servers, cron scripts, or broker token refreshes. Monitor live deployment logs, alerts, and built-in market data in one workspace.</p>
-     <ul class="lumibot-banner-meta lumibot-banner-meta-cloud">
-       <li>24/7 managed hosting</li>
-       <li>Live deployment logs &amp; alerts</li>
-       <li>Built-in market &amp; SEC data</li>
-     </ul>
-     <div class="lumibot-banner-actions">
-       <a class="lumibot-banner-btn lumibot-banner-btn-emerald" href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot&amp;utm_content=home_top_cloud">Explore BotSpot Cloud &#8594;</a>
-     </div>
-   </section>
+   <div class="lumibot-ways-grid lumibot-start-routes">
+     <a class="lumibot-way-card lumibot-way-card-ai" href="#first-ai-strategy">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-ai-native.png" alt="AI-native trading strategies powered by prompts and LLM reasoning" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-ai">01</span>
+         <h3 class="lumibot-way-title">AI-native strategies</h3>
+         <p class="lumibot-way-desc">Write prompts for trading agents that research markets, reason over data, and place broker orders.</p>
+         <span class="lumibot-way-link">Start With AI &#8594;</span>
+       </div>
+     </a>
+     <a class="lumibot-way-card lumibot-way-card-python" href="#first-python-backtest">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-python.png" alt="Deterministic Python trading strategies with backtesting and indicators" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-python">02</span>
+         <h3 class="lumibot-way-title">Python strategies</h3>
+         <p class="lumibot-way-desc">Write deterministic rules, technical indicators, and SEC fundamental screens directly in Python.</p>
+         <span class="lumibot-way-link">Start With Python &#8594;</span>
+       </div>
+     </a>
+     <a class="lumibot-way-card lumibot-way-card-hybrid" href="#first-hybrid-strategy">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-hybrid.png" alt="Hybrid strategies combining deterministic Python signals with AI review" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-hybrid">03</span>
+         <h3 class="lumibot-way-title">Hybrid strategies</h3>
+         <p class="lumibot-way-desc">Pair Python signal logic and risk sizing with read-only AI research or approval gates.</p>
+         <span class="lumibot-way-link">Build a Hybrid &#8594;</span>
+       </div>
+     </a>
+   </div>
 
 .. _first-ai-strategy:
 
@@ -178,6 +142,23 @@ Tell the agent what to research. For example, add this to its ``system_prompt``:
 See :doc:`the connection guide <botspot_mcp>` for the assistant-led setup,
 manual key settings and available research tools.
 
+.. _connect-your-ai-assistant:
+
+Connect your AI assistant
+**************************
+
+**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
+research data and tools to build, backtest and deploy strategies. The assistant
+helps write and test your code; agents **inside** your strategy make its trading
+decisions while it runs.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Connecting is free; hosted usage depends on your plan.
+For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
+Your running strategy's agents can get research tools too:
+:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
+
 .. _first-python-backtest:
 
 Build a Python strategy
@@ -232,6 +213,17 @@ backtest or a broker run: ``Strategy.backtest(...)`` runs historical data;
 ``IS_BACKTESTING=false`` alone cannot change a backtest-only runner.
 See :doc:`strategy_run_modes` and the :doc:`broker guides <brokers>` for setup.
 
+Host and run your strategy 24/7
+*******************************
+
+Once your strategy works on historical data and paper trading, choose how to keep it running reliably:
+
+* **Local terminal:** Fast for short tests and debugging on your own machine while you watch the logs.
+* **Self-hosted VPS (Render or Replit):** Full ownership of the server, scheduler, environment variables, and uptime. See :doc:`the hosting and deployment guide <deployment>` for step-by-step Render and Replit instructions.
+* **Managed cloud hosting:** Skip server maintenance, cron scripts, and manual broker token refreshes while keeping the same LumiBot strategy code.
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Explore the framework
 *********************
 
@@ -255,21 +247,11 @@ Explore the framework
 
       :doc:`Strategy API <strategy_api_overview>` · :doc:`Reusable components <standalone_components>` · :doc:`Compare frameworks <ai_trading_project_comparison>`
 
-Want help building your first AI trading bot?
----------------------------------------------
+.. include:: _snippets/botspot_competition_callout.rst
 
-**Join the free challenge with Rob Grzesik, creator of LumiBot.**
-Follow the training and learn how to build and backtest a trading strategy.
+.. container:: lumibot-bootcamp-inline-note
 
-.. image:: ../docs/assets/ai-trading/rob-challenge-home.png
-   :alt: Learn with Rob Grzesik, creator of LumiBot. Join the FREE challenge.
-   :width: 640px
-   :align: center
-   :class: lumibot-learning-image
-   :target: https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=home_challenge_image
-
-`Join the free challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=free_challenge>`_
-or explore the `AI Trading Bootcamp <https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp>`_.
+   Looking for structured training with Rob Grzesik? Explore the `AI Trading Bootcamp <https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp>`_.
 
 Table of Contents
 *****************
@@ -284,6 +266,7 @@ Table of Contents
    Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=sidebar_top_challenge>
    Claude Code, Codex and Cursor <claude_code_codex_cursor>
    Start Here / Python Setup <getting_started>
+   Host & Deploy 24/7 <deployment>
    The lumibot Command <cli>
    Python Strategy Examples <examples>
    AI Quickstart <agents_quickstart>
@@ -341,7 +324,6 @@ Table of Contents
    Backtesting <backtesting>
    Brokers <brokers>
    Cash Accounting <cash_accounting>
-   Deployment <deployment>
    Reference <reference>
    Common Mistakes <common_mistakes>
    FAQ <faq>

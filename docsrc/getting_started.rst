@@ -265,6 +265,8 @@ Step 8: Start the Broker Runner
 
 For an alternative file with both runner paths, inspect `simple_start_single_file.py <https://github.com/Lumiwealth/lumibot/blob/version/4.6.3/lumibot/example_strategies/simple_start_single_file.py>`_ and select its backtest or broker branch explicitly.
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Adding Trading Fees
 ===================
 
@@ -354,6 +356,8 @@ This will open a web browser with a visualization of the profiling results.
 .. note::
 
    **Profiling can be complex**, so it is recommended to read the `yappi documentation <https://yappi.readthedocs.io/en/latest/>`__.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Frequently asked questions
 ==========================

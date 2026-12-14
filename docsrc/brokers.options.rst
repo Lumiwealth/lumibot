@@ -43,6 +43,8 @@ Trade stock and ETF options from a LumiBot strategy or AI agent with one of thes
 
 To backtest an options strategy, see :doc:`brokers.data_sources`.
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

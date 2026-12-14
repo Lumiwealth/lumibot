@@ -195,6 +195,8 @@ Tradier-specific limitations
 
 See also: :doc:`cash_accounting`
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

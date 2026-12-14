@@ -110,6 +110,8 @@ This matters if you want:
 
 See :doc:`agents` for the full agent runtime guide and usage examples.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Files Generated from Backtesting
 ================================
 

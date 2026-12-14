@@ -6,6 +6,8 @@ Frequently Asked Questions (FAQ)
 
 This page answers common questions about LumiBot. If you're new, start with the :doc:`getting_started` guide.
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Getting Started
 ---------------
 
@@ -965,6 +967,7 @@ Use ``add_line()`` for continuous data (indicators) and ``add_marker()`` for inf
 
 Never add markers every iteration -- it will crash the chart.
 
+.. include:: _snippets/botspot_competition_callout.rst
 
 Advanced Topics
 ---------------

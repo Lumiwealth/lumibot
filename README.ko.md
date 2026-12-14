@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: ef60bad3d687314497207b40f0f4381991b97c7fd15d6e82a169d1e4047bd0b2 -->
+<!-- entry-source-sha256: 7b008189adfb6bf46412cf6781c089ee7925def21b592c96eea0b2e90bcad9a3 -->
 
 # LumiBot AI Trading
 
@@ -23,27 +23,9 @@ LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워
 
 ## 전략을 만드는 세 가지 방법
 
-1. **[AI 네이티브 전략](README.md#run-your-first-ai-backtest):** 트레이딩 에이전트의 프롬프트를 수정합니다.
-2. **[Python 전략](README.md#backtest-a-strategy):** Python으로 규칙을 작성합니다.
-3. **[하이브리드 전략](README.md#build-a-hybrid-strategy):** Python 규칙과 AI 판단을 결합합니다.
-
-## AI 어시스턴트 연결
-
-**BotSpot MCP로 더 빠르게 구축.** Claude, ChatGPT, Codex, Cursor, VS Code 또는 다른 MCP 호환 어시스턴트를 연결해 LumiBot 전략 스킬, 무료 뉴스·경제·SEC 조사 데이터, 차트 포함 클라우드 백테스트, 예약 클라우드 호스팅, 커뮤니티, 마켓플레이스, 브로커 계좌 연결을 활용하세요. 코딩 어시스턴트는 코드 작성을 돕고, 전략 내부 에이전트가 실행 중 거래 판단을 수행합니다.
-
-**[Claude, ChatGPT 또는 Codex 연결 →](https://botspot.trade/agents)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html).
-
-## 매주 무료 AI 트레이딩 대회 ($50 상금)
-
-> **$50 상금 · LumiBot 창시자 Rob Grzesik에게 도전하세요**
->
-> 보유한 브로커 계좌 또는 무료 모의 계좌로 매주 무료 AI 트레이딩 대회에 참가할 수 있습니다. 1위로 Rob의 주간 수익률을 넘기면 $50 상금 기회가 주어지며, 아무도 Rob을 이기지 못하면 상금이 이월됩니다.
->
-> | 형식 | 참가 계좌 | 상금 | 참가비 |
-> | :--- | :--- | :--- | :--- |
-> | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (이월 상금) | **$0** (무료, 카드 불필요) |
->
-> **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+1. **[AI 네이티브 전략](README.md#run-your-first-ai-backtest):** 시장을 조사하고 주문을 실행하는 트레이딩 에이전트의 프롬프트를 작성합니다.
+2. **[Python 전략](README.md#backtest-a-strategy):** 결정적 규칙, 기술 지표, SEC 펀더멘털 스크리닝을 Python으로 작성합니다.
+3. **[하이브리드 전략](README.md#build-a-hybrid-strategy):** Python 신호 및 리스크 관리와 읽기 전용 AI 검토를 결합합니다.
 
 ## 시작하기
 
@@ -74,8 +56,32 @@ lumibot connect botspot
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
 
+## AI 어시스턴트 연결
+
+**Claude, ChatGPT 또는 Codex가 LumiBot 전략을 작성하고 백테스트하게 하세요.** 무료 BotSpot MCP를 한 번 연결하면 Claude, ChatGPT, Codex, Cursor 또는 VS Code가 유효한 LumiBot 전략 작성, 차트 포함 클라우드 백테스트, 무료 뉴스 및 SEC 공시 조회, 브로커 계좌 연결을 수행할 수 있습니다. 코딩 어시스턴트는 코드 작성을 돕고, 전략 내부 에이전트가 실행 중 거래 판단을 수행합니다.
+
+**[AI 어시스턴트 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+## 전략을 24/7 호스팅하고 실행하기
+
+로컬에서 검증한 동일한 LumiBot 전략 코드를 로컬 터미널 테스트, Render 또는 Replit 셀프 호스팅([호스팅 가이드](https://lumibot.lumiwealth.com/deployment.html)), 또는 서버 관리·크론·브로커 토큰 갱신 걱정 없는 BotSpot Cloud에서 실행할 수 있습니다.
+
+**[전략 배포하기 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [호스팅 및 배포 가이드](https://lumibot.lumiwealth.com/deployment.html)
+
+## 매주 무료 AI 트레이딩 대회 ($50 상금)
+
+> **매주 $50 상금 · 내 봇이 LumiBot 창시자를 이길 수 있을까요?**
+>
+> 보유한 브로커 계좌 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 매주 무료 AI 트레이딩 대회에서 맞붙어 보세요. 1위로 Rob의 주간 수익률을 넘기면 $50 상금을 받으며, 아무도 Rob을 이기지 못한 주의 상금은 다음 주로 이월됩니다.
+>
+> | 형식 | 참가 계좌 | 상금 | 참가비 |
+> | :--- | :--- | :--- | :--- |
+> | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (이월 상금) | **$0** (무료, 카드 불필요) |
+>
+> **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+
 ## 프레임워크 살펴보기
 
-[Python 예제](https://lumibot.lumiwealth.com/examples.html) · [AI 예제](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [브로커](https://lumibot.lumiwealth.com/brokers.all.html) · [펀더멘털 데이터](https://lumibot.lumiwealth.com/fundamentals.html)
+[Python 예제](https://lumibot.lumiwealth.com/examples.html) · [AI 예제](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [브로커](https://lumibot.lumiwealth.com/brokers.all.html) · [펀더멘털 데이터](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 호스팅](https://lumibot.lumiwealth.com/deployment.html)
 
 거래에는 손실 위험이 있습니다. 과거 시뮬레이션은 수익을 보장하지 않습니다.

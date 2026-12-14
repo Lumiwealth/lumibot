@@ -43,6 +43,8 @@ Interactive Brokers also trades stocks, options and forex, so it appears under t
 
 To backtest a futures strategy before you connect a broker, see :doc:`Databento <backtesting.databento>`, :doc:`Interactive Brokers history <backtesting.ibkr>` and :doc:`futures`.
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 Frequently asked questions
 --------------------------
 

@@ -6,6 +6,8 @@ LumiBot Python Trading Examples
 
 This page contains practical code examples for common Lumibot tasks. These examples cover stocks, options, crypto, futures, and advanced features like the PerplexityHelper for AI-powered trading decisions.
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Traditional Python strategies
 -----------------------------
 
@@ -980,6 +982,8 @@ Query with a custom JSON schema for structured results:
                 order = self.create_order(asset, 150, "buy")
                 self.submit_order(order)
                 break
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Frequently asked questions
 --------------------------

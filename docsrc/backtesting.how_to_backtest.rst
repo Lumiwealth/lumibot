@@ -302,6 +302,8 @@ LumiBot’s backtesting feature provides a powerful framework for validating you
 
 For further details on each data source and the files generated during backtesting, refer to the individual sections listed above.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Frequently asked questions
 --------------------------
 

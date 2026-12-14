@@ -241,14 +241,15 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link" in top_line
 
     # Replay video + Dual CTA block sits ABOVE THE FOLD before "## Why LumiBot?" for GitHub and PyPI visitors.
-    assert readme.index("Read this in") < readme.index("## Watch Last Week's Live AI Build Replay") < readme.index("## Why LumiBot?")
-    above_fold = readme.split("## Watch Last Week's Live AI Build Replay", 1)[1].split("## Why LumiBot?", 1)[0]
+    assert readme.index("Read this in") < readme.index("## Watch Last Week's AI Trading Challenge Replay") < readme.index("## Why LumiBot?")
+    above_fold = readme.split("## Watch Last Week's AI Trading Challenge Replay", 1)[1].split("## Why LumiBot?", 1)[0]
     assert "https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp" in above_fold
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge" in above_fold
     assert "https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" in above_fold
     assert "https://www.youtube.com/watch?v=iLnG8AQvjLM" in above_fold
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview" in above_fold
-    assert "Save a Free Seat" in above_fold
+    assert "Join Free" in above_fold
+    assert "Win $50" in above_fold
     assert "Connect Free BotSpot MCP" in above_fold
     assert "Rob Grzesik" in above_fold
     assert "\u2014" not in above_fold and "\u2013" not in above_fold
@@ -266,17 +267,18 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
     ):
         assert rel_img in readme, rel_img
 
-    # setup.py project_urls exposes Free Weekly Live Build and YouTube on PyPI sidebar.
+    # setup.py project_urls exposes Free Weekly AI Trading Challenge and YouTube on PyPI sidebar.
     setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
-    assert '"Free Weekly Live Build": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge"' in setup_py
+    assert '"Free Weekly AI Trading Challenge": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge"' in setup_py
     assert '"YouTube": "https://www.youtube.com/@Lumiwealth"' in setup_py
 
     home = _read("index")
-    assert home.index("Connect your AI assistant\n***") < home.index("Build Faster or Watch Live\n***") < home.index("Three ways to build a strategy")
-    home_split = home.split("Build Faster or Watch Live\n", 1)[1].split("Three ways to build a strategy", 1)[0]
+    assert home.index("Connect your AI assistant\n***") < home.index("Build Faster or Compete With AI\n***") < home.index("Three ways to build a strategy")
+    home_split = home.split("Build Faster or Compete With AI\n", 1)[1].split("Three ways to build a strategy", 1)[0]
     assert "https://botspot.trade/agents?" in home_split
     assert "https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge" in home_split or "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=home_top_challenge" in home_split
     assert "Rob Grzesik" in home_split
+    assert "Win $50" in home_split
     assert "\u2014" not in home_split and "\u2013" not in home_split
     assert "self-paced" not in home_split.lower() and "no pressure" not in home_split.lower()
 
@@ -309,3 +311,27 @@ def test_entry_pages_have_two_lane_cloud_and_challenge_split():
         assert "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png" in text, language
         assert "(docs/assets/readme/botspot_mcp_superpowers.png)" not in text, language
         assert "\u2014" not in text and "\u2013" not in text, language
+
+
+def test_banned_challenge_labels_are_absent_from_docs_readme_setup_and_hints():
+    banned_phrases = (
+        " ".join(("live", "build")),
+        " ".join(("live", "ai", "build")),
+        " ".join(("watch", "rob", "trade")),
+        " ".join(("free", "live")),
+    )
+    files = [
+        ROOT / "README.md",
+        *sorted(ROOT.glob("README.*.md")),
+        ROOT / "setup.py",
+        ROOT / "lumibot" / "components" / "agents" / "botspot_hint.py",
+        DOCSRC / "conf.py",
+        DOCSRC / "_html" / "posthog.js",
+        DOCSRC / "_html" / "custom.css",
+        DOCSRC / "_templates" / "page.html",
+        *_all_doc_sources(),
+    ]
+    for path in files:
+        lower = path.read_text(encoding="utf-8").lower()
+        for phrase in banned_phrases:
+            assert phrase not in lower, f"{path.relative_to(ROOT)} still contains banned phrase {phrase!r}"

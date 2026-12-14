@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: ffa0bda516b1ca5df928f8b7c4c50194f17f702f7d19c869800eea67fe64e25a -->
+<!-- entry-source-sha256: c37b98df1a477bc49f7e2d557a6f7327a004288c84cad1a3e965354ed0b03e2d -->
 
 # LumiBot AI Trading
 
@@ -8,20 +8,20 @@
 
 O LumiBot é um framework Python gratuito e de código aberto para criar bots de trading. Escreva regras em Python, deixe os agentes de IA tomarem decisões ou combine os dois. Rode backtests históricos, examine decisões e operações e conecte uma corretora para operar em simulação ou com dinheiro real.
 
-**Documentação completa:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Nuvem gerenciada:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot para agentes de código](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Sessão ao vivo gratuita:** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
+**Documentação completa:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Nuvem gerenciada:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot para agentes de código](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Desafio semanal gratuito de trading com IA:** [Ganhe US$ 50](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
 
 Esta página resume o README em inglês e a página inicial da documentação. O código completo está no [README em inglês](README.md) e na [documentação](https://lumibot.lumiwealth.com/).
 
-## Assista à gravação da construção ao vivo com IA da semana passada
+## Assista à gravação do AI Trading Challenge da semana passada
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=iLnG8AQvjLM">
-    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Assista Rob Grzesik construir e operar com LumiBot ao vivo" width="560">
+    <img src="https://i.ytimg.com/vi/iLnG8AQvjLM/maxresdefault.jpg" alt="Gravação do AI Trading Challenge com Rob Grzesik (criador do LumiBot)" width="560">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>Garantir vaga gratuita</strong></a>
+  <a href="https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=video_preview"><strong>Participar grátis (Ganhe US$ 50)</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp"><strong>Conectar BotSpot MCP grátis</strong></a>
   &nbsp;&middot;&nbsp;
@@ -30,7 +30,7 @@ Esta página resume o README em inglês e a página inicial da documentação. O
 
 | Caminho | O que você recebe | Comece aqui |
 | --- | --- | --- |
-| **Construção semanal ao vivo gratuita (AI Trading Challenge)** | Assista Rob Grzesik (criador do LumiBot) construir, testar e revisar uma estratégia de trading com IA ao vivo no Zoom toda semana. Gratuito, sem cartão de crédito. | [Garantir vaga gratuita](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
+| **Competição gratuita de 1 semana de trading com IA (Ganhe US$ 50)** | Compita contra Rob Grzesik (criador do LumiBot) e outros traders toda quinta-feira às 20h ET no Zoom. Gratuito, sem cartão de crédito. | [Participar grátis](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
 | **BotSpot Cloud & MCP** | Backtests hospedados, dados da SEC e de mercado, execução agendada na nuvem e MCP para Claude, ChatGPT, Codex e Cursor. | [Conectar BotSpot MCP grátis](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
 
 ## Por que LumiBot

@@ -99,7 +99,7 @@ def tip_link(content: str, base: str = BOTSPOT_HOME_URL) -> str:
     return f"{base}?{_UTM.format(medium='log', content=content)}"
 
 
-def challenge_live_build_url(medium: str = "tearsheet") -> str:
+def ai_trading_challenge_url(medium: str = "tearsheet") -> str:
     return f"{CHALLENGES_URL}?utm_source=lumibot_cli&utm_medium={medium}"
 
 
@@ -150,7 +150,7 @@ def backtest_finished_tip_lines() -> list[str]:
         "this backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, as cloud backtests or as a bot on a paper or real-money broker account that keeps trading when your computer is off.",
         f"create a free BotSpot account: {tip_link('backtest_finished')}",
         "`lumibot connect botspot` also links BotSpot to your AI apps (Claude, ChatGPT, Cursor, Codex) and LumiBot strategy agents.",
-        f"free weekly live AI build with Rob Grzesik (creator of LumiBot): {challenge_live_build_url('tearsheet')}",
+        f"Free 1-Week AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): {ai_trading_challenge_url('tearsheet')}",
     ]
 
 
@@ -186,7 +186,7 @@ def tearsheet_footer_html() -> str:
     if not botspot_tips_allowed():
         return ""
     link = f"{BOTSPOT_HOME_URL}?{_UTM.format(medium='tearsheet', content='tearsheet_footer')}"
-    challenge_url = challenge_live_build_url("tearsheet")
+    challenge_url = ai_trading_challenge_url("tearsheet")
     return (
         '<footer class="botspot-tip" style="max-width:960px;margin:32px auto 24px;padding:16px 20px;'
         "border-top:1px solid #e5e7eb;text-align:center;font-family:-apple-system,BlinkMacSystemFont,"
@@ -196,9 +196,9 @@ def tearsheet_footer_html() -> str:
         f'<a href="{link}" target="_blank" rel="noopener" style="color:#2563eb;font-weight:600;'
         'text-decoration:none;">Create a free BotSpot account</a>'
         '<div style="margin-top:6px;">'
-        "Free Weekly Live Build with Rob Grzesik (creator of LumiBot): "
+        "Free 1-Week AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): "
         f'<a href="{challenge_url}" target="_blank" rel="noopener" style="color:#d97706;font-weight:600;'
-        'text-decoration:none;">Save a Free Seat</a>'
+        'text-decoration:none;">Join Free</a>'
         "</div>"
         "</footer>"
     )

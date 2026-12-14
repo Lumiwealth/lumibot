@@ -392,7 +392,7 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     outline-offset: 3px;
 }
 
-/* Two-lane homepage cards separating BotSpot Cloud/MCP and Free Weekly Live Build. */
+/* Two-lane homepage cards separating BotSpot Cloud/MCP and Free Weekly AI Trading Challenge. */
 .lumibot-two-lane-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -476,26 +476,30 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     justify-content: center;
     margin: 0 auto;
     max-width: 1280px;
-    min-height: 36px;
-    max-height: 38px;
-    padding: 4px 14px;
-    font-size: 0.82rem;
-    line-height: 1.2;
+    min-height: 40px;
+    max-height: 44px;
+    padding: 5px 14px;
+    font-size: 0.84rem;
+    line-height: 1.25;
 }
 .lumibot-challenge-ribbon-badge {
-    background: rgba(245, 158, 11, 0.16);
-    border: 1px solid rgba(217, 119, 6, 0.45);
+    align-items: center;
+    background: #f59e0b;
+    border: 1px solid #d97706;
     border-radius: 999px;
-    color: #a16207;
+    color: #08111f;
+    display: inline-flex;
     flex: 0 0 auto;
-    font-size: 0.68rem;
+    font-size: 0.72rem;
     font-weight: 800;
-    letter-spacing: 0.06em;
-    padding: 2px 8px;
+    letter-spacing: 0.05em;
+    line-height: 1.1;
+    padding: 3px 9px;
     white-space: nowrap;
 }
 .lumibot-challenge-ribbon-copy-desktop {
     color: var(--color-foreground-primary);
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -504,30 +508,33 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     display: none;
     color: var(--color-foreground-primary);
     font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 .lumibot-challenge-ribbon-cta,
 .lumibot-challenge-ribbon-cta:visited {
     align-items: center;
-    background: #f59e0b;
-    border: 1px solid #d97706;
+    background: #0f172a;
+    border: 1px solid #0f172a;
     border-radius: 6px;
-    color: #08111f;
+    color: #ffffff;
     display: inline-flex;
     flex: 0 0 auto;
     font-size: 0.78rem;
     font-weight: 700;
     line-height: 1.2;
-    padding: 4px 10px;
+    padding: 5px 12px;
     text-decoration: none;
     white-space: nowrap;
-    transition: background-color 150ms ease, border-color 150ms ease;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 .lumibot-challenge-ribbon-cta:hover,
 .lumibot-challenge-ribbon-cta:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
+    background: #1e293b;
+    border-color: #1e293b;
+    color: #ffffff;
 }
 .lumibot-challenge-ribbon-cta-mobile {
     display: none;
@@ -557,19 +564,18 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
 @media (max-width: 760px) {
     .lumibot-challenge-ribbon-inner {
         justify-content: space-between;
-        max-height: 46px;
-        min-height: 40px;
+        max-height: 48px;
+        min-height: 42px;
         padding: 5px 10px;
         gap: 8px;
     }
-    .lumibot-challenge-ribbon-badge,
     .lumibot-challenge-ribbon-copy-desktop,
     .lumibot-challenge-ribbon-cta-desktop {
         display: none;
     }
     .lumibot-challenge-ribbon-copy-mobile {
         display: inline;
-        font-size: 0.82rem;
+        font-size: 0.8rem;
         margin-right: auto;
     }
     .lumibot-challenge-ribbon-cta-mobile {
@@ -577,7 +583,7 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     }
 }
 
-/* Bootcamp / Live Build card that posthog.js adds for lumibot_docs_challenge_ab_v1.
+/* Bootcamp / AI Trading Challenge card that posthog.js adds for lumibot_docs_challenge_ab_v1.
    Uses Furo theme tokens for light and dark mode with zero neon glow. */
 .lumibot-bootcamp-trailer {
     max-width: 720px;
@@ -740,14 +746,36 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     border-color: #1d4ed8;
     color: #ffffff;
 }
-body[data-theme="dark"] .lumibot-challenge-ribbon-badge,
 body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
     color: #fbbf24;
 }
+body[data-theme="dark"] .lumibot-challenge-ribbon-cta,
+body[data-theme="dark"] .lumibot-challenge-ribbon-cta:visited {
+    background: #f8fafc;
+    border-color: #f8fafc;
+    color: #08111f;
+}
+body[data-theme="dark"] .lumibot-challenge-ribbon-cta:hover,
+body[data-theme="dark"] .lumibot-challenge-ribbon-cta:focus {
+    background: #e2e8f0;
+    border-color: #e2e8f0;
+    color: #08111f;
+}
 @media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-badge,
     body:not([data-theme="light"]) .lumibot-bootcamp-trailer-eyebrow {
         color: #fbbf24;
+    }
+    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta,
+    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:visited {
+        background: #f8fafc;
+        border-color: #f8fafc;
+        color: #08111f;
+    }
+    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:hover,
+    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:focus {
+        background: #e2e8f0;
+        border-color: #e2e8f0;
+        color: #08111f;
     }
 }
 @media (max-width: 600px) {
@@ -805,7 +833,7 @@ body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
     }
 }
 
-/* Calm bottom-of-page Free Weekly Live AI Build & BotSpot Cloud card
+/* Calm bottom-of-page Free Weekly AI Trading Challenge & BotSpot Cloud card
    rendered via docsrc/_templates/page.html on every non-homepage doc page. */
 .lumibot-page-footer-note {
     margin: 2rem 0 1.5rem;

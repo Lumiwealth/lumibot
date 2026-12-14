@@ -199,7 +199,7 @@ setuptools.setup(
     ],
     project_urls={
         "Documentation": "https://lumibot.lumiwealth.com/",
-        "Free Weekly Live Build": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge",
+        "Free Weekly AI Trading Challenge": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge",
         "YouTube": "https://www.youtube.com/@Lumiwealth",
         "Bug Tracker": "https://github.com/Lumiwealth/lumibot/issues",
         "Changelog": "https://github.com/Lumiwealth/lumibot/blob/dev/CHANGELOG.md",

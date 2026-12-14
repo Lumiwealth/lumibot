@@ -227,17 +227,17 @@
       iframeTitle: "AI Trading Bootcamp trailer"
     },
     challenge: {
-      eyebrow: "FREE WEEKLY LIVE BUILD",
-      title: "Watch Last Week's Live AI Build Replay",
-      text: "Watch Rob Grzesik (creator of LumiBot) trade and backtest with AI live, then join next week's free class and competition.",
-      link: "Save a Free Seat",
+      eyebrow: "FREE WEEKLY AI TRADING CHALLENGE",
+      title: "Watch Last Week's AI Trading Challenge Replay",
+      text: "See how Rob Grzesik (creator of LumiBot) runs AI trading bots and backtests, then join next week's free 1-week AI Trading Competition (Win $50).",
+      link: "Join Free",
       url: CHALLENGE_URL,
       utmSource: "lumibot_docs",
       utmMedium: "docs_video_card",
       utmCampaign: "ai_trading_challenge",
       utmContent: "trailer",
-      poster: "lumibot-live-build-poster.jpg",
-      posterAlt: "Rob Grzesik live AI trading challenge replay thumbnail",
+      poster: "lumibot-challenge-replay-poster.jpg",
+      posterAlt: "Rob Grzesik AI Trading Challenge replay thumbnail",
       playLabel: "Watch Replay (53 min)",
       videoId: "iLnG8AQvjLM",
       embedUrl: CHALLENGE_REPLAY_EMBED_URL,
@@ -247,7 +247,7 @@
   var CHALLENGE_TOPIC_VIDEOS = {
     mcp: {
       title: "Watch: Use Claude to Research a Stock and Drive Charts Live",
-      text: "Watch Rob Grzesik (creator of LumiBot) connect Claude to live market research and charts, then join next week's free AI Trading Challenge.",
+      text: "See how Rob Grzesik (creator of LumiBot) connects Claude to live market research and charts, then join next week's free AI Trading Challenge (Win $50).",
       poster: "lumibot-video-mcp.jpg",
       posterAlt: "Rob Grzesik using Claude to research a stock live",
       playLabel: "Watch Walkthrough (124 min)",
@@ -257,7 +257,7 @@
     },
     options: {
       title: "Watch: AI Tests 0DTE Options Spreads Across 150 Backtests",
-      text: "Watch Rob Grzesik (creator of LumiBot) test AI options spreads across 150 backtests, then join next week's free live build.",
+      text: "See how Rob Grzesik (creator of LumiBot) tests AI options spreads across 150 backtests, then join next week's free AI Trading Challenge (Win $50).",
       poster: "lumibot-video-options.jpg",
       posterAlt: "Rob Grzesik testing 0DTE options spreads with AI",
       playLabel: "Watch Walkthrough (85 min)",
@@ -267,7 +267,7 @@
     },
     crypto: {
       title: "Watch: Getting Started With Crypto Trading Bots",
-      text: "Watch Rob Grzesik (creator of LumiBot) walk through algorithmic crypto trading, then join next week's free live build.",
+      text: "See how Rob Grzesik (creator of LumiBot) walks through algorithmic crypto trading, then join next week's free AI Trading Challenge (Win $50).",
       poster: "lumibot-video-crypto.jpg",
       posterAlt: "Rob Grzesik getting started with algorithmic crypto trading",
       playLabel: "Watch Walkthrough (110 min)",
@@ -277,7 +277,7 @@
     },
     brokers: {
       title: "Watch: Build a Claude Trading Bot and Run It Live",
-      text: "Watch Rob Grzesik (creator of LumiBot) build an AI trading bot and run it with real money, then join next week's free live build.",
+      text: "See how Rob Grzesik (creator of LumiBot) builds an AI trading bot and runs it with real money, then join next week's free AI Trading Challenge (Win $50).",
       poster: "lumibot-video-brokers.jpg",
       posterAlt: "Rob Grzesik building a Claude trading bot and running it live",
       playLabel: "Watch Walkthrough (132 min)",
@@ -287,7 +287,7 @@
     },
     agents: {
       title: "Watch: Fast AI Decisions and a Live SPY Backtest Audit",
-      text: "Watch Rob Grzesik (creator of LumiBot) audit an AI trading agent backtest live, then join next week's free class and competition.",
+      text: "See how Rob Grzesik (creator of LumiBot) audits an AI trading agent backtest, then join next week's free AI Trading Challenge (Win $50).",
       poster: "lumibot-video-agents.jpg",
       posterAlt: "Rob Grzesik auditing fast AI trading decisions and a SPY backtest",
       playLabel: "Watch Walkthrough (62 min)",
@@ -533,7 +533,7 @@
     var ribbon = document.createElement("div");
     ribbon.className = RIBBON_CLASS;
     ribbon.setAttribute("role", "region");
-    ribbon.setAttribute("aria-label", "Free Weekly Live Build");
+    ribbon.setAttribute("aria-label", "Free 1-Week AI Trading Competition");
     ribbon.setAttribute("data-experiment-arm", "challenge");
 
     var inner = document.createElement("div");
@@ -541,17 +541,17 @@
 
     var badge = document.createElement("span");
     badge.className = RIBBON_CLASS + "-badge";
-    badge.textContent = "FREE LIVE BUILD";
+    badge.textContent = "WIN $50";
     inner.appendChild(badge);
 
     var desktopCopy = document.createElement("span");
     desktopCopy.className = RIBBON_CLASS + "-copy-desktop";
-    desktopCopy.textContent = "Watch Rob Grzesik (creator of LumiBot) build and backtest an AI trading bot live";
+    desktopCopy.textContent = "Free 1-Week AI Trading Competition \u00b7 Beat Rob with AI \u00b7 Thu 8 PM ET";
     inner.appendChild(desktopCopy);
 
     var mobileCopy = document.createElement("span");
     mobileCopy.className = RIBBON_CLASS + "-copy-mobile";
-    mobileCopy.textContent = "Live AI Bot Build";
+    mobileCopy.textContent = "AI Trading Competition";
     inner.appendChild(mobileCopy);
 
     var ctaUrl = new URL(CHALLENGE_URL);
@@ -567,12 +567,12 @@
 
     var ctaDesktop = document.createElement("span");
     ctaDesktop.className = RIBBON_CLASS + "-cta-desktop";
-    ctaDesktop.textContent = "Save a Free Seat";
+    ctaDesktop.textContent = "Join Free";
     cta.appendChild(ctaDesktop);
 
     var ctaMobile = document.createElement("span");
     ctaMobile.className = RIBBON_CLASS + "-cta-mobile";
-    ctaMobile.textContent = "Save Free Seat";
+    ctaMobile.textContent = "Join Free";
     cta.appendChild(ctaMobile);
     inner.appendChild(cta);
 

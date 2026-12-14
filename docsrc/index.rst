@@ -40,8 +40,8 @@ For local coding help, :doc:`install the free LumiBot trading skills <claude_cod
 Your running strategy's agents can get research tools too:
 :ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
 
-Build Faster or Watch Live
-**************************
+Build Faster or Compete With AI
+*******************************
 
 .. container:: lumibot-two-lane-grid
 
@@ -57,13 +57,13 @@ Build Faster or Watch Live
 
    .. container:: lumibot-entry-card lumibot-lane-card lumibot-lane-card-challenge
 
-      **Free Weekly Live Build**
+      **Free 1-Week AI Trading Competition (Win $50)**
 
-      Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card.
+      Compete against Rob Grzesik (creator of LumiBot) and other traders every Thursday at 8 PM ET on Zoom. Free, no credit card.
 
       .. raw:: html
 
-         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-challenge" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Save a Free Seat</a></p>
+         <p class="lumibot-lane-cta-wrap"><a class="lumibot-lane-btn lumibot-lane-btn-challenge" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge">Join Free</a></p>
 
 Three ways to build a strategy
 *******************************

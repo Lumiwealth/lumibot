@@ -683,13 +683,13 @@ TRAILER_COPY = {
         "AI Trading Bootcamp trailer",
     ),
     "challenge": (
-        "FREE WEEKLY LIVE BUILD",
-        "Watch Last Week's Live AI Build Replay",
-        "Watch Rob Grzesik (creator of LumiBot) trade and backtest with AI live, then join next week's free class and competition.",
-        "Save a Free Seat",
+        "FREE WEEKLY AI TRADING CHALLENGE",
+        "Watch Last Week's AI Trading Challenge Replay",
+        "See how Rob Grzesik (creator of LumiBot) runs AI trading bots and backtests, then join next week's free 1-week AI Trading Competition (Win $50).",
+        "Join Free",
         "https://botspot.trade/challenges?utm_source=lumibot_docs&utm_medium=docs_video_card&utm_campaign=ai_trading_challenge&utm_content=trailer",
         "challenge",
-        "lumibot-live-build-poster.jpg",
+        "lumibot-challenge-replay-poster.jpg",
         "\u25b6 Watch Replay (53 min)",
         CHALLENGE_REPLAY_SRC,
         "AI Trading Challenge Replay: Codex Oil Dashboard, Bitcoin Paper Trade & Backtest",
@@ -752,9 +752,9 @@ def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
 @pytest.mark.parametrize(
     "path, expected_video_id, expected_poster, expected_utm_content, has_callout",
     [
-        ("/index.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer", True),
-        ("/backtesting.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer_backtesting", True),
-        ("/examples.html", "iLnG8AQvjLM", "lumibot-live-build-poster.jpg", "trailer_examples", False),
+        ("/index.html", "iLnG8AQvjLM", "lumibot-challenge-replay-poster.jpg", "trailer", True),
+        ("/backtesting.html", "iLnG8AQvjLM", "lumibot-challenge-replay-poster.jpg", "trailer_backtesting", True),
+        ("/examples.html", "iLnG8AQvjLM", "lumibot-challenge-replay-poster.jpg", "trailer_examples", False),
         ("/brokers.schwab.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_brokers_schwab", True),
         ("/deployment.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_deployment", False),
         ("/strategy_run_modes.html", "oBj86S5perc", "lumibot-video-brokers.jpg", "trailer_strategy_run_modes", False),
@@ -783,10 +783,13 @@ def test_challenge_arm_mounts_topic_matched_videos_across_expanded_pages(
     assert trailer["videoId"] == expected_video_id
     assert trailer["posterSrc"] == f"_static/{expected_poster}"
     assert trailer["iframeAfterClick"]["src"] == f"https://www.youtube.com/embed/{expected_video_id}?autoplay=1&rel=0"
-    assert trailer["linkText"] == "Save a Free Seat"
+    assert trailer["linkText"] == "Join Free"
     assert f"utm_content={expected_utm_content}&utm_exp_flag={CHALLENGE_FLAG}&utm_exp_arm=challenge" in trailer["linkHref"]
     assert chr(0x2014) not in trailer["title"] and chr(0x2013) not in trailer["title"]
     assert chr(0x2014) not in trailer["text"] and chr(0x2013) not in trailer["text"]
+    banned_phrase = " ".join(("live", "build"))
+    assert banned_phrase not in trailer["text"].lower()
+    assert banned_phrase not in trailer["title"].lower()
 
     # Control arm must stay untouched (no expanded injection on non-callout non-example pages).
     if not has_callout and not path.startswith("/agents_example_"):
@@ -800,19 +803,23 @@ def test_challenge_ribbon_shows_only_in_challenge_arm_and_is_dismissible():
     ribbon = challenge["ribbons"][0]
     assert ribbon["arm"] == "challenge"
     assert ribbon["atTopOfBody"] is True
-    assert ribbon["badge"] == "FREE LIVE BUILD"
-    assert ribbon["desktopCopy"] == "Watch Rob Grzesik (creator of LumiBot) build and backtest an AI trading bot live"
-    assert ribbon["mobileCopy"] == "Live AI Bot Build"
-    assert ribbon["ctaDesktop"] == "Save a Free Seat"
-    assert ribbon["ctaMobile"] == "Save Free Seat"
+    assert ribbon["badge"] == "WIN $50"
+    assert ribbon["desktopCopy"] == "Free 1-Week AI Trading Competition \u00b7 Beat Rob with AI \u00b7 Thu 8 PM ET"
+    assert ribbon["mobileCopy"] == "AI Trading Competition"
+    assert ribbon["ctaDesktop"] == "Join Free"
+    assert ribbon["ctaMobile"] == "Join Free"
     assert ribbon["ctaHref"] == (
         "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs_ribbon"
         "&utm_campaign=lumibot_ai_trading&utm_content=top_ribbon"
         "&utm_exp_flag=lumibot_docs_challenge_ab_v1&utm_exp_arm=challenge"
     )
     assert ribbon["hasClose"] is True
+    banned_tokens = (" ".join(("live", "build")), " ".join(("free", "live")))
     for piece in (ribbon["badge"], ribbon["desktopCopy"], ribbon["mobileCopy"], ribbon["ctaDesktop"], ribbon["ctaMobile"]):
         assert chr(0x2014) not in piece and chr(0x2013) not in piece
+        assert " - " not in piece
+        for token in banned_tokens:
+            assert token not in piece.lower()
 
     ribbon_clicks = [c for c in challenge["clicks"] if c["utmContent"] == "top_ribbon"]
     assert [(c["destination"], c["flag"], c["arm"]) for c in ribbon_clicks] == [
@@ -857,7 +864,7 @@ def test_trailer_needs_the_challenge_flag_and_a_callout_or_ai_example_page():
 
     # If the arm ever changes on a flag refresh, the copy follows it and stays single.
     switched = run_docs_experiment([{CHALLENGE_FLAG: "control"}, {CHALLENGE_FLAG: "challenge"}])
-    assert [t["linkText"] for t in switched["trailers"]] == ["Save a Free Seat"]
+    assert [t["linkText"] for t in switched["trailers"]] == ["Join Free"]
 
 
 def test_local_preview_query_params_work_only_on_localhost_without_posthog():
@@ -871,7 +878,7 @@ def test_local_preview_query_params_work_only_on_localhost_without_posthog():
     assert local["clicks"] == []
     assert len(local["ribbons"]) == 1
     assert len(local["trailers"]) == 1
-    assert local["trailers"][0]["linkText"] == "Save a Free Seat"
+    assert local["trailers"][0]["linkText"] == "Join Free"
 
     # On production host, query params never override missing PostHog flags.
     prod = run_docs_experiment(
@@ -924,5 +931,7 @@ def test_trailer_styles_use_docs_theme_variables():
     assert ribbon and "var(--color-background-secondary)" in ribbon.group(1)
     assert "var(--color-background-border)" in ribbon.group(1)
     assert "var(--color-foreground-primary)" in ribbon.group(1)
+    ribbon_badge = re.search(r"\.lumibot-challenge-ribbon-badge\s*\{([^}]*)\}", css)
+    assert ribbon_badge and "#f59e0b" in ribbon_badge.group(1) and "#08111f" in ribbon_badge.group(1)
     for forbidden_rust in ("#c2410c", "#ea580c", "#9a3412"):
         assert forbidden_rust not in css.lower()

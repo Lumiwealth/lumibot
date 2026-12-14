@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
+<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
 
 # LumiBot AI Trading
 
@@ -41,7 +41,7 @@ BotSpot MCP는 전략 작성 스킬, 무료 조사 데이터, 차트가 포함�
 
 ## 매주 무료 AI 트레이딩 대회
 
-보유한 브로커 계정 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 경쟁하는 무료 1주 AI 트레이딩 대회에 참가해 $50 상금에 도전하세요. **[무료 대회 참가하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+보유한 브로커 계정 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 경쟁하는 매주 무료 AI 트레이딩 대회에 참가해 $50 상금에 도전하세요. **[무료 대회 참가하기](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## 시작하기
 

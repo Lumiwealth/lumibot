@@ -362,6 +362,8 @@ for (callbackIndex = 0; callbackIndex < callbackCount; callbackIndex++) {
 function describeRibbon(el) {
   const inside = elementsIn(el);
   const badge = inside.find((n) => n.matches('.lumibot-challenge-ribbon-badge'));
+  const prize = inside.find((n) => n.matches('.lumibot-challenge-ribbon-prize'));
+  const sep = inside.find((n) => n.matches('.lumibot-challenge-ribbon-sep'));
   const desktopCopy = inside.find((n) => n.matches('.lumibot-challenge-ribbon-copy-desktop'));
   const mobileCopy = inside.find((n) => n.matches('.lumibot-challenge-ribbon-copy-mobile'));
   const cta = inside.find((n) => n.matches('.lumibot-challenge-ribbon-cta'));
@@ -370,7 +372,10 @@ function describeRibbon(el) {
   const closeBtn = inside.find((n) => n.matches('.lumibot-challenge-ribbon-close'));
   return {
     arm: el.getAttribute('data-experiment-arm'),
-    badge: badge ? badge.textContent : null,
+    ariaLabel: el.getAttribute('aria-label'),
+    hasBadge: Boolean(badge),
+    prize: prize ? prize.textContent : null,
+    sep: sep ? sep.textContent : null,
     desktopCopy: desktopCopy ? desktopCopy.textContent : null,
     mobileCopy: mobileCopy ? mobileCopy.textContent : null,
     ctaHref: cta ? cta.href : null,
@@ -698,20 +703,36 @@ def test_challenge_ribbon_shows_only_in_challenge_arm_and_is_dismissible():
     assert challenge["iframesCount"] == 0
     ribbon = challenge["ribbons"][0]
     assert ribbon["arm"] == "challenge"
+    assert ribbon["ariaLabel"] == "Free Weekly AI Trading Competition"
     assert ribbon["atTopOfBody"] is True
-    assert ribbon["badge"] == "WIN $50"
-    assert ribbon["desktopCopy"] == "Free 1-Week AI Trading Competition \u00b7 Beat Rob with AI \u00b7 Thu 8 PM ET"
-    assert ribbon["mobileCopy"] == "AI Trading Competition"
-    assert ribbon["ctaDesktop"] == "Join Free"
-    assert ribbon["ctaMobile"] == "Join Free"
+    assert ribbon["hasBadge"] is False
+    assert ribbon["prize"] == "Win $50"
+    assert ribbon["sep"] == "\u00b7"
+    assert ribbon["desktopCopy"] == "Beat Rob in the Free Weekly AI Trading Competition"
+    assert ribbon["mobileCopy"] == "Free AI Trading Competition"
+    assert ribbon["ctaDesktop"] == "Join Free \u2192"
+    assert ribbon["ctaMobile"] == "Join Free \u2192"
     assert ribbon["ctaHref"] == (
         "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs_ribbon"
         "&utm_campaign=lumibot_ai_trading&utm_content=top_ribbon"
         "&utm_exp_flag=lumibot_docs_challenge_ab_v1&utm_exp_arm=challenge"
     )
     assert ribbon["hasClose"] is True
-    banned_tokens = (" ".join(("live", "build")), " ".join(("free", "live")), "watch walkthrough")
-    for piece in (ribbon["badge"], ribbon["desktopCopy"], ribbon["mobileCopy"], ribbon["ctaDesktop"], ribbon["ctaMobile"]):
+    banned_tokens = (
+        " ".join(("live", "build")),
+        " ".join(("free", "live")),
+        "watch walkthrough",
+        "1-week",
+        "thu 8 pm",
+    )
+    for piece in (
+        ribbon["ariaLabel"],
+        ribbon["prize"],
+        ribbon["desktopCopy"],
+        ribbon["mobileCopy"],
+        ribbon["ctaDesktop"],
+        ribbon["ctaMobile"],
+    ):
         assert chr(0x2014) not in piece and chr(0x2013) not in piece
         assert " - " not in piece
         for token in banned_tokens:
@@ -769,12 +790,22 @@ def test_local_preview_query_params_work_only_on_localhost_without_posthog():
 def test_challenge_ribbon_and_footer_styles_use_docs_theme_variables():
     css = CUSTOM_CSS.read_text(encoding="utf-8")
     assert ".lumibot-bootcamp-trailer" not in css
+    assert ".lumibot-challenge-ribbon-badge" not in css
     ribbon = re.search(r"\.lumibot-challenge-ribbon\s*\{([^}]*)\}", css)
-    assert ribbon and "var(--color-background-secondary)" in ribbon.group(1)
-    assert "var(--color-background-border)" in ribbon.group(1)
-    assert "var(--color-foreground-primary)" in ribbon.group(1)
-    ribbon_badge = re.search(r"\.lumibot-challenge-ribbon-badge\s*\{([^}]*)\}", css)
-    assert ribbon_badge and "#f59e0b" in ribbon_badge.group(1) and "#08111f" in ribbon_badge.group(1)
+    assert ribbon
+    ribbon_body = ribbon.group(1).lower()
+    assert "#0b1220" in ribbon_body and "#131f38" in ribbon_body
+    assert "rgba(245, 158, 11, 0.35)" in ribbon_body
+    ribbon_prize = re.search(r"\.lumibot-challenge-ribbon-prize\s*\{([^}]*)\}", css)
+    assert ribbon_prize
+    prize_body = ribbon_prize.group(1).lower()
+    assert "#fbbf24" in prize_body
+    assert "border-radius" not in prize_body
+    assert "border:" not in prize_body
+    ribbon_cta = re.search(r"\.lumibot-challenge-ribbon-cta[^{]*\{([^}]*)\}", css)
+    assert ribbon_cta
+    cta_body = ribbon_cta.group(1).lower()
+    assert "#f59e0b" in cta_body and "#0b1220" in cta_body
     site_note = re.search(r"\.lumibot-site-note\s*\{([^}]*)\}", css)
     assert site_note and "var(--color-background-secondary)" in site_note.group(1)
     assert "var(--color-background-border)" in site_note.group(1)

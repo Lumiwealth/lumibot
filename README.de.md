@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
+<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
 
 # LumiBot AI Trading
 
@@ -41,7 +41,7 @@ Für lokale Programmierhilfe gibt es die [kostenlosen LumiBot-Trading-Skills](ht
 
 ## Kostenloser wöchentlicher KI-Trading-Wettbewerb
 
-Tritt in unserem kostenlosen 1-Wochen-KI-Trading-Wettbewerb mit deinem Broker oder einem kostenlosen Demokonto gegen Rob Grzesik (Erfinder von LumiBot) an und gewinne mit etwas Glück 50 $. **[Kostenlos am Wettbewerb teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+Tritt in unserem kostenlosen wöchentlichen KI-Trading-Wettbewerb mit deinem Broker oder einem kostenlosen Demokonto gegen Rob Grzesik (Erfinder von LumiBot) an und gewinne mit etwas Glück 50 $. **[Kostenlos am Wettbewerb teilnehmen](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Einstieg
 

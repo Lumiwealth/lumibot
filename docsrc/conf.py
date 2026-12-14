@@ -286,7 +286,7 @@ html_context = {
     'note': """
     <div class="important-note lumibot-site-note">
         <div class="lumibot-site-note-eyebrow">FREE WEEKLY AI TRADING COMPETITION</div>
-        <h3 class="lumibot-site-note-title">Free 1-Week AI Trading Competition (Win $50)</h3>
+        <h3 class="lumibot-site-note-title">Free Weekly AI Trading Competition (Win $50)</h3>
         <p class="lumibot-site-note-copy">Compete against Rob Grzesik (creator of LumiBot) using your broker or a free practice account for a chance to win $50. Free, no credit card.</p>
         <p class="lumibot-site-note-copy"><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies with built-in market data.</p>
         <div class="lumibot-site-note-actions">

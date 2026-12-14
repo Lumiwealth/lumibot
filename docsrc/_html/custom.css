@@ -458,14 +458,18 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     }
 }
 
-/* Slim top announcement ribbon shown only in the challenge arm of
-   lumibot_docs_challenge_ab_v1. Uses Furo tokens so light and dark modes
-   stay calm and readable. */
+/* Standout top announcement banner shown only in the challenge arm of
+   lumibot_docs_challenge_ab_v1. Deep obsidian-to-indigo gradient with amber
+   hairline accent stands out cleanly across both light and dark docs themes. */
 .lumibot-challenge-ribbon {
+    position: relative;
+    z-index: 20;
     width: 100%;
-    background: var(--color-background-secondary);
-    border-bottom: 1px solid var(--color-background-border);
-    color: var(--color-foreground-primary);
+    background: #0b1220;
+    background: linear-gradient(90deg, #0b1220 0%, #131f38 100%);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+    box-shadow: 0 2px 10px rgba(11, 18, 32, 0.18);
+    color: #f8fafc;
     box-sizing: border-box;
 }
 .lumibot-challenge-ribbon-inner {
@@ -476,37 +480,37 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     justify-content: center;
     margin: 0 auto;
     max-width: 1280px;
-    min-height: 40px;
-    max-height: 44px;
-    padding: 5px 14px;
-    font-size: 0.84rem;
-    line-height: 1.25;
+    min-height: 46px;
+    padding: 8px 16px;
+    font-size: 0.88rem;
+    line-height: 1.3;
 }
-.lumibot-challenge-ribbon-badge {
-    align-items: center;
-    background: #f59e0b;
-    border: 1px solid #d97706;
-    border-radius: 999px;
-    color: #08111f;
-    display: inline-flex;
+.lumibot-challenge-ribbon-prize {
+    color: #fbbf24;
     flex: 0 0 auto;
-    font-size: 0.72rem;
+    font-size: 0.9rem;
     font-weight: 800;
-    letter-spacing: 0.05em;
-    line-height: 1.1;
-    padding: 3px 9px;
+    letter-spacing: 0.01em;
+    line-height: 1.2;
     white-space: nowrap;
 }
+.lumibot-challenge-ribbon-sep {
+    color: rgba(251, 191, 36, 0.55);
+    flex: 0 0 auto;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+}
 .lumibot-challenge-ribbon-copy-desktop {
-    color: var(--color-foreground-primary);
-    font-weight: 500;
+    color: #f8fafc;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 .lumibot-challenge-ribbon-copy-mobile {
     display: none;
-    color: var(--color-foreground-primary);
+    color: #f8fafc;
     font-weight: 600;
     min-width: 0;
     overflow: hidden;
@@ -516,25 +520,30 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
 .lumibot-challenge-ribbon-cta,
 .lumibot-challenge-ribbon-cta:visited {
     align-items: center;
-    background: #0f172a;
-    border: 1px solid #0f172a;
-    border-radius: 6px;
-    color: #ffffff;
+    background: #f59e0b;
+    border: 1px solid #f59e0b;
+    border-radius: 7px;
+    color: #0b1220;
     display: inline-flex;
     flex: 0 0 auto;
-    font-size: 0.78rem;
-    font-weight: 700;
+    font-size: 0.82rem;
+    font-weight: 800;
+    letter-spacing: 0.01em;
     line-height: 1.2;
-    padding: 5px 12px;
+    margin-left: 4px;
+    padding: 6px 14px;
     text-decoration: none;
     white-space: nowrap;
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    box-shadow: 0 2px 8px rgba(245, 158, 11, 0.28);
+    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 .lumibot-challenge-ribbon-cta:hover,
 .lumibot-challenge-ribbon-cta:focus {
-    background: #1e293b;
-    border-color: #1e293b;
-    color: #ffffff;
+    background: #fbbf24;
+    border-color: #fbbf24;
+    color: #0b1220;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.4);
+    transform: translateY(-1px);
 }
 .lumibot-challenge-ribbon-cta-mobile {
     display: none;
@@ -543,31 +552,34 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     align-items: center;
     background: transparent;
     border: 0;
-    border-radius: 4px;
-    color: var(--color-foreground-secondary);
+    border-radius: 5px;
+    color: rgba(226, 232, 240, 0.72);
     cursor: pointer;
     display: inline-flex;
     flex: 0 0 auto;
-    font-size: 1rem;
-    height: 24px;
+    font-size: 1.05rem;
+    height: 26px;
     justify-content: center;
     line-height: 1;
     margin-left: 2px;
     padding: 0;
-    width: 24px;
+    width: 26px;
+    transition: background-color 150ms ease, color 150ms ease;
 }
 .lumibot-challenge-ribbon-close:hover,
 .lumibot-challenge-ribbon-close:focus {
-    background: var(--color-background-hover);
-    color: var(--color-foreground-primary);
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
 }
 @media (max-width: 760px) {
     .lumibot-challenge-ribbon-inner {
-        justify-content: space-between;
-        max-height: 48px;
-        min-height: 42px;
-        padding: 5px 10px;
-        gap: 8px;
+        justify-content: flex-start;
+        min-height: 44px;
+        padding: 6px 8px;
+        gap: 5px;
+    }
+    .lumibot-challenge-ribbon-prize {
+        font-size: 0.75rem;
     }
     .lumibot-challenge-ribbon-copy-desktop,
     .lumibot-challenge-ribbon-cta-desktop {
@@ -575,38 +587,23 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     }
     .lumibot-challenge-ribbon-copy-mobile {
         display: inline;
-        font-size: 0.8rem;
+        font-size: 0.74rem;
         margin-right: auto;
+    }
+    .lumibot-challenge-ribbon-cta,
+    .lumibot-challenge-ribbon-cta:visited {
+        font-size: 0.73rem;
+        margin-left: 2px;
+        padding: 5px 8px;
     }
     .lumibot-challenge-ribbon-cta-mobile {
         display: inline;
     }
-}
-
-body[data-theme="dark"] .lumibot-challenge-ribbon-cta,
-body[data-theme="dark"] .lumibot-challenge-ribbon-cta:visited {
-    background: #f8fafc;
-    border-color: #f8fafc;
-    color: #08111f;
-}
-body[data-theme="dark"] .lumibot-challenge-ribbon-cta:hover,
-body[data-theme="dark"] .lumibot-challenge-ribbon-cta:focus {
-    background: #e2e8f0;
-    border-color: #e2e8f0;
-    color: #08111f;
-}
-@media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta,
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:visited {
-        background: #f8fafc;
-        border-color: #f8fafc;
-        color: #08111f;
-    }
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:hover,
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-cta:focus {
-        background: #e2e8f0;
-        border-color: #e2e8f0;
-        color: #08111f;
+    .lumibot-challenge-ribbon-close {
+        font-size: 0.98rem;
+        height: 22px;
+        margin-left: 0;
+        width: 20px;
     }
 }
 

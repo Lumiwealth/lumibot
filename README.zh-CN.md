@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
+<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
 
 # LumiBot AI 交易框架
 
@@ -41,7 +41,7 @@ BotSpot MCP 提供策略构建技能、免费研究数据、带图表的回测�
 
 ## 免费每周 AI 交易竞赛
 
-使用你自己的券商账户或免费模拟账户，参加免费的一周 AI 交易竞赛，与 LumiBot 创始人 Rob Grzesik 同台竞技，赢取 $50 奖金。**[免费参加竞赛](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+使用你自己的券商账户或免费模拟账户，参加免费的每周 AI 交易竞赛，与 LumiBot 创始人 Rob Grzesik 同台竞技，赢取 $50 奖金。**[免费参加竞赛](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## 开始使用
 

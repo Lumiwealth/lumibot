@@ -260,6 +260,8 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition" in competition
     assert "Join the Free Competition" in competition
     assert "Rob Grzesik (creator of LumiBot)" in competition
+    assert "free weekly AI trading competition" in competition
+    assert "1-week" not in competition.lower()
     assert "$50" in competition
     assert "<img" not in competition.lower()
     assert "youtube" not in competition.lower()
@@ -289,6 +291,8 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     home_split = home.split("Build Faster or Compete With AI\n", 1)[1].split("Three ways to build a strategy", 1)[0]
     assert "https://botspot.trade/agents?" in home_split
     assert "https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=home_top_challenge" in home_split or "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=home_top_challenge" in home_split
+    assert "Free Weekly AI Trading Competition (Win $50)" in home_split
+    assert "1-week" not in home_split.lower()
     assert "Rob Grzesik" in home_split
     assert "Win $50" in home_split
     assert "\u2014" not in home_split and "\u2013" not in home_split and " - " not in home_split
@@ -306,7 +310,8 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "botspot.trade/agents" in note_block
     assert "https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge" in note_block
     assert 'data-footer-challenge-link="1"' in note_block
-    assert "Free 1-Week AI Trading Competition (Win $50)" in note_block
+    assert "Free Weekly AI Trading Competition (Win $50)" in note_block
+    assert "1-week" not in note_block.lower()
     assert "Join Free" in note_block
     assert "youtube" not in note_block.lower()
     assert "\u2014" not in note_block and "\u2013" not in note_block and " - " not in note_block
@@ -317,12 +322,25 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "pagename != master_doc" in page_tpl
     assert "{{ note }}" in page_tpl
 
+    localized_one_week_tokens = (
+        "1-week",
+        "de 1 semana",
+        "d'une semaine",
+        "1-wochen",
+        "1 週間",
+        "1週間",
+        "1주",
+        "1-недельн",
+        "一周 ai 交易竞赛",
+    )
     for language in ("zh-CN", "es", "fr", "de", "ja", "ko", "pt", "ru"):
         text = (ROOT / f"README.{language}.md").read_text(encoding="utf-8")
         assert "https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition" in text, language
         assert "i.ytimg.com" not in text.lower(), language
         assert "youtube.com" not in text.lower(), language
         assert "<img" not in text.lower(), language
+        for token in localized_one_week_tokens:
+            assert token not in text.lower(), (language, token)
         assert "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png" in text, language
         assert "(docs/assets/readme/botspot_mcp_superpowers.png)" not in text, language
         assert "\u2014" not in text and "\u2013" not in text and " - " not in text, language
@@ -339,6 +357,8 @@ def test_banned_challenge_labels_are_absent_from_docs_readme_setup_and_hints():
         "i.ytimg.com",
         "youtube.com/embed",
         "youtube-nocookie.com",
+        "1-week",
+        "thu 8 pm",
     )
     banned_regexes = (
         re.compile(r"\bai\s+build\b", re.IGNORECASE),

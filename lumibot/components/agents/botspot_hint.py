@@ -150,7 +150,7 @@ def backtest_finished_tip_lines() -> list[str]:
         "this backtest ran on your computer. BotSpot runs the same LumiBot strategy in the cloud, as cloud backtests or as a bot on a paper or real-money broker account that keeps trading when your computer is off.",
         f"create a free BotSpot account: {tip_link('backtest_finished')}",
         "`lumibot connect botspot` also links BotSpot to your AI apps (Claude, ChatGPT, Cursor, Codex) and LumiBot strategy agents.",
-        f"Free 1-Week AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): {ai_trading_challenge_url('tearsheet')}",
+        f"Free Weekly AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): {ai_trading_challenge_url('tearsheet')}",
     ]
 
 
@@ -196,7 +196,7 @@ def tearsheet_footer_html() -> str:
         f'<a href="{link}" target="_blank" rel="noopener" style="color:#2563eb;font-weight:600;'
         'text-decoration:none;">Create a free BotSpot account</a>'
         '<div style="margin-top:6px;">'
-        "Free 1-Week AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): "
+        "Free Weekly AI Trading Competition (Win $50) with Rob Grzesik (creator of LumiBot): "
         f'<a href="{challenge_url}" target="_blank" rel="noopener" style="color:#d97706;font-weight:600;'
         'text-decoration:none;">Join Free</a>'
         "</div>"

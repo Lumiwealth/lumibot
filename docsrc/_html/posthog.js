@@ -360,25 +360,31 @@
     var ribbon = document.createElement("div");
     ribbon.className = RIBBON_CLASS;
     ribbon.setAttribute("role", "region");
-    ribbon.setAttribute("aria-label", "Free 1-Week AI Trading Competition");
+    ribbon.setAttribute("aria-label", "Free Weekly AI Trading Competition");
     ribbon.setAttribute("data-experiment-arm", "challenge");
 
     var inner = document.createElement("div");
     inner.className = RIBBON_CLASS + "-inner";
 
-    var badge = document.createElement("span");
-    badge.className = RIBBON_CLASS + "-badge";
-    badge.textContent = "WIN $50";
-    inner.appendChild(badge);
+    var prize = document.createElement("span");
+    prize.className = RIBBON_CLASS + "-prize";
+    prize.textContent = "Win $50";
+    inner.appendChild(prize);
+
+    var sep = document.createElement("span");
+    sep.className = RIBBON_CLASS + "-sep";
+    sep.setAttribute("aria-hidden", "true");
+    sep.textContent = "\u00b7";
+    inner.appendChild(sep);
 
     var desktopCopy = document.createElement("span");
     desktopCopy.className = RIBBON_CLASS + "-copy-desktop";
-    desktopCopy.textContent = "Free 1-Week AI Trading Competition \u00b7 Beat Rob with AI \u00b7 Thu 8 PM ET";
+    desktopCopy.textContent = "Beat Rob in the Free Weekly AI Trading Competition";
     inner.appendChild(desktopCopy);
 
     var mobileCopy = document.createElement("span");
     mobileCopy.className = RIBBON_CLASS + "-copy-mobile";
-    mobileCopy.textContent = "AI Trading Competition";
+    mobileCopy.textContent = "Free AI Trading Competition";
     inner.appendChild(mobileCopy);
 
     var ctaUrl = new URL(CHALLENGE_URL);
@@ -394,12 +400,12 @@
 
     var ctaDesktop = document.createElement("span");
     ctaDesktop.className = RIBBON_CLASS + "-cta-desktop";
-    ctaDesktop.textContent = "Join Free";
+    ctaDesktop.textContent = "Join Free \u2192";
     cta.appendChild(ctaDesktop);
 
     var ctaMobile = document.createElement("span");
     ctaMobile.className = RIBBON_CLASS + "-cta-mobile";
-    ctaMobile.textContent = "Join Free";
+    ctaMobile.textContent = "Join Free \u2192";
     cta.appendChild(ctaMobile);
     inner.appendChild(cta);
 

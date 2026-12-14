@@ -57,7 +57,7 @@ Build Faster or Compete With AI
 
    .. container:: lumibot-entry-card lumibot-lane-card lumibot-lane-card-challenge
 
-      **Free 1-Week AI Trading Competition (Win $50)**
+      **Free Weekly AI Trading Competition (Win $50)**
 
       Compete against Rob Grzesik (creator of LumiBot) using your broker or a free practice account for a chance to win $50. Free, no credit card.
 

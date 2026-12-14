@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
+<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
 
 # LumiBot AI Trading
 
@@ -41,7 +41,7 @@ BotSpot MCP предоставляет навыки разработки, бес
 
 ## Бесплатный еженедельный конкурс ИИ-трейдинга
 
-Соревнуйтесь с Rob Grzesik (создателем LumiBot) в нашем бесплатном 1-недельном конкурсе ИИ-трейдинга на своём брокерском или бесплатном учебном счёте за шанс выиграть $50. **[Присоединиться к бесплатному конкурсу](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+Соревнуйтесь с Rob Grzesik (создателем LumiBot) в нашем бесплатном еженедельном конкурсе ИИ-трейдинга на своём брокерском или бесплатном учебном счёте за шанс выиграть $50. **[Присоединиться к бесплатному конкурсу](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Начало работы
 

@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 6baebb6923b1d260b68054846254bfe421616f59762fa516bc2894a8dd75602c -->
+<!-- entry-source-sha256: bfc8a9dcf14ddffe0ca55202648dd09b15ba3d2055e2d6061c6b2a51df2dff4c -->
 
 # LumiBot AI Trading
 
@@ -41,7 +41,7 @@ Pour l'aide au code en local, installez les [compétences gratuites LumiBot](htt
 
 ## Compétition hebdomadaire gratuite de trading IA
 
-Affrontez Rob Grzesik (créateur de LumiBot) dans notre compétition gratuite de trading IA d'une semaine avec votre courtier ou un compte de démonstration gratuit pour tenter de gagner 50 $. **[Rejoindre la compétition gratuite](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+Affrontez Rob Grzesik (créateur de LumiBot) dans notre compétition hebdomadaire gratuite de trading IA avec votre courtier ou un compte de démonstration gratuit pour tenter de gagner 50 $. **[Rejoindre la compétition gratuite](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Commencer
 

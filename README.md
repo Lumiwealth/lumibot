@@ -59,7 +59,7 @@ Your running strategy's agents can get research tools too:
 
 ## Free Weekly AI Trading Competition
 
-Compete against Rob Grzesik (creator of LumiBot) in our free 1-week AI trading competition using your broker or a free practice account for a chance to win $50. **[Join the Free Competition](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+Compete against Rob Grzesik (creator of LumiBot) in our free weekly AI trading competition using your broker or a free practice account for a chance to win $50. **[Join the Free Competition](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
 ## Run your first AI backtest
 

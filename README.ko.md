@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
+<!-- entry-source-sha256: bf0ed5826914fe302ac9a699e116fd1d53e9d79a26f172936762dc1abcdd2180 -->
 
 # LumiBot AI Trading
 
@@ -50,29 +50,21 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 >
 > **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
-## 에이전트에 슈퍼파워를 더하세요, 무료 연결
+## AI 어시스턴트 연결 및 에이전트 슈퍼파워
 
-LumiBot 전략에 BotSpot MCP를 연결하면 경제 데이터, 뉴스, SEC 문서, Marketplace 전략과 Community 지식을 활용할 수 있습니다.
+**BotSpot MCP로 LumiBot 에이전트에 슈퍼파워를 더하세요.** 무료 BotSpot MCP를 Claude, Codex, Antigravity(및 Cursor, VS Code, ChatGPT 웹·모바일, 로컬 설치 불필요)에 한 번 연결하면 무료 시장·SEC 데이터, Spot Charts 클라우드 백테스트, 실시간 주문 추적, 원클릭 브로커 연결과 24/7 클라우드 배포를 바로 사용할 수 있습니다.
 
-![에이전트에 슈퍼파워를 더하세요, 무료 연결](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
+![Claude, Codex, Antigravity 및 LumiBot 에이전트용 BotSpot MCP](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-이미 도우미를 BotSpot에 연결했나요? “이 LumiBot 프로젝트를 BotSpot MCP에 연결해 줘”라고 요청하세요. 도우미가 API 키를 만들고 설정을 저장할 수 있습니다.
+**[무료 MCP 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
-**[에이전트 연결하기](https://lumibot.lumiwealth.com/botspot_mcp.html)**
-
-전략 폴더에서 아래 명령을 실행하고 로그인해 연결을 승인한 뒤 전략을 다시 실행하세요. 설정은 프로젝트의 `.env`에 저장되며, 에이전트를 만들 때 LumiBot이 조사 도구를 자동으로 연결합니다. `system_prompt`에 조사할 내용을 적고 출처, 날짜, 과거 데이터의 한계를 명시하도록 요청하세요.
+Python 전략 안에 직접 리서치 도구를 붙이려면 전략 폴더에서 아래 명령을 실행하세요(또는 Claude Code, Codex, Antigravity, Cursor에 “이 LumiBot 프로젝트를 BotSpot MCP에 연결해 줘”라고 요청하세요).
 
 ```bash
 lumibot connect botspot
 ```
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
-
-## AI 어시스턴트 연결
-
-**Claude나 ChatGPT에 무료 시장 데이터, 클라우드 백테스트, 브로커 연동을 추가하세요.** 무료 BotSpot MCP를 한 번 연결하면 기관급 뉴스, SEC 공시, Spot Charts 클라우드 백테스트, 원클릭 브로커 연결 및 클라우드 배포를 바로 쓸 수 있습니다(로컬 Python 없이 ChatGPT 웹·모바일과 Claude, Codex, Cursor, VS Code에서 동작).
-
-**[무료 MCP 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
 ## 전략을 24/7 호스팅하고 실행하기
 

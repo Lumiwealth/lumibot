@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
+<!-- entry-source-sha256: bf0ed5826914fe302ac9a699e116fd1d53e9d79a26f172936762dc1abcdd2180 -->
 
 # LumiBot AI Trading
 
@@ -50,29 +50,21 @@ KI-Beispiele benötigen Modell-Zugangsdaten; Modellaufrufe können Kosten verurs
 >
 > **[Kostenlos am Wettbewerb teilnehmen →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
-## Superkräfte für Ihre Agenten, kostenlos
+## Verbinde deinen KI-Assistenten & gib deinen Agenten Superkräfte
 
-Verbinden Sie BotSpot MCP mit Ihrer LumiBot-Strategie: Wirtschaftsdaten, Nachrichten, SEC-Dokumente, Marketplace-Strategien und Wissen aus der Community.
+**Gib deinen LumiBot-Agenten Superkräfte mit BotSpot MCP.** Verbinde das kostenlose BotSpot MCP einmal für Claude, Codex und Antigravity (sowie Cursor, VS Code oder ChatGPT im Web und mobil ohne lokales Setup) und nutze kostenlose Markt- und SEC-Daten, Cloud-Backtests auf Spot Charts, Live-Order-Tracking, 1-Klick-Broker-Verbindung und 24/7 Cloud-Deploy.
 
-![Superkräfte für Ihre Agenten, kostenlos](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
+![BotSpot MCP für Claude, Codex, Antigravity und LumiBot-Agenten](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-Ist Ihr Assistent bereits mit BotSpot verbunden? Sagen Sie: „Verbinde dieses LumiBot-Projekt mit BotSpot MCP.“ Er kann den API-Schlüssel erstellen und die Einstellungen für Sie speichern.
+**[Kostenloses MCP verbinden →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Verbindung kostenlos (gehostete Nutzung hängt vom Tarif ab) · Lokal: [kostenlose LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills) · Strategie-Forschung: [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
-**[Agenten verbinden](https://lumibot.lumiwealth.com/botspot_mcp.html)**
-
-Führe diesen Befehl im Strategieordner aus, melde dich an und bestätige die Verbindung. Starte anschließend die Strategie erneut. Die Einstellungen werden in der `.env` des Projekts gespeichert; LumiBot fügt die Recherchewerkzeuge beim Erstellen des Agenten automatisch hinzu. Beschreibe im `system_prompt`, was er recherchieren soll, und verlange Quellen, Datumsangaben und Hinweise auf Lücken in historischen Daten.
+Für Recherche-Tools direkt in deiner Python-Strategie führe diesen Befehl im Strategieordner aus (oder sage Claude Code, Codex, Antigravity oder Cursor: „Verbinde dieses LumiBot-Projekt mit BotSpot MCP.“):
 
 ```bash
 lumibot connect botspot
 ```
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
-
-## Verbinde deinen KI-Assistenten
-
-**Füge Claude oder ChatGPT kostenlose Marktdaten, Cloud-Backtests und Broker-Verknüpfung hinzu.** Verbinde das kostenlose BotSpot MCP einmal, damit deine KI Nachrichten, SEC-Berichte, Cloud-Backtests auf Spot Charts sowie 1-Klick-Broker-Verbindung und Cloud-Deploy erhält (funktioniert sogar im ChatGPT-Web oder mobil ohne lokales Python-Setup, sowie mit Claude, Codex, Cursor und VS Code).
-
-**[Kostenloses MCP verbinden →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Verbindung kostenlos (gehostete Nutzung hängt vom Tarif ab) · Lokal: [kostenlose LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills) · Strategie-Forschung: [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
 ## Strategie rund um die Uhr hosten und ausführen (24/7)
 

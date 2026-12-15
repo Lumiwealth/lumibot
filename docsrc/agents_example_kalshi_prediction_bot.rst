@@ -40,7 +40,7 @@ Run it on BotSpot
 
 Discover community bots and run 24/7 cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_kalshi_prediction_bot>`_. BotSpot hosts LumiBot strategies around the clock and connects cleanly to supported brokers and exchanges.
 
-Building or debugging your Kalshi bot with Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to write strategies, run backtests, and review logs. Want hands-on training in AI trading bots across stocks, options, crypto, and prediction markets? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_kalshi_prediction_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_kalshi_prediction_bot_challenge>`_.
+Building or debugging your Kalshi bot with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to write strategies, run backtests, and review logs. Want hands-on training in AI trading bots across stocks, options, crypto, and prediction markets? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_kalshi_prediction_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_kalshi_prediction_bot_challenge>`_.
 
 The code
 --------

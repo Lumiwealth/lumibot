@@ -286,6 +286,9 @@ def test_executor_rechecks_ownership_before_invoking_strategy(callback):
 def test_final_health_line_matches_native_callback_counts(caplog, monkeypatch):
     import logging
 
+    from lumibot.tools import lumibot_logger
+
+    monkeypatch.setattr(lumibot_logger, "_BACKTESTING_QUIET_LOGS_ENABLED", False)
     transport = _TRANSPORT.SchwabLifecycleTransport()
     broker, recipient = _TRANSPORT.data_only_schwab_broker(transport, name="same-name")
     own = submitted(broker)

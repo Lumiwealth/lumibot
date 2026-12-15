@@ -1888,3 +1888,289 @@ def test_readme_every_botspot_link_has_distinct_utm_content():
         "readme_fundamentals_link",
     }
     assert expected_new.issubset(set(seen)), expected_new - set(seen)
+
+
+def test_footer_cloud_link_not_attributed_to_competition_and_dwell_resets_on_variant_change_or_hidden():
+    """Verify CodeRabbit telemetry integrity fixes:
+    1. Footer secondary Cloud CTA classifies as hosting (not competition/mcp) and omits competition attribution.
+    2. Impression dwell timer resets when displayed variant changes or tab hides.
+    3. Mobile ribbon (<=760px) records only visible mobile CTA/headline copy on impressions and clicks;
+       desktop (>760px) records desktop copy.
+    4. Combined local preview (?challenge_ab=challenge&competition_ab=watch_and_win) keeps #684550 footer tags.
+    """
+    conf = (ROOT / "docsrc" / "conf.py").read_text(encoding="utf-8")
+    assert 'data-footer-cloud-link="1"' in conf
+    assert "utm_campaign=lumibot_cloud&amp;utm_content=every_page_note_hosting" in conf
+
+    harness = r"""
+    const fs = require("fs");
+    const vm = require("vm");
+    const code = fs.readFileSync(process.argv[1], "utf8");
+    const widthArg = Number(process.argv[2] || "390");
+    const captured = [];
+    const clickListeners = [];
+    const visListeners = [];
+    let nextTimerId = 1;
+    const activeTimers = new Map();
+    let observerCb = null;
+
+    class FakeEl {
+      constructor(tag, classes = [], attrs = {}, text = "") {
+        this.tagName = tag.toUpperCase();
+        this.className = classes.join(" ");
+        this.attrs = Object.assign({}, attrs);
+        this.textContent = text;
+        this.children = [];
+        this.parentNode = null;
+        this.href = attrs.href || "";
+      }
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === "href") this.href = String(v); }
+      matches(sel) {
+        if (sel.startsWith(".")) return this.className.split(/\s+/).includes(sel.slice(1));
+        const tagContains = sel.match(/^([a-zA-Z0-9_-]+)\[([^=\]]+)\*="([^"]+)"\]$/);
+        if (tagContains) return this.tagName === tagContains[1].toUpperCase() && String(this.getAttribute(tagContains[2]) || this[tagContains[2]] || "").includes(tagContains[3]);
+        const tagAttr = sel.match(/^([a-zA-Z0-9_-]+)\[([^=\]]+)\]$/);
+        if (tagAttr) return this.tagName === tagAttr[1].toUpperCase() && (this.getAttribute(tagAttr[2]) !== null || Boolean(this[tagAttr[2]]));
+        const eq = sel.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+        if (eq) return this.getAttribute(eq[1]) === eq[2];
+        const bare = sel.match(/^\[([^=\]]+)\]$/);
+        if (bare) return this.getAttribute(bare[1]) !== null;
+        return this.tagName === sel.toUpperCase();
+      }
+      closest(sel) {
+        let cur = this;
+        while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentNode; }
+        return null;
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) { if (ch.matches(sel)) out.push(ch); walk(ch); }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    }
+
+    const body = new FakeEl("body", [], { "data-theme": "dark" });
+    const footerCard = body.appendChild(new FakeEl("div", ["lumibot-site-note", "lumibot-ab-competition"], { "data-ab-component": "competition" }));
+    footerCard.appendChild(new FakeEl("h3", ["lumibot-site-note-title"], { "data-ab-field": "title" }, "Can You Beat Me?"));
+    const footerCloud = footerCard.appendChild(new FakeEl("a", ["lumibot-site-note-btn-secondary"], {
+      "data-footer-cloud-link": "1",
+      href: "https://botspot.trade/agents?utm_source=lumibot_docs&utm_medium=page_footer&utm_campaign=lumibot_cloud&utm_content=every_page_note_hosting",
+    }, "Explore BotSpot Cloud"));
+    footerCloud.hostname = "botspot.trade";
+    footerCloud.pathname = "/agents";
+    footerCloud.search = "?utm_source=lumibot_docs&utm_medium=page_footer&utm_campaign=lumibot_cloud&utm_content=every_page_note_hosting";
+
+    const ribbon = body.appendChild(new FakeEl("div", ["lumibot-challenge-ribbon"], { "data-experiment-arm": "challenge", "data-ribbon-copy-variant": "creator_duel" }));
+    ribbon.appendChild(new FakeEl("span", ["lumibot-challenge-ribbon-copy-desktop"], {}, "Desktop Headline"));
+    ribbon.appendChild(new FakeEl("span", ["lumibot-challenge-ribbon-copy-mobile"], {}, "Mobile Headline"));
+    const ribbonCta = ribbon.appendChild(new FakeEl("a", ["lumibot-challenge-ribbon-cta"], { "data-ribbon-link": "1", href: "https://botspot.trade/challenges" }, "Desktop CTA Mobile CTA"));
+    ribbonCta.appendChild(new FakeEl("span", ["lumibot-challenge-ribbon-cta-desktop"], {}, "Desktop CTA"));
+    ribbonCta.appendChild(new FakeEl("span", ["lumibot-challenge-ribbon-cta-mobile"], {}, "Mobile CTA"));
+    ribbonCta.hostname = "botspot.trade";
+    ribbonCta.pathname = "/challenges";
+    ribbonCta.search = "";
+
+    let flagCb = null;
+    const posthogStub = {
+      init(k, opts) { opts.loaded(this); },
+      register() {},
+      capture(name, props, opts) { captured.push({ name, props, opts: opts || null }); },
+      onFeatureFlags(cb) { flagCb = cb; },
+      getFeatureFlag(flag) {
+        if (flag === "lumibot_docs_competition_card_abc_v1") return "watch_and_win";
+        return undefined;
+      },
+    };
+
+    const doc = {
+      title: "Schwab",
+      referrer: "",
+      hidden: false,
+      readyState: "complete",
+      body,
+      head: { appendChild(s) { if (s.onload) s.onload(); } },
+      documentElement: { scrollHeight: 2000 },
+      createElement(tag) { return new FakeEl(tag); },
+      querySelectorAll(sel) { return body.querySelectorAll(sel); },
+      querySelector(sel) { return body.querySelector(sel); },
+      addEventListener(ev, fn) {
+        if (ev === "click") clickListeners.push(fn);
+        if (ev === "visibilitychange") visListeners.push(fn);
+      },
+    };
+    const win = {
+      location: { hostname: "lumibot.lumiwealth.com", pathname: "/brokers.schwab.html", search: "" },
+      innerWidth: widthArg,
+      innerHeight: 844,
+      scrollY: 100,
+      posthog: posthogStub,
+      URL,
+      URLSearchParams,
+      IntersectionObserver: function (cb) {
+        observerCb = cb;
+        return { observe() {}, unobserve() {} };
+      },
+      setTimeout(fn, ms) { const id = nextTimerId++; activeTimers.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { activeTimers.delete(id); },
+    };
+    const ctx = vm.createContext({ window: win, document: doc, URL, URLSearchParams, console });
+    vm.runInContext(code, ctx);
+
+    observerCb([{ target: footerCard, isIntersecting: true, intersectionRatio: 0.8 }]);
+    const firstTimerCount = activeTimers.size;
+    flagCb();
+    const timerAfterVariantSwap = Array.from(activeTimers.keys());
+
+    doc.hidden = true;
+    visListeners.forEach((fn) => fn());
+    const timersWhileHidden = activeTimers.size;
+
+    doc.hidden = false;
+    visListeners.forEach((fn) => fn());
+    const timersAfterReturn = activeTimers.size;
+    Array.from(activeTimers.values()).forEach((t) => t.fn());
+
+    clickListeners.forEach((fn) => fn({ target: footerCloud }));
+    clickListeners.forEach((fn) => fn({ target: ribbonCta }));
+
+    observerCb([{ target: ribbon, isIntersecting: true, intersectionRatio: 1.0 }]);
+    Array.from(activeTimers.values()).forEach((t) => t.fn());
+
+    console.log(JSON.stringify({
+      firstTimerCount,
+      timerResetOnVariantChange: timerAfterVariantSwap.length === 1 && timerAfterVariantSwap[0] > 1,
+      timersWhileHidden,
+      timersAfterReturn,
+      captured,
+    }));
+    """
+    proc = subprocess.run(
+        ["node", "-e", harness, str(ROOT / "docsrc" / "_html" / "posthog.js"), "390"],
+        capture_output=True, text=True, check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert data["firstTimerCount"] == 1
+    assert data["timerResetOnVariantChange"] is True
+    assert data["timersWhileHidden"] == 0
+    assert data["timersAfterReturn"] == 1
+
+    impressions = [e["props"] for e in data["captured"] if e["name"] == "lumibot_docs_promo_impression"]
+    comp_imp = next(p for p in impressions if p["ab_component"] == "competition")
+    assert comp_imp["ab_variant"] == "watch_and_win"
+    ribbon_imp = next(p for p in impressions if p["ab_component"] == "top_ribbon")
+    assert ribbon_imp["card_headline"] == "Mobile Headline"
+    assert ribbon_imp["card_cta"] == "Mobile CTA"
+
+    clicks = [e for e in data["captured"] if e["name"] == "lumibot_docs_botspot_click"]
+    cloud_click = next(e["props"] for e in clicks if e["props"]["link_path"] == "/agents")
+    assert cloud_click["destination"] == "hosting"
+    assert cloud_click["placement"] == "site_footer"
+    assert cloud_click["link_utm_campaign"] == "lumibot_cloud"
+    assert cloud_click["link_utm_content"] == "every_page_note_hosting"
+    assert "ab_component" not in cloud_click
+    assert "ab_variant" not in cloud_click
+    assert cloud_click["card_headline"] == ""
+
+    ribbon_click = next(e["props"] for e in clicks if e["props"]["placement"] == "top_ribbon")
+    assert ribbon_click["link_text"] == "Mobile CTA"
+    assert ribbon_click["card_headline"] == "Mobile Headline"
+
+    # Desktop width (>760px) must record desktop ribbon headline and CTA.
+    proc_desktop = subprocess.run(
+        ["node", "-e", harness, str(ROOT / "docsrc" / "_html" / "posthog.js"), "1280"],
+        capture_output=True, text=True, check=True,
+    )
+    desktop_data = json.loads(proc_desktop.stdout)
+    desktop_ribbon_imp = next(
+        e["props"] for e in desktop_data["captured"]
+        if e["name"] == "lumibot_docs_promo_impression" and e["props"]["ab_component"] == "top_ribbon"
+    )
+    assert desktop_ribbon_imp["card_headline"] == "Desktop Headline"
+    assert desktop_ribbon_imp["card_cta"] == "Desktop CTA"
+    desktop_ribbon_click = next(
+        e["props"] for e in desktop_data["captured"]
+        if e["name"] == "lumibot_docs_botspot_click" and e["props"]["placement"] == "top_ribbon"
+    )
+    assert desktop_ribbon_click["link_text"] == "Desktop CTA"
+    assert desktop_ribbon_click["card_headline"] == "Desktop Headline"
+
+    # Combined local preview (?challenge_ab=challenge&competition_ab=watch_and_win) must preserve #684550 footer tags.
+    preview_harness = r"""
+    const fs = require("fs");
+    const vm = require("vm");
+    const code = fs.readFileSync(process.argv[1], "utf8");
+    class FakeEl {
+      constructor(tag, classes = [], attrs = {}, text = "") {
+        this.tagName = tag.toUpperCase();
+        this.className = classes.join(" ");
+        this.attrs = Object.assign({}, attrs);
+        this.textContent = text;
+        this.children = [];
+        this.parentNode = null;
+        this.href = attrs.href || "";
+      }
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+      insertBefore(c, ref) { c.parentNode = this; this.children.unshift(c); return c; }
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === "href") this.href = String(v); }
+      matches(sel) {
+        if (sel.startsWith(".")) return this.className.split(/\s+/).includes(sel.slice(1));
+        const tagContains = sel.match(/^([a-zA-Z0-9_-]+)\[([^=\]]+)\*="([^"]+)"\]$/);
+        if (tagContains) return this.tagName === tagContains[1].toUpperCase() && String(this.getAttribute(tagContains[2]) || this[tagContains[2]] || "").includes(tagContains[3]);
+        const tagAttr = sel.match(/^([a-zA-Z0-9_-]+)\[([^=\]]+)\]$/);
+        if (tagAttr) return this.tagName === tagAttr[1].toUpperCase() && (this.getAttribute(tagAttr[2]) !== null || Boolean(this[tagAttr[2]]));
+        const eq = sel.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+        if (eq) return this.getAttribute(eq[1]) === eq[2];
+        const bare = sel.match(/^\[([^=\]]+)\]$/);
+        if (bare) return this.getAttribute(bare[1]) !== null;
+        return this.tagName === sel.toUpperCase();
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) { if (ch.matches(sel)) out.push(ch); walk(ch); }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    }
+    const body = new FakeEl("body");
+    const footer = body.appendChild(new FakeEl("div", ["lumibot-site-note", "lumibot-ab-competition"], { "data-ab-component": "competition" }));
+    const title = footer.appendChild(new FakeEl("h3", [], { "data-ab-field": "title" }, "Original"));
+    const cta = footer.appendChild(new FakeEl("a", [], {
+      "data-footer-challenge-link": "1",
+      "data-ab-field": "cta",
+      href: "https://botspot.trade/challenges?utm_source=lumibot_docs&utm_medium=page_footer&utm_campaign=ai_trading_challenge&utm_content=every_page_note_challenge",
+    }, "Join Free Competition"));
+    const doc = {
+      readyState: "complete",
+      body,
+      createElement(tag) { return new FakeEl(tag); },
+      querySelectorAll(sel) { return body.querySelectorAll(sel); },
+      querySelector(sel) { return body.querySelector(sel); },
+      addEventListener() {},
+    };
+    const win = {
+      location: { hostname: "localhost", pathname: "/brokers.schwab.html", search: "?challenge_ab=challenge&competition_ab=watch_and_win" },
+      URL,
+      URLSearchParams,
+    };
+    vm.runInContext(code, vm.createContext({ window: win, document: doc, URL, URLSearchParams }));
+    console.log(JSON.stringify({ title: title.textContent, href: cta.href }));
+    """
+    proc_preview = subprocess.run(
+        ["node", "-e", preview_harness, str(ROOT / "docsrc" / "_html" / "posthog.js")],
+        capture_output=True, text=True, check=True,
+    )
+    preview = json.loads(proc_preview.stdout)
+    assert preview["title"] == "Watch Me Trade With AI Live, Then Beat Me for $50"
+    assert "utm_exp_flag=lumibot_docs_challenge_ab_v1" in preview["href"]
+    assert "utm_exp_arm=challenge" in preview["href"]
+    assert "utm_exp_flag=lumibot_docs_competition_card_abc_v1" not in preview["href"]

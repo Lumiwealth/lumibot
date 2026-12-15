@@ -178,7 +178,7 @@
     return "light";
   }
 
-  function getViewportBucket() {
+  function getViewportWidth() {
     var width = 0;
     try {
       if (typeof window.innerWidth === "number" && window.innerWidth > 0) {
@@ -193,6 +193,16 @@
     } catch (error) {
       width = 0;
     }
+    return width;
+  }
+
+  function isMobileRibbonViewport() {
+    var width = getViewportWidth();
+    return width > 0 && width <= 760;
+  }
+
+  function getViewportBucket() {
+    var width = getViewportWidth();
     if (width > 0 && width <= 640) {
       return "mobile";
     }
@@ -996,6 +1006,8 @@
     var copyOverrides = config.variants[variant] || {};
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
+      var prevFlag = (card.getAttribute && card.getAttribute("data-ab-active-flag")) || "";
+      var prevVariant = (card.getAttribute && card.getAttribute("data-ab-active-arm")) || "";
       if (card.setAttribute) {
         card.setAttribute("data-ab-active-flag", config.flag);
         card.setAttribute("data-ab-active-arm", variant);
@@ -1052,6 +1064,9 @@
           }
         }
       }
+      if (prevFlag !== config.flag || prevVariant !== variant) {
+        resetPromoDwellForElement(card);
+      }
     }
   }
 
@@ -1100,12 +1115,44 @@
 
   // Card viewability / impression telemetry via IntersectionObserver.
   // Fires lumibot_docs_promo_impression at most once per promo element per
-  // pageview after staying >= 50% visible for >= 500ms.
+  // pageview after staying >= 50% visible in a foreground tab for >= 500ms
+  // while displaying the exact variant being credited.
   var PROMO_IMPRESSION_DWELL_MS = 500;
   var promoObserver = null;
+  var promoVisibilityBound = false;
   var observedPromoElements = [];
+  var visiblePromoElements = [];
   var impressedPromoElements = [];
   var pendingPromoTimers = [];
+
+  function isDocumentHidden() {
+    try {
+      return Boolean(
+        typeof document !== "undefined" &&
+        (document.hidden === true || document.visibilityState === "hidden")
+      );
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function getPromoVariantKey(el) {
+    if (!el || typeof el.getAttribute !== "function") {
+      return "";
+    }
+    if (hasClass(el, RIBBON_CLASS)) {
+      return [
+        "ribbon",
+        el.getAttribute("data-experiment-arm") || activeChallengeArm || "",
+        el.getAttribute("data-ribbon-copy-variant") || activeRibbonCopyVariant || ""
+      ].join("|");
+    }
+    return [
+      el.getAttribute("data-ab-component") || "",
+      el.getAttribute("data-ab-active-flag") || "",
+      el.getAttribute("data-ab-active-arm") || ""
+    ].join("|");
+  }
 
   function findPendingTimerIndex(el) {
     for (var i = 0; i < pendingPromoTimers.length; i++) {
@@ -1132,6 +1179,38 @@
         cancelTimer(timerId);
       } catch (error) {
         // Ignore timer cleanup errors.
+      }
+    }
+  }
+
+  function clearAllPendingPromoTimers() {
+    while (pendingPromoTimers.length) {
+      clearPendingPromoTimer(pendingPromoTimers[0].el);
+    }
+  }
+
+  function resetPromoDwellForElement(el) {
+    if (!el || impressedPromoElements.indexOf(el) !== -1) {
+      return;
+    }
+    var idx = findPendingTimerIndex(el);
+    if (idx !== -1 && pendingPromoTimers[idx].variantKey !== getPromoVariantKey(el)) {
+      clearPendingPromoTimer(el);
+      if (visiblePromoElements.indexOf(el) !== -1 && !isDocumentHidden()) {
+        schedulePromoImpression(el);
+      }
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (isDocumentHidden()) {
+      clearAllPendingPromoTimers();
+      return;
+    }
+    for (var i = 0; i < visiblePromoElements.length; i++) {
+      var el = visiblePromoElements[i];
+      if (impressedPromoElements.indexOf(el) === -1) {
+        schedulePromoImpression(el);
       }
     }
   }
@@ -1173,6 +1252,40 @@
     return "";
   }
 
+  function getRibbonVisibleHeadline(ribbonEl) {
+    if (!ribbonEl) {
+      return "";
+    }
+    var primarySel = isMobileRibbonViewport()
+      ? "." + RIBBON_CLASS + "-copy-mobile"
+      : "." + RIBBON_CLASS + "-copy-desktop";
+    var fallbackSel = isMobileRibbonViewport()
+      ? "." + RIBBON_CLASS + "-copy-desktop"
+      : "." + RIBBON_CLASS + "-copy-mobile";
+    return (
+      queryFirstText(ribbonEl, primarySel, 140) ||
+      queryFirstText(ribbonEl, fallbackSel, 140) ||
+      ((ribbonEl.getAttribute && ribbonEl.getAttribute("aria-label")) || "").trim().slice(0, 140)
+    );
+  }
+
+  function getRibbonVisibleCtaText(ctaEl, ribbonEl) {
+    var primarySel = isMobileRibbonViewport()
+      ? "." + RIBBON_CLASS + "-cta-mobile"
+      : "." + RIBBON_CLASS + "-cta-desktop";
+    var fallbackSel = isMobileRibbonViewport()
+      ? "." + RIBBON_CLASS + "-cta-desktop"
+      : "." + RIBBON_CLASS + "-cta-mobile";
+    return (
+      queryFirstText(ctaEl, primarySel, 120) ||
+      queryFirstText(ribbonEl, primarySel, 120) ||
+      queryFirstText(ctaEl, fallbackSel, 120) ||
+      queryFirstText(ribbonEl, fallbackSel, 120) ||
+      queryFirstText(ribbonEl || ctaEl, "." + RIBBON_CLASS + "-cta", 120) ||
+      (ctaEl && ctaEl.textContent ? String(ctaEl.textContent).trim().slice(0, 120) : "")
+    );
+  }
+
   function buildPromoImpressionProps(el) {
     var abComponent = "";
     var abFlag = "";
@@ -1187,12 +1300,8 @@
       abFlag = CHALLENGE_AB_FLAG;
       abVariant = (el.getAttribute && el.getAttribute("data-experiment-arm")) || activeChallengeArm || "challenge";
       placement = "top_ribbon";
-      cardHeadline =
-        queryFirstText(el, "." + RIBBON_CLASS + "-copy-desktop", 140) ||
-        ((el.getAttribute && el.getAttribute("aria-label")) || "").trim().slice(0, 140);
-      cardCta =
-        queryFirstText(el, "." + RIBBON_CLASS + "-cta-desktop", 120) ||
-        queryFirstText(el, "." + RIBBON_CLASS + "-cta", 120);
+      cardHeadline = getRibbonVisibleHeadline(el);
+      cardCta = getRibbonVisibleCtaText(el, el);
       extra.ribbon_copy_variant =
         (el.getAttribute && el.getAttribute("data-ribbon-copy-variant")) || activeRibbonCopyVariant;
     } else if (hasClass(el, "lumibot-way-card") || hasClass(el, "lumibot-three-ways-card")) {
@@ -1234,8 +1343,16 @@
   }
 
   function schedulePromoImpression(el) {
-    if (!el || impressedPromoElements.indexOf(el) !== -1 || findPendingTimerIndex(el) !== -1) {
+    if (!el || impressedPromoElements.indexOf(el) !== -1 || isDocumentHidden()) {
       return;
+    }
+    var variantKey = getPromoVariantKey(el);
+    var existingIdx = findPendingTimerIndex(el);
+    if (existingIdx !== -1) {
+      if (pendingPromoTimers[existingIdx].variantKey === variantKey) {
+        return;
+      }
+      clearPendingPromoTimer(el);
     }
     var scheduleTimer =
       (typeof window !== "undefined" && typeof window.setTimeout === "function")
@@ -1249,8 +1366,20 @@
       if (idx !== -1) {
         pendingPromoTimers.splice(idx, 1);
       }
-      if (impressedPromoElements.indexOf(el) !== -1) {
+      if (
+        impressedPromoElements.indexOf(el) !== -1 ||
+        visiblePromoElements.indexOf(el) === -1 ||
+        isDocumentHidden()
+      ) {
         return;
+      }
+      if (getPromoVariantKey(el) !== variantKey) {
+        schedulePromoImpression(el);
+        return;
+      }
+      var visIdx = visiblePromoElements.indexOf(el);
+      if (visIdx !== -1) {
+        visiblePromoElements.splice(visIdx, 1);
       }
       impressedPromoElements.push(el);
       if (promoObserver && typeof promoObserver.unobserve === "function") {
@@ -1262,7 +1391,7 @@
       }
       capture("lumibot_docs_promo_impression", buildPromoImpressionProps(el));
     }, PROMO_IMPRESSION_DWELL_MS);
-    pendingPromoTimers.push({ el: el, timerId: timerId });
+    pendingPromoTimers.push({ el: el, timerId: timerId, variantKey: variantKey });
   }
 
   function handlePromoEntries(entries) {
@@ -1279,9 +1408,16 @@
         entry.isIntersecting !== false &&
         typeof entry.intersectionRatio === "number" &&
         entry.intersectionRatio >= 0.5;
+      var visIdx = visiblePromoElements.indexOf(target);
       if (isVisible) {
+        if (visIdx === -1) {
+          visiblePromoElements.push(target);
+        }
         schedulePromoImpression(target);
       } else {
+        if (visIdx !== -1) {
+          visiblePromoElements.splice(visIdx, 1);
+        }
         clearPendingPromoTimer(target);
       }
     }
@@ -1324,6 +1460,10 @@
     if (!IO) {
       return;
     }
+    if (!promoVisibilityBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      promoVisibilityBound = true;
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
     if (!promoObserver) {
       try {
         promoObserver = new IO(handlePromoEntries, { threshold: [0, 0.5] });
@@ -1363,6 +1503,9 @@
       }
       if (localChallengePreview) {
         try {
+          activeChallengeArm = localChallengePreview;
+          activeDestinationFlag = CHALLENGE_AB_FLAG;
+          activeDestinationArm = localChallengePreview;
           if (typeof document !== "undefined" && document.querySelectorAll) {
             applyChallengeAbLinks(localChallengePreview);
             showChallengeRibbon(
@@ -1503,11 +1646,25 @@
     }
 
     if (link.hostname === "botspot.trade" || link.hostname.endsWith(".botspot.trade")) {
-      var abComponent = typeof link.getAttribute === "function" ? (link.getAttribute("data-ab-component-cta") || "") : "";
-      var abFlag = typeof link.getAttribute === "function" ? (link.getAttribute("data-ab-flag") || "") : "";
-      var abVariant = typeof link.getAttribute === "function" ? (link.getAttribute("data-ab-variant") || "") : "";
+      var isFooterCloudLink =
+        typeof link.getAttribute === "function" && link.getAttribute("data-footer-cloud-link") === "1";
+      var isMarkedComponentCta =
+        typeof link.getAttribute === "function" &&
+        (link.getAttribute("data-ab-field") === "cta" || Boolean(link.getAttribute("data-ab-component-cta")));
+      var abComponent =
+        isMarkedComponentCta && typeof link.getAttribute === "function"
+          ? (link.getAttribute("data-ab-component-cta") || "")
+          : "";
+      var abFlag =
+        isMarkedComponentCta && typeof link.getAttribute === "function"
+          ? (link.getAttribute("data-ab-flag") || "")
+          : "";
+      var abVariant =
+        isMarkedComponentCta && typeof link.getAttribute === "function"
+          ? (link.getAttribute("data-ab-variant") || "")
+          : "";
       var abHost = safeClosest(link, "[data-ab-component]");
-      if (abHost && typeof abHost.getAttribute === "function") {
+      if (isMarkedComponentCta && abHost && typeof abHost.getAttribute === "function") {
         if (!abComponent) {
           abComponent = abHost.getAttribute("data-ab-component") || "";
         }
@@ -1519,8 +1676,8 @@
         }
       }
       // Click-time UTM fallback: even before PostHog flags resolve, stamp clean
-      // card UTMs and page_slug (utm_term) onto outbound component card links.
-      if (abComponent) {
+      // card UTMs and page_slug (utm_term) onto marked outbound component CTAs.
+      if (isMarkedComponentCta && abComponent) {
         var enrichedHref = ensureComponentCardUtms(href, abComponent, window.location.pathname);
         if (enrichedHref && enrichedHref !== href) {
           href = enrichedHref;
@@ -1546,13 +1703,14 @@
       var destination = link.pathname.startsWith("/challenges") ? "challenge" :
         link.pathname.startsWith("/courses/ai-trading-bootcamp") ? "bootcamp" :
         link.pathname.startsWith("/marketplace") ? "marketplace" :
-        (abComponent === "hosting" || utmContent === "hosting_card" || utmCampaign === "lumibot_cloud") ? "hosting" :
+        (abComponent === "hosting" || isFooterCloudLink || utmContent === "hosting_card" || utmCampaign === "lumibot_cloud") ? "hosting" :
         (abComponent === "mcp" || link.pathname === "/agents") ? "mcp" : "other";
 
       var isRibbonLink = typeof link.getAttribute === "function" && link.getAttribute("data-ribbon-link") === "1";
       var isRunLink = typeof link.getAttribute === "function" && link.getAttribute("data-run-in-botspot") === "1";
       var isFooterLink =
         (typeof link.getAttribute === "function" && link.getAttribute("data-footer-challenge-link") === "1") ||
+        isFooterCloudLink ||
         Boolean(safeClosest(link, ".lumibot-site-note")) ||
         Boolean(safeClosest(link, ".lumibot-page-footer-note"));
       var placement = isRibbonLink ? "top_ribbon" :
@@ -1562,9 +1720,15 @@
         (safeClosest(link, ".sidebar-tree") || safeClosest(link, ".sidebar-drawer") || safeClosest(link, "aside.sidebar-drawer")) ? "sidebar" :
         "body_link";
 
-      var cardHeadline = abHost ? getCardHeadline(abHost) : "";
+      var ribbonHost = isRibbonLink ? safeClosest(link, "." + RIBBON_CLASS) : null;
+      var cardHeadline = isRibbonLink
+        ? getRibbonVisibleHeadline(ribbonHost)
+        : ((isMarkedComponentCta && abHost) ? getCardHeadline(abHost) : "");
+      var linkText = isRibbonLink
+        ? getRibbonVisibleCtaText(link, ribbonHost)
+        : (link.textContent || "").trim().slice(0, 120);
       var botspotClickProps = {
-        link_text: (link.textContent || "").trim().slice(0, 120),
+        link_text: linkText,
         link_href: href,
         link_path: link.pathname || "",
         destination: destination,

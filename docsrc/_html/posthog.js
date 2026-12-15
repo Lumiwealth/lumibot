@@ -19,16 +19,16 @@
       queryParam: "mcp_ab",
       variants: {
         control: {},
-        skip_debugging: {
+        no_computer_needed: {
           eyebrow: "FREE BOTSPOT MCP",
-          title: "Stop Copy-Pasting Docs Into Claude and ChatGPT",
-          copy: "Plug in the free BotSpot MCP once. Your AI assistant gets live LumiBot docs, free market data, real cloud backtests, and broker tools automatically.",
+          title: "Backtest With Free Data and Link Your Broker Straight From ChatGPT or Claude",
+          copy: "Works even from ChatGPT web or mobile with zero local Python setup. Free BotSpot MCP adds real market data, cloud backtesting, live order tracking, and broker connections.",
           cta: "Connect Your AI Free \u2192"
         },
-        ship_faster: {
+        all_in_one_stack: {
           eyebrow: "FREE BOTSPOT MCP",
-          title: "Write, Backtest, and Deploy LumiBot Bots Straight From Claude or Codex",
-          copy: "Generic AI only guesses code. Free BotSpot MCP lets Claude, ChatGPT, Codex, and Cursor test your bot on real history and deploy it to your broker.",
+          title: "One Free Connection for Market Data, Cloud Backtests, and Live Broker Orders",
+          copy: "Plug BotSpot MCP into Claude, ChatGPT, Codex, or Cursor to unlock free news and SEC filings, shareable backtest charts, live tracking, and 1-click deployment.",
           cta: "Add Free MCP Tools \u2192"
         }
       }
@@ -38,16 +38,16 @@
       queryParam: "hosting_ab",
       variants: {
         control: {},
-        no_devops: {
+        easy_fast: {
           eyebrow: "BOTSPOT CLOUD HOSTING",
-          title: "Run Your LumiBot 24/7 Without Touching a Server",
-          copy: "Skip Docker, VPS bills, and broken token refreshes. BotSpot runs your scheduled or always-on LumiBot strategies with built-in market data and alerts.",
+          title: "The Fastest, Easiest Way to Run LumiBot Strategies 24/7",
+          copy: "Skip manual VPS setup, cron jobs, and broken broker logins. Launch scheduled or always-on bots in seconds with live logs, alerts, and an instant kill switch.",
           cta: "Host on BotSpot Cloud \u2192"
         },
         cheaper_scale: {
           eyebrow: "BOTSPOT CLOUD HOSTING",
-          title: "Stop Paying for Idle Servers Just to Run One Trading Bot",
-          copy: "Run scheduled LumiBot strategies on cloud infrastructure built for trading. Bring your Python code, link your broker, and monitor every fill from anywhere.",
+          title: "Stop Overpaying for Idle Servers Just to Run a Trading Bot",
+          copy: "Run scheduled LumiBot strategies on low-cost cloud infrastructure built for trading. Bring your Python code, link your broker, and monitor every fill from anywhere.",
           cta: "Start Cloud Hosting \u2192"
         }
       }
@@ -61,14 +61,16 @@
           badge: "FREE LIVE SHOW + $50 PRIZE",
           eyebrow: "WEEKLY AI TRADING CHALLENGE",
           title: "Watch Me Trade With AI Live, Then Beat Me for $50",
-          copy: "See how I build and test real AI trading bots live each week, then enter your own bot for free. Top trader who beats me wins $50.",
+          copy: "See how I build and test real AI trading bots live each week, then enter your own bot for free. Top trader who beats me wins $50 cash.",
+          bullet3: "Prize grows by $50 if nobody beats Rob",
           cta: "Claim Your Free Spot \u2192"
         },
-        rollover_bounty: {
-          badge: "$50 ROLLOVER BOUNTY",
+        prize_grows: {
+          badge: "$50 WEEKLY CASH PRIZE",
           eyebrow: "BEAT THE CREATOR OF LUMIBOT",
-          title: "Beat the Creator of LumiBot and Take the $50 Bounty",
-          copy: "Enter any AI or Python bot using a free practice account or your own broker. If nobody beats Rob Grzesik this week, the prize rolls over.",
+          title: "Beat the Creator of LumiBot and Win $50 Cash",
+          copy: "Enter any AI or Python bot using a free practice account or your own broker. If nobody beats Rob Grzesik this week, next week's prize grows to $100.",
+          bullet3: "Prize grows up to $400 if Rob stays #1",
           cta: "Challenge Rob Free \u2192"
         }
       }
@@ -601,9 +603,9 @@
       ctaDesktop: "Enter Free \u2192",
       ctaMobile: "Enter Free \u2192"
     },
-    bounty_rollover: {
-      prize: "$50 Bounty",
-      desktopCopy: "Beat Rob With a Free Practice Account \u00b7 Unclaimed Prizes Roll Over",
+    prize_grows: {
+      prize: "Win $50",
+      desktopCopy: "Beat Rob With a Free Practice Account \u00b7 Prize Grows to $100 if Unclaimed",
       mobileCopy: "Beat Rob (Free Practice)",
       ctaDesktop: "Claim Your Spot \u2192",
       ctaMobile: "Join Free \u2192"
@@ -884,7 +886,7 @@
   // Each flag is read ONLY when a matching [data-ab-component="..."] node
   // exists on the page, and never alters #684550 or #708442 behavior.
   var COMPONENT_AB_ORDER = ["mcp", "hosting", "competition"];
-  var COMPONENT_AB_FIELDS = ["badge", "eyebrow", "title", "copy", "cta"];
+  var COMPONENT_AB_FIELDS = ["badge", "eyebrow", "title", "copy", "bullet3", "cta"];
 
   function findComponentCards(componentName) {
     if (typeof document === "undefined" || !document.querySelectorAll) {

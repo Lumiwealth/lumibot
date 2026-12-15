@@ -15,7 +15,7 @@
          <ul class="lumibot-banner-meta">
            <li>Free to join</li>
            <li>Your broker or free practice account</li>
-           <li>Unclaimed prizes roll over</li>
+           <li data-ab-field="bullet3">Prize grows by $50 if nobody beats Rob</li>
          </ul>
          <div class="lumibot-banner-actions">
            <a class="lumibot-banner-btn lumibot-banner-btn-gold" data-ab-field="cta" href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=competition_card">Join Free Competition&nbsp;&#8594;</a>

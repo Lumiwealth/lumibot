@@ -265,6 +265,8 @@ MCP (Model Context Protocol) servers are external services that provide tools an
         ],
     )
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 How long should my AI agent's system prompt be?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -965,8 +967,6 @@ Use ``add_line()`` for continuous data (indicators) and ``add_marker()`` for inf
         self.add_marker("Buy Signal", price, color="green", asset=my_asset)
 
 Never add markers every iteration -- it will crash the chart.
-
-.. include:: _snippets/botspot_mcp_callout.rst
 
 Advanced Topics
 ---------------

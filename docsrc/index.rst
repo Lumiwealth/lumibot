@@ -186,10 +186,12 @@ options and other Python strategies.
 Connect your AI assistant
 **************************
 
-**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
-research data and tools to build, backtest and deploy strategies. The assistant
-helps write and test your code; agents **inside** your strategy make its trading
-decisions while it runs.
+**Add free trading infrastructure with BotSpot MCP.** Give Claude, ChatGPT,
+Codex, Cursor, or VS Code institutional news and SEC filings, tracked cloud
+backtests on Spot Charts, 1-click broker linking, and instant cloud deploy, even
+from web or mobile chats with no local Python setup. Your connected assistant
+helps you research, test, and deploy; agents **inside** your strategy make its
+trading decisions while it runs.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
@@ -226,7 +228,7 @@ Once your strategy works on historical data and paper trading, choose how to kee
 
 * **Local terminal:** Fast for short tests and debugging on your own machine while you watch the logs.
 * **Self-hosted VPS (Render or Replit):** Full ownership of the server, scheduler, environment variables, and uptime. See :doc:`the hosting and deployment guide <deployment>` for step-by-step Render and Replit instructions.
-* **Managed cloud hosting:** Skip server maintenance, cron scripts, and manual broker token refreshes while keeping the same LumiBot strategy code.
+* **Managed cloud hosting (BotSpot Cloud):** Launch in seconds for less than a dedicated VPS, with built-in market data, automatic broker token refreshes, live tracking, alerts, and your exact LumiBot strategy code.
 
 .. include:: _snippets/botspot_cloud_hosting_callout.rst
 

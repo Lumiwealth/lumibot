@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bc116b865009a4965eb8fa04a4796b11004e9de696b6dac094f5bf52cda6eb2a -->
+<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
 
 # LumiBot AI Trading
 
@@ -42,11 +42,11 @@ Os exemplos de IA exigem credenciais do modelo; as chamadas podem ter custo. Ope
 
 > **GANHE US$ 50 TODA SEMANA · Consegue me vencer em trading com IA esta semana?**
 >
-> Opere ao vivo contra Rob Grzesik (criador do LumiBot) com sua corretora ou uma conta de prática gratuita. Supere meu retorno semanal e ganhe US$ 50 em dinheiro (prêmios não conquistados acumulam).
+> Opere ao vivo contra Rob Grzesik (criador do LumiBot) com sua corretora ou uma conta de prática gratuita. Supere meu retorno semanal e ganhe US$ 50 em dinheiro (o prêmio aumenta US$ 50 se ninguém superar Rob).
 >
 > | Formato | Contas elegíveis | Prêmio | Custo |
 > | :--- | :--- | :--- | :--- |
-> | Ranking semanal contra Rob Grzesik | Sua corretora ou conta de prática gratuita | **US$ 50** para o #1 acima de Rob (prêmio acumulável) | **US$ 0** (Grátis, sem cartão) |
+> | Ranking semanal contra Rob Grzesik | Sua corretora ou conta de prática gratuita | **US$ 50** para o #1 acima de Rob (+US$ 50 se ninguém vencer) | **US$ 0** (Grátis, sem cartão) |
 >
 > **[Entrar grátis na competição →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
@@ -70,13 +70,13 @@ lumibot connect botspot
 
 ## Conecte seu assistente de IA
 
-**Transforme Claude, ChatGPT ou Codex no seu criador de bots de trading.** Conecte o BotSpot MCP grátis em 60 segundos com Claude, ChatGPT, Codex, Cursor ou VS Code. Seu assistente escreve código LumiBot, roda backtests na nuvem, busca relatórios da SEC e conecta sua corretora.
+**Adicione dados de mercado grátis, backtests na nuvem e conexão com corretora ao Claude ou ChatGPT.** Conecte o BotSpot MCP gratuito uma vez para liberar notícias institucionais, relatórios da SEC, backtests na nuvem no Spot Charts e deploy em 1 clique (funciona até no ChatGPT web ou celular sem Python local, além de Claude, Codex, Cursor e VS Code).
 
 **[Conectar MCP grátis →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Conexão gratuita (uso hospedado depende do plano) · Local: [habilidades gratuitas LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Pesquisa na estratégia: [guia BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
 ## Hospede e execute sua estratégia 24/7
 
-**Feche seu notebook. Seu LumiBot continua operando 24/7.** Envie o mesmo código LumiBot que você escreveu localmente e nós cuidamos de servidores, agendamentos, logins de corretora, alertas ao vivo e botão de parada imediata, ou hospede no Render ou Replit ([guia de hospedagem](https://lumibot.lumiwealth.com/deployment.html)).
+**Implante seu LumiBot 24/7 em segundos, mais barato que um VPS dedicado.** Envie exatamente sua estratégia LumiBot e coloque no ar rápido, com dados de mercado integrados, renovação automática de tokens da corretora, rastreamento de ordens ao vivo e alertas em um só lugar, ou hospede no Render ou Replit ([guia de hospedagem](https://lumibot.lumiwealth.com/deployment.html)).
 
 **[Implantar meu bot →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [Guia completo de hospedagem](https://lumibot.lumiwealth.com/deployment.html)
 

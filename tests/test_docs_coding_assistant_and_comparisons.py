@@ -564,3 +564,26 @@ def test_site_wide_proliferation_and_zero_back_to_back_promo_cards():
     }
     for first, second in zip(sections, sections[1:]):
         assert not (first in promo_headings and second in promo_headings), (first, second)
+
+
+def test_footer_competition_card_suppressed_when_page_already_renders_inline_competition_card():
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location("lumibot_docsrc_conf_dedup", ROOT / "docsrc" / "conf.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    app = SimpleNamespace(
+        config=SimpleNamespace(root_doc="index", html_baseurl="https://lumibot.lumiwealth.com/"),
+        env=SimpleNamespace(titles={"fundamentals": SimpleNamespace(astext=lambda: "Fundamentals"), "brokers.schwab": SimpleNamespace(astext=lambda: "Schwab")}),
+        builder=SimpleNamespace(get_target_uri=lambda p: f"{p}.html"),
+    )
+
+    ctx_inline = {"note": mod.html_context["note"], "body": '<section class="lumibot-banner-card lumibot-banner-competition"></section>'}
+    mod._prepare_page_metadata(app, "fundamentals", "page.html", ctx_inline, None)
+    assert ctx_inline["note"] == ""
+
+    ctx_other = {"note": mod.html_context["note"], "body": "<p>Regular broker guide</p>"}
+    mod._prepare_page_metadata(app, "brokers.schwab", "page.html", ctx_other, None)
+    assert "lumibot-site-note" in ctx_other["note"]

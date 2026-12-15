@@ -184,7 +184,9 @@ def _prepare_page_metadata(app, pagename, templatename, context, doctree):
     elif context["meta"].get("seo_title"):
         # Short on-page H1 for phones, full search title for shares (see _templates/base.html).
         context["meta"]["og:title"] = context["meta"]["seo_title"]
-    if "/" in pagename and context.get("note"):
+    if context.get("note") and "lumibot-banner-competition" in (context.get("body") or ""):
+        context["note"] = ""
+    elif "/" in pagename and context.get("note"):
         rel_prefix = "../" * pagename.count("/")
         context["note"] = context["note"].replace('src="_static/', f'src="{rel_prefix}_static/')
 

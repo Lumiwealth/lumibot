@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.6.128 - 2026-12-15
+
+### Added
+- `AlpacaBacktesting` and `RoutedBacktestingPandas` (`_AlpacaRoutingAdapter`) accept optional caller-injected Alpaca SDK clients (`stock_client` / `STOCK_CLIENT`, `crypto_client` / `CRYPTO_CLIENT`, `option_client` / `OPTION_CLIENT`, `trading_client` / `TRADING_CLIENT`) alongside existing API key/OAuth configurations.
+
+### Fixed
+- Clamped Alpaca recent-15-minute OPRA delayed-feed HTTP 403 responses in `AlpacaBacktesting` (bounded to `ALPACA_RECENT_OPRA_MAX_RETRIES=2`) while preserving `AlpacaOptionsDataPlanError` for non-recent plan refusals and preserving injected `TradingClient` auth errors.
+- Fixed `_get_asset_key` lookback forwarding in `AlpacaBacktesting`.
+- Isolated logger propagation in `tests/test_broker_order_ownership.py::test_final_health_line_matches_native_callback_counts` so pytest-xdist shards reliably capture `[OrderRunHealth]`.
+
 ## 4.6.125 - 2026-12-13
 
 ### Changed

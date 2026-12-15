@@ -6,8 +6,6 @@ Options Brokers for LumiBot
 
 Trade stock and ETF options from a LumiBot strategy or AI agent with one of these brokers. The strategy code stays the same; only the broker credentials change.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. list-table:: Options brokers
    :header-rows: 1
    :widths: 30 35 35
@@ -42,6 +40,8 @@ Trade stock and ETF options from a LumiBot strategy or AI agent with one of thes
    Tradier <brokers.tradier>
 
 To backtest an options strategy, see :doc:`brokers.data_sources`.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

@@ -14,6 +14,10 @@ bar, Python filters out flat noise, ``self.agents.decide()`` evaluates candidate
 bars in milliseconds as a low-cost gate, and only high-conviction regime shifts
 wake the full multi-turn ``analyst`` and ``trader`` agents (``.run()``).
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

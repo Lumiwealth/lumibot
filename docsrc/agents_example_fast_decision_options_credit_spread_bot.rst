@@ -14,6 +14,10 @@ selling a put credit spread is an ideal single-pass AI decision. This strategy
 pairs LumiBot's ``OptionsHelper`` with ``self.agents.decide()`` so candidate
 spreads are built deterministically and approved or skipped in milliseconds.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

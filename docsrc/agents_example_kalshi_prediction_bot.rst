@@ -10,6 +10,10 @@ Kalshi AI Prediction Market Trading Bot
 
 Prediction markets trade around the clock on macro announcements, Federal Reserve decisions, weather outcomes, financial milestones, and sports events. This 24/7 Kalshi bot uses LumiBot's built-in prediction-market tools (``prediction_discover_markets``, ``prediction_get_market``, ``prediction_quote``, and ``prediction_submit_order``) to compare live news against implied YES/NO probabilities and place small, risk-capped orders on mispriced contracts.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/69db4565-7b71-460b-bc99-80849cd3df31" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

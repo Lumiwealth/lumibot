@@ -111,8 +111,11 @@ POSTHOG_JS = DOCSRC / "_html" / "posthog.js"
 CUSTOM_CSS = DOCSRC / "_html" / "custom.css"
 DESTINATION_FLAG = "lumibot_docs_destination_ab_v1"
 CHALLENGE_FLAG = "lumibot_docs_challenge_ab_v1"
-TRAILER_SRC = "https://www.youtube-nocookie.com/embed/FitcOYOth4k?rel=0&modestbranding=1&playsinline=1"
 MCP_SETUP_URL = "https://botspot.trade/agents"
+FOOTER_CHALLENGE_URL = (
+    "https://botspot.trade/challenges?utm_source=lumibot_docs&utm_medium=page_footer"
+    "&utm_campaign=ai_trading_challenge&utm_content=every_page_note_challenge"
+)
 AUTHORED_LINKS = {
     "sales": (
         "https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=exchange_page"
@@ -266,6 +269,9 @@ article.setAttribute('role', 'main');
 content.appendChild(article);
 const footer = document.createElement('footer');
 footer.appendChild(anchor('https://lumibot.lumiwealth.com/next.html', 'Next'));
+const footerChallenge = anchor(scenario.footerChallengeUrl, 'Join Free');
+footerChallenge.setAttribute('data-footer-challenge-link', '1');
+footer.appendChild(footerChallenge);
 content.appendChild(footer);
 const section = document.createElement('section');
 article.appendChild(section);
@@ -330,6 +336,10 @@ const posthog = {
     const flags = flagsNow();
     return Object.prototype.hasOwnProperty.call(flags, key) ? flags[key] : undefined;
   },
+  getFeatureFlagPayload: (key) => {
+    const payloads = scenario.payloads || {};
+    return Object.prototype.hasOwnProperty.call(payloads, key) ? payloads[key] : undefined;
+  },
 };
 const store = {};
 if (scenario.dismissedRibbon) {
@@ -356,6 +366,8 @@ for (callbackIndex = 0; callbackIndex < callbackCount; callbackIndex++) {
 function describeRibbon(el) {
   const inside = elementsIn(el);
   const badge = inside.find((n) => n.matches('.lumibot-challenge-ribbon-badge'));
+  const prize = inside.find((n) => n.matches('.lumibot-challenge-ribbon-prize'));
+  const sep = inside.find((n) => n.matches('.lumibot-challenge-ribbon-sep'));
   const desktopCopy = inside.find((n) => n.matches('.lumibot-challenge-ribbon-copy-desktop'));
   const mobileCopy = inside.find((n) => n.matches('.lumibot-challenge-ribbon-copy-mobile'));
   const cta = inside.find((n) => n.matches('.lumibot-challenge-ribbon-cta'));
@@ -364,7 +376,11 @@ function describeRibbon(el) {
   const closeBtn = inside.find((n) => n.matches('.lumibot-challenge-ribbon-close'));
   return {
     arm: el.getAttribute('data-experiment-arm'),
-    badge: badge ? badge.textContent : null,
+    copyVariant: el.getAttribute('data-ribbon-copy-variant'),
+    ariaLabel: el.getAttribute('aria-label'),
+    hasBadge: Boolean(badge),
+    prize: prize ? prize.textContent : null,
+    sep: sep ? sep.textContent : null,
     desktopCopy: desktopCopy ? desktopCopy.textContent : null,
     mobileCopy: mobileCopy ? mobileCopy.textContent : null,
     ctaHref: cta ? cta.href : null,
@@ -382,37 +398,7 @@ if (scenario.dismissRibbonClick && ribbonsBeforeDismiss.length) {
 }
 const ribbons = elementsIn(body).filter((el) => el.matches('.lumibot-challenge-ribbon'));
 const trailers = elementsIn(body).filter((el) => el.matches('.lumibot-bootcamp-trailer'));
-function placementOf(block) {
-  if (callouts.length && block.previousSibling === callouts[0]) return 'after first callout';
-  const next = block.nextSibling;
-  if (next && next.tagName === 'SECTION') {
-    const heading = next.childNodes.find((child) => child.nodeType === 1 && /^H[1-6]$/.test(child.tagName));
-    return 'before section ' + (heading ? heading.textContent : '?');
-  }
-  if (!next && block.parentNode === article) return 'end of article';
-  return 'elsewhere';
-}
-function describeTrailer(block) {
-  const inside = elementsIn(block);
-  const iframe = inside.find((el) => el.tagName === 'IFRAME');
-  const eyebrow = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-eyebrow'));
-  const heading = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-title'));
-  const paragraph = inside.find((el) => el.matches('.lumibot-bootcamp-trailer-text')) || inside.find((el) => el.tagName === 'P');
-  const links = inside.filter((el) => el.tagName === 'A');
-  return {
-    placement: placementOf(block),
-    insideArticle: elementsIn(article).includes(block),
-    afterFirstCallout: callouts.length > 0 && block.previousSibling === callouts[0],
-    eyebrow: eyebrow ? eyebrow.textContent : null,
-    title: heading ? heading.textContent : null,
-    iframe: iframe ? iframe.attributes : null,
-    text: paragraph ? paragraph.textContent : null,
-    linkCount: links.length,
-    linkText: links.length ? links[0].textContent : null,
-    linkHref: links.length ? links[0].href : null,
-    linkClass: links.length ? links[0].className : null,
-  };
-}
+const iframes = elementsIn(body).filter((el) => el.tagName === 'IFRAME');
 
 function click(element) {
   const link = new URL(element.href);
@@ -422,7 +408,7 @@ function click(element) {
 }
 Object.values(authored).forEach(click);
 calloutLinks.forEach(click);
-trailers.forEach((block) => elementsIn(block).filter((el) => el.tagName === 'A').forEach(click));
+click(footerChallenge);
 ribbons.forEach((el) => elementsIn(el).filter((n) => n.tagName === 'A').forEach(click));
 
 const links = {};
@@ -436,8 +422,10 @@ console.log(JSON.stringify({
   links,
   adjacent: adjacentOut,
   calloutLinks: calloutLinks.map((link) => link.href),
+  footerChallengeHref: footerChallenge.href,
   ribbons: ribbons.map(describeRibbon),
-  trailers: trailers.map(describeTrailer),
+  trailersCount: trailers.length,
+  iframesCount: iframes.length,
   storage: store,
   clicks: events.filter((event) => event.name === 'lumibot_docs_botspot_click').map((event) => ({
     href: event.properties.link_href,
@@ -452,18 +440,17 @@ console.log(JSON.stringify({
 
 def run_docs_experiment(flags, *, path="/brokers.ccxt.okx.html", layout=None, flag_callbacks=1,
                         callout_bottom=1400, inner_height=800, host="https://lumibot.lumiwealth.com",
-                        dismissed_ribbon=False, dismiss_ribbon_click=False):
-    """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback).
-
-    By default every callout ends below an 800px viewport, so the trailer goes right after the first.
-    """
+                        dismissed_ribbon=False, dismiss_ribbon_click=False, payloads=None):
+    """Run posthog.js on a fake docs page; ``flags`` may be a list (one map per flag callback)."""
     node = shutil.which("node")
     assert node, "Node.js is required for the documentation JavaScript contract test"
     scenario = {
         "url": f"{host}{path}",
         "flags": flags,
+        "payloads": payloads or {},
         "layout": DEFAULT_LAYOUT if layout is None else layout,
         "links": AUTHORED_LINKS,
+        "footerChallengeUrl": FOOTER_CHALLENGE_URL,
         "flagCallbacks": flag_callbacks,
         "calloutBottom": callout_bottom,
         "innerHeight": inner_height,
@@ -522,7 +509,8 @@ def test_destination_ab_v1_still_runs_when_challenge_flag_returns_nothing(challe
         "lookalike": AUTHORED_LINKS["lookalike"],
     }
     assert result["calloutLinks"] == [MCP_SETUP_URL, MCP_SETUP_URL]
-    assert result["trailers"] == []
+    assert result["trailersCount"] == 0
+    assert result["iframesCount"] == 0
     assert result["ribbons"] == []
     assert result["clicks"], "BotSpot clicks should still be captured"
     assert {(c["flag"], c["arm"]) for c in result["clicks"]} == {(DESTINATION_FLAG, v1_arm)}
@@ -610,7 +598,8 @@ def test_challenge_experiment_never_falls_back_to_v1_on_the_same_page():
     assert DESTINATION_FLAG not in [call["key"] for call in result["flagCalls"]]
     assert result["links"]["sales"].startswith("https://botspot.trade/agents?")
     assert result["links"]["bootcamp"].startswith("https://botspot.trade/challenges?")
-    assert len(result["trailers"]) == 1
+    assert result["trailersCount"] == 0
+    assert result["iframesCount"] == 0
     assert len(result["ribbons"]) == 1
 
 
@@ -652,79 +641,116 @@ def test_challenge_control_arm_routes_to_winning_agents_and_marketplace(path, ex
     assert {(c["flag"], c["arm"]) for c in result["clicks"]} == {(CHALLENGE_FLAG, "control")}
 
 
-TRAILER_COPY = {
-    "control": (
-        "AI TRADING BOOTCAMP",
-        "AI Trading Bootcamp Trailer",
-        "Watch the AI Trading Bootcamp trailer and see how traders build, backtest, and deploy bots.",
-        "See the Bootcamp",
-        "https://botspot.trade/courses/ai-trading-bootcamp",
-        "bootcamp",
-    ),
-    "challenge": (
-        "FREE WEEKLY LIVE BUILD",
-        "Watch Rob Grzesik build an AI trading bot live",
-        "Watch Rob Grzesik, creator of LumiBot, build, backtest, and review a strategy live on Zoom every week. Free, no credit card.",
-        "Save a Free Seat",
-        "https://botspot.trade/challenges",
-        "challenge",
-    ),
-}
-
-
 @pytest.mark.parametrize("arm", ["control", "challenge"])
-def test_trailer_shows_once_right_after_the_first_mcp_callout(arm):
-    eyebrow, heading, text, link_text, link_base, destination = TRAILER_COPY[arm]
-    result = run_docs_experiment({CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"}, flag_callbacks=2)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/index.html",
+        "/brokers.schwab.html",
+        "/botspot_mcp.html",
+        "/claude_code_codex_cursor.html",
+        "/brokers.ccxt.okx.html",
+        "/backtesting.html",
+        "/agents.html",
+        "/agents_example_insider_trading_bot.html",
+        "/agents_example_0dte_options_ai_trading_bot.html",
+    ],
+)
+def test_docs_never_inject_inline_youtube_video_or_replay_cards(arm, path):
+    """Rob Dec 13 rule: zero inline YouTube replay or Watch Walkthrough video boxes on docs pages."""
+    result = run_docs_experiment(
+        {CHALLENGE_FLAG: arm, DESTINATION_FLAG: "test"},
+        path=path,
+        flag_callbacks=2,
+    )
+    assert result["trailersCount"] == 0, f"unexpected video trailer card injected on {path} ({arm})"
+    assert result["iframesCount"] == 0, f"unexpected iframe injected on {path} ({arm})"
+    if arm == "challenge":
+        assert len(result["ribbons"]) == 1
+        assert result["footerChallengeHref"] == tagged(FOOTER_CHALLENGE_URL, CHALLENGE_FLAG, "challenge")
+    else:
+        assert result["ribbons"] == []
+        assert result["footerChallengeHref"] == FOOTER_CHALLENGE_URL
 
-    assert len(result["trailers"]) == 1, "one trailer per page, even when flags load twice"
-    trailer = result["trailers"][0]
-    assert trailer["afterFirstCallout"]
-    assert trailer["eyebrow"] == eyebrow
-    assert trailer["title"] == heading
-    iframe = trailer["iframe"]
-    assert iframe["src"] == TRAILER_SRC
-    assert iframe["title"] == "AI Trading Bootcamp trailer"
-    assert iframe["loading"] == "lazy"
-    assert "allowfullscreen" in iframe
-    assert trailer["text"] == text
-    assert trailer["linkCount"] == 1
-    assert trailer["linkText"] == link_text
-    assert "lumibot-bootcamp-trailer-cta" in (trailer["linkClass"] or "").split()
-    assert trailer["linkHref"] == tagged(
-        f"{link_base}?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=trailer",
-        CHALLENGE_FLAG, arm)
-    for copy_piece in (eyebrow, heading, trailer["text"], trailer["linkText"]):
-        assert chr(0x2014) not in copy_piece and chr(0x2013) not in copy_piece  # no em/en dashes
-        assert "self-paced" not in copy_piece.lower() and "no pressure" not in copy_piece.lower()
 
-    trailer_clicks = [c for c in result["clicks"] if c["utmContent"] == "trailer"]
-    assert [(c["destination"], c["flag"], c["arm"]) for c in trailer_clicks] == [
-        (destination, CHALLENGE_FLAG, arm)]
+def test_video_poster_assets_and_youtube_embeds_are_absent_from_docs_static_assets():
+    removed_posters = (
+        "lumibot-challenge-replay-poster.jpg",
+        "lumibot-live-build-poster.jpg",
+        "lumibot-video-agents.jpg",
+        "lumibot-video-brokers.jpg",
+        "lumibot-video-crypto.jpg",
+        "lumibot-video-mcp.jpg",
+        "lumibot-video-options.jpg",
+        "lumibot-bootcamp-trailer-poster.webp",
+    )
+    for filename in removed_posters:
+        assert not (DOCSRC / "_html" / filename).exists(), f"deleted poster must not exist: {filename}"
+
+    js = POSTHOG_JS.read_text(encoding="utf-8")
+    css = CUSTOM_CSS.read_text(encoding="utf-8")
+    for forbidden in (
+        "youtube.com/embed",
+        "youtube-nocookie.com",
+        "i.ytimg.com",
+        "Watch Walkthrough",
+        "Watch Replay",
+        "Watch Last Week",
+        "lumibot-bootcamp-trailer",
+    ):
+        assert forbidden.lower() not in js.lower(), f"posthog.js still contains {forbidden!r}"
+        assert forbidden.lower() not in css.lower(), f"custom.css still contains {forbidden!r}"
 
 
 def test_challenge_ribbon_shows_only_in_challenge_arm_and_is_dismissible():
     challenge = run_docs_experiment({CHALLENGE_FLAG: "challenge"}, flag_callbacks=2)
     assert len(challenge["ribbons"]) == 1
+    assert challenge["trailersCount"] == 0
+    assert challenge["iframesCount"] == 0
     ribbon = challenge["ribbons"][0]
     assert ribbon["arm"] == "challenge"
+    assert ribbon["ariaLabel"] == "Free Weekly AI Trading Competition"
     assert ribbon["atTopOfBody"] is True
-    assert ribbon["badge"] == "FREE LIVE BUILD"
-    assert ribbon["desktopCopy"] == "Watch Rob Grzesik (creator of LumiBot) build and backtest an AI trading bot live"
-    assert ribbon["mobileCopy"] == "Live AI Bot Build"
-    assert ribbon["ctaDesktop"] == "Save a Free Seat"
-    assert ribbon["ctaMobile"] == "Save Free Seat"
+    assert ribbon["hasBadge"] is False
+    assert ribbon["prize"] == "Win $50"
+    assert ribbon["sep"] == "\u00b7"
+    assert ribbon["desktopCopy"] == "Beat Rob in the Free Weekly AI Trading Competition"
+    assert ribbon["mobileCopy"] == "Free AI Trading Competition"
+    assert ribbon["ctaDesktop"] == "Join Free \u2192"
+    assert ribbon["ctaMobile"] == "Join Free \u2192"
     assert ribbon["ctaHref"] == (
         "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs_ribbon"
         "&utm_campaign=lumibot_ai_trading&utm_content=top_ribbon"
         "&utm_exp_flag=lumibot_docs_challenge_ab_v1&utm_exp_arm=challenge"
     )
     assert ribbon["hasClose"] is True
-    for piece in (ribbon["badge"], ribbon["desktopCopy"], ribbon["mobileCopy"], ribbon["ctaDesktop"], ribbon["ctaMobile"]):
+    banned_tokens = (
+        " ".join(("live", "build")),
+        " ".join(("free", "live")),
+        "watch walkthrough",
+        "1-week",
+        "thu 8 pm",
+    )
+    for piece in (
+        ribbon["ariaLabel"],
+        ribbon["prize"],
+        ribbon["desktopCopy"],
+        ribbon["mobileCopy"],
+        ribbon["ctaDesktop"],
+        ribbon["ctaMobile"],
+    ):
         assert chr(0x2014) not in piece and chr(0x2013) not in piece
+        assert " - " not in piece
+        for token in banned_tokens:
+            assert token not in piece.lower()
 
     ribbon_clicks = [c for c in challenge["clicks"] if c["utmContent"] == "top_ribbon"]
     assert [(c["destination"], c["flag"], c["arm"]) for c in ribbon_clicks] == [
+        ("challenge", CHALLENGE_FLAG, "challenge")
+    ]
+
+    footer_clicks = [c for c in challenge["clicks"] if c["utmContent"] == "every_page_note_challenge"]
+    assert [(c["destination"], c["flag"], c["arm"]) for c in footer_clicks] == [
         ("challenge", CHALLENGE_FLAG, "challenge")
     ]
 
@@ -733,105 +759,1132 @@ def test_challenge_ribbon_shows_only_in_challenge_arm_and_is_dismissible():
     assert dismissed["ribbons"] == []
     assert dismissed["storage"].get("lumibot_challenge_ribbon_dismissed_v1") == "1"
 
-    # A return load with dismissal already stored skips the ribbon while keeping the trailer card.
+    # A return load with dismissal already stored skips the ribbon cleanly.
     reloaded = run_docs_experiment({CHALLENGE_FLAG: "challenge"}, dismissed_ribbon=True)
     assert reloaded["ribbons"] == []
-    assert len(reloaded["trailers"]) == 1
+    assert reloaded["trailersCount"] == 0
 
-    # Switching from challenge to control removes the ribbon.
+    # Switching from challenge to control removes the ribbon and untags the footer CTA.
     switched_back = run_docs_experiment([{CHALLENGE_FLAG: "challenge"}, {CHALLENGE_FLAG: "control"}])
     assert switched_back["ribbons"] == []
-
-
-def test_trailer_needs_the_challenge_flag_and_a_callout_or_ai_example_page():
-    assert run_docs_experiment({DESTINATION_FLAG: "test"})["trailers"] == []
-    assert run_docs_experiment({DESTINATION_FLAG: "control"})["trailers"] == []
-
-    no_callout = run_docs_experiment(
-        {CHALLENGE_FLAG: "challenge"}, layout=[*AUTHORED_LINKS, subsection("h2", "Below", 1500)],
-        callout_bottom=500)
-    assert no_callout["trailers"] == []
-    assert no_callout["links"]["sales"].startswith("https://botspot.trade/agents?")
-    assert no_callout["links"]["bootcamp"].startswith("https://botspot.trade/challenges?")
-
-    # AI example pages without an MCP callout still get the Challenge card at the end of the article.
-    ai_example = run_docs_experiment(
-        {CHALLENGE_FLAG: "challenge"},
-        path="/agents_example_nancy_pelosi_trading_bot.html",
-        layout=[*AUTHORED_LINKS, subsection("h2", "Good to know", 1500)],
-    )
-    assert len(ai_example["trailers"]) == 1
-    assert ai_example["trailers"][0]["placement"] == "end of article"
-    assert ai_example["trailers"][0]["insideArticle"] is True
-
-    # If the arm ever changes on a flag refresh, the copy follows it and stays single.
-    switched = run_docs_experiment([{CHALLENGE_FLAG: "control"}, {CHALLENGE_FLAG: "challenge"}])
-    assert [t["linkText"] for t in switched["trailers"]] == ["Save a Free Seat"]
+    assert switched_back["footerChallengeHref"] == FOOTER_CHALLENGE_URL
 
 
 def test_local_preview_query_params_work_only_on_localhost_without_posthog():
     local = run_docs_experiment(
         {},
         host="http://127.0.0.1:8765",
-        path="/index.html?challenge_ab=challenge",
+        path="/brokers.schwab.html?challenge_ab=challenge",
         flag_callbacks=0,
     )
     assert local["flagCalls"] == []
     assert local["clicks"] == []
     assert len(local["ribbons"]) == 1
-    assert len(local["trailers"]) == 1
-    assert local["trailers"][0]["linkText"] == "Save a Free Seat"
+    assert local["trailersCount"] == 0
+    assert local["iframesCount"] == 0
 
     # On production host, query params never override missing PostHog flags.
     prod = run_docs_experiment(
         {},
         host="https://lumibot.lumiwealth.com",
-        path="/index.html?challenge_ab=challenge",
+        path="/brokers.schwab.html?challenge_ab=challenge",
     )
     assert prod["ribbons"] == []
-    assert prod["trailers"] == []
+    assert prod["trailersCount"] == 0
+
+
+def test_challenge_ribbon_supports_optional_payload_copy_variants_without_extra_flags():
+    for variant, expected_prize, expected_cta in (
+        ("curiosity_no_dollar", "Can You Beat Rob?", "Enter Free \u2192"),
+        ("bounty_rollover", "$50 Bounty", "Claim Your Spot \u2192"),
+        ("creator_duel", "Win $50", "Compete Free \u2192"),
+    ):
+        res = run_docs_experiment(
+            {CHALLENGE_FLAG: "challenge"},
+            payloads={CHALLENGE_FLAG: {"copy_variant": variant}},
+        )
+        # Never calls any extra feature flag; #684550 exposures stay identical.
+        assert res["flagCalls"] == [
+            {"key": CHALLENGE_FLAG, "options": {"send_event": False}},
+            {"key": CHALLENGE_FLAG, "options": None},
+        ]
+        assert len(res["ribbons"]) == 1
+        ribbon = res["ribbons"][0]
+        assert ribbon["copyVariant"] == variant
+        assert ribbon["prize"] == expected_prize
+        assert ribbon["ctaDesktop"] == expected_cta
+        for text in (ribbon["prize"], ribbon["desktopCopy"], ribbon["mobileCopy"], ribbon["ctaDesktop"]):
+            assert "\u2014" not in text and "\u2013" not in text and " - " not in text
+            assert "1-week" not in text.lower() and "live build" not in text.lower()
+
+    # Localhost preview supports ?ribbon_copy= without touching PostHog.
+    local_var = run_docs_experiment(
+        {},
+        host="http://127.0.0.1:8765",
+        path="/index.html?challenge_ab=challenge&ribbon_copy=creator_duel",
+        flag_callbacks=0,
+    )
+    assert local_var["flagCalls"] == []
+    assert local_var["ribbons"][0]["copyVariant"] == "creator_duel"
+    assert local_var["ribbons"][0]["ctaDesktop"] == "Compete Free \u2192"
+
+
+def test_challenge_ribbon_and_footer_styles_use_obsidian_design_system():
+    css = CUSTOM_CSS.read_text(encoding="utf-8")
+    assert ".lumibot-bootcamp-trailer" not in css
+    assert ".lumibot-challenge-ribbon-badge" not in css
+    assert ".lumibot-two-lane-grid" not in css
+    ribbon = re.search(r"\.lumibot-challenge-ribbon\s*\{([^}]*)\}", css)
+    assert ribbon
+    ribbon_body = ribbon.group(1).lower()
+    assert "#0b1220" in ribbon_body and "#131f38" in ribbon_body
+    assert "rgba(245, 158, 11, 0.35)" in ribbon_body
+    ribbon_prize = re.search(r"\.lumibot-challenge-ribbon-prize\s*\{([^}]*)\}", css)
+    assert ribbon_prize
+    prize_body = ribbon_prize.group(1).lower()
+    assert "#fbbf24" in prize_body
+    assert "border-radius" not in prize_body
+    assert "border:" not in prize_body
+    ribbon_cta = re.search(r"\.lumibot-challenge-ribbon-cta[^{]*\{([^}]*)\}", css)
+    assert ribbon_cta
+    cta_body = ribbon_cta.group(1).lower()
+    assert "#f59e0b" in cta_body and "#0b1220" in cta_body
+
+    # Obsidian hero system for MCP callout, reusable hero cards, and inner-page footer.
+    hero_card = re.search(r"\.lumibot-hero-card,[^{]*\{([^}]*)\}", css)
+    assert hero_card and "#0b1220" in hero_card.group(1).lower() and "16px" in hero_card.group(1).lower()
+    mcp_btn = re.search(r"(?m)^\.botspot-mcp-cta-btn,[^{]*\{([^}]*)\}", css)
+    assert mcp_btn and "#38bdf8" in mcp_btn.group(1).lower() and "#08111f" in mcp_btn.group(1).lower()
+
+    site_note = re.search(r"\.lumibot-site-note\s*\{([^}]*)\}", css)
+    assert site_note and "#0b1220" in site_note.group(1).lower() and "16px" in site_note.group(1).lower()
+    note_primary = re.search(r"\.lumibot-site-note-btn-primary[^{]*\{([^}]*)\}", css)
+    assert note_primary and "#f59e0b" in note_primary.group(1).lower() and "#08111f" in note_primary.group(1).lower()
+
+    for forbidden_rust in ("#c2410c", "#ea580c", "#9a3412"):
+        assert forbidden_rust not in css.lower()
+
+
+# ---------------------------------------------------------------------------
+# Independent A/B/C controllers for the 3 reusable obsidian visual cards
+# ---------------------------------------------------------------------------
+
+COMPONENT_ABC_HARNESS = r'''
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const scenario = JSON.parse(process.argv[2]);
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.parentNode = null; this.data = String(text); }
+  get textContent() { return this.data; }
+}
+
+class FakeElement {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName).toUpperCase();
+    this.attributes = {};
+    this.childNodes = [];
+    this.parentNode = null;
+  }
+  get firstChild() { return this.childNodes[0] || null; }
+  get className() { return this.getAttribute('class') || ''; }
+  set className(value) { this.setAttribute('class', value); }
+  get href() { return this.getAttribute('href') || ''; }
+  set href(value) { this.setAttribute('href', value); }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
+  set textContent(value) {
+    this.childNodes.slice().forEach((node) => this.removeChild(node));
+    this.appendChild(new FakeText(value));
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+  }
+  appendChild(child) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    this.childNodes.push(child);
+    child.parentNode = this;
+    return child;
+  }
+  insertBefore(child, reference) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = reference == null ? this.childNodes.length : this.childNodes.indexOf(reference);
+    this.childNodes.splice(index < 0 ? this.childNodes.length : index, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches && cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(selector) { return elementsIn(this).find((el) => el.matches(selector)) || null; }
+  querySelectorAll(selector) { return elementsIn(this).filter((el) => el.matches(selector)); }
+  matches(selector) {
+    const byClass = /^\.([\w-]+)$/.exec(selector);
+    if (byClass) return this.className.split(/\s+/).includes(byClass[1]);
+    const byHref = /^a\[href\*="([^"]+)"\]$/.exec(selector);
+    if (byHref) return this.tagName === 'A' && this.href.includes(byHref[1]);
+    const byTag = /^([a-z][a-z0-9]*)$/i.exec(selector);
+    if (byTag) return this.tagName === byTag[1].toUpperCase();
+    const byBareAttr = /^\[([\w-]+)\]$/.exec(selector);
+    if (byBareAttr) return this.getAttribute(byBareAttr[1]) !== null;
+    const byBareAttrVal = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector);
+    if (byBareAttrVal) return this.getAttribute(byBareAttrVal[1]) === byBareAttrVal[2];
+    const byTagAttrVal = /^([a-z][a-z0-9]*)\[([\w-]+)="([^"]*)"\]$/i.exec(selector);
+    if (byTagAttrVal) {
+      return this.tagName === byTagAttrVal[1].toUpperCase() && this.getAttribute(byTagAttrVal[2]) === byTagAttrVal[3];
+    }
+    throw new Error('Unsupported selector: ' + selector);
+  }
+}
+
+function elementsIn(root) {
+  const found = [];
+  (function visit(node) {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === 1) { found.push(child); visit(child); }
+    });
+  })(root);
+  return found;
+}
+
+const body = new FakeElement('body');
+const clickListeners = [];
+const document = {
+  title: 'LumiBot docs page', referrer: '', body, readyState: 'complete',
+  head: {appendChild: (script) => script.onload()},
+  createElement: (tagName) => new FakeElement(tagName),
+  createTextNode: (text) => new FakeText(text),
+  querySelector: (selector) => elementsIn(body).find((el) => el.matches(selector)) || null,
+  querySelectorAll: (selector) => elementsIn(body).filter((el) => el.matches(selector)),
+  addEventListener: (type, callback) => { if (type === 'click') clickListeners.push(callback); },
+};
+
+const cardRefs = {};
+scenario.cards.forEach((spec) => {
+  const card = document.createElement('section');
+  card.setAttribute('data-ab-component', spec.component);
+  card.className = 'lumibot-hero-card lumibot-ab-' + spec.component;
+  if (spec.badge) {
+    const badge = document.createElement('span');
+    badge.setAttribute('data-ab-field', 'badge');
+    badge.textContent = spec.badge;
+    card.appendChild(badge);
+  }
+  const eyebrow = document.createElement('span');
+  eyebrow.setAttribute('data-ab-field', 'eyebrow');
+  eyebrow.textContent = spec.eyebrow;
+  card.appendChild(eyebrow);
+
+  const title = document.createElement('h3');
+  title.setAttribute('data-ab-field', 'title');
+  title.textContent = spec.title;
+  card.appendChild(title);
+
+  const copy = document.createElement('p');
+  copy.setAttribute('data-ab-field', 'copy');
+  copy.textContent = spec.copy;
+  card.appendChild(copy);
+
+  const cta = document.createElement('a');
+  cta.setAttribute('data-ab-field', 'cta');
+  if (spec.footerChallengeLink) {
+    cta.setAttribute('data-footer-challenge-link', '1');
+  }
+  cta.href = spec.href;
+  cta.textContent = spec.cta;
+  card.appendChild(cta);
+
+  body.appendChild(card);
+  cardRefs[spec.id] = {card, eyebrow, title, copy, cta};
+});
+
+const events = [];
+const flagCalls = [];
+const flagListeners = [];
+const posthog = {
+  init: (_key, config) => config.loaded(posthog),
+  register: () => {},
+  capture: (name, properties) => events.push({name, properties}),
+  onFeatureFlags: (callback) => flagListeners.push(callback),
+  getFeatureFlag: (key, options) => {
+    flagCalls.push({key, options: options === undefined ? null : options});
+    return Object.prototype.hasOwnProperty.call(scenario.flags, key) ? scenario.flags[key] : undefined;
+  },
+  getFeatureFlagPayload: () => undefined,
+};
+const window = {location: new URL(scenario.url), posthog, innerHeight: 800};
+vm.runInContext(source, vm.createContext({window, document, URL, URLSearchParams}));
+for (let i = 0; i < scenario.flagCallbacks; i++) {
+  flagListeners.forEach((listener) => listener());
+}
+
+Object.keys(cardRefs).forEach((id) => {
+  const ctaEl = cardRefs[id].cta;
+  const link = new URL(ctaEl.href);
+  link.textContent = ctaEl.textContent;
+  link.getAttribute = (name) => ctaEl.getAttribute(name);
+  link.closest = (sel) => ctaEl.closest(sel);
+  clickListeners.forEach((listener) => listener({target: {closest: () => link}}));
+});
+
+const cardsOut = {};
+Object.keys(cardRefs).forEach((id) => {
+  const ref = cardRefs[id];
+  const badgeEl = ref.card.querySelector('[data-ab-field="badge"]');
+  cardsOut[id] = {
+    activeFlag: ref.card.getAttribute('data-ab-active-flag'),
+    activeArm: ref.card.getAttribute('data-ab-active-arm'),
+    badge: badgeEl ? badgeEl.textContent : null,
+    eyebrow: ref.eyebrow.textContent,
+    title: ref.title.textContent,
+    copy: ref.copy.textContent,
+    ctaText: ref.cta.textContent,
+    ctaHref: ref.cta.href,
+  };
+});
+
+console.log(JSON.stringify({
+  flagCalls,
+  cards: cardsOut,
+  clicks: events.filter((e) => e.name === 'lumibot_docs_botspot_click').map((e) => e.properties),
+}));
+'''
+
+
+def _run_component_abc(cards, flags, *, host="https://lumibot.lumiwealth.com", path="/index.html", flag_callbacks=1):
+    node = shutil.which("node")
+    assert node, "Node.js is required"
+    scenario = {
+        "url": f"{host}{path}",
+        "cards": cards,
+        "flags": flags,
+        "flagCallbacks": flag_callbacks,
+    }
+    res = subprocess.run(
+        [node, "-e", COMPONENT_ABC_HARNESS, str(POSTHOG_JS), json.dumps(scenario)],
+        text=True, capture_output=True, timeout=15,
+    )
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+ALL_THREE_CARDS = [
+    {
+        "id": "mcp",
+        "component": "mcp",
+        "eyebrow": "FREE BOTSPOT MCP",
+        "title": "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder",
+        "copy": "Default MCP copy",
+        "cta": "Connect Free MCP \u2192",
+        "href": "https://botspot.trade/agents",
+    },
+    {
+        "id": "hosting",
+        "component": "hosting",
+        "eyebrow": "BOTSPOT CLOUD HOSTING",
+        "title": "Close Your Laptop. Your LumiBot Keeps Trading 24/7.",
+        "copy": "Default hosting copy",
+        "cta": "Deploy My Bot \u2192",
+        "href": "https://botspot.trade/agents?utm_source=documentation&utm_content=hosting_card",
+    },
+    {
+        "id": "competition",
+        "component": "competition",
+        "badge": "WIN $50 EVERY WEEK",
+        "eyebrow": "FREE WEEKLY AI TRADING COMPETITION",
+        "title": "Can You Beat Me at AI Trading This Week?",
+        "copy": "Default competition copy",
+        "cta": "Join Free Competition \u2192",
+        "href": "https://botspot.trade/challenges?utm_source=documentation&utm_content=competition_card",
+    },
+]
+
+
+def test_component_abc_flags_evaluate_only_when_matching_card_is_present():
+    # Page with ONLY the MCP card must never evaluate hosting or competition flags.
+    res = _run_component_abc(
+        [ALL_THREE_CARDS[0]],
+        {
+            "lumibot_docs_mcp_card_abc_v1": "skip_debugging",
+            "lumibot_docs_hosting_card_abc_v1": "no_devops",
+            "lumibot_docs_competition_card_abc_v1": "rollover_bounty",
+        },
+    )
+    called_keys = [c["key"] for c in res["flagCalls"]]
+    assert "lumibot_docs_mcp_card_abc_v1" in called_keys
+    assert "lumibot_docs_hosting_card_abc_v1" not in called_keys
+    assert "lumibot_docs_competition_card_abc_v1" not in called_keys
 
 
 @pytest.mark.parametrize(
-    "callout_bottom, layout, expected",
+    "component, flag_key, arm, expected_title, expected_cta",
     [
-        # 1. The callout ends below the viewport: right after it.
-        (900, ["callout", subsection("h2", "Setup", 1500), "sales"], "after first callout"),
-        # 2. The callout is visible: before the first h2 below the viewport. Visible
-        #    headings are skipped, and so are h3s when the page has h2s.
-        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Small", 900), "sales",
-               subsection("h2", "Below", 1200), subsection("h2", "Later", 2000)], "before section Below"),
-        # 2b. A page with no h2 uses its h3s.
-        (500, ["callout", subsection("h3", "Visible", 600), subsection("h3", "Below", 1000)],
-         "before section Below"),
-        # 3. No such heading below the viewport: end of the article, before the footer.
-        (500, ["callout", subsection("h2", "Visible", 600), subsection("h3", "Below but h3", 1500)],
-         "end of article"),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "control",
+         "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder", "Connect Free MCP \u2192"),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "skip_debugging",
+         "Stop Copy-Pasting Docs Into Claude and ChatGPT", "Connect Your AI Free \u2192"),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "ship_faster",
+         "Write, Backtest, and Deploy LumiBot Bots Straight From Claude or Codex", "Add Free MCP Tools \u2192"),
+        ("hosting", "lumibot_docs_hosting_card_abc_v1", "control",
+         "Close Your Laptop. Your LumiBot Keeps Trading 24/7.", "Deploy My Bot \u2192"),
+        ("hosting", "lumibot_docs_hosting_card_abc_v1", "no_devops",
+         "Run Your LumiBot 24/7 Without Touching a Server", "Host on BotSpot Cloud \u2192"),
+        ("hosting", "lumibot_docs_hosting_card_abc_v1", "cheaper_scale",
+         "Stop Paying for Idle Servers Just to Run One Trading Bot", "Start Cloud Hosting \u2192"),
+        ("competition", "lumibot_docs_competition_card_abc_v1", "control",
+         "Can You Beat Me at AI Trading This Week?", "Join Free Competition \u2192"),
+        ("competition", "lumibot_docs_competition_card_abc_v1", "watch_and_win",
+         "Watch Me Trade With AI Live, Then Beat Me for $50", "Claim Your Free Spot \u2192"),
+        ("competition", "lumibot_docs_competition_card_abc_v1", "rollover_bounty",
+         "Beat the Creator of LumiBot and Take the $50 Bounty", "Challenge Rob Free \u2192"),
     ],
-    ids=["callout-below-viewport", "first-h2-below-viewport", "h3-when-no-h2", "end-of-article"],
 )
-def test_trailer_never_moves_what_the_reader_can_see(callout_bottom, layout, expected):
-    result = run_docs_experiment(
-        {CHALLENGE_FLAG: "challenge", DESTINATION_FLAG: "test"}, layout=layout,
-        callout_bottom=callout_bottom, inner_height=800, flag_callbacks=2)
-    assert [t["placement"] for t in result["trailers"]] == [expected]
-    assert result["trailers"][0]["insideArticle"]
+def test_component_abc_swaps_copy_stamps_utm_and_tracks_clicks(component, flag_key, arm, expected_title, expected_cta):
+    card_spec = next(c for c in ALL_THREE_CARDS if c["id"] == component)
+    res = _run_component_abc([card_spec], {flag_key: arm})
+    card = res["cards"][component]
+    assert card["activeFlag"] == flag_key
+    assert card["activeArm"] == arm
+    assert card["title"] == expected_title
+    assert card["ctaText"] == expected_cta
+    assert f"utm_exp_flag={flag_key}" in card["ctaHref"]
+    assert f"utm_exp_arm={arm}" in card["ctaHref"]
+    for piece in (card["badge"] or "", card["eyebrow"], card["title"], card["copy"], card["ctaText"]):
+        assert "\u2014" not in piece and "\u2013" not in piece
+        assert "no code" not in piece.lower() and "no coding" not in piece.lower()
+    assert len(res["clicks"]) == 1
+    click = res["clicks"][0]
+    assert click["ab_component"] == component
+    assert click["ab_flag"] == flag_key
+    assert click["ab_variant"] == arm
 
 
-def test_trailer_styles_use_docs_theme_variables():
-    css = CUSTOM_CSS.read_text(encoding="utf-8")
-    block = re.search(r"\.lumibot-bootcamp-trailer\s*\{([^}]*)\}", css)
-    assert block, "custom.css must style the injected trailer"
-    assert "max-width: 720px" in block.group(1)
-    assert "var(--color-background-secondary)" in block.group(1)
-    assert "var(--color-background-border)" in block.group(1)
-    frame = re.search(r"\.lumibot-bootcamp-trailer-frame\s*\{([^}]*)\}", css)
-    assert frame and "var(--color-background-" in frame.group(1)
-    cta = re.search(r"\.lumibot-bootcamp-trailer-cta[^{]*\{([^}]*)\}", css)
-    assert cta and "#f59e0b" in cta.group(1) and "#08111f" in cta.group(1)
-    ribbon = re.search(r"\.lumibot-challenge-ribbon\s*\{([^}]*)\}", css)
-    assert ribbon and "var(--color-background-secondary)" in ribbon.group(1)
-    assert "var(--color-background-border)" in ribbon.group(1)
-    assert "var(--color-foreground-primary)" in ribbon.group(1)
-    for forbidden_rust in ("#c2410c", "#ea580c", "#9a3412"):
-        assert forbidden_rust not in css.lower()
+def test_component_abc_preserves_running_challenge_684550_footer_url_and_supports_localhost_preview():
+    footer_card = {
+        "id": "footer",
+        "component": "competition",
+        "badge": "WIN $50 EVERY WEEK",
+        "eyebrow": "FREE WEEKLY AI TRADING COMPETITION",
+        "title": "Can You Beat Me at AI Trading This Week?",
+        "copy": "Default footer copy",
+        "cta": "Join Free Competition \u2192",
+        "href": FOOTER_CHALLENGE_URL,
+        "footerChallengeLink": True,
+    }
+    res = _run_component_abc(
+        [footer_card],
+        {
+            CHALLENGE_FLAG: "challenge",
+            "lumibot_docs_competition_card_abc_v1": "rollover_bounty",
+        },
+    )
+    # #684550 owns the footer link's utm_exp_flag when challenge arm is active.
+    assert "utm_exp_flag=lumibot_docs_challenge_ab_v1" in res["cards"]["footer"]["ctaHref"]
+    assert "utm_exp_arm=challenge" in res["cards"]["footer"]["ctaHref"]
+    assert res["cards"]["footer"]["title"] == "Beat the Creator of LumiBot and Take the $50 Bounty"
+    assert res["clicks"][0]["ab_component"] == "competition"
+    assert res["clicks"][0]["ab_flag"] == "lumibot_docs_competition_card_abc_v1"
+    assert res["clicks"][0]["ab_variant"] == "rollover_bounty"
+
+    # Localhost preview swaps all 3 components with ZERO PostHog calls.
+    local = _run_component_abc(
+        ALL_THREE_CARDS,
+        {},
+        host="http://127.0.0.1:8765",
+        path="/index.html?mcp_ab=skip_debugging&hosting_ab=no_devops&competition_ab=rollover_bounty",
+        flag_callbacks=0,
+    )
+    assert local["flagCalls"] == []
+    assert local["clicks"] == []
+    assert local["cards"]["mcp"]["activeArm"] == "skip_debugging"
+    assert local["cards"]["hosting"]["activeArm"] == "no_devops"
+    assert local["cards"]["competition"]["activeArm"] == "rollover_bounty"
+
+    # Production host ignores localhost preview query params when flags are unset.
+    prod = _run_component_abc(
+        ALL_THREE_CARDS,
+        {},
+        host="https://lumibot.lumiwealth.com",
+        path="/index.html?mcp_ab=skip_debugging&hosting_ab=no_devops&competition_ab=rollover_bounty",
+    )
+    assert prod["cards"]["mcp"]["activeArm"] is None
+    assert prod["cards"]["hosting"]["activeArm"] is None
+    assert prod["cards"]["competition"]["activeArm"] is None
+
+
+# ---------------------------------------------------------------------------
+# Upgraded click telemetry, Hosting vs MCP destination split, UTMs,
+# sendBeacon delivery, viewability impressions, 3-ways routes, README UTMs
+# ---------------------------------------------------------------------------
+
+TELEMETRY_HARNESS = r'''
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const scenario = JSON.parse(process.argv[2]);
+
+class FakeText {
+  constructor(text) { this.nodeType = 3; this.parentNode = null; this.data = String(text); }
+  get textContent() { return this.data; }
+}
+
+class FakeElement {
+  constructor(tagName) {
+    this.nodeType = 1;
+    this.tagName = String(tagName).toUpperCase();
+    this.attributes = {};
+    this.childNodes = [];
+    this.parentNode = null;
+    this.scrollHeight = 0;
+  }
+  get firstChild() { return this.childNodes[0] || null; }
+  get className() { return this.getAttribute('class') || ''; }
+  set className(value) { this.setAttribute('class', value); }
+  get href() { return this.getAttribute('href') || ''; }
+  set href(value) { this.setAttribute('href', value); }
+  get textContent() { return this.childNodes.map((node) => node.textContent).join(''); }
+  set textContent(value) {
+    this.childNodes.slice().forEach((node) => this.removeChild(node));
+    this.appendChild(new FakeText(value));
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+  }
+  hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name); }
+  removeAttribute(name) { delete this.attributes[name]; }
+  appendChild(child) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    this.childNodes.push(child);
+    child.parentNode = this;
+    return child;
+  }
+  insertBefore(child, reference) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = reference == null ? this.childNodes.length : this.childNodes.indexOf(reference);
+    this.childNodes.splice(index < 0 ? this.childNodes.length : index, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches && cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(selector) { return elementsIn(this).find((el) => el.matches(selector)) || null; }
+  querySelectorAll(selector) { return elementsIn(this).filter((el) => el.matches(selector)); }
+  matches(selector) {
+    const byClass = /^\.([\w-]+)$/.exec(selector);
+    if (byClass) return this.className.split(/\s+/).includes(byClass[1]);
+    const byTagClass = /^([a-z][a-z0-9]*)\.([\w-]+)$/i.exec(selector);
+    if (byTagClass) {
+      return this.tagName === byTagClass[1].toUpperCase() && this.className.split(/\s+/).includes(byTagClass[2]);
+    }
+    const byHref = /^a\[href\*="([^"]+)"\]$/.exec(selector);
+    if (byHref) return this.tagName === 'A' && this.href.includes(byHref[1]);
+    const byTag = /^([a-z][a-z0-9]*)$/i.exec(selector);
+    if (byTag) return this.tagName === byTag[1].toUpperCase();
+    const byBareAttr = /^\[([\w-]+)\]$/.exec(selector);
+    if (byBareAttr) return this.getAttribute(byBareAttr[1]) !== null;
+    const byBareAttrVal = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector);
+    if (byBareAttrVal) return this.getAttribute(byBareAttrVal[1]) === byBareAttrVal[2];
+    const byTagAttrVal = /^([a-z][a-z0-9]*)\[([\w-]+)="([^"]*)"\]$/i.exec(selector);
+    if (byTagAttrVal) {
+      return this.tagName === byTagAttrVal[1].toUpperCase() && this.getAttribute(byTagAttrVal[2]) === byTagAttrVal[3];
+    }
+    throw new Error('Unsupported selector: ' + selector);
+  }
+}
+
+function elementsIn(root) {
+  const found = [];
+  (function visit(node) {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === 1) { found.push(child); visit(child); }
+    });
+  })(root);
+  return found;
+}
+
+const body = new FakeElement('body');
+if (scenario.bodyTheme) {
+  body.setAttribute('data-theme', scenario.bodyTheme);
+}
+body.scrollHeight = scenario.scrollHeight || 2000;
+const docEl = {
+  scrollHeight: scenario.scrollHeight || 2000,
+  clientHeight: scenario.innerHeight || 800,
+  clientWidth: scenario.innerWidth || 1280,
+  scrollTop: scenario.scrollY || 0,
+};
+const clickListeners = [];
+const document = {
+  title: 'LumiBot docs page',
+  referrer: '',
+  body,
+  documentElement: docEl,
+  readyState: 'complete',
+  head: {appendChild: (script) => script.onload()},
+  createElement: (tagName) => new FakeElement(tagName),
+  createTextNode: (text) => new FakeText(text),
+  querySelector: (selector) => elementsIn(body).find((el) => el.matches(selector)) || null,
+  querySelectorAll: (selector) => elementsIn(body).filter((el) => el.matches(selector)),
+  addEventListener: (type, callback) => { if (type === 'click') clickListeners.push(callback); },
+};
+
+const nodesById = {};
+function addNode(id, el) { nodesById[id] = el; return el; }
+
+// Build structured page fixtures: sidebar, 3-ways grid, run-in-botspot, inline cards, body links, footer.
+const sidebar = document.createElement('aside');
+sidebar.className = 'sidebar-drawer';
+const sidebarTree = document.createElement('div');
+sidebarTree.className = 'sidebar-tree';
+const sidebarLink = document.createElement('a');
+sidebarLink.href = 'https://botspot.trade/agents?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots';
+sidebarLink.textContent = 'Build Bots on BotSpot';
+sidebarTree.appendChild(sidebarLink);
+sidebar.appendChild(sidebarTree);
+body.appendChild(sidebar);
+addNode('sidebar_link', sidebarLink);
+
+const waysGrid = document.createElement('div');
+waysGrid.className = 'lumibot-ways-grid lumibot-start-routes';
+[
+  {id: 'way_ai', hash: '#first-ai-strategy', title: 'AI-native strategies', cta: 'Start With AI ->', cls: 'lumibot-way-card'},
+  {id: 'way_python', hash: '#first-python-backtest', title: 'Python strategies', cta: 'Start With Python ->', cls: 'lumibot-way-card'},
+  {id: 'way_hybrid', hash: '#first-hybrid-strategy', title: 'Hybrid strategies', cta: 'Build a Hybrid ->', cls: 'lumibot-three-ways-card'},
+].forEach((spec) => {
+  const a = document.createElement('a');
+  a.className = spec.cls;
+  a.href = spec.hash;
+  const h3 = document.createElement('h3');
+  h3.className = 'lumibot-way-title';
+  h3.textContent = spec.title;
+  const cta = document.createElement('span');
+  cta.className = 'lumibot-way-link';
+  cta.textContent = spec.cta;
+  a.appendChild(h3);
+  a.appendChild(cta);
+  waysGrid.appendChild(a);
+  addNode(spec.id, a);
+});
+body.appendChild(waysGrid);
+
+if (scenario.withRunInBotspot) {
+  const ph = document.createElement('div');
+  ph.className = 'botspot-run-in-botspot';
+  ph.setAttribute('data-botspot-listing-url', 'https://botspot.trade/marketplace');
+  ph.setAttribute('hidden', '');
+  body.appendChild(ph);
+  addNode('run_placeholder', ph);
+}
+
+(scenario.cards || []).forEach((spec) => {
+  const card = document.createElement(spec.isFooter ? 'div' : 'section');
+  card.setAttribute('data-ab-component', spec.component);
+  card.className = spec.isFooter
+    ? 'important-note lumibot-site-note lumibot-ab-' + spec.component
+    : 'lumibot-hero-card lumibot-ab-' + spec.component;
+  const title = document.createElement('h3');
+  title.setAttribute('data-ab-field', 'title');
+  title.textContent = spec.title;
+  card.appendChild(title);
+  const copy = document.createElement('p');
+  copy.setAttribute('data-ab-field', 'copy');
+  copy.textContent = spec.copy || 'Copy';
+  card.appendChild(copy);
+  const cta = document.createElement('a');
+  cta.setAttribute('data-ab-field', 'cta');
+  if (spec.footerChallengeLink) {
+    cta.setAttribute('data-footer-challenge-link', '1');
+  }
+  cta.href = spec.href;
+  cta.textContent = spec.cta;
+  card.appendChild(cta);
+  body.appendChild(card);
+  addNode(spec.id + '_card', card);
+  addNode(spec.id + '_cta', cta);
+});
+
+(scenario.extraLinks || []).forEach((spec) => {
+  const a = document.createElement('a');
+  a.href = spec.href;
+  a.textContent = spec.text || 'Link';
+  body.appendChild(a);
+  addNode(spec.id, a);
+});
+
+// Controllable virtual clock + mock IntersectionObserver.
+let nowMs = 0;
+let nextTimerId = 1;
+const timers = new Map();
+function fakeSetTimeout(fn, delay) {
+  const id = nextTimerId++;
+  timers.set(id, {fn, runAt: nowMs + (delay || 0)});
+  return id;
+}
+function fakeClearTimeout(id) {
+  timers.delete(id);
+}
+function advanceTime(ms) {
+  nowMs += ms;
+  while (true) {
+    let due = null;
+    for (const [id, entry] of timers.entries()) {
+      if (entry.runAt <= nowMs && (!due || entry.runAt < due.runAt)) {
+        due = {id, ...entry};
+      }
+    }
+    if (!due) break;
+    timers.delete(due.id);
+    due.fn();
+  }
+}
+
+const ioState = {
+  instances: [],
+  observed: [],
+  unobserved: [],
+};
+class FakeIntersectionObserver {
+  constructor(callback, options) {
+    this.callback = callback;
+    this.options = options;
+    ioState.instances.push(this);
+  }
+  observe(el) { ioState.observed.push(el); }
+  unobserve(el) { ioState.unobserved.push(el); }
+  trigger(entries) { this.callback(entries, this); }
+}
+
+const events = [];
+const flagListeners = [];
+const posthog = {
+  init: (_key, config) => config.loaded(posthog),
+  register: () => {},
+  capture: function (name, properties, options) {
+    events.push({
+      name,
+      properties,
+      argCount: arguments.length,
+      options: arguments.length >= 3 ? options : null,
+    });
+  },
+  onFeatureFlags: (callback) => flagListeners.push(callback),
+  getFeatureFlag: (key) => {
+    const flags = scenario.flags || {};
+    return Object.prototype.hasOwnProperty.call(flags, key) ? flags[key] : undefined;
+  },
+  getFeatureFlagPayload: () => undefined,
+};
+
+const window = {
+  location: new URL(scenario.url),
+  posthog,
+  innerWidth: scenario.innerWidth || 1280,
+  innerHeight: scenario.innerHeight || 800,
+  scrollY: scenario.scrollY || 0,
+  matchMedia: (query) => ({
+    matches: Boolean(scenario.prefersDark) && query.indexOf('dark') !== -1,
+  }),
+  IntersectionObserver: FakeIntersectionObserver,
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
+};
+
+vm.runInContext(
+  source,
+  vm.createContext({
+    window,
+    document,
+    URL,
+    URLSearchParams,
+    IntersectionObserver: FakeIntersectionObserver,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+  })
+);
+
+function clickAnchor(el) {
+  const parsed = new URL(el.href, window.location);
+  const proxy = {
+    get href() { return parsed.href; },
+    set href(val) {
+      const next = new URL(val, window.location);
+      parsed.href = next.href;
+      el.href = next.href;
+    },
+    get hostname() { return parsed.hostname; },
+    get pathname() { return parsed.pathname; },
+    get search() { return parsed.search; },
+    get hash() { return parsed.hash; },
+    get protocol() { return parsed.protocol; },
+    textContent: el.textContent,
+    getAttribute: (name) => el.getAttribute(name),
+    closest: (sel) => el.closest(sel),
+  };
+  clickListeners.forEach((listener) => listener({target: {closest: () => proxy}}));
+}
+
+if (scenario.clickBeforeFlags) {
+  scenario.clickBeforeFlags.forEach((id) => clickAnchor(nodesById[id]));
+}
+
+for (let i = 0; i < (scenario.flagCallbacks || 0); i++) {
+  flagListeners.forEach((listener) => listener());
+}
+
+if (scenario.clickAfterFlags) {
+  scenario.clickAfterFlags.forEach((id) => {
+    if (id === 'ribbon_cta') {
+      const r = document.querySelector('.lumibot-challenge-ribbon-cta');
+      if (r) clickAnchor(r);
+    } else if (id === 'run_button') {
+      const b = document.querySelector('.botspot-run-in-botspot-button');
+      if (b) clickAnchor(b);
+    } else {
+      clickAnchor(nodesById[id]);
+    }
+  });
+}
+
+if (scenario.ioSteps && ioState.instances.length) {
+  const observer = ioState.instances[0];
+  scenario.ioSteps.forEach((step) => {
+    if (step.advanceMs) {
+      advanceTime(step.advanceMs);
+      return;
+    }
+    let target = nodesById[step.target];
+    if (!target && step.target === 'ribbon') {
+      target = document.querySelector('.lumibot-challenge-ribbon');
+    }
+    if (target) {
+      observer.trigger([{
+        target,
+        isIntersecting: step.isIntersecting,
+        intersectionRatio: step.ratio,
+      }]);
+    }
+  });
+}
+
+const hrefs = {};
+Object.keys(nodesById).forEach((id) => {
+  if (nodesById[id].tagName === 'A') hrefs[id] = nodesById[id].href;
+});
+console.log(JSON.stringify({
+  events,
+  hrefs,
+  hasObserveHelper: typeof window.__lumibotObservePromoImpressions === 'function',
+  observedCount: ioState.observed.length,
+  unobservedCount: ioState.unobserved.length,
+}));
+'''
+
+
+def _run_telemetry(scenario):
+    node = shutil.which("node")
+    assert node, "Node.js is required"
+    res = subprocess.run(
+        [node, "-e", TELEMETRY_HARNESS, str(POSTHOG_JS), json.dumps(scenario)],
+        text=True, capture_output=True, timeout=15,
+    )
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+def test_hosting_vs_mcp_destination_separation_utms_page_slug_and_sendbeacon():
+    cards = [
+        {
+            "id": "mcp",
+            "component": "mcp",
+            "title": "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder",
+            "cta": "Connect Free MCP \u2192",
+            "href": "https://botspot.trade/agents",
+        },
+        {
+            "id": "hosting",
+            "component": "hosting",
+            "title": "Close Your Laptop. Your LumiBot Keeps Trading 24/7.",
+            "cta": "Deploy My Bot \u2192",
+            "href": "https://botspot.trade/agents?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_cloud&utm_content=hosting_card",
+        },
+        {
+            "id": "comp",
+            "component": "competition",
+            "title": "Can You Beat Me at AI Trading This Week?",
+            "cta": "Join Free Competition \u2192",
+            "href": "https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=competition_card",
+        },
+        {
+            "id": "footer",
+            "component": "competition",
+            "isFooter": True,
+            "footerChallengeLink": True,
+            "title": "Can You Beat Me at AI Trading This Week?",
+            "cta": "Join Free Competition \u2192",
+            "href": FOOTER_CHALLENGE_URL,
+        },
+        {
+            "id": "custom_term_hosting",
+            "component": "hosting",
+            "title": "Custom Term Hosting Card",
+            "cta": "Deploy \u2192",
+            "href": "https://botspot.trade/agents?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_cloud&utm_content=hosting_card&utm_term=keep_me",
+        },
+    ]
+    res = _run_telemetry({
+        "url": "https://lumibot.lumiwealth.com/brokers.schwab.html",
+        "bodyTheme": "dark",
+        "innerWidth": 390,
+        "innerHeight": 800,
+        "scrollHeight": 2000,
+        "scrollY": 600,
+        "withRunInBotspot": True,
+        "cards": cards,
+        "extraLinks": [
+            {"id": "body_hosting", "href": "https://botspot.trade/agents?utm_campaign=lumibot_cloud", "text": "Cloud"},
+            {"id": "body_bootcamp", "href": "https://botspot.trade/courses/ai-trading-bootcamp?utm_content=body_bc", "text": "Bootcamp"},
+            {"id": "ext_github", "href": "https://github.com/Lumiwealth/lumibot", "text": "GitHub"},
+        ],
+        "flags": {
+            CHALLENGE_FLAG: "challenge",
+            "lumibot_docs_run_in_botspot_v1": "button",
+            "lumibot_docs_mcp_card_abc_v1": "skip_debugging",
+            "lumibot_docs_hosting_card_abc_v1": "no_devops",
+            "lumibot_docs_competition_card_abc_v1": "rollover_bounty",
+        },
+        "flagCallbacks": 1,
+        "clickBeforeFlags": ["mcp_cta"],
+        "clickAfterFlags": [
+            "mcp_cta", "hosting_cta", "comp_cta", "footer_cta",
+            "custom_term_hosting_cta", "ribbon_cta", "run_button",
+            "sidebar_link", "body_hosting", "body_bootcamp", "ext_github",
+        ],
+    })
+
+    # Click-time fallback BEFORE flags resolved must enrich bare /agents with MCP UTMs + utm_term.
+    botspot_events = [e for e in res["events"] if e["name"] == "lumibot_docs_botspot_click"]
+    before_mcp = botspot_events[0]["properties"]
+    assert before_mcp["destination"] == "mcp"
+    assert before_mcp["link_utm_source"] == "documentation"
+    assert before_mcp["link_utm_medium"] == "docs"
+    assert before_mcp["link_utm_campaign"] == "lumibot_mcp"
+    assert before_mcp["link_utm_content"] == "mcp_card"
+    assert before_mcp["link_utm_term"] == "brokers.schwab"
+    assert before_mcp["placement"] == "inline_card"
+    assert before_mcp["page_slug"] == "brokers.schwab"
+    assert before_mcp["theme_mode"] == "dark"
+    assert before_mcp["viewport_bucket"] == "mobile"
+    assert before_mcp["scroll_depth_pct"] == 50
+
+    # After flags resolve, verify Hosting vs MCP destination split, headlines, placements, and preserved footer #684550.
+    by_content = {}
+    for ev in botspot_events[1:]:
+        p = ev["properties"]
+        key = (p["placement"], p["destination"], p["link_utm_content"], p["link_utm_term"])
+        by_content[key] = ev
+
+    # sendBeacon transport on ALL outbound click events; 2-arg call preserved on pageview!
+    pageview = next(e for e in res["events"] if e["name"] == "lumibot_docs_pageview")
+    assert pageview["argCount"] == 2
+    assert pageview["options"] is None
+
+    for ev in botspot_events:
+        assert ev["options"] == {"transport": "sendBeacon"}
+    run_click = next(e for e in res["events"] if e["name"] == "lumibot_docs_run_in_botspot_click")
+    assert run_click["options"] == {"transport": "sendBeacon"}
+    ext_click = next(e for e in res["events"] if e["name"] == "lumibot_docs_outbound_click")
+    assert ext_click["options"] == {"transport": "sendBeacon"}
+
+    # MCP card after flag swap
+    mcp_ev = by_content[("inline_card", "mcp", "mcp_card", "brokers.schwab")]["properties"]
+    assert mcp_ev["ab_component"] == "mcp"
+    assert mcp_ev["ab_variant"] == "skip_debugging"
+    assert mcp_ev["card_headline"] == "Stop Copy-Pasting Docs Into Claude and ChatGPT"
+    assert "utm_term=brokers.schwab" in res["hrefs"]["mcp_cta"]
+    assert "utm_campaign=lumibot_mcp" in res["hrefs"]["mcp_cta"]
+    assert "utm_exp_flag=lumibot_docs_mcp_card_abc_v1" in res["hrefs"]["mcp_cta"]
+
+    # Hosting card MUST classify as "hosting" (never "mcp"!)
+    host_ev = by_content[("inline_card", "hosting", "hosting_card", "brokers.schwab")]["properties"]
+    assert host_ev["ab_component"] == "hosting"
+    assert host_ev["ab_variant"] == "no_devops"
+    assert host_ev["card_headline"] == "Run Your LumiBot 24/7 Without Touching a Server"
+    assert host_ev["link_utm_campaign"] == "lumibot_cloud"
+    assert "utm_term=brokers.schwab" in res["hrefs"]["hosting_cta"]
+
+    # Existing utm_term must never be overwritten
+    assert "utm_term=keep_me" in res["hrefs"]["custom_term_hosting_cta"]
+
+    # Footer card preserves #684550 utm_exp_flag/arm AND stamps utm_term + placement=site_footer
+    footer_ev = by_content[("site_footer", "challenge", "every_page_note_challenge", "brokers.schwab")]["properties"]
+    assert footer_ev["ab_component"] == "competition"
+    assert footer_ev["card_headline"] == "Beat the Creator of LumiBot and Take the $50 Bounty"
+    assert "utm_exp_flag=lumibot_docs_challenge_ab_v1" in res["hrefs"]["footer_cta"]
+    assert "utm_exp_arm=challenge" in res["hrefs"]["footer_cta"]
+    assert "utm_term=brokers.schwab" in res["hrefs"]["footer_cta"]
+
+    # All other placements: top_ribbon, run_in_botspot, sidebar, body_link (hosting & challenge/bootcamp)
+    assert ("top_ribbon", "challenge", "top_ribbon", "") in by_content
+    assert ("run_in_botspot", "marketplace", "run_in_botspot_button", "") in by_content
+    assert ("sidebar", "mcp", "sidebar_build_bots", "") in by_content
+    assert ("body_link", "hosting", "", "") in by_content
+
+
+def test_promo_impression_viewability_dwell_and_single_fire_dedup():
+    res = _run_telemetry({
+        "url": "https://lumibot.lumiwealth.com/",
+        "prefersDark": False,
+        "innerWidth": 900,
+        "innerHeight": 800,
+        "scrollHeight": 2000,
+        "scrollY": 1200,
+        "cards": [
+            {
+                "id": "mcp",
+                "component": "mcp",
+                "title": "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder",
+                "cta": "Connect Free MCP \u2192",
+                "href": "https://botspot.trade/agents",
+            },
+            {
+                "id": "footer",
+                "component": "competition",
+                "isFooter": True,
+                "footerChallengeLink": True,
+                "title": "Can You Beat Me at AI Trading This Week?",
+                "cta": "Join Free Competition \u2192",
+                "href": FOOTER_CHALLENGE_URL,
+            },
+        ],
+        "flags": {
+            CHALLENGE_FLAG: "challenge",
+            "lumibot_docs_mcp_card_abc_v1": "ship_faster",
+            "lumibot_docs_competition_card_abc_v1": "watch_and_win",
+        },
+        "flagCallbacks": 1,
+        "ioSteps": [
+            # Below 50% threshold -> must NOT fire even after 1000ms
+            {"target": "mcp_card", "isIntersecting": True, "ratio": 0.4},
+            {"advanceMs": 1000},
+            # Above 50% for only 300ms then scrolled out -> must cancel timer and NOT fire
+            {"target": "mcp_card", "isIntersecting": True, "ratio": 0.75},
+            {"advanceMs": 300},
+            {"target": "mcp_card", "isIntersecting": False, "ratio": 0.1},
+            {"advanceMs": 1000},
+            # Now stays >= 50% for 500ms -> MUST fire once
+            {"target": "mcp_card", "isIntersecting": True, "ratio": 0.5},
+            {"advanceMs": 500},
+            # Re-entering viewport later -> MUST NOT fire a second time
+            {"target": "mcp_card", "isIntersecting": False, "ratio": 0.0},
+            {"target": "mcp_card", "isIntersecting": True, "ratio": 1.0},
+            {"advanceMs": 1000},
+            # Also fire footer, top_ribbon, and 3-ways cards (.lumibot-way-card and .lumibot-three-ways-card)
+            {"target": "footer_card", "isIntersecting": True, "ratio": 0.8},
+            {"target": "ribbon", "isIntersecting": True, "ratio": 1.0},
+            {"target": "way_ai", "isIntersecting": True, "ratio": 0.9},
+            {"target": "way_hybrid", "isIntersecting": True, "ratio": 0.9},
+            {"advanceMs": 500},
+        ],
+    })
+    assert res["hasObserveHelper"] is True
+    impressions = [e["properties"] for e in res["events"] if e["name"] == "lumibot_docs_promo_impression"]
+    assert len(impressions) == 5
+
+    by_comp_place = {(p["ab_component"], p["placement"], p["card_headline"]): p for p in impressions}
+    mcp = by_comp_place[("mcp", "inline_card", "Write, Backtest, and Deploy LumiBot Bots Straight From Claude or Codex")]
+    assert mcp["ab_flag"] == "lumibot_docs_mcp_card_abc_v1"
+    assert mcp["ab_variant"] == "ship_faster"
+    assert mcp["card_cta"] == "Add Free MCP Tools \u2192"
+    assert mcp["page_slug"] == "index"
+    assert mcp["theme_mode"] == "light"
+    assert mcp["viewport_bucket"] == "tablet"
+    assert mcp["scroll_depth_pct"] == 100
+
+    footer = by_comp_place[("competition", "site_footer", "Watch Me Trade With AI Live, Then Beat Me for $50")]
+    assert footer["ab_flag"] == "lumibot_docs_competition_card_abc_v1"
+    assert footer["ab_variant"] == "watch_and_win"
+    assert footer["card_cta"] == "Claim Your Free Spot \u2192"
+
+    ribbon = next(p for p in impressions if p["ab_component"] == "top_ribbon")
+    assert ribbon["placement"] == "top_ribbon"
+    assert ribbon["ab_flag"] == CHALLENGE_FLAG
+    assert ribbon["ab_variant"] == "challenge"
+    assert ribbon["card_headline"] == "Beat Rob in the Free Weekly AI Trading Competition"
+
+    three_ways = [p for p in impressions if p["ab_component"] == "three_ways"]
+    assert len(three_ways) == 2
+    assert {p["placement"] for p in three_ways} == {"three_ways_grid"}
+    assert {p["card_headline"] for p in three_ways} == {"AI-native strategies", "Hybrid strategies"}
+
+
+def test_three_ways_visual_cards_track_all_three_start_routes():
+    res = _run_telemetry({
+        "url": "https://lumibot.lumiwealth.com/index.html",
+        "cards": [],
+        "flags": {},
+        "flagCallbacks": 0,
+        "clickAfterFlags": ["way_ai", "way_python", "way_hybrid"],
+    })
+    start_routes = [
+        e["properties"]["route"]
+        for e in res["events"]
+        if e["name"] == "lumibot_docs_start_click"
+    ]
+    assert start_routes == ["ai_native", "python_backtest", "hybrid"]
+
+
+def test_readme_every_botspot_link_has_distinct_utm_content():
+    import html
+    from urllib.parse import parse_qs, urlparse
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    urls = [html.unescape(u) for u in re.findall(r'https://botspot\.trade[^\s<>"\)]+', readme)]
+    assert urls, "expected botspot.trade links in README.md"
+    seen = []
+    for url in urls:
+        qs = parse_qs(urlparse(url).query)
+        for key in ("utm_source", "utm_medium", "utm_campaign", "utm_content"):
+            assert qs.get(key) and qs[key][0], f"Missing {key} on README link: {url}"
+        seen.append(qs["utm_content"][0])
+    assert len(seen) == len(set(seen)), f"Duplicate utm_content values in README.md: {seen}"
+    expected_new = {
+        "readme_top_competition",
+        "readme_competition_card_cta",
+        "readme_competition_card_art",
+        "readme_mcp_card_cta",
+        "readme_mcp_card_art",
+        "readme_hosting_card_cta",
+        "readme_hosting_card_art",
+        "readme_fundamentals_link",
+    }
+    assert expected_new.issubset(set(seen)), expected_new - set(seen)

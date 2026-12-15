@@ -14,8 +14,6 @@ It works the same in backtests and live trading, and in backtests it is
 simulated moment. A plain Python strategy calls ``self.fundamentals`` directly;
 AI agents get the same data as built-in tools.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Quick start: a fundamentals scanner
 -----------------------------------
 
@@ -66,6 +64,8 @@ public at the backtest date. Copy it, change the universe, and backtest it.
 
    if __name__ == "__main__":
        RevenueGrowthScanner.backtest(YahooDataBacktesting, datetime(2024, 1, 1), datetime(2024, 12, 31))
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Ready-made metrics
 ------------------
@@ -514,6 +514,8 @@ point-in-time rules.
 
 .. image:: ../docs/assets/ai_committee/docs_filing_search_workflow.png
    :alt: SEC filing search workflow for Lumibot agents
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Related
 -------

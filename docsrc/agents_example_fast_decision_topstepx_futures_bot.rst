@@ -10,6 +10,10 @@ Fast Decision-Model TopstepX Futures Bot (ES / NQ)
 
 Trading full-size CME E-mini S&P 500 (``ES``) and E-mini Nasdaq-100 (``NQ``) futures on TopstepX requires fast, disciplined entries without waiting through multi-turn LLM tool loops. This short strategy pairs deterministic 5-minute futures features with LumiBot's sub-second ``self.agents.decide()`` API (OpenAI ``openai/gpt-6-luna`` or Google ``google/gemini-decision-1``) and strict single-contract Python risk caps.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/bcd22107-2916-4184-84a6-735bf1738c29" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

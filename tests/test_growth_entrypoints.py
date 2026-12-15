@@ -102,10 +102,10 @@ def test_readme_leads_with_runnable_ai_before_education():
     opening = text.split('## What You Can Build')[0]
     assert 'LumiBot AI Trading' in opening
     assert 'Try the development example without API keys' not in opening
-    # October 26: the first example now exposes its prompts instead of importing a hidden class.
+    # Show runnable AI code first, then Competition #1 ahead of MCP and Hosting.
     assert 'MyAIStrategy.backtest(' in opening
     assert 'export OPENAI_API_KEY=' in opening
-    assert opening.index('```python') < opening.index('Join the free challenge')
+    assert opening.index('```python') < opening.index('Join Free Competition')
     assert 'width="640"' in opening
     assert 'botspot_mcp_superpowers.png' in opening
     assert 'learn-with-rob.png' not in opening
@@ -115,7 +115,13 @@ def test_navigation_has_task_groups_and_education_follows_quickstart():
     index = (ROOT / 'docsrc/index.rst').read_text()
     for group in ('Start here', 'AI trading', 'Build strategies', 'Backtest and trade', 'Community and learning'):
         assert f':caption: {group}' in index
-    assert index.index('.. _first-python-backtest:') < index.index('Want help building your first AI trading bot?')
+    assert (
+        index.index('.. _first-ai-strategy:')
+        < index.index('_snippets/botspot_competition_callout.rst')
+        < index.index('.. _first-python-backtest:')
+        < index.index('_snippets/botspot_mcp_callout.rst')
+        < index.index('_snippets/botspot_cloud_hosting_callout.rst')
+    )
     invitation = (ROOT / 'docsrc/_includes/learn_with_rob.rst').read_text()
     assert 'free challenge' in invitation
     assert ':width: 640px' in invitation
@@ -136,7 +142,7 @@ def test_homepage_and_readme_offer_direct_ai_runner_before_reference_choices():
 
 def test_generated_artwork_has_consistent_centered_placements():
     text = (ROOT / 'README.md').read_text()
-    assert '<p align="center">\n<a href="https://botspot.trade/challenges?' in text
+    assert 'banner-competition-trophy.png' in text
     for page, asset in [('agents_examples.rst', 'example-gallery.png'),
                         ('agents_quickstart.rst', 'backtest-benefit.png'),
                         ('standalone_components.rst', 'component-research.png')]:
@@ -150,11 +156,11 @@ def test_generated_artwork_has_consistent_centered_placements():
 
 def test_traditional_strategies_are_first_screen_and_start_here_choices():
     readme = (ROOT / 'README.md').read_text().split('## Run your first AI backtest')[0]
-    assert '[Python strategies](#backtest-a-strategy)' in readme
-    # October 26: explain Python, AI-native and hybrid strategies once, without repeated disclaimers.
+    assert 'href="#backtest-a-strategy"' in readme
+    # Explain Python, AI-native and hybrid strategies once, numbered 1/2/3.
     assert 'Python strategies' in readme and 'AI-native strategies' in readme
     home = (ROOT / 'docsrc/index.rst').read_text()
-    assert home.index('<first-python-backtest>') < home.index('Build an AI-native strategy')
+    assert home.index('href="#first-python-backtest"') < home.index('Build an AI-native strategy')
     nav = home.split(':caption: Start here')[1].split('.. toctree::')[0]
     assert 'Python Strategy Examples <examples>' in nav
     examples = (ROOT / 'docsrc/examples.rst').read_text()
@@ -165,8 +171,8 @@ def test_traditional_strategies_are_first_screen_and_start_here_choices():
 def test_benefit_copy_and_tracked_learning_placements():
     home = (ROOT / 'docsrc/index.rst').read_text()
     assert 'Build AI trading agents. Backtest them. Trade with the same strategy.' in home
-    for page, content in [('index.rst', 'home_challenge_image'),
-                          ('getting_started.rst', 'setup_challenge_image'),
+    assert '.. include:: _snippets/botspot_competition_callout.rst' in home
+    for page, content in [('getting_started.rst', 'setup_challenge_image'),
                           ('agents_examples.rst', 'examples_challenge_image'),
                           ('agents_quickstart.rst', 'quickstart_bootcamp_image'),
                           ('standalone_components.rst', 'components_bootcamp_image')]:
@@ -194,6 +200,7 @@ def test_rejected_mascot_outputs_cannot_return():
 
 
 def test_creator_campaign_placements_have_distinct_tracking():
+    import html
     import json
     import re
     from pathlib import Path
@@ -206,7 +213,7 @@ def test_creator_campaign_placements_have_distinct_tracking():
     for filename, image, tag, destination in rows:
         source = (root / filename).read_text()
         assert image + ".png" in source
-        links = re.findall(r'https://botspot\.trade/[^\s<>"\)]+', source)
+        links = [html.unescape(u) for u in re.findall(r'https://botspot\.trade/[^\s<>"\)]+', source)]
         found = [url for url in links if parse_qs(urlparse(url).query).get("utm_content") == [tag]]
         assert found, (filename, tag)
         for url in found:
@@ -217,7 +224,7 @@ def test_creator_campaign_placements_have_distinct_tracking():
         assert tag not in tags
         tags.add(tag)
         (challenge if destination == "challenges" else bootcamp).add(image)
-    assert len(challenge) >= 6
+    assert len(challenge) >= 5
     assert len(bootcamp) >= 3
 
 

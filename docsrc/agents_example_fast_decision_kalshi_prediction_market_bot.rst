@@ -10,6 +10,10 @@ Fast Decision Kalshi Prediction Market Bot (24/7)
 
 Kalshi event contracts trade around the clock on macro announcements, Federal Reserve decisions, weather outcomes, and financial milestones. This 24/7 bot pairs fast Python odds-change and cooldown filters with LumiBot's sub-second ``self.agents.decide()`` API (OpenAI ``openai/gpt-6-luna`` or Google ``google/gemini-decision-1``) to compare implied YES probabilities against calibrated model probabilities without running a slow multi-turn tool loop on every flat tick.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 

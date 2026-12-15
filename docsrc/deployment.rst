@@ -1,10 +1,10 @@
 .. _secrets-configuration:
 
-Deploy a LumiBot Trading Strategy
-=================================
+Host and Deploy a LumiBot Trading Strategy 24/7
+===============================================
 
 .. meta::
-   :description: Deploy a LumiBot Python trading strategy with BotSpot managed hosting or a self-managed server, including monitoring, logs, alerts, and broker setup.
+   :description: Host and deploy a LumiBot Python trading strategy 24/7 with BotSpot Cloud managed hosting or a self-hosted Render or Replit server, including broker setup, logs, and alerts.
 
 Choose the path that matches how long the strategy must run and who will own its
 infrastructure:
@@ -12,53 +12,49 @@ infrastructure:
 - **Local process:** Start with :doc:`the complete backtest <getting_started>`,
   then run the broker-connected strategy from a supervised terminal when you
   need a short local test.
-- **Option A, BotSpot (recommended):** Open the managed `BotSpot setup
-  <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=deployment_chooser>`_
-  for hosting, broker connections, schedules, logs, alerts, and controls.
+- **Option A, BotSpot Cloud (recommended):** Open the managed `BotSpot Cloud setup
+  <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot_cloud&utm_content=deployment_chooser>`_
+  for 24/7 hosting, broker connections, schedules, logs, alerts, and controls.
 - **Option B, self-hosted:** Continue to the Render or Replit instructions below
   when you want to own the server, scheduler, credentials, monitoring, and
   uptime.
 
 All three paths use the same LumiBot strategy code.
 
-Option A — Deploy on BotSpot (Recommended)
-------------------------------------------
+Option A: Deploy on BotSpot (Recommended)
+-----------------------------------------
 
-`BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=deploy_top_text&sample=lumibot_deploy_sample>`_ is the managed cloud platform built around Lumibot. It is better than starting from a blank server because the expensive parts are already solved: market data setup, backtesting workers, broker connections, scheduling, logs, alerts, monitoring, audit history, and kill-switch controls.
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
-BotSpot is also better than using a generic coding assistant by itself. Claude, Codex, Cursor, and ChatGPT can write Python, but BotSpot adds the Lumibot-specific layer around the code: tuned strategy prompts, hosted backtests, artifacts, broker setup, deployment, observability, and MCP tools your coding agent can call directly.
+`BotSpot <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot_cloud&utm_content=deploy_top_text>`_ is the managed cloud platform built around LumiBot. It is better than starting from a blank server because the expensive parts are already solved: market data setup, backtesting workers, broker connections, scheduling, logs, alerts, monitoring, audit history, and kill-switch controls.
+
+BotSpot is also better than using a generic coding assistant by itself. Claude, Codex, Cursor, and ChatGPT can write Python, but BotSpot adds the LumiBot-specific layer around the code: tuned strategy prompts, hosted backtests, artifacts, broker setup, deployment, observability, and MCP tools your coding agent can call directly.
 
 **Why BotSpot:**
 
 - **Backtesting data included.** Use supported hosted data for stocks, futures, options, macro data, filings, and other strategy inputs without wrangling every vendor, API key, downloader, and local file yourself. Some data is included; premium datasets can be much cheaper than buying direct subscriptions.
-- **Cheaper deployment at scale.** Scheduled or periodic bots should not need a full always-on cloud server per strategy. BotSpot runs Lumibot bots on infrastructure built for this workload, so running many strategies can be dramatically cheaper than maintaining your own servers.
-- **Lumibot-tuned AI.** BotSpot's AI workflows are built for Lumibot strategy structure, broker setup, backtests, artifacts, and deployment. That produces a stronger workflow than asking a generic coding assistant to write a file and leaving the rest to you.
+- **Cheaper deployment at scale.** Scheduled or periodic bots should not need a full always-on cloud server per strategy. BotSpot runs LumiBot bots on infrastructure built for this workload, so running many strategies can be dramatically cheaper than maintaining your own servers.
+- **LumiBot-tuned AI.** BotSpot's AI workflows are built for LumiBot strategy structure, broker setup, backtests, artifacts, and deployment. That produces a stronger workflow than asking a generic coding assistant to write a file and leaving the rest to you.
 - **MCP for your coding agents.** Connect BotSpot to Codex, Claude Code, Cursor, and other MCP clients so your assistant can run backtests, inspect artifacts, compare results, and prepare deployment instead of only generating code.
 - **Work from anywhere.** Start in the web app, continue from your phone, Telegram, Discord, Claude, ChatGPT, or another connected client, and keep the same strategies, backtests, logs, and broker context in one place.
 - **Marketplace and strategy library.** Browse existing strategies, clone or adapt code when the author allows it, run marketplace strategies yourself, and publish your own strategies for others to use.
 - **Broker connections built in.** Connect supported brokers through the website instead of hand-wiring secrets, environment variables, and account checks on every server you run.
 - **Observability and control.** Inspect why a strategy acted, review charts, trades, logs, artifacts, audit trails, alerts, account checks, and kill switches without building that stack yourself.
 
-.. image:: ../docs/assets/readme/cta_deploy_on_botspot.png
-   :alt: Try deploying a sample Lumibot strategy on BotSpot
-   :align: center
-   :width: 520px
-   :target: https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=deploy_primary_button&sample=lumibot_deploy_sample
-
 Browse the `BotSpot marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=marketplace_text>`_, or connect the `BotSpot MCP server <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=mcp_text>`_.
 
 .. tip::
 
-   **Already have a Lumibot strategy you wrote locally?** You can bring your own code into BotSpot through the strategy editor. You can also use BotSpot's AI agent to adapt existing strategies.
+   **Already have a LumiBot strategy you wrote locally?** You can bring your own code into BotSpot through the strategy editor. You can also use BotSpot's AI agent to adapt existing strategies.
 
-Option B — Self-hosted Deployment (Render or Replit)
-----------------------------------------------------
+Option B: Self-hosted Deployment (Render or Replit)
+---------------------------------------------------
 
-If you want full control of your infrastructure, you can deploy Lumibot yourself on any cloud host that runs Python. This guide covers the two platforms we have tested end-to-end: **Render** and **Replit**.
+If you want full control of your infrastructure, you can deploy LumiBot yourself on any cloud host that runs Python. This guide covers the two platforms we have tested end-to-end: **Render** and **Replit**.
 
 .. note::
 
-   Self-hosting means you manage the server, scheduler, environment variables, broker credentials, logs, alerts, and uptime. If any of that sounds like more work than you want to take on, use :doc:`Option A — BotSpot <deployment>` instead.
+   Self-hosting means you manage the server, scheduler, environment variables, broker credentials, logs, alerts, and uptime. If any of that sounds like more work than you want to take on, use Option A (BotSpot Cloud) above instead.
 
 Example Strategy for Deployment
 -------------------------------
@@ -1141,9 +1137,13 @@ After configuring all the necessary environment variables and deploying your app
 Conclusion
 ----------
 
-Deploying your application is straightforward with our GitHub deployment buttons for **Render** and **Replit**. By following this guide, you can quickly set up your environment variables and get your application live. Happy deploying! 🎉
+Deploying your application is straightforward with managed hosting on BotSpot Cloud or our GitHub deployment buttons for **Render** and **Replit**. By following this guide, you can quickly set up your environment variables and keep your strategy running 24/7.
 
 For further assistance, refer to the `Render Documentation <https://render.com/docs>`_ or the `Replit Documentation <https://docs.replit.com/>`_.
+
+Building and deploying from Claude, Codex, or Cursor? Connect BotSpot MCP to test, backtest, and ship directly from your editor:
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

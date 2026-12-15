@@ -48,6 +48,8 @@ block does not run. When you execute an example with ``python file.py`` or
 run-mode label before executing it. A historical example is not evidence that
 its broker path has been qualified for your broker and market.
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 AI example entry points
 -----------------------
 

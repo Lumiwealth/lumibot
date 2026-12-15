@@ -8,8 +8,6 @@ Build AI trading agents in Python inside a LumiBot strategy. Agents can inspect
 market evidence, use research tools, and submit orders through the strategy's
 broker. You choose when they run and which agents can trade.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Choose your first workflow
 --------------------------
 
@@ -82,6 +80,8 @@ and you can combine them into a **Hybrid** workflow:
 Start with :doc:`agents_decisions` for the full Fast Decision AI guide and
 speed best practices, or browse runnable strategies for all three styles in
 :doc:`agents_examples`.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Run a hosted example
 --------------------
@@ -496,6 +496,8 @@ LumiBot ships short one-agent demos in ``lumibot/example_strategies/agent_*.py``
 See :doc:`agents_canonical_demos` for all of them.
 
 The demo files are located at ``lumibot/example_strategies/agent_*.py`` and can be run directly after setting the required environment variables.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

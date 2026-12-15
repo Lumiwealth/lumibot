@@ -41,6 +41,8 @@ Map the lifecycle
      - Data source and ``MyStrategy.backtest``
      - ``Trader`` is the broker-run orchestrator, not a replacement historical data feed.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 A small allocation example
 --------------------------
 
@@ -142,6 +144,8 @@ with that broker, add it to ``Trader``, and run the trader. Do not pass a broker
 class in place of ``YahooDataBacktesting`` to ``backtest``. Broker authentication,
 account permissions, supported order types, and data access still need setup.
 See :doc:`deployment` and the relevant broker documentation.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Add AI only after the port is understood
 ----------------------------------------

@@ -8,8 +8,6 @@ Charles Schwab API Trading Bot in Python (LumiBot)
 
 Lumibot integrates directly with Charles Schwab's *Trader* API for equities and options (see the official `Charles Schwab Developer Portal <https://developer.schwab.com/>`__). Everything you need is built-in; no external wrapper is required.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Order lifecycle and rejection details
 -------------------------------------
 
@@ -38,6 +36,8 @@ therefore sent as DAY, the same default as Schwab's own trading screens. Pass
 ``time_in_force="gtc"`` when a short should rest overnight; an explicit choice
 is always kept. ``order.time_in_force_defaulted`` tells whether the strategy
 chose. See :doc:`common_mistakes`.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Open orders after a restart
 ---------------------------
@@ -499,6 +499,8 @@ second (about 60 requests a minute), so more than one such bot per app needs a
 longer ``sleeptime`` or ``LUMIBOT_QUOTE_MAX_AGE``. Streaming quotes, which would
 need no quote requests once subscribed, are the next step and not built yet.
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Speed summary in the logs
 -------------------------
 
@@ -885,6 +887,8 @@ Then, create your `main.py` (or `strategy.py`) file:
    strategy = MyStrategy()
    trader.add_strategy(strategy)
    trader.run_all()
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Frequently asked questions
 --------------------------

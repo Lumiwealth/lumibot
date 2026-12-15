@@ -346,27 +346,500 @@ article img:not(.sidebar-logo):not(.only-light):not(.only-dark),
 }
 
 /* Entry routes are documentation UI; generated artwork is displayed unchanged. */
-.lumibot-entry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 1.25rem 0; }
-[role="main"] .lumibot-entry-card { padding: 1rem; border: 1px solid var(--color-background-border); border-radius: 10px; background: var(--color-background-secondary); }
-.lumibot-entry-card p:first-child { margin-top: 0; }
+.lumibot-entry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 1.15rem 0 1.5rem; }
+[role="main"] .lumibot-entry-card {
+    padding: 1.05rem 1.15rem;
+    border: 1px solid var(--color-background-border);
+    border-radius: 12px;
+    background: var(--color-background-secondary);
+    transition: border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+[role="main"] .lumibot-entry-card:hover {
+    border-color: var(--color-brand-primary);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px -14px rgba(11, 17, 32, 0.28);
+}
+.lumibot-entry-card p:first-child { margin-top: 0; margin-bottom: 0.35rem; }
 .lumibot-entry-card p:last-child { margin-bottom: 0; }
+
+/* Upgraded dark-obsidian 3-card visual grid for "Three ways to build a strategy". */
+.lumibot-ways-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin: 1.25rem 0 1.85rem;
+}
+.lumibot-way-card,
+.lumibot-way-card:visited {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: linear-gradient(180deg, #070d1c 0%, #0b1220 58%, #101b32 100%);
+    box-shadow: 0 18px 36px -22px rgba(8, 17, 31, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: #e2e8f0 !important;
+    text-decoration: none !important;
+    transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.lumibot-way-card:hover,
+.lumibot-way-card:focus {
+    transform: translateY(-2px);
+    box-shadow: 0 24px 44px -20px rgba(8, 17, 31, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    color: #ffffff !important;
+}
+.lumibot-way-card-ai:hover,
+.lumibot-way-card-ai:focus {
+    border-color: rgba(56, 189, 248, 0.62);
+}
+.lumibot-way-card-python:hover,
+.lumibot-way-card-python:focus {
+    border-color: rgba(52, 211, 153, 0.62);
+}
+.lumibot-way-card-hybrid:hover,
+.lumibot-way-card-hybrid:focus {
+    border-color: rgba(251, 191, 36, 0.62);
+}
+.lumibot-way-media {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: #04091a;
+}
+.lumibot-way-media::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(11, 18, 32, 0) 56%, rgba(11, 18, 32, 0.94) 100%);
+    pointer-events: none;
+}
+article .lumibot-way-media img.lumibot-way-img,
+.content .lumibot-way-media img.lumibot-way-img,
+.lumibot-way-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 0 !important;
+    transition: transform 260ms ease;
+}
+.lumibot-way-card:hover .lumibot-way-img {
+    transform: scale(1.03);
+}
+.lumibot-way-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    padding: 0.95rem 1.05rem 1.1rem;
+}
+.lumibot-way-step {
+    display: inline-block;
+    margin-bottom: 0.3rem;
+    font-family: var(--font-stack-monospace);
+    font-size: 0.74rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    line-height: 1.2;
+}
+.lumibot-way-step-ai { color: #38bdf8; }
+.lumibot-way-step-python { color: #34d399; }
+.lumibot-way-step-hybrid { color: #fbbf24; }
+.lumibot-way-title {
+    color: #f8fafc !important;
+    font-size: 1.02rem;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+    margin: 0 0 0.42rem !important;
+    padding: 0 !important;
+    border: 0 !important;
+}
+.lumibot-way-desc {
+    color: #cbd5e1 !important;
+    font-size: 0.87rem;
+    line-height: 1.48;
+    margin: 0 0 0.85rem !important;
+    flex: 1 1 auto;
+}
+.lumibot-way-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    line-height: 1.2;
+}
+.lumibot-way-card-ai .lumibot-way-link { color: #7dd3fc; }
+.lumibot-way-card-python .lumibot-way-link { color: #6ee7b7; }
+.lumibot-way-card-hybrid .lumibot-way-link { color: #fcd34d; }
+
 .lumibot-entry-hero, .lumibot-learning-image { display: block; width: min(100%, 640px); max-width: 100%; height: auto; margin: 1.5rem auto; }
 /* Linked images need their wrapper centered too. Artwork corners are generator-rendered. */
 a.reference.image-reference:has(.lumibot-learning-image) { display: block; width: fit-content; max-width: 100%; margin: 1.5rem auto; }
-@media (max-width: 680px) { .lumibot-entry-grid { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+    .lumibot-entry-grid,
+    .lumibot-ways-grid {
+        grid-template-columns: 1fr;
+    }
+}
 
 /* Keep navigation visible near the top, including on narrow screens. */
 .sidebar-brand img.sidebar-logo { max-width: 128px; margin: 0 auto; }
 
-/* Shared MCP callout: compact benefits, using the existing docs CTA styles. */
-.botspot-mcp-callout ul {
+/* Unified 2-column dark-obsidian hero card system for the 3 reusable components
+   (BotSpot MCP, BotSpot Cloud Hosting, and Weekly AI Trading Competition).
+   Works cleanly across Furo Light Mode, Furo Dark Mode, and 390px mobile while
+   blending 3D obsidian-background artwork seamlessly with zero box seam. */
+.lumibot-hero-card,
+.lumibot-banner-card,
+article .botspot-mcp-callout,
+.botspot-mcp-callout {
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    margin: 1.6rem 0 !important;
+    padding: 1.55rem 1.7rem 1.6rem !important;
+    border-radius: 16px !important;
+    background-color: #0b1220 !important;
+    color: #e2e8f0 !important;
+    box-shadow: 0 22px 46px -22px rgba(8, 17, 31, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+.lumibot-hero-card::before,
+.lumibot-banner-card::before,
+.botspot-mcp-callout::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    pointer-events: none;
+}
+.lumibot-hero-mcp,
+.botspot-mcp-callout {
+    border: 1px solid rgba(56, 189, 248, 0.34) !important;
+    background:
+        radial-gradient(circle at 86% 50%, rgba(56, 189, 248, 0.14), transparent 48%),
+        radial-gradient(circle at 8% 92%, rgba(99, 102, 241, 0.15), transparent 46%),
+        linear-gradient(135deg, #0b1220 0%, #0d1629 58%, #0b1220 100%) !important;
+}
+.lumibot-hero-mcp::before,
+.botspot-mcp-callout::before {
+    background: linear-gradient(90deg, #38bdf8 0%, #818cf8 55%, #34d399 100%);
+}
+.lumibot-hero-cloud,
+.lumibot-banner-cloud {
+    border: 1px solid rgba(52, 211, 153, 0.36) !important;
+    background:
+        radial-gradient(circle at 86% 50%, rgba(16, 185, 129, 0.15), transparent 48%),
+        radial-gradient(circle at 10% 92%, rgba(56, 189, 248, 0.11), transparent 44%),
+        linear-gradient(135deg, #0b1220 0%, #0c1a27 58%, #0b1220 100%) !important;
+}
+.lumibot-hero-cloud::before,
+.lumibot-banner-cloud::before {
+    background: linear-gradient(90deg, #10b981 0%, #34d399 58%, #38bdf8 100%);
+}
+.lumibot-hero-competition,
+.lumibot-banner-competition {
+    border: 1px solid rgba(245, 158, 11, 0.42) !important;
+    background:
+        radial-gradient(circle at 86% 50%, rgba(251, 191, 36, 0.15), transparent 48%),
+        radial-gradient(circle at 10% 90%, rgba(16, 185, 129, 0.12), transparent 44%),
+        linear-gradient(135deg, #0b1220 0%, #111b2f 58%, #0b1220 100%) !important;
+}
+.lumibot-hero-competition::before,
+.lumibot-banner-competition::before {
+    background: linear-gradient(90deg, #fbbf24 0%, #f59e0b 52%, #10b981 100%);
+}
+
+.lumibot-hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 210px;
+    gap: 22px;
+    align-items: center;
+}
+.lumibot-hero-body {
+    min-width: 0;
+}
+.lumibot-hero-media {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+}
+article .lumibot-hero-media img.lumibot-banner-art,
+.content .lumibot-hero-media img.lumibot-banner-art,
+.lumibot-banner-art {
+    display: block;
+    width: 100%;
+    max-width: 210px;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+    border-radius: 0 !important;
+    mix-blend-mode: lighten;
+    -webkit-mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 58%, transparent 100%);
+    mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 58%, transparent 100%);
+    pointer-events: none;
+    user-select: none;
+}
+.lumibot-banner-art-trophy {
+    filter: drop-shadow(0 0 20px rgba(245, 158, 11, 0.24));
+}
+
+.lumibot-banner-kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 0.65rem;
+}
+.lumibot-banner-prize-tag {
+    display: inline-flex;
+    align-items: center;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+    border-radius: 6px;
+    color: #08111f;
+    font-size: 0.74rem;
+    font-weight: 900;
+    letter-spacing: 0.05em;
+    line-height: 1.2;
+    padding: 4px 10px;
+    text-transform: uppercase;
+}
+.lumibot-banner-eyebrow {
+    color: #fde68a;
+    font-size: 0.73rem;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    line-height: 1.3;
+    text-transform: uppercase;
+}
+.lumibot-banner-eyebrow-mcp {
+    color: #38bdf8;
+    font-size: 0.74rem;
+    letter-spacing: 0.1em;
+}
+.lumibot-banner-eyebrow-cloud {
+    color: #34d399;
+    font-size: 0.74rem;
+    letter-spacing: 0.1em;
+}
+article .lumibot-hero-card .lumibot-banner-title,
+article .lumibot-banner-card .lumibot-banner-title,
+.lumibot-hero-card .lumibot-banner-title,
+.lumibot-banner-card .lumibot-banner-title {
+    margin: 0 0 0.65rem !important;
+    padding: 0 !important;
+    border: 0 !important;
+    color: #f8fafc !important;
+    font-size: clamp(1.18rem, 2.05vw, 1.42rem) !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.02em;
+    line-height: 1.25 !important;
+}
+.lumibot-banner-copy {
+    color: #cbd5e1 !important;
+    font-size: 0.94rem;
+    line-height: 1.56;
+    margin: 0 0 1rem;
+    max-width: 64ch;
+}
+.lumibot-hero-card strong,
+.botspot-mcp-callout strong {
+    color: #f8fafc !important;
+    font-weight: 700;
+}
+.lumibot-mcp-benefits {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 20px;
+    gap: 8px 18px;
+    list-style: none !important;
+    margin: 0.8rem 0 1.25rem !important;
+    padding: 0 !important;
 }
-.botspot-mcp-callout li > p { margin: 0; }
+.lumibot-mcp-benefits li {
+    position: relative;
+    margin: 0 !important;
+    padding-left: 1rem;
+    color: #cbd5e1 !important;
+    font-size: 0.86rem;
+    line-height: 1.42;
+}
+.lumibot-mcp-benefits li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.47em;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+}
+.lumibot-banner-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    list-style: none !important;
+    margin: 0 0 1.25rem !important;
+    padding: 0 !important;
+}
+.lumibot-banner-meta li {
+    position: relative;
+    margin: 0 !important;
+    padding-left: 0.9rem;
+    color: #f1f5f9;
+    font-size: 0.87rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.lumibot-banner-meta li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.47em;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fbbf24;
+}
+.lumibot-banner-meta-cloud li::before {
+    background: #34d399;
+}
+.lumibot-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+.botspot-mcp-cta-row {
+    margin: 0 !important;
+}
+.botspot-mcp-cta-btn,
+.botspot-mcp-cta-btn:visited {
+    align-items: center;
+    background: linear-gradient(135deg, #38bdf8 0%, #22d3ee 100%) !important;
+    border: 1px solid #7dd3fc !important;
+    border-radius: 10px;
+    box-shadow: 0 8px 22px -6px rgba(56, 189, 248, 0.45);
+    box-sizing: border-box;
+    color: #08111f !important;
+    display: inline-flex;
+    font-size: 0.94rem;
+    font-weight: 800;
+    justify-content: center;
+    letter-spacing: 0.005em;
+    line-height: 1.25;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 11px 22px;
+    text-align: center;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+}
+.botspot-mcp-cta-btn:hover,
+.botspot-mcp-cta-btn:focus {
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 12px 28px -6px rgba(56, 189, 248, 0.62);
+    transform: translateY(-1px);
+}
+.botspot-mcp-cta-btn:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 3px;
+}
+.lumibot-banner-btn,
+.lumibot-banner-btn:visited {
+    align-items: center;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-sizing: border-box;
+    display: inline-flex;
+    font-size: 0.94rem;
+    font-weight: 800;
+    justify-content: center;
+    letter-spacing: 0.005em;
+    line-height: 1.25;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 11px 22px;
+    text-align: center;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease, background-color 150ms ease;
+}
+.lumibot-banner-btn-gold,
+.lumibot-banner-btn-gold:visited {
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
+    border-color: #fcd34d !important;
+    box-shadow: 0 10px 24px -6px rgba(245, 158, 11, 0.48);
+    color: #08111f !important;
+}
+.lumibot-banner-btn-gold:hover,
+.lumibot-banner-btn-gold:focus {
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(245, 158, 11, 0.65);
+    transform: translateY(-1px);
+}
+.lumibot-banner-btn-emerald,
+.lumibot-banner-btn-emerald:visited {
+    background: linear-gradient(135deg, #34d399 0%, #10b981 100%) !important;
+    border-color: #6ee7b7 !important;
+    box-shadow: 0 10px 24px -6px rgba(16, 185, 129, 0.45);
+    color: #06131a !important;
+}
+.lumibot-banner-btn-emerald:hover,
+.lumibot-banner-btn-emerald:focus {
+    color: #06131a !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(16, 185, 129, 0.62);
+    transform: translateY(-1px);
+}
+.lumibot-bootcamp-inline-note {
+    margin: -0.65rem 0 1.6rem;
+    color: var(--color-foreground-secondary);
+    font-size: 0.9rem;
+    text-align: center;
+}
+@media (max-width: 820px) {
+    .lumibot-hero-grid {
+        grid-template-columns: 1fr;
+        gap: 16px;
+    }
+    .lumibot-hero-media {
+        margin-top: 0.2rem;
+    }
+    article .lumibot-hero-media img.lumibot-banner-art,
+    .content .lumibot-hero-media img.lumibot-banner-art,
+    .lumibot-banner-art {
+        max-width: 176px;
+    }
+}
 @media (max-width: 680px) {
-    .botspot-mcp-callout ul { grid-template-columns: 1fr; }
+    .lumibot-hero-card,
+    .lumibot-banner-card,
+    article .botspot-mcp-callout,
+    .botspot-mcp-callout {
+        padding: 1.25rem 1.15rem 1.3rem !important;
+    }
+    .lumibot-mcp-benefits {
+        grid-template-columns: 1fr;
+        gap: 7px;
+    }
+    .botspot-mcp-cta-row {
+        width: 100%;
+    }
+    .botspot-mcp-cta-btn,
+    .botspot-mcp-cta-btn:visited,
+    .lumibot-banner-btn,
+    .lumibot-banner-btn:visited {
+        width: 100%;
+        font-size: 0.89rem;
+        padding: 11px 14px;
+    }
 }
 
 /* Compact variant of the shared docs button, including Furo's manual theme. */
@@ -392,80 +865,18 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     outline-offset: 3px;
 }
 
-/* Two-lane homepage cards separating BotSpot Cloud/MCP and Free Weekly Live Build. */
-.lumibot-two-lane-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-    margin: 1rem 0 1.5rem;
-}
-[role="main"] .lumibot-lane-card {
-    display: flex;
-    flex-direction: column;
-    padding: 1.1rem 1.2rem;
-}
-.lumibot-lane-cta-wrap {
-    margin: auto 0 0;
-    padding-top: 0.75rem;
-}
-.lumibot-lane-btn,
-.lumibot-lane-btn:visited {
-    align-items: center;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    box-sizing: border-box;
-    display: inline-flex;
-    font-size: 0.92rem;
-    font-weight: 700;
-    justify-content: center;
-    line-height: 1.25;
-    min-height: 40px;
-    padding: 8px 16px;
-    text-decoration: none;
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-.lumibot-lane-btn-cloud,
-.lumibot-lane-btn-cloud:visited {
-    background: #2563eb;
-    border-color: #2563eb;
-    color: #ffffff;
-}
-.lumibot-lane-btn-cloud:hover,
-.lumibot-lane-btn-cloud:focus {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #ffffff;
-}
-.lumibot-lane-btn-challenge,
-.lumibot-lane-btn-challenge:visited {
-    background: #f59e0b;
-    border-color: #d97706;
-    color: #08111f;
-}
-.lumibot-lane-btn-challenge:hover,
-.lumibot-lane-btn-challenge:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
-}
-@media (max-width: 680px) {
-    .lumibot-two-lane-grid {
-        grid-template-columns: 1fr;
-    }
-    .lumibot-lane-btn,
-    .lumibot-lane-btn:visited {
-        width: 100%;
-    }
-}
-
-/* Slim top announcement ribbon shown only in the challenge arm of
-   lumibot_docs_challenge_ab_v1. Uses Furo tokens so light and dark modes
-   stay calm and readable. */
+/* Standout top announcement banner shown only in the challenge arm of
+   lumibot_docs_challenge_ab_v1. Deep obsidian-to-indigo gradient with amber
+   hairline accent stands out cleanly across both light and dark docs themes. */
 .lumibot-challenge-ribbon {
+    position: relative;
+    z-index: 20;
     width: 100%;
-    background: var(--color-background-secondary);
-    border-bottom: 1px solid var(--color-background-border);
-    color: var(--color-foreground-primary);
+    background: #0b1220;
+    background: linear-gradient(90deg, #0b1220 0%, #131f38 100%);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+    box-shadow: 0 2px 10px rgba(11, 18, 32, 0.18);
+    color: #f8fafc;
     box-sizing: border-box;
 }
 .lumibot-challenge-ribbon-inner {
@@ -476,58 +887,70 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     justify-content: center;
     margin: 0 auto;
     max-width: 1280px;
-    min-height: 36px;
-    max-height: 38px;
-    padding: 4px 14px;
-    font-size: 0.82rem;
-    line-height: 1.2;
+    min-height: 46px;
+    padding: 8px 16px;
+    font-size: 0.88rem;
+    line-height: 1.3;
 }
-.lumibot-challenge-ribbon-badge {
-    background: rgba(245, 158, 11, 0.16);
-    border: 1px solid rgba(217, 119, 6, 0.45);
-    border-radius: 999px;
-    color: #a16207;
+.lumibot-challenge-ribbon-prize {
+    color: #fbbf24;
     flex: 0 0 auto;
-    font-size: 0.68rem;
+    font-size: 0.9rem;
     font-weight: 800;
-    letter-spacing: 0.06em;
-    padding: 2px 8px;
+    letter-spacing: 0.01em;
+    line-height: 1.2;
     white-space: nowrap;
 }
+.lumibot-challenge-ribbon-sep {
+    color: rgba(251, 191, 36, 0.55);
+    flex: 0 0 auto;
+    font-weight: 700;
+    line-height: 1;
+    user-select: none;
+}
 .lumibot-challenge-ribbon-copy-desktop {
-    color: var(--color-foreground-primary);
+    color: #f8fafc;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 .lumibot-challenge-ribbon-copy-mobile {
     display: none;
-    color: var(--color-foreground-primary);
+    color: #f8fafc;
     font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 .lumibot-challenge-ribbon-cta,
 .lumibot-challenge-ribbon-cta:visited {
     align-items: center;
     background: #f59e0b;
-    border: 1px solid #d97706;
-    border-radius: 6px;
-    color: #08111f;
+    border: 1px solid #f59e0b;
+    border-radius: 7px;
+    color: #0b1220;
     display: inline-flex;
     flex: 0 0 auto;
-    font-size: 0.78rem;
-    font-weight: 700;
+    font-size: 0.82rem;
+    font-weight: 800;
+    letter-spacing: 0.01em;
     line-height: 1.2;
-    padding: 4px 10px;
+    margin-left: 4px;
+    padding: 6px 14px;
     text-decoration: none;
     white-space: nowrap;
-    transition: background-color 150ms ease, border-color 150ms ease;
+    box-shadow: 0 2px 8px rgba(245, 158, 11, 0.28);
+    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 .lumibot-challenge-ribbon-cta:hover,
 .lumibot-challenge-ribbon-cta:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
+    background: #fbbf24;
+    border-color: #fbbf24;
+    color: #0b1220;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.4);
+    transform: translateY(-1px);
 }
 .lumibot-challenge-ribbon-cta-mobile {
     display: none;
@@ -536,171 +959,58 @@ a.reference.image-reference:has(.lumibot-learning-image) { display: block; width
     align-items: center;
     background: transparent;
     border: 0;
-    border-radius: 4px;
-    color: var(--color-foreground-secondary);
+    border-radius: 5px;
+    color: rgba(226, 232, 240, 0.72);
     cursor: pointer;
     display: inline-flex;
     flex: 0 0 auto;
-    font-size: 1rem;
-    height: 24px;
+    font-size: 1.05rem;
+    height: 26px;
     justify-content: center;
     line-height: 1;
     margin-left: 2px;
     padding: 0;
-    width: 24px;
+    width: 26px;
+    transition: background-color 150ms ease, color 150ms ease;
 }
 .lumibot-challenge-ribbon-close:hover,
 .lumibot-challenge-ribbon-close:focus {
-    background: var(--color-background-hover);
-    color: var(--color-foreground-primary);
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
 }
 @media (max-width: 760px) {
     .lumibot-challenge-ribbon-inner {
-        justify-content: space-between;
-        max-height: 46px;
-        min-height: 40px;
-        padding: 5px 10px;
-        gap: 8px;
+        justify-content: flex-start;
+        min-height: 44px;
+        padding: 6px 8px;
+        gap: 5px;
     }
-    .lumibot-challenge-ribbon-badge,
+    .lumibot-challenge-ribbon-prize {
+        font-size: 0.75rem;
+    }
     .lumibot-challenge-ribbon-copy-desktop,
     .lumibot-challenge-ribbon-cta-desktop {
         display: none;
     }
     .lumibot-challenge-ribbon-copy-mobile {
         display: inline;
-        font-size: 0.82rem;
+        font-size: 0.74rem;
         margin-right: auto;
+    }
+    .lumibot-challenge-ribbon-cta,
+    .lumibot-challenge-ribbon-cta:visited {
+        font-size: 0.73rem;
+        margin-left: 2px;
+        padding: 5px 8px;
     }
     .lumibot-challenge-ribbon-cta-mobile {
         display: inline;
     }
-}
-
-/* Bootcamp / Live Build card that posthog.js adds for lumibot_docs_challenge_ab_v1.
-   Uses Furo theme tokens for light and dark mode with zero neon glow. */
-.lumibot-bootcamp-trailer {
-    max-width: 720px;
-    margin: 1.75rem auto;
-    padding: 1.2rem 1.25rem;
-    border: 1px solid var(--color-background-border);
-    border-radius: 10px;
-    background: var(--color-background-secondary);
-    box-sizing: border-box;
-}
-.lumibot-bootcamp-trailer-header {
-    margin-bottom: 0.85rem;
-}
-.lumibot-bootcamp-trailer-eyebrow {
-    color: #a16207;
-    font-size: 0.72rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    line-height: 1.3;
-    margin: 0 0 0.25rem;
-    text-transform: uppercase;
-}
-.lumibot-bootcamp-trailer-title {
-    color: var(--color-foreground-primary);
-    font-size: 1.15rem;
-    font-weight: 700;
-    line-height: 1.3;
-    margin: 0;
-}
-.lumibot-bootcamp-trailer-frame {
-    position: relative;
-    width: 100%;
-    padding-top: 56.25%; /* 16:9 */
-    overflow: hidden;
-    border: 1px solid var(--color-background-border);
-    border-radius: 8px;
-    background: var(--color-background-primary);
-}
-.lumibot-bootcamp-trailer-frame iframe {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    border: 0;
-    background: var(--color-background-primary);
-}
-.lumibot-bootcamp-trailer-footer {
-    align-items: center;
-    display: flex;
-    gap: 16px;
-    justify-content: space-between;
-    margin-top: 0.9rem;
-}
-.lumibot-bootcamp-trailer-text {
-    color: var(--color-foreground-secondary);
-    font-size: 0.92rem;
-    line-height: 1.45;
-    margin: 0;
-}
-.lumibot-bootcamp-trailer-cta,
-.lumibot-bootcamp-trailer-cta:visited {
-    align-items: center;
-    background: #f59e0b;
-    border: 1px solid #d97706;
-    border-radius: 8px;
-    box-sizing: border-box;
-    color: #08111f;
-    display: inline-flex;
-    flex: 0 0 auto;
-    font-size: 0.92rem;
-    font-weight: 700;
-    justify-content: center;
-    line-height: 1.25;
-    min-height: 42px;
-    padding: 9px 18px;
-    text-decoration: none;
-    white-space: nowrap;
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-.lumibot-bootcamp-trailer-cta:hover,
-.lumibot-bootcamp-trailer-cta:focus {
-    background: #d97706;
-    border-color: #d97706;
-    color: #08111f;
-}
-.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-eyebrow {
-    color: var(--color-brand-primary);
-}
-.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta,
-.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:visited {
-    background: #2563eb;
-    border-color: #2563eb;
-    color: #ffffff;
-}
-.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:hover,
-.lumibot-bootcamp-trailer[data-experiment-arm="control"] .lumibot-bootcamp-trailer-cta:focus {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #ffffff;
-}
-body[data-theme="dark"] .lumibot-challenge-ribbon-badge,
-body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
-    color: #fbbf24;
-}
-@media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) .lumibot-challenge-ribbon-badge,
-    body:not([data-theme="light"]) .lumibot-bootcamp-trailer-eyebrow {
-        color: #fbbf24;
-    }
-}
-@media (max-width: 600px) {
-    .lumibot-bootcamp-trailer {
-        padding: 1rem;
-    }
-    .lumibot-bootcamp-trailer-footer {
-        align-items: stretch;
-        flex-direction: column;
-        gap: 12px;
-    }
-    .lumibot-bootcamp-trailer-cta,
-    .lumibot-bootcamp-trailer-cta:visited {
-        width: 100%;
+    .lumibot-challenge-ribbon-close {
+        font-size: 0.98rem;
+        height: 22px;
+        margin-left: 0;
+        width: 20px;
     }
 }
 
@@ -733,6 +1043,230 @@ body[data-theme="dark"] .lumibot-bootcamp-trailer-eyebrow {
     .botspot-run-in-botspot-button,
     .botspot-run-in-botspot-button:visited {
         display: flex;
+        width: 100%;
+    }
+}
+
+/* Sleek obsidian bottom-of-page Free Weekly AI Trading Competition & BotSpot Cloud
+   card rendered via docsrc/_templates/page.html on every non-homepage doc page.
+   Matches the homepage spotlight design system cleanly in both light and dark modes. */
+.lumibot-page-footer-note {
+    margin: 2.2rem 0 1.6rem;
+}
+.lumibot-site-note {
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    padding: 1.5rem 1.7rem 1.55rem;
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    border-radius: 16px;
+    background:
+        radial-gradient(circle at 88% 50%, rgba(251, 191, 36, 0.16), transparent 46%),
+        radial-gradient(circle at 10% 92%, rgba(16, 185, 129, 0.14), transparent 46%),
+        linear-gradient(135deg, #0b1220 0%, #111b2f 56%, #0b1220 100%);
+    box-shadow: 0 20px 44px -22px rgba(8, 17, 31, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+}
+.lumibot-site-note-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 156px;
+    gap: 20px;
+    align-items: center;
+}
+.lumibot-site-note-body {
+    min-width: 0;
+}
+.lumibot-site-note-media {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.lumibot-site-note-media img.lumibot-site-note-art {
+    display: block;
+    width: 100%;
+    max-width: 156px;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+    border-radius: 0 !important;
+    mix-blend-mode: lighten;
+    -webkit-mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 58%, transparent 100%);
+    mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 58%, transparent 100%);
+    filter: drop-shadow(0 0 18px rgba(245, 158, 11, 0.24));
+    pointer-events: none;
+    user-select: none;
+}
+.lumibot-site-note::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #fbbf24 0%, #f59e0b 52%, #10b981 100%);
+    pointer-events: none;
+}
+.lumibot-site-note-kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 0.65rem;
+}
+.lumibot-site-note-eyebrow {
+    color: #fde68a;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    line-height: 1.3;
+    margin: 0;
+    text-transform: uppercase;
+}
+.lumibot-site-note-title {
+    color: #f8fafc !important;
+    font-size: clamp(1.15rem, 2vw, 1.35rem);
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    line-height: 1.26;
+    margin: 0 0 0.6rem !important;
+    padding: 0;
+    border: 0;
+}
+.lumibot-site-note-copy {
+    color: #cbd5e1 !important;
+    font-size: 0.94rem;
+    line-height: 1.56;
+    margin: 0 0 0.55rem;
+    max-width: 68ch;
+}
+.lumibot-site-note-cloud {
+    padding-top: 0.45rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    margin-top: 0.7rem;
+}
+.lumibot-site-note-copy strong {
+    color: #34d399 !important;
+    font-weight: 700;
+}
+.lumibot-site-note-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 1.15rem;
+}
+.lumibot-site-note-btn-primary,
+.lumibot-site-note-btn-primary:visited {
+    align-items: center;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
+    border: 1px solid #fcd34d !important;
+    border-radius: 10px;
+    box-shadow: 0 10px 24px -6px rgba(245, 158, 11, 0.48);
+    box-sizing: border-box;
+    color: #08111f !important;
+    display: inline-flex;
+    font-size: 0.94rem;
+    font-weight: 800;
+    justify-content: center;
+    line-height: 1.25;
+    min-height: 44px;
+    padding: 10px 22px;
+    text-decoration: none !important;
+    transition: transform 150ms ease, box-shadow 150ms ease, filter 150ms ease;
+}
+.lumibot-site-note-btn-primary:hover,
+.lumibot-site-note-btn-primary:focus {
+    color: #08111f !important;
+    filter: brightness(1.06);
+    box-shadow: 0 14px 30px -6px rgba(245, 158, 11, 0.65);
+    transform: translateY(-1px);
+}
+.lumibot-site-note-btn-secondary,
+.lumibot-site-note-btn-secondary:visited {
+    align-items: center;
+    background: rgba(16, 185, 129, 0.12) !important;
+    border: 1px solid rgba(52, 211, 153, 0.48) !important;
+    border-radius: 10px;
+    box-sizing: border-box;
+    color: #a7f3d0 !important;
+    display: inline-flex;
+    font-size: 0.92rem;
+    font-weight: 700;
+    justify-content: center;
+    line-height: 1.25;
+    min-height: 44px;
+    padding: 10px 18px;
+    text-decoration: none !important;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+.lumibot-site-note-btn-secondary:hover,
+.lumibot-site-note-btn-secondary:focus {
+    background: rgba(16, 185, 129, 0.22) !important;
+    border-color: #34d399 !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+}
+body[data-theme="dark"] .lumibot-hero-card,
+body[data-theme="dark"] .botspot-mcp-callout,
+body[data-theme="dark"] .lumibot-banner-card,
+body[data-theme="dark"] .lumibot-site-note,
+body[data-theme="dark"] .lumibot-way-card {
+    box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+body[data-theme="dark"] .lumibot-hero-mcp,
+body[data-theme="dark"] .botspot-mcp-callout {
+    border-color: rgba(56, 189, 248, 0.44) !important;
+}
+body[data-theme="dark"] .lumibot-hero-competition,
+body[data-theme="dark"] .lumibot-banner-competition,
+body[data-theme="dark"] .lumibot-site-note {
+    border-color: rgba(251, 191, 36, 0.44) !important;
+}
+body[data-theme="dark"] .lumibot-hero-cloud,
+body[data-theme="dark"] .lumibot-banner-cloud {
+    border-color: rgba(52, 211, 153, 0.42) !important;
+}
+@media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) .lumibot-hero-card,
+    body:not([data-theme="light"]) .botspot-mcp-callout,
+    body:not([data-theme="light"]) .lumibot-banner-card,
+    body:not([data-theme="light"]) .lumibot-site-note,
+    body:not([data-theme="light"]) .lumibot-way-card {
+        box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+    }
+    body:not([data-theme="light"]) .lumibot-hero-mcp,
+    body:not([data-theme="light"]) .botspot-mcp-callout {
+        border-color: rgba(56, 189, 248, 0.44) !important;
+    }
+    body:not([data-theme="light"]) .lumibot-hero-competition,
+    body:not([data-theme="light"]) .lumibot-banner-competition,
+    body:not([data-theme="light"]) .lumibot-site-note {
+        border-color: rgba(251, 191, 36, 0.44) !important;
+    }
+    body:not([data-theme="light"]) .lumibot-hero-cloud,
+    body:not([data-theme="light"]) .lumibot-banner-cloud {
+        border-color: rgba(52, 211, 153, 0.42) !important;
+    }
+}
+@media (max-width: 760px) {
+    .lumibot-site-note-grid {
+        grid-template-columns: 1fr;
+        gap: 14px;
+    }
+    .lumibot-site-note-media img.lumibot-site-note-art {
+        max-width: 136px;
+    }
+}
+@media (max-width: 600px) {
+    .lumibot-site-note {
+        padding: 1.25rem 1.15rem 1.3rem;
+    }
+    .lumibot-site-note-actions {
+        align-items: stretch;
+        flex-direction: column;
+    }
+    .lumibot-site-note-btn-primary,
+    .lumibot-site-note-btn-secondary {
         width: 100%;
     }
 }

@@ -303,7 +303,9 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     assert "Join Free Competition" in competition
     assert "Rob Grzesik (creator of LumiBot)" in competition
     assert "your broker or a free practice account" in competition.lower()
-    assert "roll over" in competition.lower()
+    assert "prize grows by $50" in competition.lower()
+    assert "bounty" not in competition.lower()
+    assert "rollover" not in competition.lower()
     assert "1-week" not in competition.lower()
     assert "$50" in competition
     assert "banner-competition-trophy.png" in competition
@@ -315,12 +317,12 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
 
     mcp_section = readme.split("## Connect your AI assistant", 1)[1].split("## Build a hybrid strategy", 1)[0]
     assert "banner-botspot-mcp.png" in mcp_section
-    assert "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder" in mcp_section
+    assert "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT" in mcp_section
     assert "Connect Free MCP" in mcp_section
 
     hosting_section = readme.split("## Host and run your strategy 24/7", 1)[1].split("## Explore LumiBot", 1)[0]
     assert "banner-botspot-cloud.png" in hosting_section
-    assert "Close Your Laptop. Your LumiBot Keeps Trading 24/7." in hosting_section
+    assert "Deploy Your LumiBot 24/7 in Seconds, Cheaper Than a Dedicated VPS" in hosting_section
     assert "Deploy My Bot" in hosting_section
     assert "https://lumibot.lumiwealth.com/deployment.html" in hosting_section
 
@@ -429,6 +431,13 @@ def test_banned_challenge_labels_are_absent_from_docs_readme_setup_and_hints():
         "youtube-nocookie.com",
         "1-week",
         "thu 8 pm",
+        "rollover bounty",
+        "$50 bounty",
+        "bounty",
+        "without touching a server",
+        "turn claude, chatgpt, or codex into your trading bot builder",
+        "stop copy-pasting docs",
+        "write, backtest, and deploy lumibot bots straight from claude",
     )
     banned_regexes = (
         re.compile(r"\bai\s+build\b", re.IGNORECASE),
@@ -460,14 +469,14 @@ def test_three_reusable_obsidian_snippets_meet_v3_copy_visual_and_asset_rules():
             "mcp",
             "https://botspot.trade/agents",
             "_static/images/cards/banner-botspot-mcp.png",
-            "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder",
+            "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT",
         ),
         (
             "botspot_cloud_hosting_callout.rst",
             "hosting",
             "https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_cloud&amp;utm_content=hosting_card",
             "_static/images/cards/banner-botspot-cloud.png",
-            "Close Your Laptop. Your LumiBot Keeps Trading 24/7.",
+            "Deploy Your LumiBot 24/7 in Seconds, Cheaper Than a Dedicated VPS",
         ),
         (
             "botspot_competition_callout.rst",
@@ -562,12 +571,26 @@ def test_site_wide_proliferation_and_zero_back_to_back_promo_cards():
             between = [ln.strip() for ln in lines[prev + 1 : curr] if ln.strip()]
             assert len(between) >= 20, f"{page}.rst has cramped promo cards at lines {prev+1} and {curr+1} ({len(between)} lines)"
 
-    # Deployment page carries flagship title and zero em/en dashes.
+    # Deployment page carries flagship title, side-by-side comparison table, and zero em/en dashes.
     dep = _read("deployment")
     assert dep.splitlines()[2] == "Host and Deploy a LumiBot Trading Strategy 24/7"
     assert ".. _secrets-configuration:" in dep
     assert "cta_deploy_on_botspot.png" not in dep
     assert "\u2014" not in dep and "\u2013" not in dep
+    for row_label in (
+        "BotSpot Cloud vs. Self-Hosted VPS",
+        "**Monthly cost**",
+        "**Setup time**",
+        "**Broker token refreshes**",
+        "**Market & research data**",
+        "**Live tracking & kill switch**",
+    ):
+        assert row_label in dep, row_label
+    assert dep.index(snippets[0]) < dep.index("Secrets Configuration\n---"), "MCP card should not be buried below Secrets tables"
+
+    # Schwab page places Competition -> MCP -> Hosting naturally without burying MCP/Hosting at lines 500/890.
+    schwab_lines = _read("brokers.schwab").splitlines()
+    assert schwab_lines.index(snippets[2]) < schwab_lines.index(snippets[0]) < schwab_lines.index(snippets[1]) < 300
 
     # Zero back-to-back promo sections on README.md.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

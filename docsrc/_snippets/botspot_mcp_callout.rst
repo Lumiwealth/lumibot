@@ -9,15 +9,15 @@
          <div class="lumibot-banner-kicker">
            <span class="lumibot-banner-eyebrow lumibot-banner-eyebrow-mcp" data-ab-field="eyebrow">FREE BOTSPOT MCP</span>
          </div>
-         <h3 class="lumibot-banner-title" data-ab-field="title">Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder</h3>
-         <p class="lumibot-banner-copy" data-ab-field="copy">Connect BotSpot MCP free in 60 seconds with Claude, ChatGPT, Codex, Cursor, or VS Code. Your AI assistant writes LumiBot code, runs cloud backtests, pulls SEC filings, and links your broker.</p>
+         <h3 class="lumibot-banner-title" data-ab-field="title">Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT</h3>
+         <p class="lumibot-banner-copy" data-ab-field="copy">Connect the free BotSpot MCP once so your AI gets institutional news, SEC filings, tracked cloud backtests on Spot Charts, and 1-click broker &amp; cloud deploy.</p>
          <ul class="lumibot-mcp-benefits">
-           <li><strong>LumiBot skills:</strong> writes working strategies fast.</li>
-           <li><strong>Free data:</strong> news, macro, and SEC filings.</li>
-           <li><strong>Cloud backtests:</strong> charts, trades, and live logs.</li>
-           <li><strong>Cloud hosting:</strong> low-cost scheduled bots.</li>
-           <li><strong>Broker linking:</strong> connect accounts in one place.</li>
-           <li><strong>Marketplace &amp; Community:</strong> copy and share bots.</li>
+           <li><strong>Free market &amp; SEC data:</strong> institutional news, macro, and filings.</li>
+           <li><strong>Cloud backtests:</strong> tracked runs with shareable Spot Charts.</li>
+           <li><strong>Works without a PC:</strong> trade from Claude, ChatGPT, Codex, Cursor, or VS Code.</li>
+           <li><strong>Broker linking:</strong> 1-click broker setup and live order tracking.</li>
+           <li><strong>Cloud hosting:</strong> instant 24/7 deploy for scheduled or live bots.</li>
+           <li><strong>Marketplace &amp; Community:</strong> copy, inspect, and share verified bots.</li>
          </ul>
          <div class="lumibot-banner-actions">
 

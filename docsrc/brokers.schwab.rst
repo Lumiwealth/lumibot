@@ -97,7 +97,7 @@ Go directly to :ref:`Schwab prerequisites <schwab-prerequisites>`,
 :ref:`credentials <schwab-environment>`, :ref:`first-time OAuth login
 <schwab-first-login>`, or :ref:`token renewal <schwab-token-lifecycle>`.
 
-If you want the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ can help you connect supported brokers through the website, run paper or live Lumibot strategies, and monitor logs, account state, alerts, audit history, and kill-switch controls without maintaining your own deployment server.
+If you want the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ lets you connect Schwab through the website, deploy paper or live Lumibot strategies in seconds, and get automatic token refreshes, live order tracking, alerts, audit history, and an instant kill switch.
 
 Cash activity history
 ---------------------
@@ -132,6 +132,8 @@ by activity ID. Provider failures, conflicting observations and limits that
 would discard events fail explicitly. Currency must be present in the provider
 cash instruments. A returned list, including an empty list, is event evidence;
 it does not independently certify historical coverage or server persistence.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. _schwab-prerequisites:
 
@@ -213,6 +215,8 @@ Token life-cycle
   saved file. An unusable account hash cannot mark the broker ready. A failed
   initialization stops its proactive refresh task; expiry or revocation still
   requires normal reauthorization.
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Supported functionality
 -----------------------
@@ -498,8 +502,6 @@ minute. A scanner with a 1-second ``sleeptime`` still asks for its quotes once p
 second (about 60 requests a minute), so more than one such bot per app needs a
 longer ``sleeptime`` or ``LUMIBOT_QUOTE_MAX_AGE``. Streaming quotes, which would
 need no quote requests once subscribed, are the next step and not built yet.
-
-.. include:: _snippets/botspot_mcp_callout.rst
 
 Speed summary in the logs
 -------------------------
@@ -887,8 +889,6 @@ Then, create your `main.py` (or `strategy.py`) file:
    strategy = MyStrategy()
    trader.add_strategy(strategy)
    trader.run_all()
-
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Frequently asked questions
 --------------------------

@@ -226,7 +226,7 @@ def test_callout_says_free_and_never_paid_plan_required():
     # Shared obsidian hero card with strong conversion headline and single setup button.
     assert "free" in text.lower()
     assert "What BotSpot MCP adds" not in text
-    assert "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder" in text
+    assert "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT" in text
     assert ":class: tip" not in text
     assert "botspot-mcp-callout" in text
     assert ".. include:: /_snippets/botspot_mcp_connect.rst" in text
@@ -241,7 +241,7 @@ def test_callout_says_free_and_never_paid_plan_required():
     assert "paid botspot plan is required" not in readme.lower()
     # Connection section links the free BotSpot MCP clearly.
     connection = readme.split("## Connect your AI assistant")[1].split("## Build a hybrid strategy")[0]
-    assert "Connect BotSpot MCP free" in connection
+    assert "Connect the free BotSpot MCP" in connection
     assert "Connect Free MCP" in connection
 
 

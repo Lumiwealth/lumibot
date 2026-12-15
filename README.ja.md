@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bc116b865009a4965eb8fa04a4796b11004e9de696b6dac094f5bf52cda6eb2a -->
+<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
 
 # LumiBot AI Trading
 
@@ -42,11 +42,11 @@ AI の例にはモデルの認証情報が必要で、呼び出しには料金�
 
 > **毎週 $50 を獲得 · 今週の AI 取引で私に勝てますか？**
 >
-> 自分のブローカー口座または無料の模擬口座で、LumiBot 開発者 Rob Grzesik とリアルタイム対決できます。週間リターンを上回って $50 を獲得しましょう（未獲得の賞金は翌週へ繰り越されます）。
+> 自分のブローカー口座または無料の模擬口座で、LumiBot 開発者 Rob Grzesik とリアルタイム対決できます。週間リターンを上回って $50 を獲得しましょう（Rob に勝つ参加者がいない場合、翌週の賞金は $50 増えます）。
 >
 > | 形式 | 参加可能な口座 | 賞金 | 参加費 |
 > | :--- | :--- | :--- | :--- |
-> | Rob Grzesik との週間リターン対決 | 自分のブローカー口座または無料模擬口座 | Rob を上回る 1 位に **$50**（繰越賞金あり） | **$0**（無料、クレジットカード不要） |
+> | Rob Grzesik との週間リターン対決 | 自分のブローカー口座または無料模擬口座 | Rob を上回る 1 位に **$50**（勝者なしで +$50 増額） | **$0**（無料、クレジットカード不要） |
 >
 > **[無料競技会に参加する →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
@@ -70,13 +70,13 @@ lumibot connect botspot
 
 ## AI アシスタントを接続
 
-**Claude、ChatGPT、Codex をトレーディングボット作成ツールに。** 無料の BotSpot MCP を 60 秒で接続（Claude、ChatGPT、Codex、Cursor、VS Code 対応）。AI アシスタントが LumiBot コード作成、クラウドバックテスト、SEC 報告書取得、ブローカー接続を実行します。
+**Claude や ChatGPT に無料の市場データ・クラウドバックテスト・ブローカー連携を追加。** 無料の BotSpot MCP を一度接続するだけで、機関レベルのニュース、SEC 報告書、Spot Charts 上のクラウドバックテスト、ワンクリックのブローカー連携とクラウドデプロイを利用できます（ローカル Python 不要で ChatGPT Web・モバイルや Claude、Codex、Cursor、VS Code で動作）。
 
 **[無料 MCP を接続 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 接続は無料（ホスト機能はプランに依存） · ローカル支援：[無料 LumiBot トレーディングスキル](https://github.com/Lumiwealth/lumibot-trading-skills) · 戦略内データ：[BotSpot MCP ガイド](https://lumibot.lumiwealth.com/botspot_mcp.html)。
 
 ## 戦略を 24 時間 365 日ホストして稼働
 
-**ノート PC を閉じても、LumiBot は 24 時間取引を続けます。** ローカルで書いた同じ LumiBot コードをアップロードするだけで、サーバー・スケジュール・ブローカー認証・通知・ワンクリック停止に対応。Render や Replit でのセルフホストも可能です（[ホスティングガイド](https://lumibot.lumiwealth.com/deployment.html)）。
+**専用 VPS より低コストで、LumiBot を数秒で 24 時間稼働。** ローカルで作成した LumiBot 戦略をそのままアップロードして素早く開始。内蔵の市場データ、ブローカー認証トークンの自動更新、リアルタイム注文追跡、通知、即時停止スイッチを 1 か所で管理できます。Render や Replit でのセルフホストも可能です（[ホスティングガイド](https://lumibot.lumiwealth.com/deployment.html)）。
 
 **[ボットをデプロイ →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [ホスティングとデプロイのガイド](https://lumibot.lumiwealth.com/deployment.html)
 

@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bc116b865009a4965eb8fa04a4796b11004e9de696b6dac094f5bf52cda6eb2a -->
+<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
 
 # LumiBot AI 交易框架
 
@@ -42,11 +42,11 @@ AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交�
 
 > **每周赢取 $50 · 本周你能在 AI 交易中击败我吗？**
 >
-> 使用你的券商账户或免费模拟账户，与 LumiBot 创始人 Rob Grzesik 实时同场竞技。击败当周收益即可赢取 $50 现金奖励（无人击败时奖金滚存）。
+> 使用你的券商账户或免费模拟账户，与 LumiBot 创始人 Rob Grzesik 实时同场竞技。击败当周收益即可赢取 $50 现金奖励（如果本周无人击败 Rob，奖金增加 $50）。
 >
 > | 赛制 | 参赛账户 | 奖金 | 费用 |
 > | :--- | :--- | :--- | :--- |
-> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（滚存奖金） | **$0**（免费，无需信用卡） |
+> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（无人击败时增加 $50） | **$0**（免费，无需信用卡） |
 >
 > **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
@@ -70,13 +70,13 @@ lumibot connect botspot
 
 ## 连接你的 AI 助手
 
-**把 Claude、ChatGPT 或 Codex 变成你的交易机器人开发助手。** 60 秒免费连接 BotSpot MCP（支持 Claude、ChatGPT、Codex、Cursor 或 VS Code），让你的 AI 助手编写 LumiBot 代码、运行云端回测、获取 SEC 财报并关联券商。编程助手负责写代码，策略内的智能体负责运行时的交易决策。
+**为 Claude 或 ChatGPT 添加免费市场数据、云端回测与券商连接。** 一次免费连接 BotSpot MCP，即可让 AI 获取机构新闻、SEC 财报、带 Spot Charts 图表的云端回测与一键券商和云端部署（即使在 ChatGPT 网页版或手机端无需本地 Python 也能用，同样支持 Claude、Codex、Cursor 和 VS Code）。
 
 **[免费连接 MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
 
 ## 24/7 托管并运行你的策略
 
-**合上笔记本电脑，你的 LumiBot 依然 24/7 自动交易。** 上传你在本地写好的 LumiBot 代码，我们替你处理服务器、定时任务、券商登录、实时提醒和一键停止开关；或者按[托管指南](https://lumibot.lumiwealth.com/deployment.html)自行部署到 Render 或 Replit。
+**几秒钟部署 24/7 LumiBot，比租用独立 VPS 更省钱。** 上传你的原版 LumiBot 策略即可快速上线，一站式提供内置市场数据、券商令牌自动刷新、实时订单追踪、提醒与一键停止开关；或者按[托管指南](https://lumibot.lumiwealth.com/deployment.html)自行部署到 Render 或 Replit。
 
 **[部署我的机器人 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [完整托管指南](https://lumibot.lumiwealth.com/deployment.html)
 

@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: bc116b865009a4965eb8fa04a4796b11004e9de696b6dac094f5bf52cda6eb2a -->
+<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
 
 # LumiBot AI Trading
 
@@ -42,11 +42,11 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 
 > **매주 $50 상금 · 이번 주 AI 트레이딩에서 저를 이길 수 있을까요?**
 >
-> 보유한 브로커 계좌 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 실시간으로 경쟁하세요. 주간 수익률을 넘기면 $50 현금 상금을 받으며, 미수령 상금은 다음 주로 이월됩니다.
+> 보유한 브로커 계좌 또는 무료 모의 계좌로 LumiBot 창시자 Rob Grzesik과 실시간으로 경쟁하세요. 주간 수익률을 넘기면 $50 현금 상금을 받으며, 아무도 Rob을 이기지 못하면 다음 주 상금이 $50 늘어납니다.
 >
 > | 형식 | 참가 계좌 | 상금 | 참가비 |
 > | :--- | :--- | :--- | :--- |
-> | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (이월 상금) | **$0** (무료, 카드 불필요) |
+> | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (승자 없으면 +$50 증액) | **$0** (무료, 카드 불필요) |
 >
 > **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
@@ -70,13 +70,13 @@ lumibot connect botspot
 
 ## AI 어시스턴트 연결
 
-**Claude, ChatGPT 또는 Codex를 나만의 트레이딩 봇 빌더로 바꾸세요.** Claude, ChatGPT, Codex, Cursor, VS Code에 무료 BotSpot MCP를 60초 만에 연결하면 AI 어시스턴트가 LumiBot 코드 작성, 클라우드 백테스트, SEC 공시 조회, 브로커 연결까지 처리합니다.
+**Claude나 ChatGPT에 무료 시장 데이터, 클라우드 백테스트, 브로커 연동을 추가하세요.** 무료 BotSpot MCP를 한 번 연결하면 기관급 뉴스, SEC 공시, Spot Charts 클라우드 백테스트, 원클릭 브로커 연결 및 클라우드 배포를 바로 쓸 수 있습니다(로컬 Python 없이 ChatGPT 웹·모바일과 Claude, Codex, Cursor, VS Code에서 동작).
 
 **[무료 MCP 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html).
 
 ## 전략을 24/7 호스팅하고 실행하기
 
-**노트북을 닫아도 LumiBot은 24/7 계속 거래합니다.** 로컬에서 작성한 동일한 LumiBot 코드를 올리면 서버, 스케줄, 브로커 로그인, 실시간 알림, 원클릭 중단 스위치를 모두 처리하며 Render·Replit 셀프 호스팅도 가능합니다([호스팅 가이드](https://lumibot.lumiwealth.com/deployment.html)).
+**전용 VPS보다 저렴하게, 몇 초 만에 LumiBot을 24/7 배포하세요.** 로컬에서 작성한 동일한 LumiBot 전략을 올려 빠르게 가동하고 내장 시장 데이터, 브로커 토큰 자동 갱신, 실시간 주문 추적, 알림, 즉시 중단 스위치를 한곳에서 관리하세요. Render·Replit 셀프 호스팅도 가능합니다([호스팅 가이드](https://lumibot.lumiwealth.com/deployment.html)).
 
 **[내 봇 배포하기 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [호스팅 및 배포 가이드](https://lumibot.lumiwealth.com/deployment.html)
 

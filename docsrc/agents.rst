@@ -289,6 +289,8 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
 
 For a Streamable HTTP server, use ``transport="streamable_http"`` as shown. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport`` to use the default ``"http"``. Replace the URL with your endpoint and list at least one tool it offers in ``exposed_tools``.
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Built-in Tools
 --------------
 
@@ -496,8 +498,6 @@ LumiBot ships short one-agent demos in ``lumibot/example_strategies/agent_*.py``
 See :doc:`agents_canonical_demos` for all of them.
 
 The demo files are located at ``lumibot/example_strategies/agent_*.py`` and can be run directly after setting the required environment variables.
-
-.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

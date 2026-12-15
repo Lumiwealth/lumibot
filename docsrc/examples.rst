@@ -208,6 +208,8 @@ Always handle the case when data is unavailable:
     else:
         df = bars.df
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Positions and Orders
 --------------------
 
@@ -550,8 +552,6 @@ Handle cases where desired expiration might not be available:
         expiration_str = expiration_date.strftime("%Y-%m-%d")
 
     strikes = call_chains.get(expiration_str)
-
-.. include:: _snippets/botspot_mcp_callout.rst
 
 Options Strategies with OptionsHelper
 -------------------------------------

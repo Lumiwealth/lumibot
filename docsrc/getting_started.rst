@@ -247,6 +247,8 @@ backtest; it does not start the broker runner from Step 8:
         parameters={"symbol": "SPY"}
     )
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Step 8: Start the Broker Runner
 -------------------------------
 
@@ -264,8 +266,6 @@ Step 8: Start the Broker Runner
    **And that's it!** Now try modifying the strategy to do what you want it to do.
 
 For an alternative file with both runner paths, inspect `simple_start_single_file.py <https://github.com/Lumiwealth/lumibot/blob/version/4.6.3/lumibot/example_strategies/simple_start_single_file.py>`_ and select its backtest or broker branch explicitly.
-
-.. include:: _snippets/botspot_mcp_callout.rst
 
 Adding Trading Fees
 ===================
@@ -293,6 +293,8 @@ If you want to add trading fees to your backtesting, you can do so by setting up
         buy_trading_fees=[trading_fee_1, trading_fee_2],
         sell_trading_fees=[trading_fee_1, trading_fee_2],
     )
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Profiling to Improve Performance
 ================================
@@ -356,8 +358,6 @@ This will open a web browser with a visualization of the profiling results.
 .. note::
 
    **Profiling can be complex**, so it is recommended to read the `yappi documentation <https://yappi.readthedocs.io/en/latest/>`__.
-
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Frequently asked questions
 ==========================

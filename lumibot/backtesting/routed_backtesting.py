@@ -11,9 +11,12 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from lumibot import credentials as _credentials
 from lumibot.backtesting.thetadata_backtesting_pandas import ThetaDataBacktestingPandas
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
 from lumibot.credentials import ALPACA_CONFIG, COINBASE_CONFIG, KRAKEN_CONFIG, POLYGON_API_KEY
+
+_INITIAL_ALPACA_CONFIG = ALPACA_CONFIG
 from lumibot.data_sources.data_source_backtesting import DataSourceBacktesting
 from lumibot.entities import Asset, AssetsMapping, Data
 from lumibot._lazy_imports import LazyModule
@@ -1199,12 +1202,35 @@ class _AlpacaRoutingAdapter(_DataFrameRoutingAdapter):
         source._chain_constraints = getattr(self._router, "_chain_constraints", None)
         return source.get_chains(asset, quote=quote)
 
+    @staticmethod
+    def _resolve_alpaca_config():
+        alpaca_config = ALPACA_CONFIG
+        if alpaca_config is _INITIAL_ALPACA_CONFIG and _credentials.ALPACA_CONFIG is not _INITIAL_ALPACA_CONFIG:
+            alpaca_config = _credentials.ALPACA_CONFIG
+        return alpaca_config
+
+    @staticmethod
+    def _has_alpaca_auth_or_clients(alpaca_config) -> bool:
+        if not alpaca_config:
+            return False
+        getter = (
+            alpaca_config.get
+            if isinstance(alpaca_config, dict)
+            else (lambda key, default=None: getattr(alpaca_config, key, default))
+        )
+        return bool(
+            getter("OAUTH_TOKEN")
+            or (getter("API_KEY") and getter("API_SECRET"))
+            or getter("STOCK_CLIENT")
+            or getter("CRYPTO_CLIENT")
+            or getter("OPTION_CLIENT")
+            or getter("TRADING_CLIENT")
+        )
+
     def _ensure_source(self):
         if self._source is None:
-            if not (
-                ALPACA_CONFIG.get("OAUTH_TOKEN")
-                or (ALPACA_CONFIG.get("API_KEY") and ALPACA_CONFIG.get("API_SECRET"))
-            ):
+            alpaca_config = self._resolve_alpaca_config()
+            if not self._has_alpaca_auth_or_clients(alpaca_config):
                 raise RoutingProviderError(
                     "Routing selected Alpaca but Alpaca credentials are not configured. "
                     "Set ALPACA_API_KEY/ALPACA_API_SECRET or ALPACA_OAUTH_TOKEN."
@@ -1214,7 +1240,7 @@ class _AlpacaRoutingAdapter(_DataFrameRoutingAdapter):
             self._source = AlpacaBacktesting(
                 datetime_start=self._router.datetime_start,
                 datetime_end=self._router.datetime_end,
-                config=ALPACA_CONFIG,
+                config=alpaca_config,
                 show_progress_bar=False,
             )
         return self._source

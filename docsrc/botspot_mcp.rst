@@ -10,12 +10,6 @@ strategy builders, all through one connection.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
-.. image:: ../docs/assets/readme/botspot_mcp_superpowers.png
-   :alt: Connect LumiBot to BotSpot MCP to add Research, Marketplace and Community tools. Free to connect.
-   :width: 640px
-   :align: center
-   :class: lumibot-entry-hero
-
 .. _why-botspot-mcp:
 
 More evidence. Better-equipped agents.
@@ -36,7 +30,7 @@ handles the data connections; your agents decide how to use the evidence.
 Ask your assistant to connect it
 --------------------------------
 
-Already connected BotSpot MCP to Codex, Claude Code, Cursor or another coding
+Already connected BotSpot MCP to Claude, Claude Code, Codex, Antigravity, Cursor, or another coding
 assistant? Tell it:
 
 .. code-block:: text
@@ -60,7 +54,7 @@ Prefer manual setup?
 Create an API key in BotSpot Account Settings using the **LumiBot agent**
 preset. Save these values in your project's ``.env`` file and keep it out of Git:
 
-.. code-block:: dotenv
+.. code-block:: text
 
    BOTSPOT_RESEARCH_MCP_URL=https://api.botspot.trade/research-mcp
    BOTSPOT_RESEARCH_MCP_TOKEN=your-api-key
@@ -73,7 +67,7 @@ Connect your assistant to your broker
 -------------------------------------
 
 Use the `BotSpot setup guide <https://botspot.trade/agents#agents-setup>`_
-to connect ChatGPT, Claude, Claude Code, Codex, Cursor, Gemini CLI or VS Code.
+to connect Claude, Claude Code, Codex, Antigravity, Cursor, VS Code, or ChatGPT.
 Choose BotSpot sign-in or the API-key method supported by your client.
 
 After setup, ask your assistant to help connect a broker, show the linked

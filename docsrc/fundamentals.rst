@@ -525,6 +525,6 @@ Related
 - :doc:`standalone_components` to use ``SECFundamentals`` in scripts and
   notebooks without a strategy.
 - Want to run a fundamentals scanner without setting anything up? The free
-  `BotSpot MCP <https://botspot.trade/agents>`_ lets Claude, ChatGPT or Cursor
+  `BotSpot MCP <https://botspot.trade/agents>`_ lets Claude, Codex, Antigravity, Cursor, or ChatGPT
   build, backtest and host LumiBot strategies, and
   `botspot.trade <https://botspot.trade>`_ hosts them in the cloud.

@@ -9,15 +9,13 @@
          <div class="lumibot-banner-kicker">
            <span class="lumibot-banner-eyebrow lumibot-banner-eyebrow-mcp" data-ab-field="eyebrow">FREE BOTSPOT MCP</span>
          </div>
-         <h3 class="lumibot-banner-title" data-ab-field="title">Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT</h3>
-         <p class="lumibot-banner-copy" data-ab-field="copy">Connect the free BotSpot MCP once so your AI gets institutional news, SEC filings, tracked cloud backtests on Spot Charts, and 1-click broker &amp; cloud deploy.</p>
+         <h3 class="lumibot-banner-title" data-ab-field="title">Give your LumiBot agents superpowers</h3>
+         <p class="lumibot-banner-copy" data-ab-field="copy">Connect the free BotSpot MCP once to give Claude, Codex, Antigravity, or your LumiBot agents live market data, cloud backtests, and broker execution with zero local setup.</p>
          <ul class="lumibot-mcp-benefits">
-           <li><strong>Free market &amp; SEC data:</strong> institutional news, macro, and filings.</li>
-           <li><strong>Cloud backtests:</strong> tracked runs with shareable Spot Charts.</li>
-           <li><strong>Works without a PC:</strong> trade from Claude, ChatGPT, Codex, Cursor, or VS Code.</li>
-           <li><strong>Broker linking:</strong> 1-click broker setup and live order tracking.</li>
-           <li><strong>Cloud hosting:</strong> instant 24/7 deploy for scheduled or live bots.</li>
-           <li><strong>Marketplace &amp; Community:</strong> copy, inspect, and share verified bots.</li>
+           <li><strong>Free Market &amp; SEC Data:</strong> institutional news, macro, filings, and Marketplace &amp; Community strategies.</li>
+           <li><strong>Cloud Backtests:</strong> tracked runs with shareable Spot Charts and logs.</li>
+           <li><strong>Live Order Tracking &amp; Broker Linking:</strong> 1-click broker setup and 24/7 cloud deploy.</li>
+           <li><strong>Works in Claude, Codex &amp; Antigravity:</strong> plus Cursor, VS Code, or ChatGPT with zero local setup.</li>
          </ul>
          <div class="lumibot-banner-actions">
 

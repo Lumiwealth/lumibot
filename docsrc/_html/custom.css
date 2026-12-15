@@ -721,10 +721,10 @@ article .lumibot-banner-card .lumibot-banner-title,
 .botspot-mcp-cta-btn,
 .botspot-mcp-cta-btn:visited {
     align-items: center;
-    background: linear-gradient(135deg, #38bdf8 0%, #22d3ee 100%) !important;
-    border: 1px solid #7dd3fc !important;
+    background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%) !important;
+    border: 1px solid #fcd34d !important;
     border-radius: 10px;
-    box-shadow: 0 8px 22px -6px rgba(56, 189, 248, 0.45);
+    box-shadow: 0 10px 24px -6px rgba(245, 158, 11, 0.48);
     box-sizing: border-box;
     color: #08111f !important;
     display: inline-flex;
@@ -744,11 +744,11 @@ article .lumibot-banner-card .lumibot-banner-title,
 .botspot-mcp-cta-btn:focus {
     color: #08111f !important;
     filter: brightness(1.06);
-    box-shadow: 0 12px 28px -6px rgba(56, 189, 248, 0.62);
+    box-shadow: 0 14px 30px -6px rgba(245, 158, 11, 0.65);
     transform: translateY(-1px);
 }
 .botspot-mcp-cta-btn:focus-visible {
-    outline: 2px solid #7dd3fc;
+    outline: 2px solid #fcd34d;
     outline-offset: 3px;
 }
 .lumibot-banner-btn,

@@ -854,7 +854,7 @@ def test_challenge_ribbon_and_footer_styles_use_obsidian_design_system():
     hero_card = re.search(r"\.lumibot-hero-card,[^{]*\{([^}]*)\}", css)
     assert hero_card and "#0b1220" in hero_card.group(1).lower() and "16px" in hero_card.group(1).lower()
     mcp_btn = re.search(r"(?m)^\.botspot-mcp-cta-btn,[^{]*\{([^}]*)\}", css)
-    assert mcp_btn and "#38bdf8" in mcp_btn.group(1).lower() and "#08111f" in mcp_btn.group(1).lower()
+    assert mcp_btn and "#fbbf24" in mcp_btn.group(1).lower() and "#f59e0b" in mcp_btn.group(1).lower() and "#08111f" in mcp_btn.group(1).lower()
 
     site_note = re.search(r"\.lumibot-site-note\s*\{([^}]*)\}", css)
     assert site_note and "#0b1220" in site_note.group(1).lower() and "16px" in site_note.group(1).lower()
@@ -1097,8 +1097,8 @@ ALL_THREE_CARDS = [
         "id": "mcp",
         "component": "mcp",
         "eyebrow": "FREE BOTSPOT MCP",
-        "title": "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT",
-        "copy": "Connect the free BotSpot MCP once so your AI gets institutional news, SEC filings, tracked cloud backtests on Spot Charts, and 1-click broker & cloud deploy.",
+        "title": "Give your LumiBot agents superpowers",
+        "copy": "Connect the free BotSpot MCP once to give Claude, Codex, Antigravity, or your LumiBot agents live market data, cloud backtests, and broker execution with zero local setup.",
         "cta": "Connect Free MCP \u2192",
         "href": "https://botspot.trade/agents",
     },
@@ -1130,7 +1130,7 @@ def test_component_abc_flags_evaluate_only_when_matching_card_is_present():
     res = _run_component_abc(
         [ALL_THREE_CARDS[0]],
         {
-            "lumibot_docs_mcp_card_abc_v1": "no_computer_needed",
+            "lumibot_docs_mcp_card_abc_v1": "full_power_mcp",
             "lumibot_docs_hosting_card_abc_v1": "easy_fast",
             "lumibot_docs_competition_card_abc_v1": "prize_grows",
         },
@@ -1145,11 +1145,11 @@ def test_component_abc_flags_evaluate_only_when_matching_card_is_present():
     "component, flag_key, arm, expected_title, expected_cta, expected_bullet3",
     [
         ("mcp", "lumibot_docs_mcp_card_abc_v1", "control",
-         "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT", "Connect Free MCP \u2192", None),
-        ("mcp", "lumibot_docs_mcp_card_abc_v1", "no_computer_needed",
-         "Backtest With Free Data and Link Your Broker Straight From ChatGPT or Claude", "Connect Your AI Free \u2192", None),
-        ("mcp", "lumibot_docs_mcp_card_abc_v1", "all_in_one_stack",
-         "One Free Connection for Market Data, Cloud Backtests, and Live Broker Orders", "Add Free MCP Tools \u2192", None),
+         "Give your LumiBot agents superpowers", "Connect Free MCP \u2192", None),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "full_power_mcp",
+         "Get the full power of LumiBot inside your AI agent with BotSpot MCP", "Connect Your AI Free \u2192", None),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "free_data_claude_codex",
+         "Add Free Market Data, Cloud Backtests & Broker Linking to Claude, Codex & Antigravity", "Add Free MCP Tools \u2192", None),
         ("hosting", "lumibot_docs_hosting_card_abc_v1", "control",
          "Deploy Your LumiBot 24/7 in Seconds, Cheaper Than a Dedicated VPS", "Deploy My Bot \u2192", None),
         ("hosting", "lumibot_docs_hosting_card_abc_v1", "easy_fast",
@@ -1184,6 +1184,7 @@ def test_component_abc_swaps_copy_stamps_utm_and_tracks_clicks(
         assert "\u2014" not in piece and "\u2013" not in piece
         assert "no code" not in piece.lower() and "no coding" not in piece.lower()
         assert "bounty" not in piece.lower() and "without touching a server" not in piece.lower()
+        assert "chatgpt or claude" not in piece.lower()
     assert len(res["clicks"]) == 1
     click = res["clicks"][0]
     assert click["ab_component"] == component
@@ -1223,12 +1224,12 @@ def test_component_abc_preserves_running_challenge_684550_footer_url_and_support
         ALL_THREE_CARDS,
         {},
         host="http://127.0.0.1:8765",
-        path="/index.html?mcp_ab=no_computer_needed&hosting_ab=easy_fast&competition_ab=prize_grows",
+        path="/index.html?mcp_ab=full_power_mcp&hosting_ab=easy_fast&competition_ab=prize_grows",
         flag_callbacks=0,
     )
     assert local["flagCalls"] == []
     assert local["clicks"] == []
-    assert local["cards"]["mcp"]["activeArm"] == "no_computer_needed"
+    assert local["cards"]["mcp"]["activeArm"] == "full_power_mcp"
     assert local["cards"]["hosting"]["activeArm"] == "easy_fast"
     assert local["cards"]["competition"]["activeArm"] == "prize_grows"
     assert local["cards"]["competition"]["bullet3"] == "Prize grows up to $400 if Rob stays #1"
@@ -1238,7 +1239,7 @@ def test_component_abc_preserves_running_challenge_684550_footer_url_and_support
         ALL_THREE_CARDS,
         {},
         host="https://lumibot.lumiwealth.com",
-        path="/index.html?mcp_ab=no_computer_needed&hosting_ab=easy_fast&competition_ab=prize_grows",
+        path="/index.html?mcp_ab=full_power_mcp&hosting_ab=easy_fast&competition_ab=prize_grows",
     )
     assert prod["cards"]["mcp"]["activeArm"] is None
     assert prod["cards"]["hosting"]["activeArm"] is None
@@ -1644,7 +1645,7 @@ def test_hosting_vs_mcp_destination_separation_utms_page_slug_and_sendbeacon():
         {
             "id": "mcp",
             "component": "mcp",
-            "title": "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT",
+            "title": "Give your LumiBot agents superpowers",
             "cta": "Connect Free MCP \u2192",
             "href": "https://botspot.trade/agents",
         },
@@ -1696,7 +1697,7 @@ def test_hosting_vs_mcp_destination_separation_utms_page_slug_and_sendbeacon():
         "flags": {
             CHALLENGE_FLAG: "challenge",
             "lumibot_docs_run_in_botspot_v1": "button",
-            "lumibot_docs_mcp_card_abc_v1": "no_computer_needed",
+            "lumibot_docs_mcp_card_abc_v1": "full_power_mcp",
             "lumibot_docs_hosting_card_abc_v1": "easy_fast",
             "lumibot_docs_competition_card_abc_v1": "prize_grows",
         },
@@ -1746,8 +1747,8 @@ def test_hosting_vs_mcp_destination_separation_utms_page_slug_and_sendbeacon():
     # MCP card after flag swap
     mcp_ev = by_content[("inline_card", "mcp", "mcp_card", "brokers.schwab")]["properties"]
     assert mcp_ev["ab_component"] == "mcp"
-    assert mcp_ev["ab_variant"] == "no_computer_needed"
-    assert mcp_ev["card_headline"] == "Backtest With Free Data and Link Your Broker Straight From ChatGPT or Claude"
+    assert mcp_ev["ab_variant"] == "full_power_mcp"
+    assert mcp_ev["card_headline"] == "Get the full power of LumiBot inside your AI agent with BotSpot MCP"
     assert "utm_term=brokers.schwab" in res["hrefs"]["mcp_cta"]
     assert "utm_campaign=lumibot_mcp" in res["hrefs"]["mcp_cta"]
     assert "utm_exp_flag=lumibot_docs_mcp_card_abc_v1" in res["hrefs"]["mcp_cta"]
@@ -1790,7 +1791,7 @@ def test_promo_impression_viewability_dwell_and_single_fire_dedup():
             {
                 "id": "mcp",
                 "component": "mcp",
-                "title": "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT",
+                "title": "Give your LumiBot agents superpowers",
                 "cta": "Connect Free MCP \u2192",
                 "href": "https://botspot.trade/agents",
             },
@@ -1806,7 +1807,7 @@ def test_promo_impression_viewability_dwell_and_single_fire_dedup():
         ],
         "flags": {
             CHALLENGE_FLAG: "challenge",
-            "lumibot_docs_mcp_card_abc_v1": "all_in_one_stack",
+            "lumibot_docs_mcp_card_abc_v1": "free_data_claude_codex",
             "lumibot_docs_competition_card_abc_v1": "watch_and_win",
         },
         "flagCallbacks": 1,
@@ -1839,9 +1840,9 @@ def test_promo_impression_viewability_dwell_and_single_fire_dedup():
     assert len(impressions) == 5
 
     by_comp_place = {(p["ab_component"], p["placement"], p["card_headline"]): p for p in impressions}
-    mcp = by_comp_place[("mcp", "inline_card", "One Free Connection for Market Data, Cloud Backtests, and Live Broker Orders")]
+    mcp = by_comp_place[("mcp", "inline_card", "Add Free Market Data, Cloud Backtests & Broker Linking to Claude, Codex & Antigravity")]
     assert mcp["ab_flag"] == "lumibot_docs_mcp_card_abc_v1"
-    assert mcp["ab_variant"] == "all_in_one_stack"
+    assert mcp["ab_variant"] == "free_data_claude_codex"
     assert mcp["card_cta"] == "Add Free MCP Tools \u2192"
     assert mcp["page_slug"] == "index"
     assert mcp["theme_mode"] == "light"

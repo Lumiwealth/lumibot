@@ -44,7 +44,7 @@ Run it on BotSpot
 
 Explore ready-to-run hybrid AI teams and deploy continuously in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_hybrid_agent_gate_bot>`_. BotSpot hosts LumiBot strategies continuously, captures full agent traces and tear sheets, and connects directly to your broker.
 
-Building custom hybrid AI strategies with Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on two-tier AI trading systems? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_hybrid_agent_gate_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_hybrid_agent_gate_bot_challenge>`_.
+Building custom hybrid AI strategies with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on two-tier AI trading systems? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_hybrid_agent_gate_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_hybrid_agent_gate_bot_challenge>`_.
 
 The code
 --------

@@ -19,16 +19,16 @@
       queryParam: "mcp_ab",
       variants: {
         control: {},
-        no_computer_needed: {
+        full_power_mcp: {
           eyebrow: "FREE BOTSPOT MCP",
-          title: "Backtest With Free Data and Link Your Broker Straight From ChatGPT or Claude",
-          copy: "Works even from ChatGPT web or mobile with zero local Python setup. Free BotSpot MCP adds real market data, cloud backtesting, live order tracking, and broker connections.",
+          title: "Get the full power of LumiBot inside your AI agent with BotSpot MCP",
+          copy: "Give Claude, Codex, or Antigravity free market and SEC data, tracked cloud backtests on Spot Charts, live order tracking, and 1-click broker linking with zero local setup.",
           cta: "Connect Your AI Free \u2192"
         },
-        all_in_one_stack: {
+        free_data_claude_codex: {
           eyebrow: "FREE BOTSPOT MCP",
-          title: "One Free Connection for Market Data, Cloud Backtests, and Live Broker Orders",
-          copy: "Plug BotSpot MCP into Claude, ChatGPT, Codex, or Cursor to unlock free news and SEC filings, shareable backtest charts, live tracking, and 1-click deployment.",
+          title: "Add Free Market Data, Cloud Backtests & Broker Linking to Claude, Codex & Antigravity",
+          copy: "One free BotSpot MCP connection unlocks institutional news and SEC filings, shareable cloud backtests, live order tracking, and 1-click broker deploy (plus Cursor, VS Code, and ChatGPT web or mobile).",
           cta: "Add Free MCP Tools \u2192"
         }
       }

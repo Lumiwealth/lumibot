@@ -131,8 +131,9 @@ def test_callout_snippet_is_single_and_links_the_agents_page():
     assert 'data-ab-component="mcp"' in text
     assert "botspot-mcp-callout" in text
     assert "https://botspot.trade/agents" in text
-    for client in ("Claude", "ChatGPT", "Codex", "Cursor"):
+    for client in ("Claude", "Codex", "Antigravity", "Cursor", "ChatGPT"):
         assert client in text
+    assert text.index("Claude") < text.index("ChatGPT")
     conf = (DOCSRC / "conf.py").read_text(encoding="utf-8")
     assert '"_snippets"' in conf, "_snippets must stay out of the toctree build"
 
@@ -226,7 +227,7 @@ def test_callout_says_free_and_never_paid_plan_required():
     # Shared obsidian hero card with strong conversion headline and single setup button.
     assert "free" in text.lower()
     assert "What BotSpot MCP adds" not in text
-    assert "Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT" in text
+    assert "Give your LumiBot agents superpowers" in text
     assert ":class: tip" not in text
     assert "botspot-mcp-callout" in text
     assert ".. include:: /_snippets/botspot_mcp_connect.rst" in text

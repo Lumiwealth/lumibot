@@ -63,8 +63,8 @@ Option A: Deploy on BotSpot Cloud (Recommended)
 - **Deploy in seconds with your exact code.** Paste or upload your existing LumiBot strategy, pick paper or live mode, and start immediately without wiring blueprints, Dockerfiles, or cron jobs.
 - **Built-in market & fundamental data.** Access hosted market data for stocks, options, futures, news, macro series, and SEC filings without juggling separate vendor keys and downloaders.
 - **Automatic broker token refreshes.** Connect supported brokers once in the web UI and keep sessions healthy without babysitting headless OAuth tokens on a remote VM.
-- **Live tracking, alerts, and instant kill switch.** Watch every order, fill, log line, and Spot Chart in real time from web, mobile, Claude, or ChatGPT, and stop a strategy in one click.
-- **Optional Marketplace & BotSpot MCP.** Browse or clone strategies in the `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=marketplace_text>`_, or connect the free `BotSpot MCP server <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=mcp_text>`_ to run cloud backtests and manage live bots from Claude, ChatGPT, Codex, or Cursor.
+- **Live tracking, alerts, and instant kill switch.** Watch every order, fill, log line, and Spot Chart in real time from web, mobile, Claude, Codex, Antigravity, or ChatGPT, and stop a strategy in one click.
+- **Optional Marketplace & BotSpot MCP.** Browse or clone strategies in the `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=marketplace_text>`_, or connect the free `BotSpot MCP server <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=mcp_text>`_ to run cloud backtests and manage live bots from Claude, Codex, Antigravity, Cursor, or ChatGPT.
 
 .. tip::
 
@@ -319,10 +319,10 @@ Replit is a versatile platform that allows you to deploy applications quickly. F
 
       **Note:** Monitor the bot's performance regularly to ensure that it is functioning correctly and making profitable trades.
 
-Want Free Market Data, Cloud Backtests, and 1-Click Deploy Inside Claude or ChatGPT?
-------------------------------------------------------------------------------------
+Want Free Market Data, Cloud Backtests, and 1-Click Deploy Inside Claude, Codex, or Antigravity?
+------------------------------------------------------------------------------------------------
 
-Connect the free BotSpot MCP to give Claude, ChatGPT, Codex, or Cursor institutional news, SEC filings, tracked cloud backtests on Spot Charts, broker linking, and 1-click cloud deploy without needing local Python setup:
+Connect the free BotSpot MCP to give Claude, Codex, Antigravity, Cursor, VS Code, or ChatGPT (web or mobile) institutional news, SEC filings, tracked cloud backtests on Spot Charts, broker linking, and 1-click cloud deploy with zero local setup:
 
 .. include:: _snippets/botspot_mcp_callout.rst
 

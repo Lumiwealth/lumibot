@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: eb8639e4f38cd070d2ccd36997da37f4bd3d860efb5c6626bcfd363d5f2e8672 -->
+<!-- entry-source-sha256: bf0ed5826914fe302ac9a699e116fd1d53e9d79a26f172936762dc1abcdd2180 -->
 
 # LumiBot AI 交易框架
 
@@ -50,29 +50,21 @@ AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交�
 >
 > **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
-## 为你的智能体赋予超能力，免费连接
+## 连接你的 AI 助手并为智能体赋予超能力
 
-将 BotSpot MCP 接入 LumiBot 策略，即可使用经济数据、新闻、SEC 文件、Marketplace 策略和 Community 知识。
+**用 BotSpot MCP 为你的 LumiBot 智能体赋予超能力。** 一次免费连接 BotSpot MCP，即可在 Claude、Codex 和 Antigravity（以及 Cursor、VS Code 或 ChatGPT 网页版与手机端，无需本地配置）中获取免费市场与 SEC 财报数据、带 Spot Charts 图表的云端回测、实时订单追踪和一键券商连接与 24/7 云端部署。
 
-![为你的智能体赋予超能力，免费连接](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png)
+![面向 Claude、Codex、Antigravity 与 LumiBot 智能体的 BotSpot MCP](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-你的编程助手已连接 BotSpot？告诉它：“将这个 LumiBot 项目连接到 BotSpot MCP。”助手可以为你创建 API 密钥并保存配置。
+**[免费连接 MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
-**[连接你的智能体](https://lumibot.lumiwealth.com/botspot_mcp.html)**
-
-在策略目录中运行下面的命令，按提示登录并批准连接，然后重新启动策略。连接设置保存在项目的 `.env` 中；创建智能体时，LumiBot 会自动附加研究工具。在 `system_prompt` 中说明要研究什么，并要求注明来源、日期及历史数据的局限。
+如需直接在 Python 策略内启用研究工具，在策略目录运行以下命令（或告诉 Claude Code、Codex、Antigravity、Cursor：“将这个 LumiBot 项目连接到 BotSpot MCP。”）：
 
 ```bash
 lumibot connect botspot
 ```
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
-
-## 连接你的 AI 助手
-
-**为 Claude 或 ChatGPT 添加免费市场数据、云端回测与券商连接。** 一次免费连接 BotSpot MCP，即可让 AI 获取机构新闻、SEC 财报、带 Spot Charts 图表的云端回测与一键券商和云端部署（即使在 ChatGPT 网页版或手机端无需本地 Python 也能用，同样支持 Claude、Codex、Cursor 和 VS Code）。
-
-**[免费连接 MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
 
 ## 24/7 托管并运行你的策略
 

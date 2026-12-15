@@ -192,7 +192,7 @@ Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_
 - **Connect brokers through the website.** Avoid rebuilding secret storage, environment variables, broker account checks, and deployment configuration for every server.
 - **Start from backtested code.** Move the same Lumibot strategy from hosted backtesting to paper or live trading without rebuilding the infrastructure around it.
 - **Monitor what the bot is doing.** Review logs, trades, account state, alerts, and decisions in one place so you can understand why a strategy acted.
-- **Use AI and MCP with broker context.** BotSpot can work from the web app, your phone, Telegram, Discord, Claude, ChatGPT, Codex, Cursor, and other MCP clients while keeping the broker and strategy context together.
+- **Use AI and MCP with broker context.** BotSpot can work from the web app, your phone, Telegram, Discord, Claude, Codex, Antigravity, Cursor, ChatGPT, and other MCP clients while keeping the broker and strategy context together.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 

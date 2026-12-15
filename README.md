@@ -14,7 +14,7 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Deploy on BotSpot Cloud:** [24/7 Managed Hosting](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **BotSpot MCP:** [Claude, Codex & Antigravity](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -26,6 +26,7 @@ Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français
 - **Multiple asset classes:** stocks, options, futures, forex, crypto and prediction markets through [supported brokers](https://lumibot.lumiwealth.com/brokers.all.html).
 - **Free fundamental data:** SEC income statements, balance sheets, cash flow and ready-made ratios (P/E, margins, growth) as they were known on each date, so backtests never see the future. [Fundamental data](https://lumibot.lumiwealth.com/fundamentals.html).
 - **The decision reaches a broker.** Inspect the orders, fills and decision records. [How execution works](https://lumibot.lumiwealth.com/execution_gap.html).
+- **Deploy 24/7 on BotSpot Cloud or self-host:** run your exact strategy class locally, on your own VPS, or in seconds on managed cloud hosting with built-in data and automatic broker token refreshes. [Host & deploy 24/7](https://lumibot.lumiwealth.com/deployment.html).
 
 ## Three ways to build a strategy
 
@@ -158,46 +159,7 @@ python -m lumibot.example_strategies.ai_researcher_trader
 | :--- | :--- | :--- | :--- |
 | Weekly return leaderboard vs. Rob Grzesik | Your broker or a free practice account | **$50** to #1 above Rob (prize grows by $50 if unclaimed) | **$0** (Free, no credit card) |
 
-Looking for deeper training? [Explore the AI Trading Bootcamp](https://botspot.trade/courses/ai-trading-bootcamp?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=bootcamp). Prefer a hosted workspace? [Explore BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=hosted).
-
-<a id="strategy-botspot-research"></a>
-
-## Give your agents superpowers, for free
-
-**Add BotSpot MCP to your LumiBot strategy.** Your AI agents get economic data,
-news and SEC documents, Marketplace strategies and Community knowledge through
-one free connection.
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/readme/botspot_mcp_superpowers.png" alt="BotSpot MCP gives LumiBot agents Research, Marketplace and Community tools. Free to connect." width="640">
-</p>
-
-Already connected BotSpot to Codex, Claude Code or Cursor? Tell it:
-**“Connect this LumiBot project to BotSpot MCP.”** It can create the key and save
-the settings for you. **[Give your agents superpowers](https://lumibot.lumiwealth.com/botspot_mcp.html)**.
-
-Or connect from the directory containing `my_ai_strategy.py`:
-
-```bash
-lumibot connect botspot
-python my_ai_strategy.py
-```
-
-Approve the BotSpot sign-in when prompted. The connection saves
-`BOTSPOT_RESEARCH_MCP_URL` and `BOTSPOT_RESEARCH_MCP_TOKEN` in your project's
-`.env`. LumiBot loads them and attaches research tools **automatically** when
-`self.agents.create(...)` creates an agent. Keep that file out of Git.
-
-Tell the agent what to research. For example, add this to its `system_prompt`:
-
-```text
-Use BotSpot research tools to find evidence relevant to this strategy.
-Cite sources and dates, explain data gaps, and use only information
-available at the strategy time.
-```
-
-The [connection guide](https://lumibot.lumiwealth.com/botspot_mcp.html) explains
-assistant-led setup, manual key settings and available research tools.
+Looking for deeper training? [Explore the AI Trading Bootcamp](https://botspot.trade/courses/ai-trading-bootcamp?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=bootcamp). Prefer a hosted workspace? [Deploy on BotSpot Cloud](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=hosted).
 
 ## Backtest a strategy
 
@@ -231,18 +193,20 @@ MyStrategy.backtest(
 python my_strategy.py
 ```
 
+<a id="strategy-botspot-research"></a>
+
 ## Connect your AI assistant
 
 <table>
   <tr>
     <td width="64%" valign="middle">
       <strong>FREE BOTSPOT MCP</strong><br>
-      <h3>Add Free Market Data, Cloud Backtests, and Broker Linking to Claude or ChatGPT</h3>
-      <p>Connect the free BotSpot MCP once so your AI gets institutional news, SEC filings, tracked cloud backtests on Spot Charts, and 1-click broker &amp; cloud deploy. Works with Claude, ChatGPT (web or mobile with zero local Python setup), Codex, Cursor, or VS Code.</p>
+      <h3>Give your LumiBot agents superpowers</h3>
+      <p>Connect the free BotSpot MCP once to give Claude, Codex, Antigravity, or your LumiBot agents live market data, cloud backtests, and broker execution with zero local setup (also works with Cursor, VS Code, and ChatGPT web or mobile).</p>
       <ul>
-        <li><strong>Free market &amp; SEC data:</strong> institutional news, macro, and filings.</li>
-        <li><strong>Cloud backtests &amp; Spot Charts:</strong> tracked runs, live order tracking, and instant 24/7 deploy.</li>
-        <li><strong>1-click broker linking, Marketplace &amp; Community:</strong> connect accounts, copy, and share verified bots.</li>
+        <li><strong>Free Market &amp; SEC Data:</strong> institutional news, macro, filings, and Marketplace &amp; Community strategies.</li>
+        <li><strong>Cloud Backtests:</strong> tracked runs with shareable Spot Charts and logs.</li>
+        <li><strong>Live Order Tracking &amp; Broker Linking:</strong> 1-click broker setup and 24/7 cloud deploy.</li>
       </ul>
       <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=readme_mcp_card_cta">Connect Free MCP &#8594;</a></strong></p>
     </td>
@@ -254,7 +218,16 @@ python my_strategy.py
   </tr>
 </table>
 
-Free to connect (hosted usage depends on your plan) · Local-only? Install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills) · In-strategy research tools: [give your agents BotSpot MCP superpowers](#strategy-botspot-research).
+**Attach BotSpot MCP directly inside your Python strategy:** run one command from the directory containing `my_ai_strategy.py` (or tell Claude Code, Codex, Antigravity, or Cursor: *"Connect this LumiBot project to BotSpot MCP"*):
+
+```bash
+lumibot connect botspot
+python my_ai_strategy.py
+```
+
+Approve the BotSpot sign-in when prompted. The connection saves `BOTSPOT_RESEARCH_MCP_URL` and `BOTSPOT_RESEARCH_MCP_TOKEN` in your project's `.env`. LumiBot loads them and attaches research tools **automatically** when `self.agents.create(...)` creates an agent. Keep that file out of Git. Add your research goal inside `system_prompt`, or read the [BotSpot MCP connection guide](https://lumibot.lumiwealth.com/botspot_mcp.html).
+
+Free to connect (hosted usage depends on your plan) · Local-only? Install the free [LumiBot trading skills](https://github.com/Lumiwealth/lumibot-trading-skills).
 
 ## Build a hybrid strategy
 
@@ -317,13 +290,13 @@ trader.run_all()
 
 Start with paper trading. When you are ready for live trading, use the same strategy class and switch your broker account/configuration intentionally.
 
-## Host and run your strategy 24/7
+## Deploy on BotSpot Cloud or self-host 24/7
 
-Once your strategy works in backtests and paper trading, choose how to keep it running:
+Once your strategy works in backtests and paper trading, choose how to keep it running 24/7 without keeping your laptop open:
 
-- **Local terminal:** quick for short tests while you monitor logs on your machine.
+- **Managed cloud hosting (BotSpot Cloud):** deploy your exact LumiBot code in seconds for less than a dedicated VPS, with built-in market data, automatic broker token refreshes, live order tracking, alerts, and an instant kill switch.
 - **Self-hosted VPS (Render or Replit):** own the server, scheduler, environment variables, and uptime. See the [full hosting and deployment guide](https://lumibot.lumiwealth.com/deployment.html).
-- **Managed cloud hosting (BotSpot Cloud):** deploy in seconds for less than a dedicated VPS, with built-in market data, automatic broker token refreshes, live alerts, and your exact LumiBot code.
+- **Local terminal:** quick for short tests while you monitor logs on your machine.
 
 <table>
   <tr>

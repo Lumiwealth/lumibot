@@ -18,6 +18,14 @@
 - Keep shared README/homepage messaging consistent. Inspect the documentation locale inventory when changing a translated page; update existing catalogs/pages together. Do not invent new translated routes when none exist.
 - Run the entry-page and localization checks, build the affected documentation, and review desktop/mobile and light/dark rendering before publication. A matching fingerprint checks freshness, not translation quality.
 
+## Legal & Compliance Guardrails (ABSOLUTE)
+
+- **Competition & Giveaway Banners (`README.md`, localized `README.*.md`, `docsrc/`):** Every competition or cash-prize promotion banner MUST include adjacent eligibility and Official Rules disclosures (`No purchase necessary`, `18+`, `Void where prohibited`, sponsor `Lumiwealth, Inc.`, and a direct link to `https://botspot.trade/terms`).
+- **Open-Source GNU GPL v3 Boundary:** Preserve the explicit GNU General Public License v3 (`GPL v3`) `"AS IS"` / no-warranty license notice in `README.md` and localized summaries. Never describe LumiBot as warranted commercial advisory software.
+- **Non-Investment-Advice & CFTC `17 CFR 4.41` Hypothetical Performance:** Every README and public promotional docs surface MUST preserve clear disclosures that LumiBot is educational and software tooling only, is not investment advice, that Lumiwealth, Inc. is not a registered investment adviser, broker-dealer, or commodity trading advisor, that trading involves substantial risk of loss, and that backtested/historical results are hypothetical (`17 CFR 4.41`) and do not guarantee future performance.
+- **Zero Performance Hype:** Never add `"guaranteed profit"`, `"guaranteed returns"`, `"proven strategy"`, `"winning strategy"`, or `"risk-free"` claims to `README.md`, localized READMEs, or Sphinx docs.
+- **Guard Test:** Any edit touching README competition banners or footer disclaimers MUST keep `tests/test_readme_compliance.py` and `tests/test_docs_coding_assistant_and_comparisons.py` (including refreshed `entry-source-sha256` across all 8 localized `README.<lang>.md` files) green.
+
 # Capability first: agents may use undated sources; live trading has no date rules (Rob, 2026-10-22)
 
 - Never make LumiBot agents less capable to look safer. Do not add an instruction, tool filter or gate that blocks ordinary research without a concrete failure behind it.

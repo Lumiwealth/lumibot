@@ -158,6 +158,8 @@ python -m lumibot.example_strategies.ai_researcher_trader
 | :--- | :--- | :--- | :--- |
 | Weekly return leaderboard vs. Rob Grzesik | Your broker or a free practice account | **$50** to #1 above Rob (unclaimed prizes roll over) | **$0** (Free, no credit card) |
 
+*No purchase necessary. Open to eligible entrants 18+. Void where prohibited. Sponsored by Lumiwealth, Inc. Official Rules, Terms of Service, and Risk Disclosures: [https://botspot.trade/terms](https://botspot.trade/terms).*
+
 Looking for deeper training? [Explore the AI Trading Bootcamp](https://botspot.trade/courses/ai-trading-bootcamp?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=bootcamp). Prefer a hosted workspace? [Explore BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=hosted).
 
 <a id="strategy-botspot-research"></a>
@@ -420,13 +422,15 @@ Lumibot can mirror its local parquet caches to AWS S3. See `docs/remote_cache.md
 
 ## Disclaimer
 
-This software is provided for educational and informational purposes only. It is not financial advice and does not constitute a recommendation to buy or sell any security. Lumibot and BotSpot are not registered broker-dealers or financial advisors. Algorithmic trading involves substantial risk of loss, including the possibility of losses greater than your initial investment. Software bugs and errors can lead to rapid financial losses. Past backtest performance does not guarantee future results. Use this software at your own risk. You are solely responsible for compliance with all applicable laws and regulations regarding the assets you choose to trade.
+LumiBot is open-source software provided for educational and software tooling purposes only. It is not investment advice and does not constitute a recommendation to buy, sell, or hold any security, option, futures contract, currency, cryptocurrency, or other financial instrument. Lumiwealth, Inc. (sponsor of LumiBot and operator of BotSpot) is not a registered investment adviser, broker-dealer, or commodity trading advisor.
 
-Affiliate disclosure: some provider links or promo codes, including ThetaData, may support continued Lumibot development.
+Trading involves substantial risk of loss, including the possibility of losses greater than your initial investment, and software bugs or market disruptions can lead to rapid financial losses. Backtested and historical results are hypothetical (`17 CFR 4.41`) and do not guarantee future performance. Use this software at your own risk. You are solely responsible for your trading decisions and for compliance with all applicable laws and regulations. Full Terms of Service, Official Competition Rules, and Risk Disclosures: [https://botspot.trade/terms](https://botspot.trade/terms).
+
+Affiliate disclosure: some provider links or promo codes may support continued LumiBot development.
 
 ## License
 
-GNU General Public License v3.0 - [View License](LICENSE)
+LumiBot is open-source software licensed under the GNU General Public License v3.0 (GNU GPL v3), provided **"AS IS"** with no warranty of any kind, express or implied. See [LICENSE](LICENSE) for full terms.
 
 ## Contribute
 

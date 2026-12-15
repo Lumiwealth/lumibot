@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: a106ac4fa25a77dea644f1f73812d480fbd0071423df2307746149c58071faef -->
+<!-- entry-source-sha256: ec685211444f4d813ffe1171d9d957ec0dcfaa4bf6abdef87ee163c8c83d2633 -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ Los ejemplos de IA requieren credenciales del modelo; las llamadas pueden tener 
 > | Clasificación semanal contra Rob Grzesik | Tu bróker o una cuenta de práctica gratuita | **$50** para el #1 que supere a Rob (premio acumulable) | **$0** (Gratis, sin tarjeta) |
 >
 > **[Unirse gratis a la competencia →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *No se requiere compra. Abierto a participantes elegibles de 18+. Nulo donde esté prohibido. Patrocinado por Lumiwealth, Inc. Reglas Oficiales, Términos de Servicio y Divulgaciones de Riesgo: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Dale superpoderes a tus agentes, gratis
 
@@ -84,4 +86,4 @@ lumibot connect botspot
 
 [Ejemplos de Python](https://lumibot.lumiwealth.com/examples.html) · [Ejemplos de IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Brókers](https://lumibot.lumiwealth.com/brokers.all.html) · [Datos fundamentales](https://lumibot.lumiwealth.com/fundamentals.html) · [Alojamiento 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-El trading implica riesgo y puede causar pérdidas. Una simulación histórica no garantiza rentabilidad.
+Software de código abierto bajo licencia GNU GPL v3 (tal cual, sin garantía), solo para fines educativos y herramientas de software, no asesoramiento de inversión. Lumiwealth, Inc. no es un asesor de inversiones registrado, bróker ni asesor de materias primas. El trading implica un riesgo sustancial de pérdida; los backtests y resultados históricos son hipotéticos (17 CFR 4.41) y no garantizan rendimientos futuros. Términos y riesgos: [https://botspot.trade/terms](https://botspot.trade/terms).

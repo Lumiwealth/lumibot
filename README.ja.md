@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: a106ac4fa25a77dea644f1f73812d480fbd0071423df2307746149c58071faef -->
+<!-- entry-source-sha256: ec685211444f4d813ffe1171d9d957ec0dcfaa4bf6abdef87ee163c8c83d2633 -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ AI の例にはモデルの認証情報が必要で、呼び出しには料金�
 > | Rob Grzesik との週間リターン対決 | 自分のブローカー口座または無料模擬口座 | Rob を上回る 1 位に **$50**（繰越賞金あり） | **$0**（無料、クレジットカード不要） |
 >
 > **[無料競技会に参加する →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *購入不要。18+ 歳の適格な参加者が対象、禁止地域では無効です。主催：Lumiwealth, Inc. 公式ルール・利用規約・リスク開示：[https://botspot.trade/terms](https://botspot.trade/terms)。*
 
 ## エージェントにスーパーパワーを。接続は無料
 
@@ -84,4 +86,4 @@ lumibot connect botspot
 
 [Python の例](https://lumibot.lumiwealth.com/examples.html) · [AI の例](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [ブローカー](https://lumibot.lumiwealth.com/brokers.all.html) · [ファンダメンタルデータ](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 ホスティング](https://lumibot.lumiwealth.com/deployment.html)
 
-取引には損失のリスクがあります。過去のシミュレーションは利益を保証しません。
+本オープンソースソフトウェアは GNU GPL v3 のもと現状有姿（AS IS、無保証）で提供され、教育およびソフトウェアツール用途のみを目的とし、投資助言ではありません。Lumiwealth, Inc. は登録投資助言業者、ブローカー・ディーラー、商品取引顧問ではありません。取引には重大な損失リスクがあり、バックテストおよび過去の結果は仮想的（17 CFR 4.41）であり将来の成績を保証しません。利用規約とリスク開示：[https://botspot.trade/terms](https://botspot.trade/terms)。

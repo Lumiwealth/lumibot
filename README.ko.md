@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: a106ac4fa25a77dea644f1f73812d480fbd0071423df2307746149c58071faef -->
+<!-- entry-source-sha256: ec685211444f4d813ffe1171d9d957ec0dcfaa4bf6abdef87ee163c8c83d2633 -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 > | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (이월 상금) | **$0** (무료, 카드 불필요) |
 >
 > **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *구매 불필요. 만 18+ 세 이상 적격 참가자 대상이며 금지 지역에서는 무효입니다. 주최: Lumiwealth, Inc. 공식 규칙, 이용약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## 에이전트에 슈퍼파워를 더하세요, 무료 연결
 
@@ -84,4 +86,4 @@ lumibot connect botspot
 
 [Python 예제](https://lumibot.lumiwealth.com/examples.html) · [AI 예제](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [브로커](https://lumibot.lumiwealth.com/brokers.all.html) · [펀더멘털 데이터](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 호스팅](https://lumibot.lumiwealth.com/deployment.html)
 
-거래에는 손실 위험이 있습니다. 과거 시뮬레이션은 수익을 보장하지 않습니다.
+본 오픈소스 소프트웨어는 GNU GPL v3 라이선스에 따라 있는 그대로(AS IS, 무보증) 제공되며 교육 및 소프트웨어 도구 목적 전용으로 투자 자문이 아닙니다. Lumiwealth, Inc.는 등록 투자자문사, 브로커-딜러 또는 상품거래자문사(CTA)가 아닙니다. 거래에는 상당한 손실 위험이 따르며 백테스트 및 과거 성과는 가상 결과(17 CFR 4.41)로서 미래 수익을 보장하지 않습니다. 전체 약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms).

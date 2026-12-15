@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: a106ac4fa25a77dea644f1f73812d480fbd0071423df2307746149c58071faef -->
+<!-- entry-source-sha256: ec685211444f4d813ffe1171d9d957ec0dcfaa4bf6abdef87ee163c8c83d2633 -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ Les exemples IA nécessitent les identifiants du modèle ; les appels peuvent ê
 > | Classement hebdomadaire face à Rob Grzesik | Votre courtier ou un compte de démo gratuit | **50 $** pour le #1 devant Rob (prime reportable) | **0 $** (Gratuit, sans carte) |
 >
 > **[Rejoindre la compétition gratuite →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *Aucun achat requis. Ouvert aux participants éligibles de 18+. Nul là où la loi l'interdit. Organisé par Lumiwealth, Inc. Règlement officiel, Conditions d'utilisation et Avertissements sur les risques : [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Donnez des superpouvoirs à vos agents, gratuitement
 
@@ -84,4 +86,4 @@ lumibot connect botspot
 
 [Exemples Python](https://lumibot.lumiwealth.com/examples.html) · [Exemples IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Courtiers](https://lumibot.lumiwealth.com/brokers.all.html) · [Données fondamentales](https://lumibot.lumiwealth.com/fundamentals.html) · [Hébergement 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-Le trading comporte un risque de perte. Une simulation historique n'est pas une garantie de rendement.
+Logiciel open source sous licence GNU GPL v3 (fourni en l'état, sans garantie), à vocation éducative et logicielle uniquement, ne constituant pas un conseil en investissement. Lumiwealth, Inc. n'est ni conseiller en investissement agréé, ni courtier, ni conseiller en matières premières. Le trading comporte un risque substantiel de perte ; les backtests et résultats historiques sont hypothétiques (17 CFR 4.41) et ne garantissent pas les performances futures. Conditions complètes : [https://botspot.trade/terms](https://botspot.trade/terms).

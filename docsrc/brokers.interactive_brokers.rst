@@ -6,8 +6,6 @@ Interactive Brokers API Trading with LumiBot
 
 Interactive Brokers is a brokerage firm that operates in most countries around the world. It's a great choice for investing and trading, especially if you don't have access to other supported platforms.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 **Note:** If you have access to other supported brokers, compare their fee structures to see which one offers the best deal for you.
 
 .. note::
@@ -25,6 +23,8 @@ Interactive Brokers is a brokerage firm that operates in most countries around t
       IB_ACCOUNT_ID=your_account_id
    
    That's it! LumiBot handles the rest automatically.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Market Data Subscriptions
 -------------------------
@@ -152,7 +152,7 @@ Example Strategy
   trader.add_strategy(strategy)
   trader.run_all()
 
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

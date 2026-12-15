@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 7b008189adfb6bf46412cf6781c089ee7925def21b592c96eea0b2e90bcad9a3 -->
+<!-- entry-source-sha256: a106ac4fa25a77dea644f1f73812d480fbd0071423df2307746149c58071faef -->
 
 # LumiBot AI 交易框架
 
@@ -8,7 +8,7 @@
 
 LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编写 Python 交易规则，让 AI 智能体做决策，或结合两者。框架支持历史回测、决策与交易记录，以及模拟盘或实盘券商连接。
 
-**完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **免费每周竞赛（赢取 $50）：** [免费参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)
+**免费每周竞赛（赢取 $50）：** [免费参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 这是英文 README 和文档首页的本地化摘要。完整代码与详细说明请参阅 [English README](README.md) 和[文档](https://lumibot.lumiwealth.com/)。
 
@@ -38,6 +38,18 @@ lumibot demo
 
 AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交易需要相应券商的账户和凭据。查看 [AI 示例](README.md#run-your-first-ai-backtest)、[CLI 配置](https://lumibot.lumiwealth.com/cli.html)和[运行模式](https://lumibot.lumiwealth.com/strategy_run_modes.html)。回测结果不保证未来表现。
 
+## 免费每周 AI 交易竞赛（赢取 $50）
+
+> **每周赢取 $50 · 本周你能在 AI 交易中击败我吗？**
+>
+> 使用你的券商账户或免费模拟账户，与 LumiBot 创始人 Rob Grzesik 实时同场竞技。击败当周收益即可赢取 $50 现金奖励（无人击败时奖金滚存）。
+>
+> | 赛制 | 参赛账户 | 奖金 | 费用 |
+> | :--- | :--- | :--- | :--- |
+> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（滚存奖金） | **$0**（免费，无需信用卡） |
+>
+> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+
 ## 为你的智能体赋予超能力，免费连接
 
 将 BotSpot MCP 接入 LumiBot 策略，即可使用经济数据、新闻、SEC 文件、Marketplace 策略和 Community 知识。
@@ -58,27 +70,15 @@ lumibot connect botspot
 
 ## 连接你的 AI 助手
 
-**让 Claude、ChatGPT 或 Codex 帮你构建并回测 LumiBot 策略。** 免费连接一次 BotSpot MCP，即可让 Claude、ChatGPT、Codex、Cursor 或 VS Code 编写有效的 LumiBot 策略、运行带图表的云端回测、获取免费新闻与 SEC 财报，并直接连接券商账户。编程助手帮助你编写和测试代码；策略内的智能体负责运行时的交易决策。
+**把 Claude、ChatGPT 或 Codex 变成你的交易机器人开发助手。** 60 秒免费连接 BotSpot MCP（支持 Claude、ChatGPT、Codex、Cursor 或 VS Code），让你的 AI 助手编写 LumiBot 代码、运行云端回测、获取 SEC 财报并关联券商。编程助手负责写代码，策略内的智能体负责运行时的交易决策。
 
-**[连接你的 AI 助手 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
+**[免费连接 MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
 
 ## 24/7 托管并运行你的策略
 
-同一套 LumiBot 策略代码可在本地终端快速测试、自行部署在 Render 或 Replit（[托管与部署指南](https://lumibot.lumiwealth.com/deployment.html)），或使用 BotSpot Cloud 全托管云端运行，免去维护服务器、定时任务和手动刷新券商令牌的麻烦。
+**合上笔记本电脑，你的 LumiBot 依然 24/7 自动交易。** 上传你在本地写好的 LumiBot 代码，我们替你处理服务器、定时任务、券商登录、实时提醒和一键停止开关；或者按[托管指南](https://lumibot.lumiwealth.com/deployment.html)自行部署到 Render 或 Replit。
 
-**[部署你的策略 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [完整托管指南](https://lumibot.lumiwealth.com/deployment.html)
-
-## 免费每周 AI 交易竞赛（赢取 $50）
-
-> **每周赢取 $50 · 你的交易机器人能击败 LumiBot 创始人吗？**
->
-> 使用你自己的券商账户或免费模拟账户参加每周免费的 AI 交易竞赛，与 LumiBot 创始人 Rob Grzesik 同场竞技。拿下第 1 名并击败 Rob 的当周收益即可赢取 $50 现金奖励（无人击败 Rob 时奖金自动滚存累积）。
->
-> | 赛制 | 参赛账户 | 奖金 | 费用 |
-> | :--- | :--- | :--- | :--- |
-> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（滚存奖金） | **$0**（免费，无需信用卡） |
->
-> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+**[部署我的机器人 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [完整托管指南](https://lumibot.lumiwealth.com/deployment.html)
 
 ## 继续探索
 

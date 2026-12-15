@@ -6,8 +6,6 @@ Futures Brokers for LumiBot
 
 Trade CME futures from a LumiBot strategy or AI agent with one of these brokers. The strategy code stays the same; only the broker settings change.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. list-table:: Futures brokers
    :header-rows: 1
    :widths: 26 30 22 22
@@ -43,7 +41,7 @@ Interactive Brokers also trades stocks, options and forex, so it appears under t
 
 To backtest a futures strategy before you connect a broker, see :doc:`Databento <backtesting.databento>`, :doc:`Interactive Brokers history <backtesting.ibkr>` and :doc:`futures`.
 
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

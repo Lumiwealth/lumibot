@@ -100,6 +100,12 @@ team. To run that existing example directly:
 
    python -m lumibot.example_strategies.ai_researcher_trader
 
+.. include:: _snippets/botspot_competition_callout.rst
+
+.. container:: lumibot-bootcamp-inline-note
+
+   Looking for structured training with Rob Grzesik? Explore the `AI Trading Bootcamp <https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp>`_.
+
 .. _strategy-botspot-research:
 
 Give your agents superpowers, for free
@@ -142,23 +148,6 @@ Tell the agent what to research. For example, add this to its ``system_prompt``:
 See :doc:`the connection guide <botspot_mcp>` for the assistant-led setup,
 manual key settings and available research tools.
 
-.. _connect-your-ai-assistant:
-
-Connect your AI assistant
-**************************
-
-**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
-research data and tools to build, backtest and deploy strategies. The assistant
-helps write and test your code; agents **inside** your strategy make its trading
-decisions while it runs.
-
-.. include:: _snippets/botspot_mcp_callout.rst
-
-Connecting is free; hosted usage depends on your plan.
-For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
-Your running strategy's agents can get research tools too:
-:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
-
 .. _first-python-backtest:
 
 Build a Python strategy
@@ -191,6 +180,23 @@ on its first iteration and holds them. Save it as ``my_strategy.py``:
 
 See :doc:`getting_started` for setup and :doc:`examples` for indicators,
 options and other Python strategies.
+
+.. _connect-your-ai-assistant:
+
+Connect your AI assistant
+**************************
+
+**Build faster with BotSpot MCP.** Give your coding assistant LumiBot skills,
+research data and tools to build, backtest and deploy strategies. The assistant
+helps write and test your code; agents **inside** your strategy make its trading
+decisions while it runs.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Connecting is free; hosted usage depends on your plan.
+For local coding help, :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>`.
+Your running strategy's agents can get research tools too:
+:ref:`give them BotSpot MCP superpowers <strategy-botspot-research>`.
 
 .. _first-hybrid-strategy:
 
@@ -246,12 +252,6 @@ Explore the framework
       **API and comparisons**
 
       :doc:`Strategy API <strategy_api_overview>` · :doc:`Reusable components <standalone_components>` · :doc:`Compare frameworks <ai_trading_project_comparison>`
-
-.. include:: _snippets/botspot_competition_callout.rst
-
-.. container:: lumibot-bootcamp-inline-note
-
-   Looking for structured training with Rob Grzesik? Explore the `AI Trading Bootcamp <https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp>`_.
 
 Table of Contents
 *****************

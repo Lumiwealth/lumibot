@@ -30,7 +30,7 @@ the input first. This trades the former full-backtest precomputation speedup for
 temporal correctness. Repeated unchanged inputs still reuse computation, but
 checking the observed-input fingerprint takes time proportional to history size.
 
-.. include:: _snippets/botspot_mcp_callout.rst
+.. include:: _snippets/botspot_competition_callout.rst
 
 Built-in pandas-ta-classic passthrough
 --------------------------------------
@@ -162,7 +162,7 @@ Missing intraday data cannot silently use daily bars. Requests for another
 timeframe use the data source's historical-price method, including its resampling
 and availability rules.
 
-.. include:: _snippets/botspot_competition_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 API reference
 -------------

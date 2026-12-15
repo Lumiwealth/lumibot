@@ -16,7 +16,7 @@ historical data, inspect what it would have done, tighten the rules around
 cash, positions, risk, and order submission, then move the same strategy toward
 paper or live trading when it is ready.
 
-.. include:: _snippets/botspot_mcp_callout.rst
+.. include:: _snippets/botspot_competition_callout.rst
 
 Quick Comparison
 ****************
@@ -142,7 +142,7 @@ does something more practical: it forces the agent, tools, prompts, Python
 guardrails, and broker-facing order logic to run through a repeatable trading
 lifecycle before you trust it with real execution.
 
-.. include:: _snippets/botspot_competition_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 **************************

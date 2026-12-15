@@ -4,8 +4,6 @@ Backtesting Trading Strategies in Python with LumiBot
 .. meta::
    :description: Backtest Python trading strategies with LumiBot using Yahoo, ThetaData, Polygon, Databento, Interactive Brokers, Polymarket, Kalshi, or your own data.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Choose a backtesting source from the strategy's asset class and required bar
 interval:
 
@@ -79,6 +77,8 @@ in Python. **An environment setting takes precedence over the class in code.**
 See :ref:`Choose your backtest data <backtest-data-source-selection>` for examples,
 defaults, and help with an unexpected provider.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 Managed Backtesting on BotSpot
 ==============================
 
@@ -109,8 +109,6 @@ This matters if you want:
 - backtest/live parity for agent-driven strategies
 
 See :doc:`agents` for the full agent runtime guide and usage examples.
-
-.. include:: _snippets/botspot_competition_callout.rst
 
 Files Generated from Backtesting
 ================================
@@ -215,3 +213,5 @@ Do backtest results tell me how a strategy will do live?
 --------------------------------------------------------
 
 No. A backtest replays past data with simulated fills. Live results can be different because of real fills, costs, missing data and changing markets. Use a backtest to find problems and compare ideas, not as a forecast.
+
+.. include:: _snippets/botspot_mcp_callout.rst

@@ -6,8 +6,6 @@ LumiBot Python Trading Examples
 
 This page contains practical code examples for common Lumibot tasks. These examples cover stocks, options, crypto, futures, and advanced features like the PerplexityHelper for AI-powered trading decisions.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Traditional Python strategies
 -----------------------------
 
@@ -52,6 +50,8 @@ Choose a first runnable example
   clearly separates documented live and backtesting paths.
 * **Futures:** :doc:`backtesting.databento` shows a complete historical runner
   and its dataset requirements.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 AI Agents
 ---------
@@ -551,6 +551,8 @@ Handle cases where desired expiration might not be available:
 
     strikes = call_chains.get(expiration_str)
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Options Strategies with OptionsHelper
 -------------------------------------
 
@@ -982,8 +984,6 @@ Query with a custom JSON schema for structured results:
                 order = self.create_order(asset, 150, "buy")
                 self.submit_order(order)
                 break
-
-.. include:: _snippets/botspot_competition_callout.rst
 
 Frequently asked questions
 --------------------------

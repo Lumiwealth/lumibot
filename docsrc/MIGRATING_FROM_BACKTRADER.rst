@@ -12,8 +12,6 @@ The API mapping below was checked against the linked Backtrader source and the
 current LumiBot source on September 8, 2026. It makes no claim that Backtrader is
 abandoned or that every broker, asset, and Python version has identical support.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Map the lifecycle
 -----------------
 
@@ -42,6 +40,8 @@ Map the lifecycle
    * - ``Cerebro.adddata`` and ``Cerebro.run``
      - Data source and ``MyStrategy.backtest``
      - ``Trader`` is the broker-run orchestrator, not a replacement historical data feed.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 A small allocation example
 --------------------------
@@ -145,7 +145,7 @@ class in place of ``YahooDataBacktesting`` to ``backtest``. Broker authenticatio
 account permissions, supported order types, and data access still need setup.
 See :doc:`deployment` and the relevant broker documentation.
 
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Add AI only after the port is understood
 ----------------------------------------

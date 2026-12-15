@@ -1088,18 +1088,18 @@ ALL_THREE_CARDS = [
         "id": "mcp",
         "component": "mcp",
         "eyebrow": "FREE BOTSPOT MCP",
-        "title": "Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies",
+        "title": "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder",
         "copy": "Default MCP copy",
-        "cta": "Connect Your AI Assistant \u2192",
+        "cta": "Connect Free MCP \u2192",
         "href": "https://botspot.trade/agents",
     },
     {
         "id": "hosting",
         "component": "hosting",
         "eyebrow": "BOTSPOT CLOUD HOSTING",
-        "title": "Run Your LumiBot Strategy 24/7 Without Babysitting Servers or Cron Jobs",
+        "title": "Close Your Laptop. Your LumiBot Keeps Trading 24/7.",
         "copy": "Default hosting copy",
-        "cta": "Deploy Your Strategy \u2192",
+        "cta": "Deploy My Bot \u2192",
         "href": "https://botspot.trade/agents?utm_source=documentation&utm_content=hosting_card",
     },
     {
@@ -1107,9 +1107,9 @@ ALL_THREE_CARDS = [
         "component": "competition",
         "badge": "WIN $50 EVERY WEEK",
         "eyebrow": "FREE WEEKLY AI TRADING COMPETITION",
-        "title": "Think Your Bot Can Beat the Creator of LumiBot? Win $50",
+        "title": "Can You Beat Me at AI Trading This Week?",
         "copy": "Default competition copy",
-        "cta": "Enter the Competition Free \u2192",
+        "cta": "Join Free Competition \u2192",
         "href": "https://botspot.trade/challenges?utm_source=documentation&utm_content=competition_card",
     },
 ]
@@ -1120,9 +1120,9 @@ def test_component_abc_flags_evaluate_only_when_matching_card_is_present():
     res = _run_component_abc(
         [ALL_THREE_CARDS[0]],
         {
-            "lumibot_docs_mcp_card_abc_v1": "skip_setup",
-            "lumibot_docs_hosting_card_abc_v1": "close_laptop",
-            "lumibot_docs_competition_card_abc_v1": "rollover_jackpot",
+            "lumibot_docs_mcp_card_abc_v1": "skip_debugging",
+            "lumibot_docs_hosting_card_abc_v1": "no_devops",
+            "lumibot_docs_competition_card_abc_v1": "rollover_bounty",
         },
     )
     called_keys = [c["key"] for c in res["flagCalls"]]
@@ -1135,23 +1135,23 @@ def test_component_abc_flags_evaluate_only_when_matching_card_is_present():
     "component, flag_key, arm, expected_title, expected_cta",
     [
         ("mcp", "lumibot_docs_mcp_card_abc_v1", "control",
-         "Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies", "Connect Your AI Assistant \u2192"),
-        ("mcp", "lumibot_docs_mcp_card_abc_v1", "skip_setup",
-         "Build, Backtest, and Deploy LumiBot Bots Without Wiring Data or Servers", "Connect BotSpot MCP Free \u2192"),
-        ("mcp", "lumibot_docs_mcp_card_abc_v1", "superpowers",
-         "Give Claude and Codex Live Market Data, Cloud Backtests, and Broker Tools", "Add Free MCP Tools \u2192"),
+         "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder", "Connect Free MCP \u2192"),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "skip_debugging",
+         "Stop Copy-Pasting Docs Into Claude and ChatGPT", "Connect Your AI Free \u2192"),
+        ("mcp", "lumibot_docs_mcp_card_abc_v1", "ship_faster",
+         "Write, Backtest, and Deploy LumiBot Bots Straight From Claude or Codex", "Add Free MCP Tools \u2192"),
         ("hosting", "lumibot_docs_hosting_card_abc_v1", "control",
-         "Run Your LumiBot Strategy 24/7 Without Babysitting Servers or Cron Jobs", "Deploy Your Strategy \u2192"),
-        ("hosting", "lumibot_docs_hosting_card_abc_v1", "close_laptop",
-         "Close Your Laptop and Keep Your LumiBot Trading on Schedule", "Host on BotSpot Cloud \u2192"),
-        ("hosting", "lumibot_docs_hosting_card_abc_v1", "same_code",
-         "Bring Your LumiBot Code to Managed Cloud Hosting in Minutes", "Start Hosting Free \u2192"),
+         "Close Your Laptop. Your LumiBot Keeps Trading 24/7.", "Deploy My Bot \u2192"),
+        ("hosting", "lumibot_docs_hosting_card_abc_v1", "no_devops",
+         "Run Your LumiBot 24/7 Without Touching a Server", "Host on BotSpot Cloud \u2192"),
+        ("hosting", "lumibot_docs_hosting_card_abc_v1", "cheaper_scale",
+         "Stop Paying for Idle Servers Just to Run One Trading Bot", "Start Cloud Hosting \u2192"),
         ("competition", "lumibot_docs_competition_card_abc_v1", "control",
-         "Think Your Bot Can Beat the Creator of LumiBot? Win $50", "Enter the Competition Free \u2192"),
-        ("competition", "lumibot_docs_competition_card_abc_v1", "prove_strategy",
-         "Put Your LumiBot Strategy Against Rob Grzesik for a $50 Cash Bounty", "Challenge Rob Free \u2192"),
-        ("competition", "lumibot_docs_competition_card_abc_v1", "rollover_jackpot",
-         "Beat Rob's Weekly Return and Claim the $50 AI Trading Bounty", "Claim Your Free Spot \u2192"),
+         "Can You Beat Me at AI Trading This Week?", "Join Free Competition \u2192"),
+        ("competition", "lumibot_docs_competition_card_abc_v1", "watch_and_win",
+         "Watch Me Trade With AI Live, Then Beat Me for $50", "Claim Your Free Spot \u2192"),
+        ("competition", "lumibot_docs_competition_card_abc_v1", "rollover_bounty",
+         "Beat the Creator of LumiBot and Take the $50 Bounty", "Challenge Rob Free \u2192"),
     ],
 )
 def test_component_abc_swaps_copy_stamps_utm_and_tracks_clicks(component, flag_key, arm, expected_title, expected_cta):
@@ -1180,9 +1180,9 @@ def test_component_abc_preserves_running_challenge_684550_footer_url_and_support
         "component": "competition",
         "badge": "WIN $50 EVERY WEEK",
         "eyebrow": "FREE WEEKLY AI TRADING COMPETITION",
-        "title": "Beat Rob in the Free Weekly AI Trading Competition",
+        "title": "Can You Beat Me at AI Trading This Week?",
         "copy": "Default footer copy",
-        "cta": "Enter the Competition Free \u2192",
+        "cta": "Join Free Competition \u2192",
         "href": FOOTER_CHALLENGE_URL,
         "footerChallengeLink": True,
     }
@@ -1190,37 +1190,37 @@ def test_component_abc_preserves_running_challenge_684550_footer_url_and_support
         [footer_card],
         {
             CHALLENGE_FLAG: "challenge",
-            "lumibot_docs_competition_card_abc_v1": "rollover_jackpot",
+            "lumibot_docs_competition_card_abc_v1": "rollover_bounty",
         },
     )
     # #684550 owns the footer link's utm_exp_flag when challenge arm is active.
     assert "utm_exp_flag=lumibot_docs_challenge_ab_v1" in res["cards"]["footer"]["ctaHref"]
     assert "utm_exp_arm=challenge" in res["cards"]["footer"]["ctaHref"]
-    assert res["cards"]["footer"]["title"] == "Beat Rob's Weekly Return and Claim the $50 AI Trading Bounty"
+    assert res["cards"]["footer"]["title"] == "Beat the Creator of LumiBot and Take the $50 Bounty"
     assert res["clicks"][0]["ab_component"] == "competition"
     assert res["clicks"][0]["ab_flag"] == "lumibot_docs_competition_card_abc_v1"
-    assert res["clicks"][0]["ab_variant"] == "rollover_jackpot"
+    assert res["clicks"][0]["ab_variant"] == "rollover_bounty"
 
     # Localhost preview swaps all 3 components with ZERO PostHog calls.
     local = _run_component_abc(
         ALL_THREE_CARDS,
         {},
         host="http://127.0.0.1:8765",
-        path="/index.html?mcp_ab=skip_setup&hosting_ab=close_laptop&competition_ab=rollover_jackpot",
+        path="/index.html?mcp_ab=skip_debugging&hosting_ab=no_devops&competition_ab=rollover_bounty",
         flag_callbacks=0,
     )
     assert local["flagCalls"] == []
     assert local["clicks"] == []
-    assert local["cards"]["mcp"]["activeArm"] == "skip_setup"
-    assert local["cards"]["hosting"]["activeArm"] == "close_laptop"
-    assert local["cards"]["competition"]["activeArm"] == "rollover_jackpot"
+    assert local["cards"]["mcp"]["activeArm"] == "skip_debugging"
+    assert local["cards"]["hosting"]["activeArm"] == "no_devops"
+    assert local["cards"]["competition"]["activeArm"] == "rollover_bounty"
 
     # Production host ignores localhost preview query params when flags are unset.
     prod = _run_component_abc(
         ALL_THREE_CARDS,
         {},
         host="https://lumibot.lumiwealth.com",
-        path="/index.html?mcp_ab=skip_setup&hosting_ab=close_laptop&competition_ab=rollover_jackpot",
+        path="/index.html?mcp_ab=skip_debugging&hosting_ab=no_devops&competition_ab=rollover_bounty",
     )
     assert prod["cards"]["mcp"]["activeArm"] is None
     assert prod["cards"]["hosting"]["activeArm"] is None

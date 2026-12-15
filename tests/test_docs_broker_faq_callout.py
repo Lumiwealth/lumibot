@@ -77,11 +77,38 @@ def test_every_hand_written_broker_page_is_checked():
         assert expected in names
 
 
+COMPETITION_FIRST_BROKERS = {
+    "brokers",
+    "brokers.alpaca",
+    "brokers.interactive_brokers",
+    "brokers.schwab",
+    "brokers.tradier",
+}
+SHORT_DIRECTORY_BROKERS = {
+    "brokers.crypto",
+    "brokers.futures",
+    "brokers.options",
+}
+COMPETITION_INCLUDE = ".. include:: _snippets/botspot_competition_callout.rst"
+HOSTING_INCLUDE = ".. include:: _snippets/botspot_cloud_hosting_callout.rst"
+
+
 @pytest.mark.parametrize("page", hand_written_broker_pages(), ids=lambda p: p.stem)
 def test_broker_page_has_mcp_callout_near_top(page):
     lines = page.read_text(encoding="utf-8").splitlines()
     assert lines.count(INCLUDE) == 1, f"{page.name} must include the BotSpot MCP callout once"
-    assert lines.index(INCLUDE) < 40, f"{page.name}: put the callout near the top"
+    if page.stem in COMPETITION_FIRST_BROKERS:
+        assert lines.count(COMPETITION_INCLUDE) == 1, f"{page.name} must lead with the Competition callout once"
+        comp_idx = lines.index(COMPETITION_INCLUDE)
+        mcp_idx = lines.index(INCLUDE)
+        assert comp_idx < mcp_idx, f"{page.name}: Competition callout must precede MCP callout"
+        between = [ln.strip() for ln in lines[comp_idx + 1 : mcp_idx] if ln.strip()]
+        assert len(between) >= 50, f"{page.name}: need generous real broker docs between Competition and MCP"
+    elif page.stem in SHORT_DIRECTORY_BROKERS:
+        assert lines.count(HOSTING_INCLUDE) == 0, f"{page.name}: short broker directory must not include Hosting card"
+        assert lines.index(INCLUDE) < len(lines), page.name
+    else:
+        assert lines.index(INCLUDE) < 40, f"{page.name}: put the callout near the top"
 
 
 @pytest.mark.parametrize(
@@ -199,12 +226,12 @@ def test_callout_says_free_and_never_paid_plan_required():
     # Shared obsidian hero card with strong conversion headline and single setup button.
     assert "free" in text.lower()
     assert "What BotSpot MCP adds" not in text
-    assert "Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies" in text
+    assert "Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder" in text
     assert ":class: tip" not in text
     assert "botspot-mcp-callout" in text
     assert ".. include:: /_snippets/botspot_mcp_connect.rst" in text
     button = (DOCSRC / "_snippets" / "botspot_mcp_connect.rst").read_text(encoding="utf-8")
-    assert "Connect Your AI Assistant" in button
+    assert "Connect Free MCP" in button
     assert "Add custom connector" not in text
     assert "paid plan is required" not in text.lower()
     mcp = (DOCSRC / "botspot_mcp.rst").read_text(encoding="utf-8")
@@ -213,9 +240,9 @@ def test_callout_says_free_and_never_paid_plan_required():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "paid botspot plan is required" not in readme.lower()
     # Connection section links the free BotSpot MCP clearly.
-    connection = readme.split("## Connect your AI assistant")[1].split("## Backtest a strategy")[0]
-    assert "Connect the free BotSpot MCP" in connection
-    assert "Connect Your AI Assistant" in connection
+    connection = readme.split("## Connect your AI assistant")[1].split("## Build a hybrid strategy")[0]
+    assert "Connect BotSpot MCP free" in connection
+    assert "Connect Free MCP" in connection
 
 
 def test_exchange_pages_never_use_exchange_id_as_backtesting_data_source():

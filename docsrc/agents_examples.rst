@@ -13,8 +13,6 @@ and scoring), and **Hybrid Bots** (a fast decision gate that wakes a full
 research-and-trading team only on high-conviction alerts). Every page shows the
 full runnable code and setup steps.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Every file ends the same way: with ``IS_BACKTESTING=true`` in your ``.env`` file
 it backtests, otherwise it trades with your broker. See :doc:`strategy_run_modes`.
 
@@ -39,6 +37,8 @@ Open-ended discovery and model benchmarks
 
 * :doc:`agents_example_diamonds_in_the_rough`: scans the entire US stock market with zero hardcoded tickers for turnaround catalysts and builds a diversified 5 to 10 stock portfolio capped at 20% each.
 * :doc:`agents_example_model_arena`: pits GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 head-to-head with one identical prompt across stocks, ETFs, options, and crypto.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Fast Decision AI Bots (Sub-Second ``self.agents.decide()``)
 -----------------------------------------------------------
@@ -71,14 +71,14 @@ AI agents that debate
 * :doc:`agents_example_bull_vs_bear_ai_stock_trading_bot`: a bull agent and a bear agent argue about the biggest US stocks before the trade.
 * :doc:`agents_example_tqqq_strategy_ai_trading_bot`: the same debate for leveraged ETFs like TQQQ and SQQQ.
 
-.. include:: _snippets/botspot_competition_callout.rst
-
 Options
 -------
 
 * :doc:`agents_example_iron_condor_ai_trading_bot`: sells a one-day SPY iron condor at 3:45 PM and closes early if SPY runs toward a strike.
 * :doc:`agents_example_put_credit_spread_ai_trading_bot`: sells a SPY put credit spread about a month out and manages the exit.
 * :doc:`agents_example_0dte_options_ai_trading_bot`: sells a same-day SPY call spread and watches it every 15 minutes.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Day trading
 -----------

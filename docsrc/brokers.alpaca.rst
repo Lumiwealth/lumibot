@@ -6,8 +6,6 @@ Alpaca API Trading with LumiBot
 
 The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading. For brokerage-side endpoints, account rules, and rate limits, see the `Alpaca API documentation <https://docs.alpaca.markets/>`__.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Go directly to :ref:`Alpaca setup <alpaca-getting-started>`,
 :ref:`authentication <alpaca-authentication>`, :ref:`configuration
 <alpaca-configuration>`, or :ref:`runnable examples <alpaca-examples>`.
@@ -44,6 +42,8 @@ an empty quote or missing price. They are never treated as equity tickers sharin
 the same symbol. A forex quote currency such as USD remains valid for crypto pairs.
 Historical batches containing unsupported asset types fail before any request;
 separate those assets and use a data source that supports their contract type.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 .. _alpaca-getting-started:
 
@@ -269,6 +269,8 @@ Advanced Order Types
     )
     
     self.submit_order(bracket_order)
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Cash Events
 -----------

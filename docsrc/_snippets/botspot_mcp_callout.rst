@@ -9,17 +9,15 @@
          <div class="lumibot-banner-kicker">
            <span class="lumibot-banner-eyebrow lumibot-banner-eyebrow-mcp" data-ab-field="eyebrow">FREE BOTSPOT MCP</span>
          </div>
-         <h3 class="lumibot-banner-title" data-ab-field="title">Let Claude, ChatGPT, or Codex Build and Backtest Your LumiBot Strategies</h3>
-         <p class="lumibot-banner-copy" data-ab-field="copy">Stop pasting docs and wrangling market data by hand. Connect the free BotSpot MCP once so Claude, ChatGPT, Codex, Cursor, or VS Code can write LumiBot strategies, run cloud backtests with charts, pull free news and SEC filings, and link your broker.</p>
+         <h3 class="lumibot-banner-title" data-ab-field="title">Turn Claude, ChatGPT, or Codex Into Your Trading Bot Builder</h3>
+         <p class="lumibot-banner-copy" data-ab-field="copy">Connect BotSpot MCP free in 60 seconds with Claude, ChatGPT, Codex, Cursor, or VS Code. Your AI assistant writes LumiBot code, runs cloud backtests, pulls SEC filings, and links your broker.</p>
          <ul class="lumibot-mcp-benefits">
-           <li><strong>Skills:</strong> build valid LumiBot strategies.</li>
-           <li><strong>Free data:</strong> news, economics, and SEC filings.</li>
-           <li><strong>Backtests:</strong> run cloud tests and read charts.</li>
+           <li><strong>LumiBot skills:</strong> writes working strategies fast.</li>
+           <li><strong>Free data:</strong> news, macro, and SEC filings.</li>
+           <li><strong>Cloud backtests:</strong> charts, trades, and live logs.</li>
            <li><strong>Cloud hosting:</strong> low-cost scheduled bots.</li>
-           <li><strong>Community:</strong> share bots and discuss trades.</li>
-           <li><strong>Marketplace:</strong> discover and publish strategies.</li>
-           <li><strong>Broker linking:</strong> connect accounts through BotSpot.</li>
-           <li><strong>Live logs:</strong> inspect orders, fills, and errors.</li>
+           <li><strong>Broker linking:</strong> connect accounts in one place.</li>
+           <li><strong>Marketplace &amp; Community:</strong> copy and share bots.</li>
          </ul>
          <div class="lumibot-banner-actions">
 

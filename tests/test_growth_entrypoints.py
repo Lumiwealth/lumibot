@@ -102,10 +102,10 @@ def test_readme_leads_with_runnable_ai_before_education():
     opening = text.split('## What You Can Build')[0]
     assert 'LumiBot AI Trading' in opening
     assert 'Try the development example without API keys' not in opening
-    # Show runnable AI code first, well before competition/education cards.
+    # Show runnable AI code first, then Competition #1 ahead of MCP and Hosting.
     assert 'MyAIStrategy.backtest(' in opening
     assert 'export OPENAI_API_KEY=' in opening
-    assert opening.index('```python') < opening.index('Enter the Competition Free')
+    assert opening.index('```python') < opening.index('Join Free Competition')
     assert 'width="640"' in opening
     assert 'botspot_mcp_superpowers.png' in opening
     assert 'learn-with-rob.png' not in opening
@@ -115,7 +115,13 @@ def test_navigation_has_task_groups_and_education_follows_quickstart():
     index = (ROOT / 'docsrc/index.rst').read_text()
     for group in ('Start here', 'AI trading', 'Build strategies', 'Backtest and trade', 'Community and learning'):
         assert f':caption: {group}' in index
-    assert index.index('.. _first-python-backtest:') < index.index('_snippets/botspot_competition_callout.rst')
+    assert (
+        index.index('.. _first-ai-strategy:')
+        < index.index('_snippets/botspot_competition_callout.rst')
+        < index.index('.. _first-python-backtest:')
+        < index.index('_snippets/botspot_mcp_callout.rst')
+        < index.index('_snippets/botspot_cloud_hosting_callout.rst')
+    )
     invitation = (ROOT / 'docsrc/_includes/learn_with_rob.rst').read_text()
     assert 'free challenge' in invitation
     assert ':width: 640px' in invitation

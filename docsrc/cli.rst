@@ -22,7 +22,7 @@ See a result before you write anything
 no broker account are involved. It prints the return and the path to the
 tearsheet it wrote, which you open in a browser.
 
-.. include:: _snippets/botspot_mcp_callout.rst
+.. include:: _snippets/botspot_competition_callout.rst
 
 Start your own project
 ----------------------
@@ -124,7 +124,7 @@ same file or call ``backtest()`` yourself as
 :doc:`How to Backtest <backtesting.how_to_backtest>` describes. The CLI never
 owned anything.
 
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Commands
 --------

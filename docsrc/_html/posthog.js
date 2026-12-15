@@ -19,14 +19,16 @@
       queryParam: "mcp_ab",
       variants: {
         control: {},
-        skip_setup: {
-          title: "Build, Backtest, and Deploy LumiBot Bots Without Wiring Data or Servers",
-          copy: "Plug BotSpot MCP into Claude, ChatGPT, Codex, or Cursor in 60 seconds. Your assistant gets verified LumiBot skills, free news and SEC filings, cloud tear sheets, and one-click broker linking.",
-          cta: "Connect BotSpot MCP Free \u2192"
+        skip_debugging: {
+          eyebrow: "FREE BOTSPOT MCP",
+          title: "Stop Copy-Pasting Docs Into Claude and ChatGPT",
+          copy: "Plug in the free BotSpot MCP once. Your AI assistant gets live LumiBot docs, free market data, real cloud backtests, and broker tools automatically.",
+          cta: "Connect Your AI Free \u2192"
         },
-        superpowers: {
-          title: "Give Claude and Codex Live Market Data, Cloud Backtests, and Broker Tools",
-          copy: "Generic AI assistants only guess Python code. Connect the free BotSpot MCP so your assistant tests strategies on real history, reads trade logs, browses Marketplace bots, and prepares live deployments.",
+        ship_faster: {
+          eyebrow: "FREE BOTSPOT MCP",
+          title: "Write, Backtest, and Deploy LumiBot Bots Straight From Claude or Codex",
+          copy: "Generic AI only guesses code. Free BotSpot MCP lets Claude, ChatGPT, Codex, and Cursor test your bot on real history and deploy it to your broker.",
           cta: "Add Free MCP Tools \u2192"
         }
       }
@@ -36,15 +38,17 @@
       queryParam: "hosting_ab",
       variants: {
         control: {},
-        close_laptop: {
-          title: "Close Your Laptop and Keep Your LumiBot Trading on Schedule",
-          copy: "Stop running bots from a local terminal or paying for idle cloud VMs. Run scheduled or always-on LumiBot strategies in managed cloud infrastructure with built-in SEC data, charts, and broker connections.",
+        no_devops: {
+          eyebrow: "BOTSPOT CLOUD HOSTING",
+          title: "Run Your LumiBot 24/7 Without Touching a Server",
+          copy: "Skip Docker, VPS bills, and broken token refreshes. BotSpot runs your scheduled or always-on LumiBot strategies with built-in market data and alerts.",
           cta: "Host on BotSpot Cloud \u2192"
         },
-        same_code: {
-          title: "Bring Your LumiBot Code to Managed Cloud Hosting in Minutes",
-          copy: "Keep the exact Strategy class you backtested locally. Skip Docker configs, server patching, and manual secret files with built-in broker linking, live fill audits, and 24/7 uptime monitoring.",
-          cta: "Start Hosting Free \u2192"
+        cheaper_scale: {
+          eyebrow: "BOTSPOT CLOUD HOSTING",
+          title: "Stop Paying for Idle Servers Just to Run One Trading Bot",
+          copy: "Run scheduled LumiBot strategies on cloud infrastructure built for trading. Bring your Python code, link your broker, and monitor every fill from anywhere.",
+          cta: "Start Cloud Hosting \u2192"
         }
       }
     },
@@ -53,17 +57,19 @@
       queryParam: "competition_ab",
       variants: {
         control: {},
-        prove_strategy: {
-          badge: "FREE WEEKLY COMPETITION",
-          title: "Put Your LumiBot Strategy Against Rob Grzesik for a $50 Cash Bounty",
-          copy: "Don't just backtest in private. Enter any AI or Python strategy using a free practice account or your own broker, climb the live leaderboard, and win $50 when you beat Rob's weekly return.",
-          cta: "Challenge Rob Free \u2192"
-        },
-        rollover_jackpot: {
-          badge: "$50 ROLLOVER BOUNTY",
-          title: "Beat Rob's Weekly Return and Claim the $50 AI Trading Bounty",
-          copy: "Free to enter, no credit card required. Trade with your broker or a free practice account against Rob Grzesik (creator of LumiBot). If nobody beats Rob, the prize rolls over into next week's pot.",
+        watch_and_win: {
+          badge: "FREE LIVE SHOW + $50 PRIZE",
+          eyebrow: "WEEKLY AI TRADING CHALLENGE",
+          title: "Watch Me Trade With AI Live, Then Beat Me for $50",
+          copy: "See how I build and test real AI trading bots live each week, then enter your own bot for free. Top trader who beats me wins $50.",
           cta: "Claim Your Free Spot \u2192"
+        },
+        rollover_bounty: {
+          badge: "$50 ROLLOVER BOUNTY",
+          eyebrow: "BEAT THE CREATOR OF LUMIBOT",
+          title: "Beat the Creator of LumiBot and Take the $50 Bounty",
+          copy: "Enter any AI or Python bot using a free practice account or your own broker. If nobody beats Rob Grzesik this week, the prize rolls over.",
+          cta: "Challenge Rob Free \u2192"
         }
       }
     }

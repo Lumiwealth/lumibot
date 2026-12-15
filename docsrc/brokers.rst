@@ -10,8 +10,6 @@ LumiBot connects to **100+ brokers and crypto exchanges**. There are nine direct
 
 An optional :doc:`MetaMask Agent Wallet beta <brokers.metamask>` adds dedicated agent wallets, exact-input swaps, and Hyperliquid perpetuals; connected testnet qualification is required.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. image:: ../docs/assets/ai-trading/broker-connections.png
    :alt: Conceptual illustration: strategy logic connected to a broker trade ticket
    :width: 640px
@@ -53,6 +51,8 @@ An optional :doc:`MetaMask Agent Wallet beta <brokers.metamask>` adds dedicated 
      - Stocks and options
      - Access token and account number
      - :doc:`Tradier guide <brokers.tradier>`
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Brokers by asset class
 ----------------------
@@ -194,7 +194,7 @@ Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_
 - **Monitor what the bot is doing.** Review logs, trades, account state, alerts, and decisions in one place so you can understand why a strategy acted.
 - **Use AI and MCP with broker context.** BotSpot can work from the web app, your phone, Telegram, Discord, Claude, ChatGPT, Codex, Cursor, and other MCP clients while keeping the broker and strategy context together.
 
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. image:: ../docs/assets/readme/lumibot_brokers_data_sources.png
    :alt: Lumibot broker and data source integrations

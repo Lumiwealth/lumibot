@@ -14,7 +14,7 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Managed cloud:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot for AI coding agents](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -144,10 +144,10 @@ python -m lumibot.example_strategies.ai_researcher_trader
       <strong>WIN $50 EVERY WEEK &middot; FREE WEEKLY AI TRADING COMPETITION</strong><br>
       <h3>Can You Beat Me at AI Trading This Week?</h3>
       <p>Trade live against <strong>Rob Grzesik (creator of LumiBot)</strong> with your broker or a free practice account. Beat my weekly return and win $50 cash. Unclaimed prizes roll over.</p>
-      <p><strong><a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition">Join Free Competition &#8594;</a></strong></p>
+      <p><strong><a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition&amp;utm_content=readme_competition_card_cta">Join Free Competition &#8594;</a></strong></p>
     </td>
     <td width="34%" align="center" valign="middle">
-      <a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition">
+      <a href="https://botspot.trade/challenges?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=weekly_competition&amp;utm_content=readme_competition_card_art">
         <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-competition-trophy.png" alt="Gold championship trophy for the Free Weekly AI Trading Competition" width="230">
       </a>
     </td>
@@ -244,10 +244,10 @@ python my_strategy.py
         <li><strong>Cloud backtests &amp; hosting:</strong> charts, trades, live logs, and low-cost scheduled bots.</li>
         <li><strong>Broker linking, Marketplace &amp; Community:</strong> connect accounts, copy, and share bots.</li>
       </ul>
-      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=top_mcp_free">Connect Free MCP &#8594;</a></strong></p>
+      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=readme_mcp_card_cta">Connect Free MCP &#8594;</a></strong></p>
     </td>
     <td width="36%" align="center" valign="middle">
-      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=top_mcp_free">
+      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot&amp;utm_content=readme_mcp_card_art">
         <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png" alt="BotSpot MCP connecting AI coding assistants, market charts, and broker execution" width="250">
       </a>
     </td>
@@ -283,7 +283,7 @@ A metric that cannot be computed is `None`, and `get_metrics(...)["reasons"]` sa
 Statements, any reported fact and the filings themselves are in the
 [fundamental data guide](https://lumibot.lumiwealth.com/fundamentals.html). Your AI agents can also read filings, news and economic data
 through the [free BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html), and
-[BotSpot](https://botspot.trade) can build, backtest and run a fundamentals strategy for you.
+[BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_fundamentals_link) can build, backtest and run a fundamentals strategy for you.
 
 ## Run the same strategy with a paper broker
 
@@ -336,10 +336,10 @@ Once your strategy works in backtests and paper trading, choose how to keep it r
         <li><strong>No servers or cron scripts:</strong> skip Docker, VPS bills, and OAuth token refresh scripts.</li>
         <li><strong>Live logs &amp; kill switch:</strong> monitor fills, alerts, and controls from anywhere.</li>
       </ul>
-      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting">Deploy My Bot &#8594;</a></strong> &nbsp;&middot;&nbsp; <a href="https://lumibot.lumiwealth.com/deployment.html">Read the Hosting Guide</a></p>
+      <p><strong><a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting_card_cta">Deploy My Bot &#8594;</a></strong> &nbsp;&middot;&nbsp; <a href="https://lumibot.lumiwealth.com/deployment.html">Read the Hosting Guide</a></p>
     </td>
     <td width="36%" align="center" valign="middle">
-      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting">
+      <a href="https://botspot.trade/agents?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=lumibot_cloud&amp;utm_content=readme_hosting_card_art">
         <img src="https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-cloud.png" alt="BotSpot Cloud 24/7 managed LumiBot hosting" width="250">
       </a>
     </td>

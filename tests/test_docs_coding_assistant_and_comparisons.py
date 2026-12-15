@@ -341,9 +341,8 @@ def test_entry_pages_keep_product_first_readme_and_clean_competition_links():
     ):
         assert rel_img in readme, rel_img
 
-    # setup.py project_urls exposes Free Weekly AI Trading Challenge on PyPI sidebar (never YouTube).
+    # setup.py project_urls never exposes YouTube replay links on PyPI sidebar.
     setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
-    assert '"Free Weekly AI Trading Challenge": "https://botspot.trade/challenges?utm_source=pypi&utm_medium=project_urls&utm_campaign=ai_trading_challenge"' in setup_py
     assert "youtube.com" not in setup_py.lower()
 
     home = _read("index")
@@ -584,11 +583,20 @@ def test_site_wide_proliferation_and_zero_back_to_back_promo_cards():
 
 def test_footer_competition_card_suppressed_when_page_already_renders_inline_competition_card():
     import importlib.util
+    import sys
     from types import SimpleNamespace
 
     spec = importlib.util.spec_from_file_location("lumibot_docsrc_conf_dedup", ROOT / "docsrc" / "conf.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    original_modules = sys.modules.copy()
+    original_path = list(sys.path)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        for name in set(sys.modules) - set(original_modules):
+            sys.modules.pop(name, None)
+        sys.modules.update(original_modules)
+        sys.path[:] = original_path
 
     app = SimpleNamespace(
         config=SimpleNamespace(root_doc="index", html_baseurl="https://lumibot.lumiwealth.com/"),

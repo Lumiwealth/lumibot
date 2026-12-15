@@ -301,7 +301,7 @@ html_context = {
                 <p class="lumibot-site-note-copy lumibot-site-note-cloud"><strong>BotSpot Cloud:</strong> Run your LumiBot 24/7 with live logs, alerts, and built-in broker linking.</p>
                 <div class="lumibot-site-note-actions">
                     <a class="lumibot-site-note-btn-primary" data-footer-challenge-link="1" data-ab-field="cta" href="https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Join Free Competition &#8594;</a>
-                    <a class="lumibot-site-note-btn-secondary" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &#8594;</a>
+                    <a class="lumibot-site-note-btn-secondary" data-footer-cloud-link="1" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot_cloud&amp;utm_content=every_page_note_hosting" target="_blank" rel="noopener">Explore BotSpot Cloud &#8594;</a>
                 </div>
             </div>
             <div class="lumibot-site-note-media">

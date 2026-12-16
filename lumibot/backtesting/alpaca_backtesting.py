@@ -197,6 +197,13 @@ class AlpacaBacktesting(DataSourceBacktesting):
     LUMIBOT_DEFAULT_QUOTE_ASSET = AlpacaData._default_quote_asset()
     # Option chain horizon (days after the simulated date) when no expiration hint is set.
     OPTION_CHAIN_MAX_DAYS = 90
+    # Lookback horizon (days before expiration month start) when probing daily bars for
+    # each expiration's first active trading date. Covers 120/180/365-DTE monthly and
+    # quarterly expirations in daily-chain months without clamping them to 90 days.
+    OPTION_CHAIN_FIRST_DATES_PROBE_DAYS = 365
+    # Calendar-day grace window from probe_start for detecting left-censored first bars
+    # (expirations already trading before probe_start, e.g., >1y LEAPS, allowing weekends/holidays).
+    OPTION_CHAIN_FIRST_DATES_LEFT_CENSOR_DAYS = 10
     # Extra expiration months fetched per contract listing so later simulated days reuse it.
     OPTION_CHAIN_LISTING_EXTRA_MONTHS = 1
     OPTION_CONTRACTS_PAGE_LIMIT = 10000
@@ -1719,12 +1726,15 @@ class AlpacaBacktesting(DataSourceBacktesting):
         today_utc = datetime.now(pytz.UTC).date()
         today_iso = today_utc.isoformat()
         now_mono = time.monotonic()
+        probe_days = max(int(self.OPTION_CHAIN_MAX_DAYS), int(self.OPTION_CHAIN_FIRST_DATES_PROBE_DAYS))
         out = {}
         for month in months:
             key = (symbol, month)
             is_final = self._option_month_is_final(month)
             month_end_date = self._month_end(month)
             month_end_iso = month_end_date.isoformat()
+            probe_start_date = month - timedelta(days=probe_days)
+            probe_start_iso = probe_start_date.isoformat()
 
             def _meta_is_fresh(entry: dict) -> bool:
                 if not isinstance(entry, dict) or entry.get("v") != 1:
@@ -1732,6 +1742,9 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 if entry.get("probed") is not True:
                     retry_after = entry.get("retry_after")
                     return isinstance(retry_after, (int, float)) and now_mono < float(retry_after)
+                probe_start_val = str(entry.get("probe_start") or "")
+                if probe_start_val and probe_start_val > probe_start_iso:
+                    return False
                 probe_end_val = str(entry.get("probe_end") or "")
                 if is_final:
                     return probe_end_val >= month_end_iso
@@ -1782,7 +1795,6 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 out[month] = meta
                 continue
 
-            probe_start_date = month - timedelta(days=int(self.OPTION_CHAIN_MAX_DAYS))
             latest_allowed_dt = datetime.now(pytz.UTC) - timedelta(minutes=16)
             probe_end_dt = min(
                 datetime(month_end_date.year, month_end_date.month, month_end_date.day, 23, 59, tzinfo=pytz.UTC),
@@ -1810,13 +1822,24 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 median_strike = strikes_all[len(strikes_all) // 2]
                 ref_early = self._get_underlying_price_for_chain_probe(symbol, exp - timedelta(days=21)) or median_strike
                 ref_late = self._get_underlying_price_for_chain_probe(symbol, min(exp, probe_end_dt.date())) or ref_early
+                ref_far = self._get_underlying_price_for_chain_probe(
+                    symbol, max(probe_start_date, exp - timedelta(days=180))
+                )
+                use_far_probe = (
+                    ref_far is not None
+                    and abs(ref_far - ref_early) / max(abs(ref_early), 1.0) >= 0.05
+                )
                 chosen = []
                 seen_local = set()
                 for right in ("PUT", "CALL"):
                     side_rows = [(k, r) for r_side, k, r in exp_rows if r_side == right]
                     if not side_rows:
                         continue
-                    for ref_px in (ref_early, ref_late):
+                    if use_far_probe:
+                        ref_prices = (ref_early, ref_far) if right == "PUT" else (ref_late, ref_far)
+                    else:
+                        ref_prices = (ref_early, ref_late)
+                    for ref_px in ref_prices:
                         nearest = min(side_rows, key=lambda item: abs(item[0] - ref_px))
                         occ = self._occ_symbol(
                             Asset(nearest[1], asset_type=Asset.AssetType.OPTION, expiration=exp, strike=nearest[0], right=right)
@@ -1926,8 +1949,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
         return out
 
-    @staticmethod
-    def _expiration_active_on_date(expiration: date, current_date: date, month_meta: Optional[dict]) -> bool:
+    @classmethod
+    def _expiration_active_on_date(cls, expiration: date, current_date: date, month_meta: Optional[dict]) -> bool:
         """True if ``expiration`` had already started trading on or before ``current_date``."""
         if not month_meta or not month_meta.get("has_any_bars"):
             return True
@@ -1935,9 +1958,23 @@ class AlpacaBacktesting(DataSourceBacktesting):
         first_str = first_dates.get(expiration.isoformat())
         if first_str:
             try:
-                return current_date >= date.fromisoformat(first_str)
+                first_dt = date.fromisoformat(first_str)
             except ValueError:
                 return True
+            if current_date >= first_dt:
+                return True
+            # If the earliest observed bar sits at/near the left boundary of the probe window,
+            # the expiration was already trading before the probe started (left-censored, e.g.,
+            # >1y LEAPS or a narrow legacy cache); do not falsely drop it on earlier dates.
+            probe_start_str = month_meta.get("probe_start")
+            if probe_start_str:
+                try:
+                    probe_start = date.fromisoformat(probe_start_str)
+                    if first_dt <= probe_start + timedelta(days=int(cls.OPTION_CHAIN_FIRST_DATES_LEFT_CENSOR_DAYS)):
+                        return True
+                except ValueError:
+                    pass
+            return False
         # Other expirations in the same month traded, while all 4 near-ATM probes for this
         # expiration had zero daily bars. Drop unlisted future expirations in open months, and
         # drop untraded non-Friday daily expirations only when >= 6 other expirations in the

@@ -2176,19 +2176,6 @@ class OptionsHelper:
 
         # Prefer the actual strikes from the option chain to avoid querying non-existent strikes
         # (e.g., contracts that only list strikes every $5.00).
-        candidate_strikes: List[float] = []
-        chains_data = chains
-        if chains_data is None:
-            try:
-                max_expiration_hint = self._default_chain_max_expiration_date(
-                    underlying_asset=underlying_asset,
-                    min_expiration_date=expiry,
-                )
-                with self._chain_hint(expiry, max_expiration_hint):
-                    chains_data = self.strategy.get_chains(underlying_asset)
-            except Exception:
-                chains_data = None
-
         option_type = str(right).upper()
         if option_type.startswith("C"):
             option_type = "CALL"
@@ -2196,28 +2183,41 @@ class OptionsHelper:
             option_type = "PUT"
 
         normalized_target_delta = self._normalize_target_delta_for_right(float(target_delta), option_type)
+        expiry_date = expiry.date() if isinstance(expiry, datetime) else expiry
 
-        if chains_data:
-            strikes_raw = []
+        chains_data = chains
+        if chains_data is None:
             try:
-                strikes_raw = chains_data.strikes(expiry, option_type)
+                max_expiration_hint = self._default_chain_max_expiration_date(
+                    underlying_asset=underlying_asset,
+                    min_expiration_date=expiry_date,
+                )
+                with self._chain_hint(expiry_date, max_expiration_hint):
+                    chains_data = self.strategy.get_chains(underlying_asset)
             except Exception:
-                if isinstance(chains_data, dict):
-                    strike_map = chains_data.get("Chains", {}).get(option_type, {})
-                    strikes_raw = strike_map.get(expiry.strftime("%Y-%m-%d"), []) if strike_map else []
+                chains_data = None
 
-            if not isinstance(strikes_raw, (list, tuple, set)):
-                strikes_raw = []
+        candidate_strikes = self._extract_strikes_from_chains(chains_data, expiry, option_type)
 
-            for value in strikes_raw or []:
-                try:
-                    numeric = float(value)
-                except (TypeError, ValueError):
-                    continue
-                if numeric > 0:
-                    candidate_strikes.append(numeric)
+        # If caller supplied a chain that lacks this expiry (e.g., a default 90-day chain
+        # paired with a >90-DTE expiry), refresh the extended chain for `expiry` before
+        # falling back to the narrow whole-dollar grid.
+        if not candidate_strikes and chains is not None and underlying_asset is not None:
+            try:
+                max_expiration_hint = self._default_chain_max_expiration_date(
+                    underlying_asset=underlying_asset,
+                    min_expiration_date=expiry_date,
+                )
+                with self._chain_hint(expiry_date, max_expiration_hint):
+                    refreshed_chains = self.strategy.get_chains(underlying_asset)
+            except Exception:
+                refreshed_chains = None
+            if refreshed_chains:
+                refreshed_strikes = self._extract_strikes_from_chains(refreshed_chains, expiry, option_type)
+                if refreshed_strikes:
+                    self._merge_chains_into(chains, refreshed_chains)
+                    candidate_strikes = refreshed_strikes
 
-        candidate_strikes = sorted(set(candidate_strikes))
         if not candidate_strikes:
             # Data sources that list no chain: try whole-dollar strikes from $20 below to $30
             # above the underlying. With a chain, every listed strike is a candidate: a fixed
@@ -2973,6 +2973,141 @@ class OptionsHelper:
         return _ChainHintContext(data_source, min_expiration_date)
 
     @staticmethod
+    def _extract_strikes_from_chains(
+        chains_data: Any,
+        expiry: Union[date, datetime],
+        option_type: str,
+    ) -> List[float]:
+        """Extract sorted unique positive float strikes for ``(expiry, option_type)``."""
+        if not chains_data:
+            return []
+        strikes_raw: Any = []
+        try:
+            strikes_raw = chains_data.strikes(expiry, option_type)
+        except Exception:
+            if isinstance(chains_data, dict):
+                chains_section = chains_data.get("Chains")
+                strike_map = chains_section.get(option_type, {}) if isinstance(chains_section, dict) else {}
+                if isinstance(strike_map, dict):
+                    expiry_date = expiry.date() if isinstance(expiry, datetime) else expiry
+                    expiry_key = expiry_date.strftime("%Y-%m-%d")
+                    strikes_raw = strike_map.get(expiry_key)
+                    if not strikes_raw:
+                        # OCC Saturday compatibility for plain dict chains.
+                        for delta_days in (1, -1):
+                            alt_key = (expiry_date + timedelta(days=delta_days)).strftime("%Y-%m-%d")
+                            alt_strikes = strike_map.get(alt_key)
+                            if alt_strikes:
+                                strikes_raw = alt_strikes
+                                break
+                    if strikes_raw is None:
+                        strikes_raw = []
+
+        if not isinstance(strikes_raw, (list, tuple, set)):
+            return []
+
+        parsed: List[float] = []
+        for value in strikes_raw:
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                continue
+            if numeric > 0:
+                parsed.append(numeric)
+        return sorted(set(parsed))
+
+    @staticmethod
+    def _expiry_in_chain_map(expiry: date, chain_map: Any) -> bool:
+        """Return True when ``expiry`` (or its ±1d OCC Saturday key) is present in ``chain_map``."""
+        if not isinstance(chain_map, dict):
+            return False
+        try:
+            if dict.__contains__(chain_map, expiry.strftime("%Y-%m-%d")):
+                return True
+            if dict.__contains__(chain_map, (expiry + timedelta(days=1)).strftime("%Y-%m-%d")):
+                return True
+            if dict.__contains__(chain_map, (expiry - timedelta(days=1)).strftime("%Y-%m-%d")):
+                return True
+        except Exception:
+            return False
+        return False
+
+    @staticmethod
+    def _merge_chains_into(target_chains: Any, source_chains: Any) -> bool:
+        """Merge expirations and strikes from ``source_chains`` into ``target_chains`` in place.
+
+        Preserves existing entries on ``target_chains`` and avoids triggering lazy strike loaders
+        on untouched expirations. Returns True when ``target_chains`` was updated.
+        """
+        if not isinstance(target_chains, dict) or not isinstance(source_chains, dict):
+            return False
+        source_options = source_chains.get("Chains")
+        if not isinstance(source_options, dict):
+            return False
+        target_options = target_chains.get("Chains")
+        if not isinstance(target_options, dict):
+            target_options = {}
+            target_chains["Chains"] = target_options
+
+        merged_any = False
+        for side, source_side in source_options.items():
+            if not isinstance(source_side, dict):
+                continue
+            target_side = target_options.get(side)
+            if not isinstance(target_side, dict):
+                target_side = {}
+                target_options[side] = target_side
+            for exp_key, source_strikes in dict.items(source_side):
+                if not isinstance(source_strikes, (list, tuple, set)):
+                    continue
+                existing = dict.get(target_side, exp_key)
+                if not existing:
+                    target_side[exp_key] = list(source_strikes)
+                    merged_any = True
+                else:
+                    existing_set = set(existing)
+                    new_items = [s for s in source_strikes if s not in existing_set]
+                    if new_items:
+                        try:
+                            target_side[exp_key] = sorted(existing_set.union(new_items))
+                        except TypeError:
+                            target_side[exp_key] = list(existing) + new_items
+                        merged_any = True
+
+        for meta_key in ("UnderlyingSymbol", "Multiplier", "Exchange"):
+            if target_chains.get(meta_key) is None and source_chains.get(meta_key) is not None:
+                target_chains[meta_key] = source_chains[meta_key]
+        return merged_any
+
+    def _ensure_expiry_merged_into_chains(
+        self,
+        expiry: Optional[date],
+        chains: Any,
+        specific_chain: Any,
+        underlying_asset: Optional[Asset],
+    ) -> None:
+        """If ``expiry`` is missing from ``specific_chain``, fetch and merge its extended chain."""
+        if expiry is None or underlying_asset is None:
+            return
+        if self._expiry_in_chain_map(expiry, specific_chain):
+            return
+        max_expiration_hint = None
+        try:
+            max_expiration_hint = self._default_chain_max_expiration_date(
+                underlying_asset=underlying_asset,
+                min_expiration_date=expiry,
+            )
+        except Exception:
+            max_expiration_hint = None
+        try:
+            with self._chain_hint(expiry, max_expiration_hint):
+                refreshed_chains = self.strategy.get_chains(underlying_asset)
+        except Exception:
+            refreshed_chains = None
+        if refreshed_chains:
+            self._merge_chains_into(chains, refreshed_chains)
+
+    @staticmethod
     def _is_index_like_underlying(underlying_asset: Optional[Asset], symbol: Optional[str]) -> bool:
         """Return True when the underlying behaves like an index for option-liquidity heuristics.
 
@@ -3227,6 +3362,9 @@ class OptionsHelper:
 
                             if cached.get("chain_fingerprint") == chain_fingerprint:
                                 if not is_fallback_expiry or cached.get("is_fallback"):
+                                    self._ensure_expiry_merged_into_chains(
+                                        cached_expiry, chains, specific_chain, underlying_asset
+                                    )
                                     return cached_expiry
 
                             # If the fingerprint changed, only reuse "good" expirations (>= dt). For fallback
@@ -3250,7 +3388,11 @@ class OptionsHelper:
         expiration_cache_key = (cache_underlying, dt, call_or_put_caps, bool(allow_prior), chain_fingerprint)
         expiration_cache = getattr(self, "_expiration_cache", {})
         if expiration_cache_key in expiration_cache:
-            return expiration_cache[expiration_cache_key]
+            cached_exp = expiration_cache[expiration_cache_key]
+            self._ensure_expiry_merged_into_chains(
+                cached_exp, chains, specific_chain, underlying_asset
+            )
+            return cached_exp
 
         # Convert string expiries to dates for comparison
         expiration_dates: List[Tuple[str, date]] = _try_resolve_expiration(specific_chain)
@@ -3297,6 +3439,10 @@ class OptionsHelper:
             with self._chain_hint(dt, max_expiration_hint):
                 refreshed_chains = self.strategy.get_chains(underlying_asset)
             if refreshed_chains:
+                # Merge extended expirations/strikes back into the caller's chains container so
+                # downstream chains.strikes(expiry, ...) and find_strike_for_delta(..., chains=chains)
+                # see the full listed strike ladder for far-dated expirations.
+                self._merge_chains_into(chains, refreshed_chains)
                 chains_map = refreshed_chains if isinstance(refreshed_chains, dict) else {}
                 options_map = chains_map.get("Chains") if isinstance(chains_map.get("Chains"), dict) else None
                 if options_map:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.6.130 - 2026-12-16
+
+### Fixed
+- `AlpacaBacktesting` no longer drops historical option expirations more than 90 days out (120/180/365-DTE and LEAPS). The first-trading-date probe now looks back 365 days (`OPTION_CHAIN_FIRST_DATES_PROBE_DAYS`), adds a far-dated near-the-money strike probe when the underlying moved 5% or more (still at most 4 symbols per expiration, 1 request per month), treats first bars at the start of the probe window as already trading, and refreshes narrow-window cached entries.
+- `OptionsHelper.get_expiration_on_or_after_date` merges the extended chain it fetches for far expirations back into the caller's `chains`, so `chains.strikes(expiry, side)` and `find_strike_for_delta(..., chains=chains)` see the real listed strikes.
+- `OptionsHelper.find_strike_for_delta` refreshes the chain for `expiry` when the supplied `chains` lacks it, instead of falling back to the `[spot - 20, spot + 30]` whole-dollar grid.
+
 ## 4.6.129 - 2026-12-16
 
 ### Changed

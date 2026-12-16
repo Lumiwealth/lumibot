@@ -14,6 +14,10 @@ selling a put credit spread is an ideal single-pass AI decision. This strategy
 pairs LumiBot's ``OptionsHelper`` with ``self.agents.decide()`` so candidate
 spreads are built deterministically and approved or skipped in milliseconds.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 
@@ -41,7 +45,7 @@ Run it on BotSpot
 
 Explore ready-to-run options strategies and deploy continuously in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot>`_. BotSpot hosts LumiBot strategies continuously, runs historical options backtests, and connects directly to Alpaca, Schwab, Interactive Brokers, and Tradier.
 
-Building custom options AI bots with Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on AI options bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_challenge>`_.
+Building custom options AI bots with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on AI options bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_challenge>`_.
 
 The code
 --------

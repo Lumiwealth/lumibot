@@ -6,8 +6,6 @@ How to Backtest a Python Trading Strategy with LumiBot
 
 Backtesting is a vital step in validating your trading strategies using historical data. With LumiBot, you can backtest strategies across various data sources such as **ThetaData** (our recommended vendor), **Polygon.io**, **Yahoo Finance**, **Polymarket CLOB prediction-contract history**, or even your own custom **CSV** files. This guide will walk you through each step of backtesting, explain the data sources, and introduce the files that LumiBot generates during backtesting.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. note::
 
    **Why Backtest?**
@@ -46,6 +44,8 @@ Once installed, you can use an IDE like **Visual Studio Code (VS Code)** or **Py
    **Want hosted backtests instead?**
 
    `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=how_to_backtest&utm_campaign=lumibot&utm_content=hosted_backtests_tip&prompt=I%20want%20to%20backtest%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20hosted%20backtesting%2C%20compare%20strategy%20variants%2C%20and%20prepare%20paper%20or%20live%20deployment.>`_ can help you create or revise Lumibot code with AI, run supported backtests on hosted data, compare multiple variants in parallel, and inspect charts, trades, logs, artifacts, and audit history without wiring the full local environment first.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Choosing a Data Source
 -----------------------------------
@@ -301,6 +301,8 @@ Conclusion
 LumiBot’s backtesting feature provides a powerful framework for validating your strategies across multiple data sources. By following this guide, you can quickly set up your environment, choose a data source, and begin backtesting with confidence.
 
 For further details on each data source and the files generated during backtesting, refer to the individual sections listed above.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

@@ -184,6 +184,11 @@ def _prepare_page_metadata(app, pagename, templatename, context, doctree):
     elif context["meta"].get("seo_title"):
         # Short on-page H1 for phones, full search title for shares (see _templates/base.html).
         context["meta"]["og:title"] = context["meta"]["seo_title"]
+    if context.get("note") and "lumibot-banner-competition" in (context.get("body") or ""):
+        context["note"] = ""
+    elif "/" in pagename and context.get("note"):
+        rel_prefix = "../" * pagename.count("/")
+        context["note"] = context["note"].replace('src="_static/', f'src="{rel_prefix}_static/')
 
 
 _INCLUDE_RE = re.compile(r"^\s*\.\.\s+(?:include|literalinclude)::\s+(\S+)", re.MULTILINE)
@@ -284,10 +289,25 @@ def _generate_sitemap(app, exception):
 
 html_context = {
     'note': """
-    <div class="important-note lumibot-site-note" style="margin-top: 20px; padding: 18px 20px; background: var(--color-background-secondary); border: 1px solid var(--color-background-border); border-radius: 10px; color: var(--color-foreground-primary);">
-        <h3 style="margin-top: 0;">Build Faster or Watch Live</h3>
-        <p><strong>BotSpot Cloud &amp; MCP:</strong> Run hosted backtests, connect Claude, ChatGPT, Codex, or Cursor, and deploy scheduled LumiBot strategies without wiring your own data feeds, scheduler, or monitoring stack. <a href="https://botspot.trade/agents?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot&amp;utm_content=every_page_note" target="_blank" rel="noopener">Explore BotSpot Cloud &amp; MCP</a>.</p>
-        <p style="margin-bottom: 0;"><strong>Free Weekly Live Build:</strong> Watch Rob Grzesik (creator of LumiBot) build, backtest, and review an AI trading bot live on Zoom every week. Free, no credit card. <a href="https://botspot.trade/challenges?utm_source=documentation&amp;utm_medium=site_note&amp;utm_campaign=lumibot_ai_trading&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Save a Free Seat</a>.</p>
+    <div class="important-note lumibot-site-note lumibot-ab-competition" data-ab-component="competition">
+        <div class="lumibot-site-note-grid">
+            <div class="lumibot-site-note-body">
+                <div class="lumibot-site-note-kicker">
+                    <span class="lumibot-banner-prize-tag" data-ab-field="badge">WIN $50 EVERY WEEK</span>
+                    <span class="lumibot-site-note-eyebrow" data-ab-field="eyebrow">FREE WEEKLY AI TRADING COMPETITION</span>
+                </div>
+                <h3 class="lumibot-site-note-title" data-ab-field="title">Can You Beat Me at AI Trading This Week?</h3>
+                <p class="lumibot-site-note-copy" data-ab-field="copy">Trade live against Rob Grzesik (creator of LumiBot) with your broker or a free practice account. Beat my weekly return and win $50 cash.</p>
+                <p class="lumibot-site-note-copy lumibot-site-note-cloud"><strong>BotSpot Cloud:</strong> Run your LumiBot 24/7 with live logs, alerts, and built-in broker linking.</p>
+                <div class="lumibot-site-note-actions">
+                    <a class="lumibot-site-note-btn-primary" data-footer-challenge-link="1" data-ab-field="cta" href="https://botspot.trade/challenges?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=ai_trading_challenge&amp;utm_content=every_page_note_challenge" target="_blank" rel="noopener">Join Free Competition &#8594;</a>
+                    <a class="lumibot-site-note-btn-secondary" data-footer-cloud-link="1" href="https://botspot.trade/agents?utm_source=lumibot_docs&amp;utm_medium=page_footer&amp;utm_campaign=lumibot_cloud&amp;utm_content=every_page_note_hosting" target="_blank" rel="noopener">Explore BotSpot Cloud &#8594;</a>
+                </div>
+            </div>
+            <div class="lumibot-site-note-media">
+                <img src="_static/images/cards/banner-competition-trophy.png" alt="Gold championship trophy for the Free Weekly AI Trading Competition" class="lumibot-site-note-art" loading="lazy">
+            </div>
+        </div>
     </div>
     """
 }

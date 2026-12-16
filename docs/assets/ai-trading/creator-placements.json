@@ -1,14 +1,8 @@
 [
   [
-    "README.md",
-    "free-challenge",
-    "free_challenge_image",
-    "challenges"
-  ],
-  [
-    "docsrc/index.rst",
-    "rob-challenge-home",
-    "home_challenge_image",
+    "docsrc/_snippets/botspot_competition_callout.rst",
+    "banner-competition-trophy",
+    "competition_card",
     "challenges"
   ],
   [

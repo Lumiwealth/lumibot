@@ -6,8 +6,6 @@ Crypto Exchanges for LumiBot
 
 LumiBot trades crypto on 100+ exchanges through one shared crypto broker (built on the open source CCXT library), plus a direct Bitunix integration for USDT perpetual futures. Pick your exchange below for a step by step guide with API key setup and a working example.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. list-table:: Crypto broker paths
    :header-rows: 1
    :widths: 26 40 34
@@ -51,6 +49,8 @@ These exchanges work from a crypto wallet instead of a normal account. Each guid
 
 .. lumibot-broker-index::
    :only: ccxt-dex
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

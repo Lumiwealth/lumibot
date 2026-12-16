@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 09980c0f7ac436f23a6545792e870b97fa16b4bb3f614f73a45296c32ce013c2 -->
+<!-- entry-source-sha256: bf0ed5826914fe302ac9a699e116fd1d53e9d79a26f172936762dc1abcdd2180 -->
 
 # LumiBot AI 交易框架
 
@@ -8,7 +8,7 @@
 
 LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编写 Python 交易规则，让 AI 智能体做决策，或结合两者。框架支持历史回测、决策与交易记录，以及模拟盘或实盘券商连接。
 
-**完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **免费每周直播构建：** [AI Trading Challenge](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_challenge_link)
+**免费每周竞赛（赢取 $50）：** [免费参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 这是英文 README 和文档首页的本地化摘要。完整代码与详细说明请参阅 [English README](README.md) 和[文档](https://lumibot.lumiwealth.com/)。
 
@@ -21,30 +21,11 @@ LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编�
 - **免费基本面数据：** 来自 SEC 报告的利润表、资产负债表、现金流量表，以及现成指标（市盈率、利润率、增长率），按每个日期当时已公开的数据提供。回测不会看到未来。[基本面数据](https://lumibot.lumiwealth.com/fundamentals.html)。
 - **决策会传达到券商。** 查看订单、成交和决策记录。[执行机制说明](https://lumibot.lumiwealth.com/execution_gap.html).
 
-## 连接你的 AI 助手
-
-**借助 BotSpot MCP 更快构建**
-
-支持 Claude、ChatGPT、Codex、Cursor、VS Code 或其他兼容 MCP 的助手。编程助手帮助你构建和测试代码；策略内的智能体负责运行时的交易决策。
-
-BotSpot MCP 提供策略构建技能、免费研究数据、带图表的回测、定时云托管、社区、策略市场和券商账户连接。连接免费；托管使用额度取决于套餐。
-
-**[连接你的 AI 助手](https://botspot.trade/agents)**
-
-本地编程辅助也可使用免费的 [LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills)。策略内的研究工具见 [BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)。
-
-## 更快构建，或观看每周直播
-
-| 方式 | 你将获得 | 立即开始 |
-| --- | --- | --- |
-| **BotSpot Cloud & MCP** | 云端回测、SEC 与市场数据、定时云端运行，以及适用于 Claude、ChatGPT、Codex 和 Cursor 的 MCP。 | [探索 BotSpot Cloud & MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_mcp) |
-| **免费每周直播构建（AI Trading Challenge）** | 每周在 Zoom 观看 LumiBot 创始人 Rob Grzesik 现场构建、回测并复盘 AI 交易策略。免费参加，无需信用卡。 | [免费预约席位](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=split_table_challenge) |
-
 ## 三种策略构建方式
 
-1. **[AI 原生策略](README.md#run-your-first-ai-backtest)：** 修改交易智能体的提示词。
-2. **[Python 策略](README.md#backtest-a-strategy)：** 用 Python 编写交易规则。
-3. **[混合策略](README.md#build-a-hybrid-strategy)：** 结合 Python 规则与 AI 决策。
+1. **[AI 原生策略](README.md#run-your-first-ai-backtest)：** 编写提示词让交易智能体研究市场并执行订单。
+2. **[Python 策略](README.md#backtest-a-strategy)：** 直接用 Python 编写确定性规则、技术指标和 SEC 基本面筛选。
+3. **[混合策略](README.md#build-a-hybrid-strategy)：** 将 Python 交易信号与仓位控制和只读 AI 审校结合起来。
 
 ## 开始使用
 
@@ -57,17 +38,27 @@ lumibot demo
 
 AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交易需要相应券商的账户和凭据。查看 [AI 示例](README.md#run-your-first-ai-backtest)、[CLI 配置](https://lumibot.lumiwealth.com/cli.html)和[运行模式](https://lumibot.lumiwealth.com/strategy_run_modes.html)。回测结果不保证未来表现。
 
-## 为你的智能体赋予超能力，免费连接
+## 免费每周 AI 交易竞赛（赢取 $50）
 
-将 BotSpot MCP 接入 LumiBot 策略，即可使用经济数据、新闻、SEC 文件、Marketplace 策略和 Community 知识。
+> **每周赢取 $50 · 本周你能在 AI 交易中击败我吗？**
+>
+> 使用你的券商账户或免费模拟账户，与 LumiBot 创始人 Rob Grzesik 实时同场竞技。击败当周收益即可赢取 $50 现金奖励（如果本周无人击败 Rob，奖金增加 $50）。
+>
+> | 赛制 | 参赛账户 | 奖金 | 费用 |
+> | :--- | :--- | :--- | :--- |
+> | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（无人击败时增加 $50） | **$0**（免费，无需信用卡） |
+>
+> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 
-![为你的智能体赋予超能力，免费连接](docs/assets/readme/botspot_mcp_superpowers.png)
+## 连接你的 AI 助手并为智能体赋予超能力
 
-你的编程助手已连接 BotSpot？告诉它：“将这个 LumiBot 项目连接到 BotSpot MCP。”助手可以为你创建 API 密钥并保存配置。
+**用 BotSpot MCP 为你的 LumiBot 智能体赋予超能力。** 一次免费连接 BotSpot MCP，即可在 Claude、Codex 和 Antigravity（以及 Cursor、VS Code 或 ChatGPT 网页版与手机端，无需本地配置）中获取免费市场与 SEC 财报数据、带 Spot Charts 图表的云端回测、实时订单追踪和一键券商连接与 24/7 云端部署。
 
-**[连接你的智能体](https://lumibot.lumiwealth.com/botspot_mcp.html)**
+![面向 Claude、Codex、Antigravity 与 LumiBot 智能体的 BotSpot MCP](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-在策略目录中运行下面的命令，按提示登录并批准连接，然后重新启动策略。连接设置保存在项目的 `.env` 中；创建智能体时，LumiBot 会自动附加研究工具。在 `system_prompt` 中说明要研究什么，并要求注明来源、日期及历史数据的局限。
+**[免费连接 MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 免费连接（托管使用额度取决于套餐） · 本地辅助：[免费 LumiBot 交易技能](https://github.com/Lumiwealth/lumibot-trading-skills) · 策略内研究工具：[BotSpot MCP 指南](https://lumibot.lumiwealth.com/botspot_mcp.html)
+
+如需直接在 Python 策略内启用研究工具，在策略目录运行以下命令（或告诉 Claude Code、Codex、Antigravity、Cursor：“将这个 LumiBot 项目连接到 BotSpot MCP。”）：
 
 ```bash
 lumibot connect botspot
@@ -75,8 +66,14 @@ lumibot connect botspot
 
 [BotSpot MCP → LumiBot](README.md#strategy-botspot-research)
 
+## 24/7 托管并运行你的策略
+
+**几秒钟部署 24/7 LumiBot，比租用独立 VPS 更省钱。** 上传你的原版 LumiBot 策略即可快速上线，一站式提供内置市场数据、券商令牌自动刷新、实时订单追踪、提醒与一键停止开关；或者按[托管指南](https://lumibot.lumiwealth.com/deployment.html)自行部署到 Render 或 Replit。
+
+**[部署我的机器人 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot_cloud&utm_content=readme_hosting)** · [完整托管指南](https://lumibot.lumiwealth.com/deployment.html)
+
 ## 继续探索
 
-[策略示例](https://lumibot.lumiwealth.com/examples.html) · [AI 示例](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [券商](https://lumibot.lumiwealth.com/brokers.all.html) · [基本面数据](https://lumibot.lumiwealth.com/fundamentals.html)
+[策略示例](https://lumibot.lumiwealth.com/examples.html) · [AI 示例](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [券商](https://lumibot.lumiwealth.com/brokers.all.html) · [基本面数据](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 托管](https://lumibot.lumiwealth.com/deployment.html)
 
 交易有风险，可能亏损。历史模拟不是收益保证。

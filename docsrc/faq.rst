@@ -74,6 +74,7 @@ Can I use LumiBot without writing code?
 
 If you want to create trading strategies without coding, check out `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=faq&utm_campaign=lumibot&utm_content=no_code_answer&sample=lumibot_deploy_sample>`_ -- a platform built on LumiBot that lets you build, test, and run strategies using AI and natural language. LumiBot itself is a Python library and does require coding.
 
+.. include:: _snippets/botspot_competition_callout.rst
 
 AI Trading Agents
 -----------------
@@ -263,6 +264,8 @@ MCP (Model Context Protocol) servers are external services that provide tools an
             ),
         ],
     )
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 How long should my AI agent's system prompt be?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -964,7 +967,6 @@ Use ``add_line()`` for continuous data (indicators) and ``add_marker()`` for inf
         self.add_marker("Buy Signal", price, color="green", asset=my_asset)
 
 Never add markers every iteration -- it will crash the chart.
-
 
 Advanced Topics
 ---------------

@@ -51,6 +51,8 @@ Choose a first runnable example
 * **Futures:** :doc:`backtesting.databento` shows a complete historical runner
   and its dataset requirements.
 
+.. include:: _snippets/botspot_competition_callout.rst
+
 AI Agents
 ---------
 
@@ -205,6 +207,8 @@ Always handle the case when data is unavailable:
         self.log_message(f"No data available for {missing_asset.symbol}")
     else:
         df = bars.df
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Positions and Orders
 --------------------

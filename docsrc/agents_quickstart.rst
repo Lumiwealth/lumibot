@@ -8,8 +8,6 @@ One agent researches the market. A second agent reviews risk, decides whether
 to trade, and checks the result. Both run inside the same standard ``Strategy``
 class used by conventional LumiBot strategies.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 .. tip:: Want sub-second intraday or scalping AI decisions instead?
 
    This quickstart builds a full multi-turn researcher and trading agent team
@@ -48,6 +46,8 @@ The researcher compares SPY's completed daily close with its 20-bar average.
 The trader can buy up to 10% of portfolio value, hold, or close the position
 when the trend condition turns negative. No short selling or leverage is part
 of this example. An agent may correctly decide not to trade.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Your strategy code
 ------------------
@@ -367,6 +367,8 @@ Where to Go Next
 - :doc:`agents` -- main guide with competitive positioning and architecture
 - :doc:`agents_canonical_demos` -- the four reference demo strategies
 - :doc:`agents_observability` -- traces, replay cache, and debugging workflow
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently Asked Questions
 --------------------------

@@ -38,27 +38,48 @@ BUTTON_QUERY = (
 )
 BUTTON_TEXT = "Run this bot in BotSpot"
 BUTTON_NOTE = "Copy it to your free BotSpot account and run it on paper or live. No setup."
+DIRECTORY_BUTTON_NOTE = "Open BotSpot Marketplace with a free account to run AI trading bots on paper or live. No setup."
 SALES_URL = (
     "https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=docs"
     "&utm_campaign=lumibot_ai_examples&utm_content=example"
 )
 
-# Each matched AI example page and the Marketplace listing that is the same
-# strategy (looked up with the BotSpot MCP Marketplace tool on 2026-12-09,
-# only listings that can be copied). Pages missing from this map had no
-# confident match and must carry no button. Listings withdrawn by the
-# September 23 tear-sheet audit (test_public_docs_community_links.py) are
-# left out until a corrected backtest is republished.
+# Each matched AI example page and its verified live copyable Marketplace listing
+# (active, public, approved, allowClone=true, HTTP 200). Listings withdrawn by the
+# September 23 tear-sheet audit (test_public_docs_community_links.py) are never linked.
 EXPECTED_LISTINGS = {
     "agents_example_bill_ackman_portfolio_ai_trading_bot.rst": "54a497fe-1a96-4604-871e-29d2eb8b8e61",
     "agents_example_diamonds_in_the_rough.rst": "8963c154-7c6e-40d3-b2d6-eebef0bd05a8",
     "agents_example_fast_decision_crypto_futures_bot.rst": "6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7",
+    "agents_example_fast_decision_topstepx_futures_bot.rst": "bcd22107-2916-4184-84a6-735bf1738c29",
+    "agents_example_kalshi_prediction_bot.rst": "69db4565-7b71-460b-bc99-80849cd3df31",
     "agents_example_model_arena.rst": "e14e0f3c-bfd0-4de4-b227-6cd48078d9e9",
     "agents_example_nancy_pelosi_copy_trading_bot.rst": "d4dd6438-6d86-471b-8a96-7c41b3c42da9",
     "agents_example_nancy_pelosi_trading_bot.rst": "d40a88b7-ea51-4075-b3a0-a08ecc9c682f",
     "agents_example_put_credit_spread_ai_trading_bot.rst": "185f9234-170c-4365-9f08-a695492e78f1",
+    "agents_example_ray_dalio_idea_meritocracy.rst": "6a51fe9f-aabe-4e60-95a1-886f45fdc49e",
     "agents_example_vwap_strategy_ai_trading_bot.rst": "c3479c78-35cb-4ae5-b173-436b88d13eda",
     "agents_example_weekly_investor_views_vidiq.rst": "f7687252-9672-4a0c-a8cb-650bab095be6",
+}
+
+# AI example pages without an active public single-strategy listing point cleanly
+# to the live BotSpot Marketplace directory so #708442 fires on top pages like
+# agents_example_insider_trading_bot.rst and agents_example_0dte_options_ai_trading_bot.rst.
+EXPECTED_DIRECTORY_PAGES = {
+    "agents_example_0dte_options_ai_trading_bot.rst",
+    "agents_example_bull_vs_bear_ai_stock_trading_bot.rst",
+    "agents_example_citadel_sector_pods.rst",
+    "agents_example_fast_decision_hybrid_agent_gate_bot.rst",
+    "agents_example_fast_decision_kalshi_prediction_market_bot.rst",
+    "agents_example_fast_decision_news_catalyst_bot.rst",
+    "agents_example_fast_decision_options_credit_spread_bot.rst",
+    "agents_example_fast_decision_stock_momentum_bot.rst",
+    "agents_example_fear_and_greed_index_trading_bot.rst",
+    "agents_example_insider_trading_bot.rst",
+    "agents_example_iron_condor_ai_trading_bot.rst",
+    "agents_example_opening_range_breakout_ai_trading_bot.rst",
+    "agents_example_tqqq_strategy_ai_trading_bot.rst",
+    "agents_example_warren_buffett_ai_stock_picker.rst",
 }
 
 PLACEHOLDER_RE = re.compile(r'<div class="botspot-run-in-botspot"[^>]*>\s*</div>')
@@ -224,14 +245,14 @@ console.log(JSON.stringify({
 
 
 def run_page(flags, *, placeholder=True, path="/agents_example_ray_dalio_idea_meritocracy.html",
-             flag_callbacks=1, marked_link_href=None):
+             flag_callbacks=1, marked_link_href=None, listing_url=LISTING_URL):
     node = shutil.which("node")
     assert node, "Node.js is required for the documentation JavaScript contract test"
     scenario = {
         "url": f"https://lumibot.lumiwealth.com{path}",
         "flags": flags,
         "placeholder": placeholder,
-        "listingUrl": LISTING_URL,
+        "listingUrl": listing_url,
         "salesUrl": SALES_URL,
         "markedLinkHref": marked_link_href,
         "flagCallbacks": flag_callbacks,
@@ -371,12 +392,33 @@ def all_placeholders():
     return found
 
 
+def test_button_arm_supports_marketplace_directory_placeholders():
+    result = run_page(
+        {RUN_FLAG: "button"},
+        path="/agents_example_insider_trading_bot.html",
+        listing_url="https://botspot.trade/marketplace",
+    )
+    placeholder = result["placeholder"]
+    assert placeholder["hidden"] is False
+    assert placeholder["arm"] == "button"
+    assert len(result["buttons"]) == 1
+    assert result["buttons"][0]["href"] == f"https://botspot.trade/marketplace?{BUTTON_QUERY}"
+    assert result["buttons"][0]["text"] == BUTTON_TEXT
+    assert DIRECTORY_BUTTON_NOTE in placeholder["text"]
+    clicks = run_clicks(result)
+    assert len(clicks) == 1
+    assert clicks[0]["properties"]["listing_url"] == "https://botspot.trade/marketplace"
+
+
 def test_placeholders_match_the_expected_listings_exactly():
     found = {path.name: matches for path, matches in all_placeholders().items()}
-    assert set(found) == set(EXPECTED_LISTINGS)
+    assert set(found) == set(EXPECTED_LISTINGS) | EXPECTED_DIRECTORY_PAGES
     for name, listing_id in EXPECTED_LISTINGS.items():
         assert len(found[name]) == 1, f"{name} must have exactly one placeholder"
         assert f'data-botspot-listing-url="https://botspot.trade/marketplace/strategy/{listing_id}"' in found[name][0]
+    for name in EXPECTED_DIRECTORY_PAGES:
+        assert len(found[name]) == 1, f"{name} must have exactly one placeholder"
+        assert 'data-botspot-listing-url="https://botspot.trade/marketplace"' in found[name][0]
 
 
 def test_every_placeholder_is_hidden_https_and_on_an_ai_example_page():
@@ -388,8 +430,8 @@ def test_every_placeholder_is_hidden_https_and_on_an_ai_example_page():
         tag = matches[0]
         assert re.search(r"\shidden(\s|>)", tag), f"{path.name} placeholder must be hidden"
         assert re.search(
-            rf'data-botspot-listing-url="https://botspot\.trade/marketplace/strategy/{UUID}"', tag
-        ), f"{path.name} placeholder needs an https Marketplace listing URL"
+            rf'data-botspot-listing-url="https://botspot\.trade/marketplace(?:/strategy/{UUID})?"', tag
+        ), f"{path.name} placeholder needs an https Marketplace URL"
 
 
 def test_placeholder_sits_after_the_intro_and_before_the_first_code_or_section():

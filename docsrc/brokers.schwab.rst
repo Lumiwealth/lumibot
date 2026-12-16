@@ -8,8 +8,6 @@ Charles Schwab API Trading Bot in Python (LumiBot)
 
 Lumibot integrates directly with Charles Schwab's *Trader* API for equities and options (see the official `Charles Schwab Developer Portal <https://developer.schwab.com/>`__). Everything you need is built-in; no external wrapper is required.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Order lifecycle and rejection details
 -------------------------------------
 
@@ -38,6 +36,8 @@ therefore sent as DAY, the same default as Schwab's own trading screens. Pass
 ``time_in_force="gtc"`` when a short should rest overnight; an explicit choice
 is always kept. ``order.time_in_force_defaulted`` tells whether the strategy
 chose. See :doc:`common_mistakes`.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Open orders after a restart
 ---------------------------
@@ -97,7 +97,7 @@ Go directly to :ref:`Schwab prerequisites <schwab-prerequisites>`,
 :ref:`credentials <schwab-environment>`, :ref:`first-time OAuth login
 <schwab-first-login>`, or :ref:`token renewal <schwab-token-lifecycle>`.
 
-If you want the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ can help you connect supported brokers through the website, run paper or live Lumibot strategies, and monitor logs, account state, alerts, audit history, and kill-switch controls without maintaining your own deployment server.
+If you want the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ lets you connect Schwab through the website, deploy paper or live Lumibot strategies in seconds, and get automatic token refreshes, live order tracking, alerts, audit history, and an instant kill switch.
 
 Cash activity history
 ---------------------
@@ -132,6 +132,8 @@ by activity ID. Provider failures, conflicting observations and limits that
 would discard events fail explicitly. Currency must be present in the provider
 cash instruments. A returned list, including an empty list, is event evidence;
 it does not independently certify historical coverage or server persistence.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 .. _schwab-prerequisites:
 
@@ -213,6 +215,8 @@ Token life-cycle
   saved file. An unusable account hash cannot mark the broker ready. A failed
   initialization stops its proactive refresh task; expiry or revocation still
   requires normal reauthorization.
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Supported functionality
 -----------------------

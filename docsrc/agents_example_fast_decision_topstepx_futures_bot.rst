@@ -10,6 +10,10 @@ Fast Decision-Model TopstepX Futures Bot (ES / NQ)
 
 Trading full-size CME E-mini S&P 500 (``ES``) and E-mini Nasdaq-100 (``NQ``) futures on TopstepX requires fast, disciplined entries without waiting through multi-turn LLM tool loops. This short strategy pairs deterministic 5-minute futures features with LumiBot's sub-second ``self.agents.decide()`` API (OpenAI ``openai/gpt-6-luna`` or Google ``google/gemini-decision-1``) and strict single-contract Python risk caps.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace/strategy/bcd22107-2916-4184-84a6-735bf1738c29" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 
@@ -38,7 +42,7 @@ Run it on BotSpot
 
 Explore ready-to-run futures bots and deploy continuously in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_topstepx_futures_bot>`_. BotSpot hosts LumiBot strategies continuously, runs historical futures backtests, and connects directly to TopstepX (ProjectX) and other supported brokers.
 
-Building custom TopstepX fast-decision bots with Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on low-latency AI futures bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_topstepx_futures_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_topstepx_futures_bot_challenge>`_.
+Building custom TopstepX fast-decision bots with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on low-latency AI futures bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_topstepx_futures_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_topstepx_futures_bot_challenge>`_.
 
 The code
 --------

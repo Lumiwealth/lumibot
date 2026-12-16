@@ -8,8 +8,6 @@ Build AI trading agents in Python inside a LumiBot strategy. Agents can inspect
 market evidence, use research tools, and submit orders through the strategy's
 broker. You choose when they run and which agents can trade.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Choose your first workflow
 --------------------------
 
@@ -82,6 +80,8 @@ and you can combine them into a **Hybrid** workflow:
 Start with :doc:`agents_decisions` for the full Fast Decision AI guide and
 speed best practices, or browse runnable strategies for all three styles in
 :doc:`agents_examples`.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Run a hosted example
 --------------------
@@ -288,6 +288,8 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
     )
 
 For a Streamable HTTP server, use ``transport="streamable_http"`` as shown. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport`` to use the default ``"http"``. Replace the URL with your endpoint and list at least one tool it offers in ``exposed_tools``.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Built-in Tools
 --------------

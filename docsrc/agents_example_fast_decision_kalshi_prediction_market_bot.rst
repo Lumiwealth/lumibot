@@ -10,6 +10,10 @@ Fast Decision Kalshi Prediction Market Bot (24/7)
 
 Kalshi event contracts trade around the clock on macro announcements, Federal Reserve decisions, weather outcomes, and financial milestones. This 24/7 bot pairs fast Python odds-change and cooldown filters with LumiBot's sub-second ``self.agents.decide()`` API (OpenAI ``openai/gpt-6-luna`` or Google ``google/gemini-decision-1``) to compare implied YES probabilities against calibrated model probabilities without running a slow multi-turn tool loop on every flat tick.
 
+.. raw:: html
+
+   <div class="botspot-run-in-botspot" data-botspot-listing-url="https://botspot.trade/marketplace" hidden></div>
+
 .. admonition:: View or Run on BotSpot Marketplace
    :class: tip
 
@@ -37,7 +41,7 @@ Run it on BotSpot
 
 Discover community prediction-market bots and run 24/7 cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot>`_. BotSpot hosts LumiBot strategies around the clock and connects directly to supported brokers and exchanges.
 
-Building custom Kalshi fast-decision bots with Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want hands-on training in AI trading bots across stocks, options, crypto, and prediction markets? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_challenge>`_.
+Building custom Kalshi fast-decision bots with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want hands-on training in AI trading bots across stocks, options, crypto, and prediction markets? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_challenge>`_.
 
 The code
 --------

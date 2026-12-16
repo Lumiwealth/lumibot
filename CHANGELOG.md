@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.6.129 - 2026-12-16
+
+### Changed
+- Republished `4.6.128` (`AlpacaBacktesting` and `RoutedBacktestingPandas` caller-injected SDK clients, bounded recent-15-minute OPRA 403 clamping, `_get_asset_key` lookback forwarding, and `test_broker_order_ownership.py` pytest-xdist logger isolation) with synchronized `single-option-guidance` release-qualification scope and source-compatibility metadata so PyPI publication completes cleanly.
+
+### Documentation
+- Overhauled README (all localized entrypoints) and Sphinx docs with product-first visual cards, competition-first CTA hierarchy, Claude-first BotSpot MCP and Cloud Hosting placement, 9-arm A/B/C card tests, and upgraded PostHog click/viewability telemetry (PR #1405).
+
 ## 4.6.128 - 2026-12-15
 
 ### Added

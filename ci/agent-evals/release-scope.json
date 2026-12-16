@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.128",
+  "package_version": "4.6.129",
   "cases": [],
-  "no_cases_reason": "4.6.128 release of AlpacaBacktesting caller-injected SDK clients (STOCK_CLIENT, CRYPTO_CLIENT, OPTION_CLIENT, TRADING_CLIENT), RoutedBacktestingPandas adapter support, bounded recent-15m OPRA 403 clamping, and pytest-xdist caplog isolation in test_broker_order_ownership.py. All 9 retained agent-eval cases construct PandasDataBacktesting directly and never invoke AlpacaBacktesting or RoutedBacktestingPandas; no model, agent tool, approval, or prompt contract changes. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.129 release republishing 4.6.128 (AlpacaBacktesting caller-injected SDK clients, RoutedBacktestingPandas adapter support, bounded recent-15m OPRA 403 clamping, and pytest-xdist caplog isolation in test_broker_order_ownership.py) together with PR #1405 docs-only visual cards/PostHog telemetry overhaul (README*.md, docs/assets, docsrc/, and docs tests) and synchronized single-option-guidance release-qualification metadata. Zero runtime code changes since 4.6.128 (7ca6681a9e27); all 9 retained agent-eval cases construct PandasDataBacktesting directly and never invoke AlpacaBacktesting or RoutedBacktestingPandas; no model, agent tool, approval, or prompt contract changes. Preserve historical actor and judge evidence, including its original dates and versions."
 }

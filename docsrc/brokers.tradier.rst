@@ -6,8 +6,6 @@ Tradier Options & Stocks API Trading Bot in Python
 
 This is a guide for using Tradier with the Lumibot library.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 Account balance history
 -----------------------
 
@@ -47,6 +45,8 @@ Once you have an account and you've logged in you can find your Account Number a
    the OAuth token, it writes the updated payload back to the same file. If that
    write fails, LumiBot fails the refresh rather than pretending the new token was
    durable.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Configuration
 -------------
@@ -194,6 +194,8 @@ Tradier-specific limitations
   is not futures execution support through Tradier Brokerage REST.
 
 See also: :doc:`cash_accounting`
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Frequently asked questions
 --------------------------

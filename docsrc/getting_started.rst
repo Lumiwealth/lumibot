@@ -11,8 +11,6 @@ Traditional strategies are fully supported: define your own Python rules in a
 See :doc:`Python strategy examples <examples>` for buy-and-hold, momentum, and
 bracket-order starting points.
 
-.. include:: _snippets/botspot_mcp_callout.rst
-
 **The strategy class can stay the same. The code that starts it must select a
 backtest or a broker run.** See :doc:`strategy_run_modes` before copying an
 example's runner. The AI examples are labeled by what direct file execution
@@ -66,6 +64,8 @@ blocker because its patched release requires Python 3.11 or later.
 The :doc:`AI quickstart <agents_quickstart>` includes the source-version install
 command for its newest example. Follow that page's complete commands if you
 choose the AI route.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Optional offline installation check
 ------------------------------------
@@ -247,6 +247,8 @@ backtest; it does not start the broker runner from Step 8:
         parameters={"symbol": "SPY"}
     )
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Step 8: Start the Broker Runner
 -------------------------------
 
@@ -291,6 +293,8 @@ If you want to add trading fees to your backtesting, you can do so by setting up
         buy_trading_fees=[trading_fee_1, trading_fee_2],
         sell_trading_fees=[trading_fee_1, trading_fee_2],
     )
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
 Profiling to Improve Performance
 ================================

@@ -40,7 +40,7 @@ Run it on BotSpot
 
 Compare live and backtested AI strategies side by side on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena>`_. BotSpot runs LumiBot in the cloud with managed access to frontier models, backtest tear sheets, and broker connections.
 
-Want to run multi-model comparisons directly from Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to build, backtest, and inspect agent reasoning traces. Looking for hands-on training on AI trading architecture? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_challenge>`_.
+Want to run multi-model comparisons directly from Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to build, backtest, and inspect agent reasoning traces. Looking for hands-on training on AI trading architecture? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_challenge>`_.
 
 The code
 --------

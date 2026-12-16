@@ -40,7 +40,7 @@ Run it on BotSpot
 
 Browse ready-to-run AI strategies or deploy this bot in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough>`_. BotSpot runs LumiBot in the cloud, manages historical backtests, and connects directly to your broker.
 
-Prefer to customize this strategy inside Claude, ChatGPT, Codex, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to edit code, run cloud backtests, and inspect charts from your AI assistant. Want guided step-by-step training on building AI trading systems? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_challenge>`_.
+Prefer to customize this strategy inside Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to edit code, run cloud backtests, and inspect charts from your AI assistant. Want guided step-by-step training on building AI trading systems? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_challenge>`_.
 
 The code
 --------

@@ -283,7 +283,12 @@ def test_executor_rechecks_ownership_before_invoking_strategy(callback):
     assert broker._get_order_health().snapshot()["fill_callback_entries"] == int(callback in {"_on_partially_filled_order", "_on_filled_order"})
 
 
-def test_final_health_line_matches_native_callback_counts(caplog):
+def test_final_health_line_matches_native_callback_counts(caplog, monkeypatch):
+    import logging
+
+    from lumibot.tools import lumibot_logger
+
+    monkeypatch.setattr(lumibot_logger, "_BACKTESTING_QUIET_LOGS_ENABLED", False)
     transport = _TRANSPORT.SchwabLifecycleTransport()
     broker, recipient = _TRANSPORT.data_only_schwab_broker(transport, name="same-name")
     own = submitted(broker)
@@ -292,7 +297,9 @@ def test_final_health_line_matches_native_callback_counts(caplog):
     transport.queue_order_reads(own.identifier, {"status": "FILLED", "filledQuantity": 1, "averagePrice": 10})
     broker._reconcile_active_schwab_orders()
     assert recipient.priority_queue.get_nowait()[0] == broker.FILLED_ORDER
-    with caplog.at_level("INFO"):
+    for logger_name in ("lumibot", "lumibot.brokers", "lumibot.brokers.broker"):
+        monkeypatch.setattr(logging.getLogger(logger_name), "propagate", True)
+    with caplog.at_level("INFO", logger="lumibot.brokers.broker"):
         broker.cleanup_streams()
         broker.cleanup_streams()
     rows = [r.message for r in caplog.records if "[OrderRunHealth]" in r.message]

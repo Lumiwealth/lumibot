@@ -171,9 +171,12 @@ class AlpacaBacktesting(DataSourceBacktesting):
     - Free keys allow about 200 requests per minute. Requests are throttled below that
       and HTTP 429 answers wait (``Retry-After`` when present) with a bounded retry.
     - Option history needs an Alpaca data plan that includes options. When Alpaca answers
-      an option bars request with HTTP 403, the backtest stops with
-      ``AlpacaOptionsDataPlanError`` ("Your Alpaca data plan does not include options
-      history") and Alpaca's own reason; nothing is retried or substituted.
+      an option bars request with HTTP 403 because the plan lacks options data, the
+      backtest stops with ``AlpacaOptionsDataPlanError`` ("Your Alpaca data plan does not
+      include options history") and Alpaca's own reason; nothing is retried or substituted.
+      When Alpaca answers HTTP 403 because a request reached into the latest 15-minute
+      OPRA delay window ("subscription does not permit querying recent OPRA data"), the
+      request end is clamped out of the delay window and retried cleanly.
     - Stock bars use Alpaca's default feed. Checked 2026-09-23 on a free key: history comes
       back as SIP (all US exchanges, SPY about 60M shares a day versus about 2M on IEX), but
       the latest 15 minutes of SIP are refused ("subscription does not permit querying
@@ -201,6 +204,9 @@ class AlpacaBacktesting(DataSourceBacktesting):
     ALPACA_MAX_REQUESTS_PER_MINUTE = 180
     ALPACA_RATE_LIMIT_MAX_RETRIES = 5
     ALPACA_RATE_LIMIT_MAX_WAIT_SECONDS = 120.0
+    ALPACA_RECENT_OPRA_DELAY_MINUTES = 16
+    ALPACA_RECENT_OPRA_CLOCK_SKEW_STEP_MINUTES = 5
+    ALPACA_RECENT_OPRA_MAX_RETRIES = 2
     OPTION_HISTORY_START_HINT = "Alpaca option history starts around February 2024"
     CACHE_SUBFOLDER = "alpaca"
     # History before backtesting_start (history_before_start, on by default in environment
@@ -219,6 +225,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
             show_progress_bar: bool = True,
             delay: int | None = None,
             pandas_data: dict | list = None,
+            stock_client=None,
+            crypto_client=None,
+            option_client=None,
+            trading_client=None,
             **kwargs
     ):
         """
@@ -243,6 +253,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 Defaults to None.
             pandas_data (dict | list): Data to be loaded directly into pandas, allowing analysis or backtesting 
                 without requiring external API calls.
+            stock_client, crypto_client, option_client, trading_client: Optional caller-owned clients
+                implementing the respective Alpaca SDK interfaces. Each supplied client owns its
+                authentication. Config may also provide ``STOCK_CLIENT``, ``CRYPTO_CLIENT``,
+                ``OPTION_CLIENT``, and ``TRADING_CLIENT``; explicit keyword arguments take precedence.
             **kwargs: Additional keyword arguments, such as:
                 - timestep (str): Interval for data ("day" or "minute"). Defaults to "day" with an explicit
                   config and to "minute" in environment mode. A default (not explicit) timestep is switched to
@@ -309,6 +323,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
             routing = config.pop(self._ROUTING_CONFIG_KEY)
             if not config:
                 config = None
+        elif config is not None and hasattr(config, self._ROUTING_CONFIG_KEY):
+            routing = getattr(config, self._ROUTING_CONFIG_KEY)
         self._other_source_routes = self._routes_to_other_sources(routing)
         self._routed_companion = None
         self._routed_companion_window = (datetime_start, datetime_end)
@@ -317,9 +333,16 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if environment_mode:
             config = self._config_from_environment()
 
+        def _cfg(name, default=None):
+            if config is None:
+                return default
+            if isinstance(config, dict):
+                return config.get(name, default)
+            return getattr(config, name, default)
+
         self.market = (
                 kwargs.get("market", None)
-                or (config.get("MARKET") if config else None)
+                or _cfg("MARKET")
                 or os.environ.get("MARKET")
                 or "NASDAQ"
         )
@@ -361,53 +384,89 @@ class AlpacaBacktesting(DataSourceBacktesting):
             environment_mode if requested_history_before_start is None else bool(requested_history_before_start)
         )
 
-        if not config.get("PAPER", True):
+        if not _cfg("PAPER", True):
             raise ValueError("Backtesting is restricted to paper accounts. Pass in a paper account config.")
 
-        # Initialize clients based on available authentication method
-        oauth_token = config.get("OAUTH_TOKEN")
-        api_key = config.get("API_KEY")
-        api_secret = config.get("API_SECRET")
-        
-        if api_key and api_secret:
-            self._crypto_client = CryptoHistoricalDataClient(
+        # Resolve optional caller-owned SDK clients (explicit kwargs take precedence over config).
+        def _configured_client(supplied, name):
+            if supplied is not None:
+                return supplied
+            return _cfg(name)
+
+        injected_stock_client = _configured_client(stock_client, "STOCK_CLIENT")
+        injected_crypto_client = _configured_client(crypto_client, "CRYPTO_CLIENT")
+        injected_option_client = _configured_client(option_client, "OPTION_CLIENT")
+        injected_trading_client = _configured_client(trading_client, "TRADING_CLIENT")
+
+        # Initialize clients based on available authentication method or injected SDK clients.
+        oauth_token = _cfg("OAUTH_TOKEN")
+        api_key = _cfg("API_KEY")
+        api_secret = _cfg("API_SECRET")
+        has_api_key_secret = bool(api_key and api_secret)
+        has_oauth_token = bool(oauth_token)
+        has_injected_data_client = any(
+            client is not None
+            for client in (injected_stock_client, injected_crypto_client, injected_option_client)
+        )
+
+        if has_api_key_secret:
+            self._crypto_client = injected_crypto_client or CryptoHistoricalDataClient(
                 api_key=api_key,
                 secret_key=api_secret
             )
-            self._stock_client = StockHistoricalDataClient(
+            self._stock_client = injected_stock_client or StockHistoricalDataClient(
                 api_key=api_key,
                 secret_key=api_secret
             )
-            self._option_client = OptionHistoricalDataClient(
+            self._option_client = injected_option_client or OptionHistoricalDataClient(
                 api_key=api_key,
                 secret_key=api_secret,
             )
-        elif oauth_token:
-            self._crypto_client = CryptoHistoricalDataClient(oauth_token=oauth_token)
-            self._stock_client = StockHistoricalDataClient(oauth_token=oauth_token)
-            self._option_client = OptionHistoricalDataClient(oauth_token=oauth_token)
+        elif has_oauth_token:
+            self._crypto_client = injected_crypto_client or CryptoHistoricalDataClient(oauth_token=oauth_token)
+            self._stock_client = injected_stock_client or StockHistoricalDataClient(oauth_token=oauth_token)
+            self._option_client = injected_option_client or OptionHistoricalDataClient(oauth_token=oauth_token)
+        elif has_injected_data_client or injected_trading_client is not None:
+            self._crypto_client = injected_crypto_client
+            self._stock_client = injected_stock_client
+            self._option_client = injected_option_client
         else:
             raise ValueError("Either OAuth token or API key/secret must be provided for Alpaca authentication")
 
         # Option chains come from the Trading API. Create that client lazily with the same
         # credentials and the same precedence as the live Alpaca broker: key/secret first,
-        # then OAuth token. Backtests are always paper (checked above).
+        # then OAuth token. Backtests are always paper (checked above). When a caller injects
+        # a TradingClient, reuse it directly without constructing a new SDK client.
         self._alpaca_credentials = {
             "api_key": api_key,
             "api_secret": api_secret,
             "oauth_token": oauth_token,
-            "paper": bool(config.get("PAPER", True)),
+            "paper": bool(_cfg("PAPER", True)),
         }
-        self._trading_client = None
+        self._injected_trading_client = injected_trading_client
+        self._trading_client = injected_trading_client
         self._option_chain_max_days = int(kwargs.get("option_chain_max_days") or self.OPTION_CHAIN_MAX_DAYS)
-        if oauth_token and not (api_key and api_secret):
+        if has_oauth_token and not has_api_key_secret:
             # Bars are cached once for every Alpaca connection. Bars cached before that under
             # this OAuth account are still found through the account identity (read-only).
-            for data_client in (self._crypto_client, self._stock_client, self._option_client):
-                data_client._lumibot_cache_identity = self._oauth_account_cache_identity
+            for data_client, injected in (
+                (self._crypto_client, injected_crypto_client),
+                (self._stock_client, injected_stock_client),
+                (self._option_client, injected_option_client),
+            ):
+                if data_client is not None and injected is None:
+                    data_client._lumibot_cache_identity = self._oauth_account_cache_identity
 
-        # Create an AlpacaData instance for internal use
-        self._alpaca_data = AlpacaData(config)
+        # Create an AlpacaData instance for internal use, forwarding any injected data clients.
+        if has_api_key_secret or has_oauth_token or has_injected_data_client:
+            self._alpaca_data = AlpacaData(
+                config,
+                stock_client=self._stock_client,
+                crypto_client=self._crypto_client,
+                option_client=self._option_client,
+            )
+        else:
+            self._alpaca_data = None
 
         # Ensure datetime_start and datetime_end have the same tzinfo
         if str(datetime_start.tzinfo) != str(datetime_end.tzinfo):
@@ -1217,14 +1276,27 @@ class AlpacaBacktesting(DataSourceBacktesting):
 
     @staticmethod
     def _config_from_environment() -> dict:
-        """Alpaca credentials from the environment, the variables BotSpot and Bot Manager set."""
+        """Alpaca credentials from the environment, plus any caller-injected SDK clients."""
         paper_raw = os.environ.get("ALPACA_IS_PAPER")
-        return {
+        cfg = {
             "API_KEY": (os.environ.get("ALPACA_API_KEY") or "").strip() or None,
             "API_SECRET": (os.environ.get("ALPACA_API_SECRET") or "").strip() or None,
             "OAUTH_TOKEN": (os.environ.get("ALPACA_OAUTH_TOKEN") or "").strip() or None,
             "PAPER": True if paper_raw is None else paper_raw.strip().lower() in ("true", "1", "yes", "y", "on"),
         }
+        from lumibot import credentials as _credentials
+
+        alpaca_cfg = getattr(_credentials, "ALPACA_CONFIG", None)
+        if alpaca_cfg is not None:
+            for client_key in ("STOCK_CLIENT", "CRYPTO_CLIENT", "OPTION_CLIENT", "TRADING_CLIENT"):
+                client = (
+                    alpaca_cfg.get(client_key)
+                    if isinstance(alpaca_cfg, dict)
+                    else getattr(alpaca_cfg, client_key, None)
+                )
+                if client is not None:
+                    cfg[client_key] = client
+        return cfg
 
     @staticmethod
     def _is_unauthorized(exc: Exception) -> bool:
@@ -1295,6 +1367,10 @@ class AlpacaBacktesting(DataSourceBacktesting):
         client = self.__dict__.get("_trading_client")
         if client is not None:
             return client
+        injected = self.__dict__.get("_injected_trading_client")
+        if injected is not None:
+            self._trading_client = injected
+            return injected
         from alpaca.trading.client import TradingClient
 
         creds = self.__dict__.get("_alpaca_credentials") or {}
@@ -1360,18 +1436,93 @@ class AlpacaBacktesting(DataSourceBacktesting):
         return float(min(5.0 * (2 ** max(attempt - 1, 0)), 60.0))
 
     @staticmethod
-    def _is_option_data_plan_refusal(fn, exc: Exception) -> bool:
-        """HTTP 403 on the option bars endpoint only: the key works, the plan lacks the feed.
-
-        Contract listing (trading API) keeps its own 401/403 handling, and a 403 on stock or
-        crypto bars says nothing about options.
-        """
-        if getattr(fn, "__name__", "") != "get_option_bars":
-            return False
+    def _http_status_code(exc: Exception) -> int | None:
         status = getattr(exc, "status_code", None)
         if status is None:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-        return status == 403
+        return status
+
+    @staticmethod
+    def _is_option_bars_call(fn, request=None) -> bool:
+        if getattr(fn, "__name__", "") == "get_option_bars":
+            return True
+        if getattr(fn, "_mock_name", "") == "get_option_bars":
+            return True
+        return isinstance(request, OptionBarsRequest)
+
+    @classmethod
+    def _is_recent_opra_refusal(cls, fn, exc: Exception, request=None) -> bool:
+        """HTTP 403 because an option bars request reached into the latest 15-minute OPRA window."""
+        if not cls._is_option_bars_call(fn, request):
+            return False
+        if cls._http_status_code(exc) != 403:
+            return False
+        parts = [str(exc or "")]
+        response_text = getattr(getattr(exc, "response", None), "text", None)
+        if response_text:
+            parts.append(str(response_text))
+        text = " ".join(parts).lower()
+        return "recent" in text and (
+            "opra" in text or "subscription does not permit querying recent" in text
+        )
+
+    @classmethod
+    def _is_option_data_plan_refusal(cls, fn, exc: Exception, request=None) -> bool:
+        """HTTP 403 on the option bars endpoint only: the key works, the plan lacks the feed.
+
+        Contract listing (trading API) keeps its own 401/403 handling, a recent-15-minute
+        OPRA delay refusal is clamped and retried rather than treated as missing options
+        history, and a 403 on stock or crypto bars says nothing about options.
+        """
+        if not cls._is_option_bars_call(fn, request):
+            return False
+        if cls._http_status_code(exc) != 403:
+            return False
+        return not cls._is_recent_opra_refusal(fn, exc, request)
+
+    @staticmethod
+    def _empty_option_barset():
+        return SimpleNamespace(
+            df=pd.DataFrame(
+                columns=["open", "high", "low", "close", "volume"],
+                index=pd.MultiIndex.from_arrays([[], []], names=["symbol", "timestamp"]),
+            )
+        )
+
+    @classmethod
+    def _clamp_recent_opra_request(cls, request):
+        """Return ``(clamped_request, empty_window)`` with ``end`` moved out of the 15-minute OPRA window.
+
+        Returns ``(None, True)`` when clamping moves ``end`` at or before ``start`` (the whole
+        requested window lies inside the delayed feed cutoff), and ``(None, False)`` if the
+        request cannot be copied with an updated ``end``.
+        """
+        if not hasattr(request, "model_copy") or not hasattr(request, "end"):
+            return None, False
+
+        def _to_utc_ts(value):
+            if value is None:
+                return None
+            ts = pd.Timestamp(value)
+            return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+
+        cutoff = pd.Timestamp(
+            datetime.now(pytz.UTC) - timedelta(minutes=cls.ALPACA_RECENT_OPRA_DELAY_MINUTES)
+        )
+        current_end = _to_utc_ts(getattr(request, "end", None))
+        if current_end is None or current_end > cutoff:
+            new_end = cutoff
+        else:
+            # Already at or before now - 16m (for example small local-vs-provider clock skew).
+            new_end = min(cutoff, current_end) - pd.Timedelta(
+                minutes=cls.ALPACA_RECENT_OPRA_CLOCK_SKEW_STEP_MINUTES
+            )
+
+        start_ts = _to_utc_ts(getattr(request, "start", None))
+        if start_ts is not None and new_end <= start_ts:
+            return None, True
+
+        return request.model_copy(update={"end": new_end.to_pydatetime()}), False
 
     def _alpaca_request(self, fn, request, *, what: str):
         """Call one Alpaca SDK method politely: client-side throttle plus bounded 429 retry.
@@ -1388,17 +1539,45 @@ class AlpacaBacktesting(DataSourceBacktesting):
         from lumibot.tools import backtest_telemetry
 
         retries = 0
+        recent_opra_retries = 0
         waited = 0.0
+        current_request = request
         while True:
             self._throttle_alpaca_requests()
             started = time.perf_counter()
             try:
-                answer = fn(request)
+                answer = fn(current_request)
                 backtest_telemetry.record_provider_request(time.perf_counter() - started)
                 return answer
             except Exception as exc:
                 backtest_telemetry.record_provider_request(time.perf_counter() - started)
-                if self._is_option_data_plan_refusal(fn, exc):
+                if self._is_recent_opra_refusal(fn, exc, current_request):
+                    if recent_opra_retries < self.ALPACA_RECENT_OPRA_MAX_RETRIES:
+                        clamped_request, empty_window = self._clamp_recent_opra_request(current_request)
+                        if empty_window:
+                            logger.warning(
+                                "Alpaca refused recent OPRA option bars for %s (%s) and the requested "
+                                "window falls inside the 15-minute delayed feed cutoff; returning empty bars.",
+                                what,
+                                exc,
+                            )
+                            return self._empty_option_barset()
+                        if clamped_request is not None:
+                            recent_opra_retries += 1
+                            backtest_telemetry.record_retry()
+                            logger.warning(
+                                "Alpaca refused recent OPRA option bars for %s (%s); clamping end to %s "
+                                "and retrying (attempt %d of %d).",
+                                what,
+                                exc,
+                                clamped_request.end,
+                                recent_opra_retries,
+                                self.ALPACA_RECENT_OPRA_MAX_RETRIES,
+                            )
+                            current_request = clamped_request
+                            continue
+                    raise
+                if self._is_option_data_plan_refusal(fn, exc, current_request):
                     raise AlpacaOptionsDataPlanError(
                         "Your Alpaca data plan does not include options history. Alpaca answered "
                         f"HTTP 403 for option bars ({what}): {exc}. Enable options market data on "
@@ -1919,7 +2098,11 @@ class AlpacaBacktesting(DataSourceBacktesting):
                         what=f"{symbol} option contracts ({status.value})",
                     )
                 except Exception as exc:
-                    if not self._is_unauthorized(exc) or self.__dict__.get("_trading_endpoint_switched"):
+                    if (
+                        not self._is_unauthorized(exc)
+                        or self.__dict__.get("_trading_endpoint_switched")
+                        or self.__dict__.get("_injected_trading_client") is not None
+                    ):
                         raise
                     client = self._switch_trading_endpoint()
                     response = self._alpaca_request(
@@ -3257,9 +3440,14 @@ class AlpacaBacktesting(DataSourceBacktesting):
         # A window that reaches today (for example an end clamped to "now") used to ask for
         # tomorrow. Free keys refuse the latest 15 minutes of SIP data ("subscription does not
         # permit querying recent SIP data") and there are no bars after now anyway.
-        latest_allowed = datetime.now(pytz.UTC) - timedelta(minutes=16)
-        if end > latest_allowed:
-            end = max(latest_allowed, data_datetime_start + timedelta(minutes=1))
+        latest_allowed = datetime.now(pytz.UTC) - timedelta(minutes=self.ALPACA_RECENT_OPRA_DELAY_MINUTES)
+        end_ts = pd.Timestamp(end)
+        end_utc = end_ts.tz_localize("UTC") if end_ts.tzinfo is None else end_ts.tz_convert("UTC")
+        if end_utc > pd.Timestamp(latest_allowed):
+            start_ts = pd.Timestamp(data_datetime_start)
+            start_utc = start_ts.tz_localize("UTC") if start_ts.tzinfo is None else start_ts.tz_convert("UTC")
+            floor_end = (start_utc + pd.Timedelta(minutes=1)).to_pydatetime()
+            end = max(latest_allowed, floor_end)
         timeframe = self._get_alpaca_timeframe(timestep)
         asset_type = str(getattr(base_asset, "asset_type", "")).lower()
         if asset_type == "crypto":
@@ -4111,7 +4299,16 @@ class AlpacaBacktesting(DataSourceBacktesting):
         if auto_adjust is None:
             auto_adjust = self._auto_adjust
 
-        key = self._get_asset_key(base_asset=asset, quote_asset=quote, timestep=timestep)
+        key = self._get_asset_key(
+            base_asset=asset,
+            quote_asset=quote,
+            timestep=timestep,
+            market=market,
+            tzinfo=tzinfo,
+            data_datetime_start=data_datetime_start,
+            data_datetime_end=data_datetime_end,
+            auto_adjust=auto_adjust,
+        )
 
         if self._refresh_cache and key not in self._refreshed_keys:
             # If we need are refreshing cache and we didn't refresh this key's cache yet, refresh it.

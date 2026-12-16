@@ -2,6 +2,9 @@
 
 ## 4.6.131 - Unreleased
 
+### Fixed
+- Alpaca now provides a stable account identity (account id, paper or live) for order checkpoints, so a restarted or scheduled Alpaca bot restores its saved order checkpoint (custom tags, bracket/OCO links, partial-fill ledger) instead of logging "Order checkpoint not restored automatically: no stable account identity". A failed account read skips the restore and is retried later.
+
 ## 4.6.130 - 2026-12-16
 
 ### Fixed

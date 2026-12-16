@@ -505,6 +505,30 @@ class Alpaca(Broker):
     def api(self):
         self._api = None
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for order checkpoints across scheduled restarts.
+
+        Alpaca's account id (or account number) does not change between runs, so a
+        checkpoint saved by one run can be restored by the next one on the same
+        account. A failed read returns None (restore is skipped) and is retried later.
+        """
+        cached = getattr(self, "_checkpoint_account_identity", None)
+        if cached is not None:
+            return cached
+        try:
+            account = self.api.get_account()
+        except Exception as exc:
+            logger.debug("Alpaca account identity unavailable for order checkpoint: %s", type(exc).__name__)
+            return None
+        account_id = getattr(account, "id", None) or getattr(account, "account_number", None)
+        if not account_id:
+            return None
+        self._checkpoint_account_identity = {
+            "account_id": str(account_id),
+            "environment": "paper" if self.is_paper else "live",
+        }
+        return self._checkpoint_account_identity
+
     def _create_trading_client(self):
         if self._injected_trading_client is not None:
             return self._injected_trading_client

@@ -96,6 +96,8 @@ def _public_config():
         "ACCESS_TOKEN": os.environ.get("PUBLIC_ACCESS_TOKEN"),
         "ACCOUNT_ID": os.environ.get("PUBLIC_ACCOUNT_ID"),
         "BASE_URL": os.environ.get("PUBLIC_BASE_URL"),
+        "PAPER": os.environ.get("PUBLIC_PAPER"),
+        "IS_SANDBOX": os.environ.get("PUBLIC_IS_SANDBOX"),
     }
 
 

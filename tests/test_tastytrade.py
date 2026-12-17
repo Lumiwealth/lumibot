@@ -990,3 +990,51 @@ def test_modify_order_retries_only_on_deterministic_422_in_flight_never_on_5xx(m
     with pytest.raises(TastytradeSubmissionUncertain):
         broker._modify_order(order, limit_price=1.09)
     assert put_500_calls["n"] == 1
+
+
+def test_cancel_order_does_not_claim_canceled_on_unresolved_replaced_successor(monkeypatch):
+    monkeypatch.setattr("lumibot.brokers.tastytrade.time.sleep", lambda *_a, **_k: None)
+
+    def _request(method, path, body=None, params=None):
+        if method == "DELETE" and path == "/accounts/5WT-SYNTHETIC/orders/5101":
+            raise TastytradeError(422, "cannot_update_order", uncertain=False)
+        if method == "GET" and path == "/accounts/5WT-SYNTHETIC/orders/5101":
+            return _equity_row(id="5101", status="Replaced", **{"replacing-order-id": "5102"})
+        if method == "GET" and path == "/accounts/5WT-SYNTHETIC/orders/5102":
+            raise TastytradeError(404, "not_found", uncertain=False)
+        if method == "GET" and path == "/accounts/5WT-SYNTHETIC/orders/live":
+            return {"items": []}
+        raise AssertionError(f"Unexpected {method} {path}")
+
+    client = Mock(
+        sandbox=True,
+        request=Mock(side_effect=_request),
+        request_paginated=Mock(return_value=[{"account": {"account-number": "5WT-SYNTHETIC", "is-closed": False}}]),
+    )
+    broker = _configured(client)
+    order = Order("strat", Asset("TK"), 1, "buy", limit_price=1.07)
+    order.identifier = "5101"
+
+    with pytest.raises(TastytradeError):
+        broker.cancel_order(order)
+
+
+def test_refresh_tracked_order_discards_stale_poll_after_concurrent_replace():
+    def _request(method, path, body=None, params=None):
+        if method == "GET" and path == "/accounts/5WT-SYNTHETIC/orders/6101":
+            # Simulate concurrent modify committing 6101 -> 6102 while poll is in flight.
+            order.identifier = "6102"
+            return _equity_row(id="6101", status="Live")
+        raise AssertionError(f"Unexpected {method} {path}")
+
+    client = Mock(
+        sandbox=True,
+        request=Mock(side_effect=_request),
+        request_paginated=Mock(return_value=[{"account": {"account-number": "5WT-SYNTHETIC", "is-closed": False}}]),
+    )
+    broker = _configured(client)
+    order = Order("strat", Asset("TK"), 1, "buy", limit_price=1.07)
+    order.identifier = "6101"
+
+    assert broker._refresh_tracked_order(order) is False
+    assert str(order.identifier) == "6102"

@@ -1078,7 +1078,10 @@ class Tastytrade(Broker):
 
                             # Same order is already terminal (Filled / Cancelled / Expired / Rejected):
                             # reconcile truthful status & fills without corrupting state.
-                            if final_status in _TERMINAL_WIRE_STATES:
+                            # Never treat "Replaced" as canceled when its successor is unresolved.
+                            if final_status in _TERMINAL_WIRE_STATES and not (
+                                final_status == "Replaced" and final_row.get("replacing-order-id")
+                            ):
                                 try:
                                     parsed = self._parse_broker_order(final_row, order.strategy)
                                 except ValueError:
@@ -1135,8 +1138,12 @@ class Tastytrade(Broker):
         return rows[0] if rows else None
 
     def _pull_broker_all_orders(self) -> list[dict[str, Any]]:
-        live = self._request("GET", "/orders/live")
-        items = list(live.get("items") or []) if isinstance(live, dict) else []
+        if isinstance(self.trading_client, TastytradeClient):
+            self._select_account()
+            items = list(self.trading_client.request_paginated("/accounts/" + self.account_number + "/orders/live"))
+        else:
+            live = self._request("GET", "/orders/live")
+            items = list(live.get("items") or []) if isinstance(live, dict) else []
         if self._closed_order_read_days:
             start_date = (datetime.now(timezone.utc) - timedelta(days=int(self._closed_order_read_days))).strftime(
                 "%Y-%m-%d"
@@ -1378,7 +1385,8 @@ class Tastytrade(Broker):
 
     def _refresh_tracked_order(self, order: Order) -> bool:
         """Pull authoritative broker state for one tracked order, following replacements."""
-        lookup_id = self._resolve_active_id(order.identifier)
+        before_id = str(order.identifier)
+        lookup_id = self._resolve_active_id(before_id)
         raw_row = self._pull_broker_order(lookup_id)
         if not isinstance(raw_row, dict) or not raw_row.get("id"):
             return False
@@ -1389,6 +1397,9 @@ class Tastytrade(Broker):
             return False
 
         with self._lock:
+            if str(order.identifier) != before_id:
+                # Discard stale poll captured before a concurrent replacement committed.
+                return False
             if str(order.identifier) != str(observed.identifier):
                 # Either recovered from an uncertain external-identifier submit OR
                 # discovered a replacing-order-id successor across a restart!

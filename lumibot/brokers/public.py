@@ -206,7 +206,10 @@ class Public(Broker):
         **kwargs: Any,
     ):
         self._public_config = dict(config or {})
-        if _is_truthy_paper(self._public_config.get("PAPER") or self._public_config.get("IS_PAPER")):
+        if any(
+            _is_truthy_paper(self._public_config.get(flag))
+            for flag in ("PAPER", "IS_PAPER", "PUBLIC_PAPER", "IS_SANDBOX", "SANDBOX")
+        ):
             raise ValueError(
                 "Public.com does not currently provide a paper trading sandbox; "
                 "configure a live account with PAPER=False."
@@ -291,8 +294,14 @@ class Public(Broker):
                     self._public_data._client = self._client
             return self._client
 
-    def _order_checkpoint_account_identity(self) -> dict[str, Any]:
-        return {"account_id": self.account_id, "environment": "live"}
+    def _order_checkpoint_account_identity(self) -> dict[str, Any] | None:
+        account_id = self.account_id
+        if not account_id:
+            try:
+                account_id = self._selected_account()
+            except Exception:
+                return None
+        return {"account_id": account_id, "environment": "live"}
 
     def _selected_account(self) -> str:
         client = self.client

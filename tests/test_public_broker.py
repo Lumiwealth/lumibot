@@ -1272,3 +1272,26 @@ def test_zero_network_calls_in_backtest_mode(monkeypatch):
     broker.refresh_positions("strat")
     broker._poll_tracked_orders()
     assert len(srv.calls) == 0
+
+
+def test_public_rejects_conflicting_paper_flags_and_plaintext_base_url(monkeypatch):
+    with pytest.raises(ValueError, match="paper trading sandbox"):
+        Public({"API_SECRET": "sec", "PAPER": "false", "IS_PAPER": True}, connect_stream=False, start_orders_thread=False)
+    with pytest.raises(ValueError, match="paper trading sandbox"):
+        Public({"API_SECRET": "sec", "IS_SANDBOX": "true"}, connect_stream=False, start_orders_thread=False)
+    with pytest.raises(ValueError, match="HTTPS"):
+        PublicClient(api_secret="sec", base_url="http://api.public.com")
+
+    from lumibot import credentials
+
+    monkeypatch.setenv("PUBLIC_PAPER", "true")
+    monkeypatch.setenv("PUBLIC_API_SECRET", "sec")
+    assert credentials._public_config()["PAPER"] == "true"
+
+
+def test_public_checkpoint_identity_resolves_single_account_before_sync(monkeypatch):
+    _, srv, client = _make_broker(monkeypatch)
+    broker = Public({"API_SECRET": "sec"}, client=client, connect_stream=False, start_orders_thread=False)
+    assert broker.account_id is None
+    ident = broker._order_checkpoint_account_identity()
+    assert ident == {"account_id": srv.account_id, "environment": "live"}

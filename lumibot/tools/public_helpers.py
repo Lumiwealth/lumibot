@@ -412,6 +412,8 @@ class PublicClient:
                 f"{MIN_TOKEN_VALIDITY_MINUTES} and {MAX_TOKEN_VALIDITY_MINUTES}"
             )
         self.base_url = str(base_url or PUBLIC_API_BASE_URL).rstrip("/")
+        if not self.base_url.lower().startswith("https://"):
+            raise ValueError("Public.com base URL must use HTTPS")
         self.validity_minutes = validity_minutes
         self.timeout = float(timeout)
         self.max_get_retries = max(0, int(max_get_retries))

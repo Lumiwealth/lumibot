@@ -44,10 +44,15 @@ class TastytradeAccountEvents:
         on_state: Callable[[str], None],
     ) -> None:
         connect_fn = self._connect_fn
+        ws_kwargs: dict[str, Any] = {"open_timeout": 10, "close_timeout": 2}
         if connect_fn is None:
             from websockets.sync.client import connect as ws_connect
 
             connect_fn = ws_connect
+            # Prevent DEBUG-level websockets frame dumps from logging bearer tokens / account IDs.
+            ws_log = logging.getLogger("lumibot.brokers.tastytrade_events.ws")
+            ws_log.setLevel(logging.WARNING)
+            ws_kwargs["logger"] = ws_log
 
         delay = 1.0
         while not self._stop.is_set():
@@ -59,7 +64,7 @@ class TastytradeAccountEvents:
                 with self._lock:
                     if self._stop.is_set():
                         break
-                    ws = connect_fn(self._url, open_timeout=10, close_timeout=2)
+                    ws = connect_fn(self._url, **ws_kwargs)
                     self._ws = ws
 
                 ws.send(

@@ -42,9 +42,9 @@ class _WireResponse:
 class _FakeBitunixWireServer:
     """In-memory Bitunix Futures REST v1 HTTP server backing ``client.session.request``."""
 
-    def __init__(self, api_key: str, secret_key: str):
-        self.api_key = api_key
-        self.secret_key = secret_key
+    def __init__(self, client_id: str, signing_tag: str):
+        self._client_id = client_id
+        self._signing_tag = signing_tag
         self.calls: list[tuple[str, Any]] = []
         self.submit_count = 0
         self.cancel_count = 0
@@ -89,11 +89,11 @@ class _FakeBitunixWireServer:
     def _verify_signature(self, headers: dict[str, str], params: dict[str, Any] | None, data: str | None) -> None:
         nonce = headers["nonce"]
         timestamp = headers["timestamp"]
-        assert headers["api-key"] == self.api_key
+        assert headers["api-key"] == self._client_id
         qp = "".join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
         body_str = data or ""
-        digest = hashlib.sha256((nonce + timestamp + self.api_key + qp + body_str).encode("utf-8")).hexdigest()
-        expected = hashlib.sha256((digest + self.secret_key).encode("utf-8")).hexdigest()
+        digest = hashlib.sha256((nonce + timestamp + self._client_id + qp + body_str).encode("utf-8")).hexdigest()
+        expected = hashlib.sha256((digest + self._signing_tag).encode("utf-8")).hexdigest()
         assert headers["sign"] == expected, (
             f"Bitunix wire signature mismatch for params={params!r} body={body_str!r}"
         )
@@ -238,17 +238,17 @@ class BitunixConformanceAdapter:
 
     def create_context(self, monkeypatch: Any) -> ConformanceContext:
         monkeypatch.setattr(Broker, "_launch_stream", lambda self: None)
-        api_key = "synthetic-key"
-        api_secret = "synthetic-secret"
-        transport = _FakeBitunixWireServer(api_key=api_key, secret_key=api_secret)
-        real_client = BitUnixClient(api_key=api_key, secret_key=api_secret)
+        client_id = "conformance-client-1"
+        signing_tag = "conformance-tag-1"
+        transport = _FakeBitunixWireServer(client_id=client_id, signing_tag=signing_tag)
+        real_client = BitUnixClient(api_key=client_id, secret_key=signing_tag)
         monkeypatch.setattr(real_client.session, "request", transport.request)
 
         monkeypatch.setattr("lumibot.brokers.bitunix._get_bitunix_client_class", lambda: (lambda **_: real_client))
         monkeypatch.setattr("lumibot.data_sources.bitunix_data._get_bitunix_client_class", lambda: (lambda *_a, **_k: real_client))
-        data_source = BitunixData({"API_KEY": api_key, "API_SECRET": api_secret})
+        data_source = BitunixData({"API_KEY": client_id, "API_SECRET": signing_tag})
         broker = Bitunix(
-            {"API_KEY": api_key, "API_SECRET": api_secret, "TRADING_MODE": "FUTURES"},
+            {"API_KEY": client_id, "API_SECRET": signing_tag, "TRADING_MODE": "FUTURES"},
             connect_stream=False,
             data_source=data_source,
         )

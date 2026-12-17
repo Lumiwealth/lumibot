@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "e02e11b5061bb2fcbe0e5eb9679c1d8c4a0b19d0eb574991e58f6de4c2759c11",
+    "candidate_runtime_fingerprint": "5d43bf4f0d40e75c81873266dc77cbe2b13b419e9a968327beac418396758327",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",

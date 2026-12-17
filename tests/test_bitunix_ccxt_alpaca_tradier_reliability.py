@@ -37,16 +37,16 @@ def _json_response(payload: dict, status_code: int = 200) -> MagicMock:
 
 
 def _expected_bitunix_sign(
-    api_key: str,
-    secret_key: str,
+    client_id: str,
+    signing_tag: str,
     nonce: str,
     timestamp: str,
     params: dict | None,
     body_str: str,
 ) -> str:
     qp = "".join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
-    digest = hashlib.sha256((nonce + timestamp + api_key + qp + body_str).encode("utf-8")).hexdigest()
-    return hashlib.sha256((digest + secret_key).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256((nonce + timestamp + client_id + qp + body_str).encode("utf-8")).hexdigest()
+    return hashlib.sha256((digest + signing_tag).encode("utf-8")).hexdigest()
 
 
 def _make_wired_bitunix_broker(handler):
@@ -96,8 +96,8 @@ def test_bitunix_client_sign_matches_exact_transmitted_empty_dict_body():
 
     assert captured["data"] == "{}"
     expected = _expected_bitunix_sign(
-        api_key="pub-key-1",
-        secret_key="sec-key-2",
+        client_id="pub-key-1",
+        signing_tag="sec-key-2",
         nonce=captured["headers"]["nonce"],
         timestamp=captured["headers"]["timestamp"],
         params={},

@@ -21,11 +21,10 @@ class BitUnixClient:
         "Content-Type": "application/json",
     }
 
-    def __init__(self, api_key: str, secret_key: str, timeout: float = 10.0, session: Any = None):
+    def __init__(self, api_key: str, secret_key: str, timeout: float = 10.0):
         self.api_key = api_key
         self.secret_key = secret_key
         self.timeout = timeout
-        self._session = session
 
     def _nonce(self) -> str:
         return os.urandom(16).hex()
@@ -72,7 +71,8 @@ class BitUnixClient:
 
     @property
     def session(self):
-        if self._session is None:
+        sess = getattr(self, "_session", None)
+        if sess is None:
             import requests
             from requests.adapters import HTTPAdapter
 
@@ -81,7 +81,7 @@ class BitUnixClient:
             sess.mount("https://", adapter)
             sess.mount("http://", adapter)
             self._session = sess
-        return self._session
+        return sess
 
     @session.setter
     def session(self, value: Any) -> None:

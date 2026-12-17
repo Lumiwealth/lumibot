@@ -1,11 +1,18 @@
 import datetime
 import json
 import logging
+import time
+from queue import Queue
 from types import SimpleNamespace
 
+import pandas as pd
+import pytest
+
+from lumibot.entities import Asset, Order, SmartLimitConfig
 from lumibot.strategies import strategy as strategy_module
 from lumibot.strategies import strategy_executor as strategy_executor_module
 from lumibot.strategies._strategy import Vars, _Strategy
+from lumibot.strategies.scheduled_timing import ScheduledRunTiming
 from lumibot.strategies.strategy_executor import StrategyExecutor
 from lumibot.traders.trader import Trader
 
@@ -142,6 +149,303 @@ class _ScheduledStateDummyStrategy(_DummyStrategy, _Strategy):
     @cash.setter
     def cash(self, value):
         self._cash = value
+
+
+def _completion_executor(monkeypatch, *, post_seconds=0):
+    """Real run_once and SmartLimit engine with deterministic broker/clock transport."""
+    strategy = _DummyStrategy()
+    strategy.broker.market = "24/7"
+    strategy.broker._orders_queue = Queue()
+    strategy.broker.get_active_tracked_orders = lambda strategy=None: [
+        order for order in strategy_orders if order.is_active()
+    ]
+    strategy_orders = strategy.orders
+    executor = StrategyExecutor(strategy)
+    executor.sync_broker = lambda: None
+    executor._on_trading_iteration_callable = lambda: strategy.on_trading_iteration()
+    # The drain owns progress in these deterministic tests, instead of a wall-clock thread.
+    executor.check_queue = lambda: None
+    clock = {"value": 0.0}
+    base = datetime.datetime(2026, 10, 1, 14, 0, tzinfo=datetime.timezone.utc)
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_EXECUTION", "true")
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_TARGET_RUN_AT", base.isoformat())
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_POST_ITERATION_SECONDS", str(post_seconds))
+    monkeypatch.setattr(executor, "_scheduled_now_utc", lambda: base + datetime.timedelta(seconds=clock["value"]))
+    # Replace only this module's clock. Patching the shared time module lets
+    # unrelated broker threads advance the test's fake clock while they sleep.
+    local_time = SimpleNamespace(**vars(time))
+    local_time.monotonic = lambda: clock["value"]
+    local_time.sleep = lambda seconds: clock.__setitem__("value", clock["value"] + seconds)
+    monkeypatch.setattr(strategy_executor_module, "time", local_time)
+    return strategy, executor, clock
+
+
+def _smart_order(strategy, *, hold=2, step=1):
+    return Order(
+        strategy.name, Asset("SPY"), 1, "buy", identifier="scheduled-smart",
+        status="open", order_type="smart_limit",
+        smart_limit=SmartLimitConfig(preset="fast", step_seconds=step, final_hold_seconds=hold),
+        limit_price=100.0,
+    )
+
+
+def test_completion_clock_is_scoped_to_the_executor(monkeypatch):
+    real_sleep, real_monotonic = time.sleep, time.monotonic
+    _, executor, clock = _completion_executor(monkeypatch)
+
+    assert time.sleep is real_sleep
+    assert time.monotonic is real_monotonic
+    strategy_executor_module.time.sleep(1)
+    assert clock["value"] == 1
+    assert executor._scheduled_now_utc().second == 1
+
+
+@pytest.mark.parametrize("post_seconds", [0, 1])
+def test_run_once_waits_for_smart_limit_and_broker_cancel_confirmation(monkeypatch, post_seconds):
+    strategy, executor, clock = _completion_executor(monkeypatch, post_seconds=post_seconds)
+    order = _smart_order(strategy)
+    reprices = []
+    cancel_requested = []
+    strategy.get_quote = lambda asset, **kwargs: SimpleNamespace(bid=99.0, ask=101.0)
+    strategy.broker.modify_order = lambda order, **kwargs: reprices.append((clock["value"], kwargs["limit_price"]))
+
+    def cancel(order):
+        cancel_requested.append(clock["value"])
+        order.status = "cancelling"
+
+    strategy.broker.cancel_order = cancel
+    strategy.on_trading_iteration = lambda: strategy.orders.append(order)
+    real_process = executor.process_queue
+
+    def process():
+        if clock["value"] >= 5 and cancel_requested:
+            order.status = "canceled"
+        real_process()
+
+    executor.process_queue = process
+    assert executor.run_once() is True
+    assert len(reprices) == 2
+    assert len(cancel_requested) == 1
+    assert cancel_requested[0] == 4
+    assert clock["value"] >= 5
+    assert order.is_canceled()
+    assert strategy.published_orders == [order]
+    assert strategy.broker.closed
+
+
+@pytest.mark.parametrize("terminal_status", ["fill", "error", "canceled"])
+def test_run_once_releases_smart_limit_on_terminal_broker_status(monkeypatch, terminal_status):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    order = _smart_order(strategy, hold=999)
+    strategy.on_trading_iteration = lambda: strategy.orders.append(order)
+    strategy.get_quote = lambda asset, **kwargs: SimpleNamespace(bid=99.0, ask=101.0)
+    strategy.broker.modify_order = lambda *args, **kwargs: None
+    strategy.broker.cancel_order = lambda *args, **kwargs: pytest.fail("Must not cancel a terminal order")
+
+    def process():
+        if clock["value"] >= 1:
+            order.status = terminal_status
+
+    executor.process_queue = process
+    assert executor.run_once() is True
+    assert clock["value"] == 1
+    assert strategy.published_orders[0].status == terminal_status
+
+
+def test_run_once_waits_for_dequeued_submission_and_end_hook_work(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    submissions = strategy.broker._orders_queue
+    release_times = []
+
+    def begin_submission():
+        submissions.put(object())
+        submissions.get_nowait()  # Empty queue, but HTTP submission is still in flight.
+        release_times.append(clock["value"] + 1)
+
+    strategy.on_trading_iteration = begin_submission
+    original_end = strategy.on_strategy_end
+
+    def end():
+        original_end()
+        begin_submission()
+
+    strategy.on_strategy_end = end
+
+    def process():
+        if release_times and clock["value"] >= release_times[0]:
+            submissions.task_done()
+            release_times.pop(0)
+
+    executor.process_queue = process
+    assert executor.run_once() is True
+    assert clock["value"] == 2
+    assert submissions.unfinished_tasks == 0
+    assert strategy.broker.closed
+
+
+def test_run_once_does_not_wait_for_passive_gtc_orders(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    strategy.on_trading_iteration = lambda: strategy.orders.append(Order(
+        strategy.name, Asset("SPY"), 1, "buy", status="open", order_type="limit", limit_price=10,
+        time_in_force="gtc",
+    ))
+    assert executor.run_once() is True
+    assert clock["value"] == 0
+    assert strategy.orders[0].is_active()
+
+
+def test_completed_smart_entry_with_passive_bracket_child_does_not_block_exit(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    parent = _smart_order(strategy)
+    parent.status = "fill"
+    parent.child_orders.append(Order(
+        strategy.name, Asset("SPY"), 1, "sell", status="open", order_type="stop", stop_price=90,
+    ))
+    strategy.orders.append(parent)
+    assert parent.is_active()  # The protective child remains at the broker.
+    assert executor._scheduled_pending_work() == {}
+    assert executor.run_once() is True
+    assert clock["value"] == 0
+
+
+def test_scheduled_drain_reports_timeout_instead_of_success(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    strategy.broker._orders_queue.put(object())
+    executor._scheduled_work_timeout_seconds = lambda: 1
+    assert executor.run_once() is False
+    assert isinstance(executor.exception, TimeoutError)
+    assert clock["value"] == 1
+    assert strategy.cloud_updates == 0
+    assert executor._get_scheduled_timing()._timing["status"] == "drain_failed"
+    assert strategy.broker.closed
+
+
+def test_immediate_scheduled_run_retains_native_iteration_evidence_on_drain_failure(tmp_path, monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    monkeypatch.delenv("LUMIBOT_SCHEDULED_TARGET_RUN_AT", raising=False)
+    timing_file = tmp_path / "immediate-timing.json"
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_TIMING_FILE", str(timing_file))
+    strategy.broker._orders_queue.put(object())
+    executor._scheduled_work_timeout_seconds = lambda: 1
+    assert executor.run_once() is False
+    assert isinstance(executor.exception, TimeoutError)
+    timing = json.loads(timing_file.read_text())
+    assert timing["iteration_started_at"]
+    assert timing["iteration_finished_at"]
+    assert timing["status"] == "drain_failed"
+    assert timing["target_run_at"] is None
+    assert timing["exact_timing_verified"] is False
+    assert clock["value"] == 1
+
+
+def test_non_scheduled_run_does_not_write_scheduled_lifecycle_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("LUMIBOT_SCHEDULED_EXECUTION", raising=False)
+    path = tmp_path / "not-scheduled.json"
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_TIMING_FILE", str(path))
+    ScheduledRunTiming().record(iteration_started_at="2026-05-11T13:30:00Z", status="iteration_started")
+    assert not path.exists()
+
+
+def test_scheduled_drain_stop_does_not_claim_completion(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    strategy.broker._orders_queue.put(object())
+    executor.process_queue = lambda: executor.stop_event.set() if clock["value"] >= 1 else None
+    assert executor.run_once() is False
+    assert isinstance(executor.exception, InterruptedError)
+    assert executor._get_scheduled_timing()._timing["status"] == "drain_interrupted"
+    assert strategy.cloud_updates == 0
+
+
+def test_scheduled_drain_stop_racing_with_final_fill_is_not_success(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    order = _smart_order(strategy)
+    strategy.orders.append(order)
+    strategy.broker.modify_order = lambda *args, **kwargs: None
+
+    def process():
+        if clock["value"] >= 1:
+            order.status = "fill"
+            executor.stop_event.set()
+
+    executor.process_queue = process
+    assert executor.run_once() is False
+    assert isinstance(executor.exception, InterruptedError)
+    assert executor._get_scheduled_timing()._timing["status"] == "drain_interrupted"
+
+
+def test_run_once_callback_can_start_another_smart_limit(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    first = _smart_order(strategy)
+    second = _smart_order(strategy)
+    second.identifier = "callback-smart"
+    strategy.on_trading_iteration = lambda: strategy.orders.append(first)
+    strategy.broker.modify_order = lambda *args, **kwargs: None
+    strategy.broker.cancel_order = lambda *args, **kwargs: pytest.fail("Both orders fill")
+    strategy.get_quote = lambda *args, **kwargs: SimpleNamespace(bid=99.0, ask=101.0)
+    callbacks = []
+
+    def on_fill(**kwargs):
+        callbacks.append(clock["value"])
+        strategy.orders.append(second)
+
+    executor._on_filled_order = on_fill
+    real_process = executor.process_queue
+
+    def process():
+        if clock["value"] >= 1 and first.is_active():
+            first.status = "fill"
+            executor.priority_queue.put((executor.FILLED_ORDER, {
+                "position": None, "order": first, "price": 100.0, "quantity": 1, "multiplier": 1,
+            }))
+        if clock["value"] >= 2 and second in strategy.orders:
+            second.status = "fill"
+        real_process()
+
+    # Cash accounting itself is covered by the normal trade-event tests.
+    strategy._update_cash = lambda *args, **kwargs: None
+    executor.process_queue = process
+    assert executor.run_once() is True
+    assert callbacks == [1]
+    assert clock["value"] == 2
+    assert [order.status for order in strategy.published_orders] == ["fill", "fill"]
+    assert strategy.backups >= 2
+
+
+def test_run_once_waits_for_non_smart_cancel_confirmation(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    order = Order(strategy.name, Asset("SPY"), 1, "buy", status="cancelling", order_type="limit", limit_price=10)
+    strategy.on_trading_iteration = lambda: strategy.orders.append(order)
+    executor.process_queue = lambda: setattr(order, "status", "canceled") if clock["value"] >= 1 else None
+    assert executor.run_once() is True
+    assert clock["value"] == 1
+    assert order.is_canceled()
+
+
+def test_scheduled_smart_limit_long_config_is_not_cut_off_by_default_timeout(monkeypatch):
+    strategy, executor, clock = _completion_executor(monkeypatch)
+    order = _smart_order(strategy, hold=999)
+    strategy.on_trading_iteration = lambda: strategy.orders.append(order)
+    strategy.broker.modify_order = lambda *args, **kwargs: None
+    strategy.broker.cancel_order = lambda *args, **kwargs: pytest.fail("Fills within configured lifetime")
+    strategy.get_quote = lambda *args, **kwargs: SimpleNamespace(bid=99.0, ask=101.0)
+    executor.process_queue = lambda: setattr(order, "status", "fill") if clock["value"] >= 305 else None
+    assert executor.run_once() is True
+    assert clock["value"] == 305
+
+
+def test_timing_drain_waits_for_pending_work_without_scheduled_environment(monkeypatch):
+    monkeypatch.delenv("LUMIBOT_SCHEDULED_EXECUTION", raising=False)
+    monkeypatch.delenv("LUMIBOT_SCHEDULED_POST_ITERATION_SECONDS", raising=False)
+    clock = {"value": 0.0}
+    from threading import Event
+
+    ScheduledRunTiming().drain_after_iteration(
+        stop_event=Event(), process_queue=lambda: None,
+        pending_work=lambda: clock["value"] < 2,
+        monotonic=lambda: clock["value"],
+        sleep=lambda seconds: clock.__setitem__("value", clock["value"] + seconds),
+    )
+    assert clock["value"] == 2
 
 
 def test_strategy_executor_run_once_runs_one_live_iteration(monkeypatch):
@@ -619,3 +923,95 @@ def test_run_once_restores_state_before_lifecycle_hooks(tmp_path, monkeypatch):
     persisted = json.loads(state_file.read_text(encoding="utf-8"))
     assert persisted["count"] == 3
     assert strategy.iterations == 1
+
+
+def test_scheduled_state_file_round_trips_timestamp_and_date_dict_keys(tmp_path, monkeypatch):
+    """Regression: dicts keyed by pandas.Timestamp / date must persist across scheduled runs.
+
+    Production bots store strategy vars with Timestamp-keyed dicts. Backup previously
+    crashed inside json.dumps because _encode_variable_for_backup only wrapped
+    Timestamp/date VALUES, not dict KEYS. Exact production error:
+    TypeError: keys must be str, int, float, bool or None, not Timestamp
+    """
+    state_file = tmp_path / "scheduled_state.json"
+    strategy = object.__new__(_Strategy)
+    strategy.is_backtesting = False
+    strategy.vars = Vars()
+    strategy.logger = logging.getLogger("test_scheduled_state_ts_keys")
+    strategy._last_backup_state = None
+
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_EXECUTION", "true")
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_STATE_BACKEND", "s3")
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_STATE_FILE", str(state_file))
+
+    bar_ts = pd.Timestamp("2026-05-11 09:30:00")
+    bar_ts_2 = pd.Timestamp("2026-05-12 09:30:00")
+    trade_date = datetime.date(2026, 5, 12)
+    trade_date_2 = datetime.date(2026, 5, 13)
+
+    # Keep non-JSON-native keys in their own dicts (no mixed str keys) so the
+    # failure mode matches production: json.dumps TypeError on Timestamp keys.
+    strategy.vars.set(
+        "by_bar",
+        {
+            bar_ts: {"qty": 1, "side": "buy"},
+            bar_ts_2: {"qty": 2, "side": "sell"},
+        },
+    )
+    strategy.vars.set(
+        "by_date",
+        {
+            trade_date: {"qty": 3},
+            trade_date_2: {"qty": 4},
+        },
+    )
+    strategy.vars.set(
+        "nested_holder",
+        {
+            "inner": {
+                bar_ts: {"flag": True},
+                bar_ts_2: {"flag": False},
+            },
+            "note": "ok",
+        },
+    )
+    strategy.vars.set("plain", 7)
+
+    _Strategy._backup_variables_to_scheduled_state_file(strategy)
+
+    assert state_file.exists(), "scheduled state file must be written on successful backup"
+    persisted = json.loads(state_file.read_text(encoding="utf-8"))
+    assert "by_bar" in persisted
+    assert "by_date" in persisted
+    assert persisted["plain"] == 7
+
+    restored = object.__new__(_Strategy)
+    restored.is_backtesting = False
+    restored.vars = Vars()
+    restored.logger = logging.getLogger("test_scheduled_state_ts_keys_load")
+    restored._last_backup_state = None
+    monkeypatch.setenv("LUMIBOT_SCHEDULED_STATE_FILE", str(state_file))
+
+    _Strategy._load_variables_from_scheduled_state_file(restored)
+
+    by_bar = restored.vars.get("by_bar")
+    by_date = restored.vars.get("by_date")
+    nested_holder = restored.vars.get("nested_holder")
+
+    assert by_bar[bar_ts] == {"qty": 1, "side": "buy"}
+    assert by_bar[bar_ts_2] == {"qty": 2, "side": "sell"}
+    assert by_date[trade_date] == {"qty": 3}
+    assert by_date[trade_date_2] == {"qty": 4}
+    assert nested_holder["inner"][bar_ts] == {"flag": True}
+    assert nested_holder["inner"][bar_ts_2] == {"flag": False}
+    assert nested_holder["note"] == "ok"
+    assert restored.vars.get("plain") == 7
+
+    # date keys must remain date (not datetime); Timestamp keys may round-trip as
+    # datetime.datetime with the same instant (matching Timestamp VALUE encoding).
+    assert all(type(k) is datetime.date for k in by_date)
+    assert set(by_date) == {trade_date, trade_date_2}
+    assert all(
+        (isinstance(k, datetime.datetime) or isinstance(k, pd.Timestamp)) and k in (bar_ts, bar_ts_2)
+        for k in by_bar
+    )

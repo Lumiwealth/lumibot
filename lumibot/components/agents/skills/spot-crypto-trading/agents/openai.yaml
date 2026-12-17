@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spot Crypto Trading"
+  short_description: "Trade spot crypto pairs with exact identity and fractional sizing"
+  default_prompt: "Use $spot-crypto-trading before buying, selling, or rebalancing spot cryptocurrency."

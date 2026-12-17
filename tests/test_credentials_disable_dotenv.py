@@ -22,6 +22,7 @@ def test_disable_dotenv_skips_recursive_scan(monkeypatch):
 def test_find_and_load_dotenv_walks_upward_and_loads_local_override(monkeypatch, tmp_path):
     """Verify upward .env discovery and .env.local override behavior from nested paths."""
     monkeypatch.setenv("LUMIBOT_DISABLE_DOTENV", "1")
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     monkeypatch.delenv("LUMIBOT_TEST_DOTENV_VALUE", raising=False)
     monkeypatch.delenv("LUMIBOT_DISABLE_DOTENV_LOCAL", raising=False)
 
@@ -41,6 +42,7 @@ def test_find_and_load_dotenv_walks_upward_and_loads_local_override(monkeypatch,
 def test_find_and_load_dotenv_can_skip_local_override(monkeypatch, tmp_path):
     """Verify LUMIBOT_DISABLE_DOTENV_LOCAL leaves values from .env intact."""
     monkeypatch.setenv("LUMIBOT_DISABLE_DOTENV", "1")
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     monkeypatch.setenv("LUMIBOT_DISABLE_DOTENV_LOCAL", "1")
     monkeypatch.delenv("LUMIBOT_TEST_DOTENV_VALUE", raising=False)
 
@@ -169,7 +171,7 @@ def test_eager_credentials_polymarket_respects_connect_stream_env():
                 "print('lower_is_upper=' + str(credentials.broker is broker)); "
                 "print('broker_class=' + broker.__class__.__name__); "
                 "print('broker_name=' + broker.name); "
-                "print('stream_exists=' + str(hasattr(broker, 'stream'))); "
+                "print('stream_none=' + str(broker.stream is None)); "
                 "broker.cleanup_streams()"
             ),
         ],
@@ -183,4 +185,5 @@ def test_eager_credentials_polymarket_respects_connect_stream_env():
     assert "lower_is_upper=True" in result.stdout
     assert "broker_class=Polymarket" in result.stdout
     assert "broker_name=Polymarket" in result.stdout
-    assert "stream_exists=False" in result.stdout
+    # Disabled streaming has explicit None state; it must not connect a worker.
+    assert "stream_none=True" in result.stdout

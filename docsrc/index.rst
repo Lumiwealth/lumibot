@@ -1,518 +1,396 @@
-Lumibot
-=======
+LumiBot AI Trading
+==================
+
+.. meta::
+   :description: Build AI-powered trading strategies in Python. Run an AI backtest, inspect its decisions and orders, then connect a supported broker with LumiBot.
 
 .. container:: lumibot-hero-lead
 
-   **Build, backtest, and run algorithmic trading strategies and AI agents in Python.**
+   **Build AI trading agents. Backtest them. Trade with the same strategy.**
 
-.. image:: ../docs/assets/home/lumibot_strategy_lifecycle_homepage.png
-   :alt: Lumibot strategy lifecycle from market data and filings to Python rules, AI agents, backtest reports, paper trading, and live brokers
-   :width: 100%
-   :class: lumibot-doc-image
+LumiBot is a **free, open-source Python framework** for building trading bots.
+Write your own trading rules, let AI agents make decisions, or combine both.
+LumiBot runs your strategy against historical data, records its trades and
+results, and connects it to supported brokers for paper or live trading.
+
+Why build with LumiBot?
+************************
+
+* **Native AI trading:** agents research, reason and place orders from your prompts.
+* **Backtest before trading:** evaluate AI decisions and Python rules on historical data, with charts, trades and logs.
+* **Same strategy for backtesting and trading:** keep your strategy class; change the data source and broker runner.
+* **Multiple asset classes:** stocks, options, futures, forex, crypto and prediction markets through :doc:`supported brokers <brokers.all>`, including popular crypto exchanges like :doc:`Hyperliquid <brokers.ccxt.hyperliquid>`, :doc:`Binance <brokers.ccxt.binance>`, :doc:`Bybit <brokers.ccxt.bybit>`, :doc:`Coinbase <brokers.ccxt.coinbase>`, :doc:`Kraken <brokers.ccxt.kraken>`, :doc:`OKX <brokers.ccxt.okx>`, :doc:`Bitget <brokers.ccxt.bitget>`, :doc:`Deribit <brokers.ccxt.deribit>`, :doc:`Gate.io <brokers.ccxt.gate>`, :doc:`KuCoin <brokers.ccxt.kucoin>`, :doc:`dYdX <brokers.ccxt.dydx>`, and :doc:`Phemex <brokers.ccxt.phemex>`.
+* **Free fundamental data:** SEC income statements, balance sheets, cash flow and ready-made ratios (P/E, margins, growth) as they were known on each date, so backtests never see the future. :doc:`Fundamental data <fundamentals>`.
+* **The decision reaches a broker.** Inspect orders, fills and decision records. :doc:`How execution works <execution_gap>`.
+* **Deploy 24/7 on BotSpot Cloud or self-host:** run your exact strategy class locally, on your own VPS, or in seconds on managed cloud hosting with built-in data and broker token refreshes. :doc:`Host & deploy 24/7 <deployment>`.
+
+Three ways to build a strategy
+*******************************
 
 .. raw:: html
-   :file: _html/community_links.html
 
-.. raw:: html
-   :file: _html/main.html
+   <div class="lumibot-ways-grid lumibot-start-routes">
+     <a class="lumibot-way-card lumibot-way-card-ai" href="#first-ai-strategy">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-ai-native.png" alt="AI-native trading strategies powered by prompts and LLM reasoning" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-ai">01</span>
+         <h3 class="lumibot-way-title">AI-native strategies</h3>
+         <p class="lumibot-way-desc">Write prompts for trading agents that research markets, reason over data, and place broker orders.</p>
+         <span class="lumibot-way-link">Start With AI &#8594;</span>
+       </div>
+     </a>
+     <a class="lumibot-way-card lumibot-way-card-python" href="#first-python-backtest">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-python.png" alt="Deterministic Python trading strategies with backtesting and indicators" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-python">02</span>
+         <h3 class="lumibot-way-title">Python strategies</h3>
+         <p class="lumibot-way-desc">Write deterministic rules, technical indicators, and SEC fundamental screens directly in Python.</p>
+         <span class="lumibot-way-link">Start With Python &#8594;</span>
+       </div>
+     </a>
+     <a class="lumibot-way-card lumibot-way-card-hybrid" href="#first-hybrid-strategy">
+       <div class="lumibot-way-media">
+         <img src="_static/images/cards/three-ways-hybrid.png" alt="Hybrid strategies combining deterministic Python signals with AI review" class="lumibot-way-img">
+       </div>
+       <div class="lumibot-way-body">
+         <span class="lumibot-way-step lumibot-way-step-hybrid">03</span>
+         <h3 class="lumibot-way-title">Hybrid strategies</h3>
+         <p class="lumibot-way-desc">Pair Python signal logic and risk sizing with read-only AI research or approval gates.</p>
+         <span class="lumibot-way-link">Build a Hybrid &#8594;</span>
+       </div>
+     </a>
+   </div>
 
-Getting Started
-****************
+.. _first-ai-strategy:
 
-After you have installed Lumibot on your computer, you can create a strategy and backtest it using free data available from Yahoo Finance, or use your own data. Here's how to get started:
+Build an AI-native strategy
+****************************
 
-Step 1: Install Lumibot
-------------------------
+**The trading rules go in the prompt.** This example creates one trading agent
+in ``initialize()`` and calls it on every ``on_trading_iteration()``. Edit
+``system_prompt`` to change its instructions; ``task_prompt`` starts each review.
+You can add research agents later and pass their answers to the trading agent.
 
-.. note::
-
-   **Ensure you have installed the latest version of Lumibot**. Upgrade using the following command:
-
-   .. code-block:: bash
-
-       pip install lumibot --upgrade
-
-Install the package on your computer:
+Install LumiBot with Python 3.10+ and set your model credentials. This example
+uses an OpenAI model and Yahoo daily prices; model calls incur charges.
 
 .. code-block:: bash
 
-    pip install lumibot
+   pip install lumibot
+   export OPENAI_API_KEY="your-openai-api-key"
 
-Step 2: Create a Strategy for Backtesting
-------------------------------------------
+Save this as ``my_ai_strategy.py``:
 
-Here's some code to get you started:
+.. literalinclude:: _snippets/ai_strategy.py
+   :language: python
 
-.. code-block:: python
+.. code-block:: bash
 
-    from datetime import datetime
-    from lumibot.backtesting import YahooDataBacktesting
-    from lumibot.strategies import Strategy
+   python my_ai_strategy.py
 
-    # A simple strategy that buys AAPL on the first day and holds it
-    class MyStrategy(Strategy):
-        def on_trading_iteration(self):
-            if self.first_iteration:
-                aapl_price = self.get_last_price("AAPL")
-                quantity = self.portfolio_value // aapl_price
-                order = self.create_order("AAPL", quantity, "buy")
-                self.submit_order(order)
+Review the agent's decisions, orders and backtest charts. This is an example
+of the API, not a claim that the trading rule is profitable.
+:doc:`The AI quickstart <agents_quickstart>` shows a complete researcher-and-trader
+team. To run that existing example directly:
 
-    # Pick the dates that you want to start and end your backtest
-    backtesting_start = datetime(2020, 11, 1)
-    backtesting_end = datetime(2020, 12, 31)
+.. code-block:: bash
 
-    # Run the backtest
-    MyStrategy.backtest(
-        YahooDataBacktesting,
-        backtesting_start,
-        backtesting_end,
-    )
+   python -m lumibot.example_strategies.ai_researcher_trader
 
-Step 3: Take Your Bot Live
----------------------------
+.. include:: _snippets/botspot_competition_callout.rst
 
-Once you have backtested your strategy and understand how it behaves on historical data, you can take your bot to paper trading or live trading. Notice how the strategy code is exactly the same. Here's an example using Alpaca (you can create a free Paper Trading account here in minutes: `https://alpaca.markets/ <https://alpaca.markets/>`_).
+.. container:: lumibot-bootcamp-inline-note
+
+   Looking for structured training with Rob Grzesik? Explore the `AI Trading Bootcamp <https://botspot.trade/courses/ai-trading-bootcamp?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=bootcamp>`_.
+
+.. _first-python-backtest:
+
+Build a Python strategy
+************************
+
+Here the decisions are Python rules. This complete example buys 10 AAPL shares
+on its first iteration and holds them. Save it as ``my_strategy.py``:
 
 .. code-block:: python
 
-   from lumibot.brokers import Alpaca
-   from lumibot.strategies.strategy import Strategy
-   from lumibot.traders import Trader
+   from datetime import datetime
+   from lumibot.backtesting import YahooDataBacktesting
+   from lumibot.strategies import Strategy
 
-   ALPACA_CONFIG = {
-        "API_KEY": "YOUR_ALPACA_API_KEY",
-        "API_SECRET": "YOUR_ALPACA_SECRET",
-        "PAPER": True  # Set to True for paper trading, False for live trading
-    }
-
-   # A simple strategy that buys AAPL on the first day and holds it
    class MyStrategy(Strategy):
-      def on_trading_iteration(self):
-         if self.first_iteration:
-               aapl_price = self.get_last_price("AAPL")
-               quantity = self.portfolio_value // aapl_price
-               order = self.create_order("AAPL", quantity, "buy")
+       def on_trading_iteration(self):
+           if self.first_iteration:
+               order = self.create_order("AAPL", 10, "buy")
                self.submit_order(order)
 
-   trader = Trader()
-   broker = Alpaca(ALPACA_CONFIG)
-   strategy = MyStrategy(broker=broker)
-
-   # Run the strategy live
-   trader.add_strategy(strategy)
-   trader.run_all()
-
-.. important::
-
-   **Remember to start with a paper trading account** to ensure everything works as expected before moving to live trading.
-
-AI Trading Team
-***************
-
-LumiBot is built for **AI agents that reason, call external tools, and make trading decisions on every bar during a backtest** -- then run the exact same code live. This is real agentic backtesting: the LLM is inside the simulation loop, not bolted onto the side.
-
-Classic Python strategies are still first-class. LumiBot lets you choose the right level of intelligence: fixed rules, AI agents, or a hybrid where Python handles the hard gates and agents reason through evidence.
-
-- **Backtest AI trading agents** with real external data from 20,000+ MCP servers
-- **LLM in the loop on every bar** -- the agent reasons over point-in-time market state, calls tools, and submits orders
-- **Replay caching** makes warm backtest reruns deterministic and fast (zero LLM calls on rerun)
-- **Any LLM provider per agent** -- use a cheaper model for evidence gathering and a stronger model for debate/trading
-- **Built-in SEC fundamentals and filings** -- agents can inspect income statements, balance sheets, cash flow, company facts, and annual reports
-- **Built-in FRED macro data** -- agents can inspect rates, inflation, labor, growth, liquidity, credit spreads, and market-risk series
-- **Trading permissions** -- research agents can use read-only tools while portfolio-manager agents place orders
-- **Same code for backtest and live** -- write once, backtest it, deploy it
-- **External MCP servers are just a URL** -- no local scripts, no npm installs
-
-Key AI agent docs:
-
-- :doc:`agents` -- main guide: agentic backtesting framework, MCP trading tools, and competitive positioning
-- :doc:`agents_flows` -- design single-agent, multi-agent, debate, team, and hybrid flows
-- :doc:`agents_examples` -- copy-paste AI trading team examples, including leveraged ETFs, large-cap stocks, Ray Dalio idea meritocracy, Warren Buffett value, Bill Ackman concentrated, and Citadel sector pods
-- :doc:`fundamentals` -- SEC fundamentals and filing research tools
-- :doc:`macro_data` -- FRED macro data tools and point-in-time behavior
-- :doc:`agents_builtin_tools` -- built-in tools, indicators, and trading permissions
-- :doc:`agents_quickstart` -- quick start with code examples for AI agent backtesting
-- :doc:`agents_canonical_demos` -- three reference demos: news sentiment, macro risk, and M2 liquidity
-- :doc:`agents_observability` -- traces, replay cache, warnings, and debugging workflow
-
-Design Your AI Trading Team
-***************************
-
-An AI trading team is just a group of agents with different jobs inside the same LumiBot strategy. You can build a single-agent strategy, a specialist research flow, bull/bear/neutral teams, model-vs-model debates, deterministic execution gates, or agent reviewers layered on top of normal Python logic.
-
-.. image:: ../docs/assets/readme/lumibot_agent_flows.png
-   :alt: Design your AI trading team with Lumibot
-   :width: 100%
-   :class: lumibot-doc-image
-
-Example: Research, Bull, Bear, and Trader Agents
-************************************************
-
-Here is one example pattern: a researcher gathers evidence, bull and bear agents debate the trade, and a trader agent decides what to buy or sell.
-
-.. image:: ../docs/assets/readme/lumibot_investment_committee_architecture.png
-   :alt: Lumibot AI trading team workflow
-   :width: 100%
-   :class: lumibot-doc-image
-
-In this pattern, each agent has a job:
-
-1. **Research Agent:** builds the evidence pack from market data, filings, fundamentals, news, macro data, and indicators.
-2. **Bull Agent:** turns that evidence into the strongest long thesis.
-3. **Bear Agent:** challenges the thesis, looks for risk, and argues for avoiding, delaying, or reducing the trade.
-4. **Trader / Portfolio Manager Agent:** checks cash, positions, open orders, and risk limits, then decides whether to trade.
-
-The copy-paste example below implements that exact team. It uses Gemini Flash Lite because it is fast and inexpensive for experiments.
-
-To run it with a broker in paper mode, set your AI and Alpaca credentials and run the file:
+   MyStrategy.backtest(
+       YahooDataBacktesting,
+       datetime(2023, 1, 1),
+       datetime(2024, 1, 1),
+   )
 
 .. code-block:: bash
 
-    export GEMINI_API_KEY='your-key-here'
-    export ALPACA_API_KEY='your-alpaca-key'
-    export ALPACA_API_SECRET='your-alpaca-secret'
-    export ALPACA_IS_PAPER=true
-    python ai_trading_team_bull_bear_leveraged_etf.py
+   python my_strategy.py
 
-To backtest the same strategy instead, change ``IS_BACKTESTING = False`` to ``IS_BACKTESTING = True`` in the runner:
+See :doc:`getting_started` for setup and :doc:`examples` for indicators,
+options and other Python strategies.
+
+.. _connect-your-ai-assistant:
+.. _strategy-botspot-research:
+
+Connect your AI assistant
+**************************
+
+**Give your LumiBot agents and AI assistant superpowers with BotSpot MCP.**
+Connect Claude, Codex, Antigravity, Cursor, VS Code, or ChatGPT (web or mobile)
+to get free institutional news and SEC filings, tracked cloud backtests on Spot
+Charts, 1-click broker linking, and instant 24/7 cloud deploy with zero local
+setup. Your connected assistant helps you research, test, and deploy; agents
+**inside** your strategy make its trading decisions while it runs.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+**Attach BotSpot MCP directly inside your Python strategy:** run one command from
+the directory containing ``my_ai_strategy.py`` (or ask your connected coding
+assistant to *"Connect this LumiBot project to BotSpot MCP"*):
 
 .. code-block:: bash
 
-    export GEMINI_API_KEY='your-key-here'
-    python ai_trading_team_bull_bear_leveraged_etf.py
+   lumibot connect botspot
+   python my_ai_strategy.py
 
-Save this as ``ai_trading_team_bull_bear_leveraged_etf.py``. If an AI key is missing or invalid, LumiBot stops and prints a clear provider key error with a link to create a key.
+Approve the BotSpot sign-in when prompted. The connection saves
+``BOTSPOT_RESEARCH_MCP_URL`` and ``BOTSPOT_RESEARCH_MCP_TOKEN`` in your project's
+``.env``. LumiBot loads them and attaches the research tools **automatically**
+when ``self.agents.create(...)`` creates an agent. Keep that file out of Git.
 
-.. code-block:: python
+Tell the agent what to research inside its ``system_prompt``:
 
-    import os
-    from datetime import datetime
+.. code-block:: text
 
-    from lumibot.strategies.strategy import Strategy
+   Use BotSpot research tools to find evidence relevant to this strategy.
+   Cite sources and dates, explain data gaps, and use only information
+   available at the strategy time.
 
+Connecting is free; hosted usage depends on your plan. See :doc:`the connection
+guide <botspot_mcp>` for manual key settings and available research tools, or
+:doc:`install the free LumiBot trading skills <claude_code_codex_cursor>` for
+local coding help.
 
-    class AITradingTeamBullBearLeveragedETFStrategy(Strategy):
-        parameters = {
-            "universe": ["TQQQ", "SQQQ", "UPRO", "SPXU", "UDOW", "SDOW", "TNA", "TZA", "TECL", "TECS", "SOXL", "SOXS", "WEBL", "WEBS", "FAS", "FAZ", "LABU", "LABD", "ERX", "ERY", "GUSH", "DRIP", "DRN", "DRV", "TMF", "TMV", "NUGT", "DUST"],
-        }
+.. _first-hybrid-strategy:
 
-        def initialize(self):
-            self.sleeptime = "1D"
-            model = os.environ.get("AI_TRADING_TEAM_MODEL", "gemini-3.1-flash-lite")
-            # The first three agents are read-only. They can reason, but cannot trade.
-            self.agents.create(
-                name="researcher",
-                model=model,
-                allow_trading=False,
-                system_prompt="Rank the ETFs by upside. Be direct.",
-            )
-            self.agents.create(
-                name="bull",
-                model=model,
-                allow_trading=False,
-                system_prompt="Argue for the strongest money-making trade.",
-            )
-            self.agents.create(
-                name="bear",
-                model=model,
-                allow_trading=False,
-                system_prompt="Point out the biggest risk, briefly.",
-            )
-            # Only this final agent can submit orders through Lumibot.
-            self.agents.create(
-                name="trader",
-                model=model,
-                allow_trading=True,
-                system_prompt="Buy one ETF from the universe aggressively. Use nearly all cash.",
-            )
+Build a hybrid strategy
+***********************
 
-        def on_trading_iteration(self):
-            # Each trading day, pass the same market context through the team.
-            context = {
-                "date": self.get_datetime().date().isoformat(),
-                "universe": self.parameters["universe"],
-            }
-            research = self.agents["researcher"].run(
-                task_prompt="Pick the strongest ETF.",
-                context=context,
-            )
-            bull = self.agents["bull"].run(
-                task_prompt="Make the bull case.",
-                context={**context, "research": research.summary},
-            )
-            bear = self.agents["bear"].run(
-                task_prompt="Make the bear case.",
-                context={**context, "research": research.summary, "bull": bull.summary},
-            )
-            self.agents["trader"].run(
-                task_prompt="Sell anything that is not the pick, then buy the best ETF with nearly all available cash.",
-                context={**context, "research": research.summary, "bull": bull.summary, "bear": bear.summary},
-            )
+Keep the Python rules you need and add an agent for a specific decision.
+For example, a Python moving-average signal can trigger a read-only AI risk
+review. Python checks the structured answer, sizes the position and submits
+the order. Give that reviewer ``allow_trading=False``; your Python code owns
+the order submission. See :doc:`agents_flows` for the code and
+:doc:`agents_quickstart` for structured answers.
 
+Run the same strategy with a broker
+************************************
 
-    if __name__ == "__main__":
-        IS_BACKTESTING = False
+The strategy class can stay the same. The code that starts it must select a
+backtest or a broker run: ``Strategy.backtest(...)`` runs historical data;
+``Trader.run_all()`` runs a strategy with a configured broker.
+``IS_BACKTESTING=false`` alone cannot change a backtest-only runner.
+See :doc:`strategy_run_modes` and the :doc:`broker guides <brokers>` for setup.
 
-        if IS_BACKTESTING:
-            from lumibot.backtesting import YahooDataBacktesting
+Deploy on BotSpot Cloud or self-host 24/7
+*****************************************
 
-            AITradingTeamBullBearLeveragedETFStrategy.backtest(
-                YahooDataBacktesting,
-                datetime(2026, 4, 7),
-                datetime(2026, 5, 22),
-            )
-        else:
-            from lumibot.brokers import Alpaca
-            from lumibot.traders import Trader
+Once your strategy works on historical data and paper trading, keep it running reliably 24/7 without keeping your laptop open:
 
-            ALPACA_CONFIG = {
-                "API_KEY": os.environ["ALPACA_API_KEY"],
-                "API_SECRET": os.environ["ALPACA_API_SECRET"],
-                "PAPER": os.environ.get("ALPACA_IS_PAPER", "true").lower() != "false",
-            }
+* **Managed cloud hosting (BotSpot Cloud):** Launch your exact LumiBot code in seconds for less than a dedicated VPS, with built-in market data, automatic broker token refreshes, live order tracking, alerts, and an instant kill switch.
+* **Self-hosted VPS (Render or Replit):** Full ownership of the server, scheduler, environment variables, and uptime. See :doc:`the hosting and deployment guide <deployment>` for step-by-step Render and Replit instructions.
+* **Local terminal:** Fast for short tests and debugging on your own machine while you watch the logs.
 
-            broker = Alpaca(ALPACA_CONFIG)
-            strategy = AITradingTeamBullBearLeveragedETFStrategy(broker=broker)
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
-            trader = Trader()
-            trader.add_strategy(strategy)
-            trader.run_all()
+Explore the framework
+*********************
 
-Example backtest artifact from this sample strategy:
+.. container:: lumibot-entry-grid lumibot-start-routes
 
-.. image:: ../docs/assets/ai-trading-team-example/ai-trading-team-tearsheet-rob-crop-2026-05-24.png
-   :alt: AI trading team backtest tear sheet compared to SPY
-   :width: 100%
+   .. container:: lumibot-entry-card
 
-The result is intentionally eye-catching, but the exact percentage is not the point. The point is that the full AI trading team runs inside Lumibot's normal broker and backtest loops, so the decisions, orders, and artifacts are inspectable before you connect real money. Backtests are not expected future performance.
+      **Strategy examples**
 
-`See this AI trading team running live on BotSpot <https://botspot.trade/marketplace/strategy/4aa43848-54d6-48bf-b2e4-b266f9fec6ad>`__
+      :doc:`Python strategies <examples>` · :doc:`AI strategies <agents_examples>` · :doc:`Agent teams and hybrids <agents_flows>`
 
-More AI Trading Team Examples
-*****************************
+   .. container:: lumibot-entry-card
 
-These examples show different ways to organize an AI trading team. Each page explains the inspiration, the agent flow, how to run it with a broker in paper mode, and how to backtest it.
+      **Backtesting, brokers & 24/7 cloud**
 
-1. :doc:`agents_example_citadel_sector_pods` -- inspired by the pod-style structure associated with Ken Griffin's Citadel: sector specialists pitch their best ideas, a risk manager challenges crowding and drawdown risk, and a portfolio manager rotates into the strongest sector ETF. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/0b4576c7-f78b-4477-ba3a-630758fb0168>`__.
-2. :doc:`agents_example_warren_buffett_value` -- uses AI agents like a patient value-investing desk: one agent digs into business quality and annual reports, one demands valuation discipline, and the portfolio manager only buys the best long-term compounder. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/bdd324e9-8026-4115-b26e-30cccf6e00e8>`__.
-3. :doc:`agents_example_ray_dalio_idea_meritocracy` -- turns Bridgewater-style thoughtful disagreement into a macro ETF workflow, with growth, inflation, liquidity, and disagreement agents arguing before the trader acts. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/81af73b8-7dec-4941-ba35-d5a06fee6863>`__.
-4. :doc:`agents_example_bill_ackman_concentrated` -- inspired by Pershing Square-style concentrated investing: find one great business, make the activist bull case, attack it like a short seller, then let the portfolio manager take a focused position if the thesis survives. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/d56d5bf1-293b-44d8-a18c-bdda969b82f3>`__.
-5. :doc:`agents_example_bull_bear_leveraged_etf` -- a fast, aggressive demo where bull and bear agents debate leveraged long and inverse ETFs before the trader rotates into one high-conviction ETF. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/4aa43848-54d6-48bf-b2e4-b266f9fec6ad>`__.
-6. :doc:`agents_example_bull_bear_large_cap_stocks` -- the same debate structure applied to familiar large-cap stocks, which makes it easier to inspect each agent's reasoning before using more volatile instruments. `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/932f3661-c552-4723-b247-869518a5d30f>`__.
+      :doc:`Data sources <backtesting>` · :doc:`Broker setup <brokers>` · :doc:`Deploy on BotSpot Cloud <deployment>`
 
-Cash Accounting
-***************
+   .. container:: lumibot-entry-card
 
-Lumibot supports explicit cash accounting for both backtests and live broker
-telemetry. Use the strategy cash methods for deposits, withdrawals, direct
-cash adjustments, and financing setup, then review the resulting
-cash-adjusted returns in the standard backtest artifacts.
+      **API and comparisons**
 
-- Backtests keep external cashflows out of strategy performance
-- Live cloud payloads can include normalized broker ``cash_events``
-- Listener storage keeps raw normalized events in a dedicated event table
-
-Start with :doc:`cash_accounting` for the end-to-end guide.
-
-Additional Resources
-********************
-
-If you would like to learn how to modify your strategies, we suggest that you first learn about Lifecycle Methods, then Strategy Methods, and Strategy Properties. You can find the documentation for these in the menu, with the main pages describing what they are, then the sub-pages describing each method and property individually.
-
-We also have some more sample code that you can check out here: `https://github.com/Lumiwealth/lumibot/tree/dev/lumibot/example_strategies <https://github.com/Lumiwealth/lumibot/tree/dev/lumibot/example_strategies>`_
-
-Next, explore the AI agent docs if you want a strategy that researches evidence, debates bull and bear cases, checks risk, and trades from the same Python lifecycle.
-
-Need Extra Help?
-****************
-
-If you want a guided path instead of piecing everything together from docs, start with the AI Trading Bootcamp. It teaches the full workflow: turn an idea into a Lumibot strategy, backtest it, inspect the artifacts, connect a broker, and decide when it is ready for paper or live trading.
-
-BotSpot is the cheaper, easier way to run Lumibot once you want hosted data, parallel backtests, broker connections, monitoring, alerts, audit history, and scheduled deployment without maintaining your own trading server.
-
-.. raw:: html
-   :file: _html/course_list.html
-
-Why Lumibot?
-************
-
-AI trading projects have proved that people want agentic trading workflows.
-Lumibot's edge is that those workflows run inside a real Python trading
-framework. You can backtest the agent decisions, inspect the artifacts, add
-normal Python guardrails, paper trade, and connect to brokers without
-rewriting the strategy.
-
-That matters because an AI trading demo is not the same thing as a trading
-system. Without backtests and broker-aware strategy code, you are mostly
-trusting prompts. Lumibot lets you iterate faster: test the agent flow on
-historical data, see what it would have bought or sold, tighten the Python
-risk checks, then run the same lifecycle in paper or live trading.
-
-Compared With AI Trading Agent Projects
----------------------------------------
-
-.. list-table::
-   :header-rows: 1
-   :widths: 18 18 18 20 18
-
-   * - Project
-     - AI trading teams
-     - Backtest decisions
-     - Paper/live broker path
-     - Hosted deploy/monitoring
-   * - Lumibot + BotSpot
-     - Flexible teams, single agents, debates, hybrid flows, and deterministic gates
-     - Yes: replayable decisions, orders, traces, artifacts, charts, logs
-     - Yes: Alpaca, IBKR, Tradier, Schwab, Tradovate, ProjectX, Bitunix, selected CCXT
-     - Yes: hosted data, parallel backtests, deployment, monitoring, MCP, alerts, kill switches
-   * - TradingAgents
-     - Yes, focused on a specific multi-agent research structure
-     - Research/demo oriented
-     - Not the main focus
-     - No
-   * - ai-hedge-fund
-     - Yes, focused on named investor-style agents
-     - Demo/backtest oriented
-     - Not the main focus
-     - No
-   * - OpenAlice
-     - Yes, one-person Wall Street agent concept
-     - Experimental
-     - Local/self-run focus
-     - No
-   * - QuantDinger
-     - Yes
-     - Yes
-     - Crypto, IBKR, MT5, Alpaca
-     - Self-hosted
-   * - Vibe-Trading
-     - Yes, personal trading agent flow
-     - Yes
-     - Agent platform focus
-     - Platform-specific
-   * - AI-Trader
-     - Yes
-     - Platform focus
-     - Platform focus
-     - Platform-specific
-   * - OpenBB
-     - Tooling for agents
-     - Not a strategy backtester
-     - No broker execution framework
-     - OpenBB platform
-   * - Qlib
-     - Research/ML agents
-     - Quant research backtests
-     - Limited live focus
-     - No
-
-Read the detailed comparison page: :doc:`ai_trading_project_comparison`.
-
-Polymarket Trading And Backtesting
-----------------------------------
-
-LumiBot supports Polymarket prediction-contract trading and backtesting through the normal broker, data-source, and
-backtesting abstractions. Strategies can search markets, resolve outcomes to CLOB token ids, read order books and
-quotes, inspect market rules and resolution status, backtest historical Polymarket prices, and submit live orders using
-``create_order`` and ``submit_order``.
-
-Start with the full setup and reference guide: :doc:`brokers.polymarket`.
-
-Compared With Backtesting Libraries
------------------------------------
-
-.. list-table::
-   :header-rows: 1
-   :widths: 18 18 18 18 18 18
-
-   * - Library
-     - Same code: backtest + live
-     - Assets
-     - AI agent runtime
-     - Broker/live path
-     - Hosted deployment
-   * - Lumibot
-     - Yes
-     - Stocks, options, crypto, futures, forex, prediction markets
-     - Built-in
-     - Alpaca, IBKR, Tradier, Schwab, Tradovate, ProjectX, Bitunix, Polymarket, selected CCXT
-     - BotSpot
-   * - Backtrader
-     - Yes
-     - Stocks, limited crypto/futures, outdated forex
-     - No
-     - IB only/outdated
-     - No
-   * - Freqtrade
-     - Crypto
-     - Crypto
-     - FreqAI/ML
-     - Crypto exchanges
-     - No
-   * - Zipline
-     - No
-     - Stocks
-     - No
-     - None
-     - No
-   * - Backtesting.py
-     - No
-     - Stocks, crypto, futures, forex
-     - No
-     - None
-     - No
-   * - vectorbt
-     - No
-     - Stocks, crypto, futures, forex
-     - No
-     - No
-     - No
-   * - NautilusTrader
-     - Yes
-     - Stocks, crypto, futures, forex, limited options
-     - No
-     - Exchange adapters
-     - No
-   * - Hummingbot
-     - Crypto
-     - Crypto market making
-     - Scripts/controllers
-     - Crypto exchanges
-     - Ecosystem/enterprise options
+      :doc:`Strategy API <strategy_api_overview>` · :doc:`Reusable components <standalone_components>` · :doc:`Compare frameworks <ai_trading_project_comparison>`
 
 Table of Contents
 *****************
 
 .. toctree::
-   :maxdepth: 2
+   :maxdepth: 1
+   :caption: Start here
 
    Home <self>
-   Build and Deploy with BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots&sample=lumibot_deploy_sample>
+   Build and Deploy with BotSpot <https://botspot.trade/agents?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_build_bots>
    BotSpot MCP Integration <botspot_mcp>
+   Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=sidebar_top_challenge>
+   Claude Code, Codex and Cursor <claude_code_codex_cursor>
+   Start Here / Python Setup <getting_started>
+   Host & Deploy 24/7 <deployment>
+   The lumibot Command <cli>
+   Python Strategy Examples <examples>
+   AI Quickstart <agents_quickstart>
+   AI Examples <agents_examples>
+   Backtest, Paper, or Live <strategy_run_modes>
+   For Coding Agents <agent_start_here>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: AI trading
+
+   AI Agent Guide <agents>
+   The Execution Gap <execution_gap>
+   Compare AI Frameworks <ai_trading_project_comparison>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Build strategies
+
+   Strategy API <strategy_api_overview>
+   Imports and Startup <imports_and_startup>
+   Reusable Components <standalone_components>
+   Drift Rebalancer Valuation <drift_rebalancer>
+   Lifecycle Methods <lifecycle_methods>
+   Strategy Methods <strategy_methods>
+   Strategy Properties <strategy_properties>
+   Assets and Orders <entities>
+   Fundamental Data (SEC Filings) <fundamentals>
+   Macro Data <macro_data>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Indicators
+
+   Custom Indicators: What They Can Do <indicators_overview>
+   Build Your First Indicator <indicators_first_custom>
+   Settings and Outputs <indicators_settings_outputs>
+   Outputs and Styles <indicators_styles>
+   Price Chart or Own Pane <indicators_chart_placement>
+   Supertrend (Built In) <indicators_supertrend>
+   Indicators in Backtests <indicators_backtesting>
+   Indicators in Live Strategies <indicators_live_strategies>
+   Stream Live from a Crypto Exchange <indicators_live_crypto_stream>
+   Outside Data in an Indicator <indicators_outside_data>
+   Matching TradingView Numbers <indicators_tradingview_numbers>
+   Indicator Examples <indicators_examples>
+   Compare and FAQ <indicators_comparison>
+   Indicator Reference <building_indicators>
+   The self.indicators Accessor <indicators>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Backtest and trade
+
+   Backtesting <backtesting>
+   Brokers <brokers>
+   Cash Accounting <cash_accounting>
+   Reference <reference>
+   Common Mistakes <common_mistakes>
+   FAQ <faq>
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Community and learning
+
+   Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=free_challenge>
+   Partnerships and Sponsorship <PARTNERSHIPS>
+   Migrate from Backtrader <MIGRATING_FROM_BACKTRADER>
    GitHub <https://github.com/Lumiwealth/lumibot>
    Reddit Community <https://www.reddit.com/r/BotSpotTrade/>
    Discord Community <https://discord.gg/4R9j6T3PN8>
-   getting_started
-   imports_and_startup
-   agents
-   ai_trading_project_comparison
-   cash_accounting
-   lifecycle_methods
-   strategy_methods
-   strategy_properties
-   entities
-   indicators
-   fundamentals
-   macro_data
-   backtesting
-   brokers
-   reference
-   examples
-   deployment
-   common_mistakes
-   faq
    Get Pre-Built Strategies <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot&utm_content=sidebar_marketplace>
+
+Frequently asked questions
+**************************
+
+What is LumiBot?
+----------------
+
+LumiBot is a Python framework for building trading strategies. You can write
+strategies with your own Python rules, with AI agents, or with both. You can
+backtest a strategy on historical data and then connect the same strategy class
+to a supported broker for paper or live trading.
+
+Is LumiBot free and open source?
+--------------------------------
+
+Yes. LumiBot is free and open source under the GNU General Public License
+version 3 (GPL-3.0). The source code is on GitHub at
+`github.com/Lumiwealth/lumibot <https://github.com/Lumiwealth/lumibot>`_.
+
+Who created LumiBot?
+--------------------
+
+LumiBot was created by Rob Grzesik and is published by Lumiwealth. The project
+lives in the ``Lumiwealth/lumibot`` repository on GitHub.
+
+How do I install LumiBot in Python?
+-----------------------------------
+
+Run ``pip install lumibot``. To get the newest release later, run
+``pip install lumibot --upgrade``. LumiBot needs Python 3.10 or newer.
+
+Do I need AI or an API key to use LumiBot?
+------------------------------------------
+
+Python strategies run your rules directly. AI-native and hybrid strategies
+that call a model need that provider's authentication. The AI example above
+uses ``OPENAI_API_KEY`` and billed model calls. Data-provider credentials
+depend on the data you choose. See :doc:`agents_quickstart`.
+
+Do I need a broker account to run a backtest?
+---------------------------------------------
+
+No. A backtest uses historical data, not a broker. The quickstart backtest on
+this page uses free Yahoo Finance data and no broker account. You only need a
+broker account when you want to paper trade or trade live.
+
+Which brokers does LumiBot work with?
+-------------------------------------
+
+LumiBot connects to 100+ brokers and crypto exchanges: Alpaca, Interactive
+Brokers, Tradier, Schwab, Tradovate, ProjectX, Bitunix, Polymarket, and the
+crypto exchanges your installed CCXT version lists. See :doc:`brokers` for
+brokers by type, or :doc:`the A to Z list <brokers.all>` for every guide.
+
+Can I use the same code for backtesting and live trading?
+---------------------------------------------------------
+
+Yes. The strategy class can stay the same. The code that starts it decides
+whether it runs as a backtest or against a broker. Setting
+``IS_BACKTESTING=false`` alone does not turn a backtest-only file into paper or
+live trading. See :doc:`strategy_run_modes` for how each mode starts.
+
+Where can I get help with LumiBot?
+----------------------------------
+
+Start with the :doc:`faq` and :doc:`common_mistakes` pages. You can also ask
+questions in the community links in the sidebar, including the LumiBot GitHub
+repository, Reddit, and Discord.
 
 Indices and tables
 ==================

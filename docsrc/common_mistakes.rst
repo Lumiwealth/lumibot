@@ -1,10 +1,92 @@
 Common Mistakes and How to Avoid Them
 ======================================
 
+.. meta::
+   :description: This page documents the most common mistakes made when writing Lumibot strategies, along with the correct patterns to use instead.
+
 This page documents the most common mistakes made when writing Lumibot strategies, along with the correct patterns to use instead.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Choosing an Intraday Order Duration
+--------------------------------------------------------------------------------
+
+``Strategy.create_order()`` defaults to ``time_in_force="gtc"``, while constructing
+``Order`` directly defaults to ``"day"``. Specify the intended duration explicitly.
+For example, an intraday market short can use:
+
+.. code-block:: python
+
+   hedge = self.create_order(
+       Asset("SPY"), 100, Order.OrderSide.SELL_SHORT,
+       order_type=Order.OrderType.MARKET, time_in_force="day",
+   )
+   self.submit_order(hedge)
+
+Schwab rejects GTC short-sale orders for hard-to-borrow securities. On Schwab, a
+stock short sale created with ``create_order()`` that does not pass
+``time_in_force`` is therefore sent as DAY (Schwab's own trading screens do the
+same). Pass ``time_in_force="gtc"`` when a short sale should rest overnight; an
+explicit choice is always kept. DAY does not guarantee acceptance or a fill; other
+borrowing, account and market constraints still apply. Inspect the broker's
+rejection reason before retrying.
+
+Restoring Asset Variables After a Restart
+--------------------------------------------------------------------------------
+
+Keep instruments as ``Asset`` objects in ``self.vars``. New scheduled-file and
+database backups preserve their type, including assets nested in lists,
+dictionaries, or tuples. Restored objects can be passed directly to
+``get_position()`` and ``add_ohlc()``.
+Sets still restore as lists, with their asset values preserved.
+
+Futures backups also preserve ``auto_expiry`` (for example, ``next_quarter``).
+Deferred selectors keep ``expiration=None`` until the broker or data source
+resolves the contract; an explicit expiration remains unchanged. Older backups
+that omitted the selector still restore it as ``None``. The missing rule cannot
+be recovered from the symbol or replaced safely with an initialized default.
+
+Older backups may contain an untagged asset dictionary. Restoration reconstructs
+it only when the same variable path already contains an ``Asset`` initialized by
+the strategy. Saved contract details remain authoritative; initialization supplies
+the expected type, not replacement quantities, strikes, or signals. Scheduled-file
+restoration preserves the original bytes in a permission-restricted sibling
+``.legacy-<sha256>.bak`` before applying the recovered variables.
+Paths without an initialized instrument remain ordinary dictionaries because
+the same shape can be strategy metadata. Migrate those explicitly with
+``Asset.from_dict(value)`` after verifying the instrument path.
+Do not apply this conversion to arbitrary dictionaries or discard other saved
+strategy state. Backups written by the updated runtime should be restored by
+the updated runtime; older versions do not understand the asset type tag.
+For hosted scheduled bots, preserve the original remote state independently
+before migration: a local sibling backup is not a durable cloud backup unless
+the hosting system explicitly retains it.
+
+FRED Data Errors
+--------------------------------------------------------------------------------
+
+Use official FRED series identifiers rather than market symbols. A failed series
+can appear under ``errors`` even when other series succeed in the same snapshot.
+HTTP and transport errors report a status or exception type without exposing the
+API key in the request URL. Correct an invalid series; do not replace working
+credentials because one series returns HTTP 400.
 
 Critical Mistakes (Will Break Your Strategy)
 --------------------------------------------
+
+Using an Unfinished Crypto Candle as Historical Evidence
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+CCXT candles are timestamped at their opening time. At 09:00, the eventual
+close of the 09:00–09:01 candle is not known. Default CCXT backtest history
+and last-price queries therefore use completed candles only. This applies to
+minute, hour and day bars, including AI research through those methods.
+
+Do not add a negative history ``timeshift`` to make that future closing price
+available to your strategy. The backtesting broker uses an execution-only
+offset to simulate orders against the current candle; this does not make the
+whole candle valid evidence for the preceding decision. When no candle has
+closed yet, missing history is expected, not permission to invent a price.
 
 Using datetime.now() Instead of self.get_datetime()
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -392,3 +474,19 @@ Using sleep() in Strategy
         if elapsed > timedelta(seconds=5):
             # Now do the next step
             pass
+
+
+IBKR history waits and data-health diagnostics
+--------------------------------------------------------------------------------
+
+A provider rate limit is a retryable wait, not evidence that an instrument has
+no prices. When the downloader supplies structured rate-limit information,
+LumiBot retains the request identity and exposes the provider wait in download
+status. Buying more simultaneous quotes does not automatically remove
+historical-data pacing restrictions.
+
+Inspect the ``data_health`` field in backtest settings alongside the requested
+window and provider error details. An incomplete diagnostic is not an automatic
+backtest failure; a legitimate strategy can also produce no trades. Short daily
+requests include the full required history and calendar padding. Longer
+stock/index windows retain the five-year page cap and backward pagination.

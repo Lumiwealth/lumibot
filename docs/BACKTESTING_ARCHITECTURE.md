@@ -15,6 +15,114 @@
 
 ## Overview
 
+### Broker history clock contract
+
+Provider epoch values denote UTC instants. Parse with an explicit unit and UTC
+before converting to the strategy timezone; localizing an epoch-derived naive
+index to New York shifts the instant. Schwab history now follows its existing
+quote-time parser's UTC contract. CCXT history keeps UTC-aware candles and
+normalizes aware endpoints to UTC before building exchange requests or slicing.
+Its legacy naive endpoints retain their UTC meaning. Neither repair changes
+candle-open versus candle-completion semantics.
+
+### Native CCXT perpetual routing
+
+`_CcxtRoutingAdapter` resolves the requested provider contract before fetching
+candles. Its contract, funding and mark hooks delegate to `CcxtCacheDB`, the same
+owner used by `CcxtBacktestingData`; it does not create a second provider client
+implementation or convert perpetuals into spot instruments. The existing Phemex
+compatibility helper owns bounded history, scaled price parsing and metadata-named
+mark requests. Funding's existing V2 compatibility is shared rather than copied.
+The existing ``run_backtest(exchange_id=...)`` keyword survives an environment
+override selecting automatic ``public`` routes. The router resolves it as a CCXT
+venue for public crypto requests; an explicit provider map still wins and absent
+hints retain the existing defaults. No new Asset identity field is introduced.
+
+`PerpetualDataUnavailable` scopes its explanation to the selected source. Binance
+USD-M rejection does not imply that native inverse history is unavailable from
+all venues. The diagnostic names the existing automatic-public `exchange_id`
+selection path and explicit-provider-map precedence without changing either.
+Its reason, source, original symbol, alternatives and optional request-tail
+payload stay intact; it neither promises venue coverage nor substitutes contracts.
+
+Trade bars retain their existing shared `BarSeries` identity. Mark bars use that
+same store with a distinct data kind; public metadata and sparse monthly funding
+events reuse `BacktestCacheManager` and `ParquetSeriesCache`. Keys describe only
+exchange, full instrument identity, data kind and time. Settlement suffixes and
+different exchanges cannot collide; no account, user or strategy enters a key.
+Funding query coverage is limited to successful provider answers and actual time.
+An empty or failed answer does not establish fabricated zero-rate settlements.
+The routed adapter prefetches the run's funding window through that owner, then
+filters each requested event interval before returning rows. Both direct and
+routed sources expose the same observed funding bounds to the existing engine's
+partial-history disclosures; prefetch does not charge a future settlement early.
+
+At an exact funding minute, a historical mark uses that minute's opening value,
+not its future closing value. Missing marks stay unavailable rather than being
+reported as exact stale or traded prices. Current market metadata has a one-hour
+cache lifetime and is not historical contract-specification evidence. The normal
+cache warmer can invoke the same cache owner's metadata, trade, mark and funding
+operations independently; SDK code creates no scheduler or recurring job.
+
+The adapter audit also checked Alpaca (SDK aware index), Tradier (local wall
+times and date-only sessions), IBKR socket (UTC seconds intraday; local daily
+session labels), IBKR REST (UTC milliseconds), Bitunix (UTC milliseconds),
+ProjectX (UTC response timestamps), and Polymarket (UTC timestamps). Those
+formats must not receive a blanket local-time or UTC relabeling. Regression
+checks in `tests/test_broker_history_timestamps.py` cover epoch preservation,
+offset-equivalent cutoffs, DST boundaries, and Tradier's distinct local contract;
+the existing adapter suites retain their own format coverage. These are offline
+transport fixtures, not live provider integration proof. Snapshot cadence is
+outside this contract and is unchanged.
+
+Backtest quotes retain the stored `last_bid_time` and `last_ask_time` as
+`Quote.bid_time` and `Quote.ask_time`. Pandas and Polars data objects pass those
+columns through; ThetaData cached, snapshot-only, and daily paths use the same
+timestamp normalization. This preserves stale timestamps and their original
+timezone semantics rather than replacing them with the simulation clock.
+Absent, invalid, or numeric timestamps without an explicit unit remain `None`.
+Missing quote sides carry their source times only with their forward-filled
+values. A fresh side without a source time remains unknown, including when
+that fresh value is later carried across missing rows.
+`Quote.quote_time` is not inferred from separate bid/ask events. Parquet-backed
+and adapter regressions live in `tests/test_backtest_quote_source_times.py`.
+
+Intraday bar-completion checks consume nanosecond timestamps. `DataPolars`
+normalizes its native nanosecond, microsecond, or millisecond index before the
+shared state calculation used by history, last-price, and quote reads. A bar
+becomes visible when its full interval has elapsed, including across session
+gaps; a forming bar's close must not become its current price.
+Cadence inference excludes overnight date boundaries; sparse samples with no
+intraday spacing use the nominal minute or hour interval. Regression
+coverage exercises each Polars resolution alongside the pandas path in
+`tests/test_data_get_bars_day_includes_latest_completed_bar.py`.
+
+Corporate actions are timestamped events. When `Data` or `DataPolars` aligns
+history to a shared index, `dividend` and `stock_splits` are matched to the
+deduplicated input by exact timestamp, before dataline construction and any
+derived-return calculation. An inserted row or an original null event becomes
+zero; a recorded action retains its amount or ratio. The existing first-row
+policy applies to duplicate timestamps. An off-grid price observation may
+supply a mark under existing fill rules, while its action is retained only if
+its recorded timestamp appears in the requested index.
+
+A nonzero action between the first and last retained timestamps triggers one
+warning per data object if its timestamp has no matching row. The message names
+the asset and affected columns so callers can check their timestamps and index.
+The check follows deduplication and does not warn about actions outside this
+window or zero/null events. It does not move events or change aligned values.
+
+For example, a $1 dividend and a 2:1 split recorded on Monday remain Monday
+events when another asset adds Tuesday to the shared calendar. Tuesday carries
+zero dividend and zero split, even if its price mark comes from Monday.
+`tests/test_data_corporate_action_preservation.py` covers both backends,
+datalines, derived returns, public historical bars, and supported daily action reads.
+
+Technical indicator calculations restrict input to strategy-time history before
+computing, rather than trimming a result calculated over future bars. See
+[indicator temporal safety](indicator-temporal-safety.md) for the regression,
+cache contract and the separate adapter bar-completion qualification boundary.
+
 LumiBot is a trading and backtesting framework. This document focuses on the **backtesting architecture**, specifically how data flows from external sources (Yahoo, ThetaData, IBKR Client Portal REST, Polygon) into the backtesting engine.
 
 **CORE PRINCIPLE: Backtesting must mimic live broker behavior.**
@@ -137,6 +245,15 @@ Single-backtest execution is intentionally **serial**.
   2. process pending orders / fills
   3. advance the simulated clock
 - This ordering is correctness-critical because cash, positions, OCO/bracket/multileg dependencies, option lifecycle tasks, and mark-to-market all depend on the prior state.
+
+Partial execution tracking uses the same pending snapshot for ordinary processing
+and between-run discovery: unprocessed, new and partially filled orders belonging
+to the strategy, deduplicated by object identity. A custom fill model's requested
+execution quantity is capped at the transaction ledger's remaining quantity.
+The final chunk produces a filled event, with quantity-based fees charged on that
+chunk and the order's average price weighted across all executions. Custom fill
+price hooks still opt out of between-run discovery. Native regression coverage:
+`tests/backtest/test_partial_order_continuation.py`.
 
 This has an important performance implication:
 
@@ -277,6 +394,44 @@ LumiBot intentionally separates *trade-based* pricing from *quote/mark* pricing:
 
 This is essential to ensure ThetaData backtests behave like live brokers: brokers return stale last trades, and only quote endpoints provide NBBO/mark.
 
+For stock market orders in a daily-cadence strategy, already loaded matching
+intraday bars supply the execution price at the simulated time. This selection
+does not download minute history or change completed daily research bars. If the
+current execution bar is missing, the order remains working rather than filling
+from an older bar or daily quote. Daily-only sources retain their daily fill
+model; limit/stop orders, other asset classes and live brokers retain their
+existing selection rules.
+
+### Resting orders between strategy runs (4.6.64)
+
+`StrategyExecutor.safe_sleep` (and `BacktestingBroker._await_market_to_close`) advance the
+clock through `BacktestingBroker._advance_checking_resting_orders`. When the jump passes
+loaded intraday bars and the strategy has resting orders (limit, stop, stop-limit, trail,
+including bracket/OTO/OCO children):
+
+1. `_next_between_run_event` finds, per order, the first bar strictly between "now" and
+   the target on which the order can fill. This is array work on the `Data` object the
+   engine fills that order from (`find_asset_in_data_store` with the order fill timestep):
+   two `searchsorted` calls and one comparison per order. No data is requested.
+2. The clock moves to the earliest such bar and `process_pending_orders` runs there. All
+   fill rules (gap opens, both-touched bars, quotes, option fill-bar pricing) stay in that
+   one function; the vector conditions only decide where to look and may flag a bar the
+   full rules decline.
+3. The executor drains its queue (`on_filled_order` sees the fill at fill time). Orders
+   that appeared during that pass are processed once on the next bar.
+4. Repeat until no bar is left, then land on the target as before.
+
+Invariants: the bar at "now" belongs to the run that just finished and the bar at the
+target to the next run, so a strategy that runs on every bar sees no extra pass. Trailing
+stops are ratcheted over skipped bars. Bars outside the session and calendar padding rows
+(`bar_is_observed` false) never fill. Sources without a pandas `Data` store (Alpaca, CCXT,
+Yahoo), day-timestep fills, `SMART_LIMIT`, net-limit packages and `Strategy.sleep()` keep
+the old run-time-only check. `_check_resting_orders_between_runs = False` on the broker
+restores the old behavior for A/B measurements (tests use it; it is not a user setting).
+
+Tests: `tests/test_backtesting_resting_orders_between_runs.py`; operation-count benchmark:
+`tests/backtest/test_resting_orders_between_runs_speed.py`.
+
 ### SMART_LIMIT Backtest Fills
 
 - SMART_LIMIT fills use **mid ± slippage** when bid/ask is available (mid + slippage for buys, mid - slippage for sells).
@@ -290,6 +445,13 @@ During backtests, portfolio value is recalculated in strategy code (not fetched 
 - Primary location: `lumibot/strategies/_strategy.py`
   - `_update_portfolio_value()` iterates tracked positions and calls `_get_price_from_source()` per asset.
   - `_get_price_from_source()` prefers a **snapshot** when the data source supports it (faster and richer than `get_last_price()`).
+
+Option legs are valued for one moment (all providers, since 4.6.76):
+- After the per-asset prices are read, `_update_portfolio_value()` asks `BacktestingBroker.option_marks_for_valuation()` which held option contracts have **no real quote or trade on the valuation bar**. Those get a model estimate for now (underlying price now, volatility implied by the contract's own last real trade); contracts with a real price on the bar keep it. This stops one leg being valued from this bar and another from hours or a day earlier.
+- Daily bars: today's bar is a real mark only once the session has closed (a day's open has no time of day). Before the open today's bar is never read.
+- Counted in `data_provenance.json` as `optionValuationMarks` (`real`, `estimated`). Valuation only: no bar, trade or fill is created.
+- Cost: one short bar lookup per held contract per valuation bar (cached per day on daily bars); the implied volatility is recomputed only when the contract prints a new trade.
+- Tests: `tests/backtest/test_option_legs_marked_at_one_time.py`.
 
 For ThetaData option backtests specifically:
 - The MTM path prefers **quote-derived mark** (mid) when bid/ask are available (broker-like option MTM).
@@ -444,6 +606,21 @@ For example, SPX index minute OHLC typically yields ~391 bars/day and ends at th
 See:
 - `docs/investigations/2026-01-13_SPX_INTRADAY_STALE_LOOP_FIX.md`
 
+## Requested Timestep Is Binding (CRITICAL)
+
+A history request for `minute` (or `hour`, `second`) returns intraday bars or nothing. It never returns daily bars.
+
+**Failure mode (fixed 2026-09-24, 4.6.1):**
+- A strategy with `sleeptime="1D"` makes `StrategyExecutor` prime the data source with `_timestep="day"` so internal price and quote lookups stay on daily bars.
+- `ThetaDataBacktestingPandas._pull_source_symbol_bars` (inherited by `RoutedBacktestingPandas`) also rewrote an explicit `get_historical_prices(asset, 1440, "minute")` into a day request. A routed IBKR SPCX backtest got 52 daily bars back for a minute request.
+
+**Rule now:**
+- Only an implicit request (`timestep=None`) follows the day cadence.
+- An explicit intraday request is fetched as intraday. If the provider has no intraday bars, the result is empty.
+- Internal lookups (`get_last_price`, `get_quote`, `get_price_snapshot`) may still align to day bars in daily runs; those are not history requests.
+
+Tests: `tests/backtest/test_routed_backtesting_ibkr_prefetch.py` (`test_daily_sleeptime_*`) and `tests/test_thetadata_helper.py::test_minute_request_in_day_mode_never_returns_day_bars`.
+
 ## ThetaData Coverage Gap: NDX Underlying (CRITICAL)
 
 ThetaData provides **NDX options** history, but does **not** provide the **NDX index underlying** (price/OHLC) history.
@@ -575,6 +752,69 @@ df = df[~all_zero]
 4. Handles split adjustments via `validate_cache()`
 
 **Key Function:** `get_price_data_from_polygon()` (line 80)
+
+### 6. Alpaca (`alpaca_backtesting.py`, bring your own key)
+
+**Flow:**
+1. `AlpacaBacktesting` inherits from `DataSourceBacktesting` and downloads one bar series per
+   asset for the whole backtest window (stock, crypto and option clients), cached as CSV in
+   `LUMIBOT_CACHE_FOLDER/alpaca`.
+2. Stock and crypto minute/day bars are reindexed to the trading calendar and filled
+   (legacy behavior, see the RULE #1 note below). Option bars are NOT: they are trade prints
+   and stay sparse. Option cache keys end in `_TRADES` so older filled files are never reused.
+3. `get_chains()` lists contracts from the Trading API (`status=inactive` plus `active`,
+   paginated), for expirations from the simulated date through 90 days (or the
+   `OptionsHelper` hint). Contracts are cached per (underlying, expiration month) in memory
+   and as JSON in `LUMIBOT_CACHE_FOLDER/alpaca/option_chains/by_expiration_month`; each day's
+   chain is filtered from those months. A month whose expirations have all passed is shared
+   through the remote cache (key: provider, underlying, month; never a user or key).
+   The listing is not point-in-time. Alpaca's contracts API has no listing or first-trade date,
+   so a strike or expiration listed after the simulated date can appear in that day's chain.
+   Chain membership is therefore not proof that a contract existed on that date. A
+   point-in-time chain needs an authoritative availability date or a historical chain source;
+   until one exists, item 4 limits the effect: a fill is priced from real trades at or before
+   the fill bar, and a contract with no trade yet is estimated from the nearest traded strike
+   and labeled `estimated`.
+4. Option fill prices belong to the fill bar (`_option_fill_price_at_bar`): a real trade that
+   printed in the current minute/day when there is one, otherwise a Black-Scholes estimate
+   from the contract's most recent real trade (or the nearest strike's when it never traded),
+   used as computed and marked `price_source=estimated`. When minute trade bars of at least
+   five other contracts of the expiration are already in memory, the estimate uses a
+   volatility smile fitted across them instead
+   (`docs/investigations/2026-11-14_OPTION_ESTIMATE_CHAIN_SMILE.md`). A later print is never used as an
+   earlier bar's price. Alpaca has no historical option quotes, so the quote source never
+   applies here. See `docs/BROKER_ORDER_SEMANTICS.md`.
+5. Environment mode (no `config`, which is how `BACKTESTING_DATA_SOURCE=alpaca` builds it in
+   BotSpot): credentials from `ALPACA_*` variables, minute bars by default (daily-cadence
+   strategies are still primed to day bars), and the run goes through `backtesting_end`. An
+   explicit config keeps the legacy daily default and the stop three sessions early.
+6. History versus execution (2026-09-23). Alpaca labels bars with their start time and daily
+   bars at midnight. `_newest_bar_position()` decides the newest bar `get_historical_prices()`
+   returns: with `remove_incomplete_current_bar` only bars whose label plus length is at or
+   before the simulated time (daily: earlier dates), which is the `Data` contract IBKR,
+   ThetaData and Polygon follow. It defaults to True in both environment and explicit-config
+   mode (since 4.5.92; before that an explicit config defaulted to False). False is an opt-in:
+   the forming bar is included with its final OHLCV, a lookahead of up to one bar. The 2025
+   apitests that pin that lookback pass False explicitly. `get_last_price()` and the broker's Alpaca fill branch read the bar that
+   starts now with `remove_incomplete_current_bar=False` and use its open, like the Pandas
+   branch with `timeshift=-1`. When nothing has finished yet, history returns `None`.
+7. History before `backtesting_start` (2026-09-23). `history_before_start` (True in environment
+   mode, False with an explicit config) lets a history request that needs more finished bars
+   than the loaded series holds fetch the real bars before it: `_reach_back_for_history()` sizes
+   one segment from the market calendar (`_history_start_needed()`: sessions for `length` bars
+   plus a quarter plus two, capped at 260 intraday and 2520 daily), `_history_segment()` fetches
+   it once, caches it as `<key>_HISTORY.csv` (empty ones too) and never fills it; 1-minute stock
+   bars keep the window's regular-session minutes. A reach already covered, or tried that day for
+   the same request, never asks Alpaca again. `get_last_price()` and the broker fill lookup pass
+   `_extend_history=False`. This mirrors how IBKR and ThetaData fetch history for the request.
+
+**Limits:** option history from about February 2024; the contract listing has no as-of date
+(small lookahead in listed strikes); no historical option bid/ask or vendor greeks; free-tier
+rate limit about 200 requests per minute. Evidence and details:
+`docs/investigations/2026-09-23_alpaca-options-backtesting-and-ibkr-4592-window-regression.md`.
+
+RULE #1 note: the stock/crypto calendar fill in `_reindex_and_fill` predates this rule and is
+covered by legacy tests. It is a known follow-up, not something to copy into new paths.
 
 ## Progress Logging and Download Status Tracking
 
@@ -717,6 +957,15 @@ BACKTESTING_DATA_SOURCE=thetadata  # Options: yahoo, thetadata, ibkr, router, po
 
 IBKR backtesting uses the shared Data Downloader and is cached locally (and optionally mirrored to S3) just like ThetaData.
 
+Minute-session gap detection normalizes the cache index to nanoseconds before
+comparing integer timestamps with session boundaries. `DatetimeIndex.asi8`
+retains the index's resolution, including microseconds after a Parquet round
+trip; it cannot be compared directly with `Timestamp.value` without this
+normalization. The public history regression covers persisted caches at all
+four supported resolutions and verifies that the missing session is fetched.
+Calendar open/close arrays are normalized at their boundary for the same reason;
+otherwise closed-interval checks can skip valid market hours on pandas 3.
+
 - Single-provider: `BACKTESTING_DATA_SOURCE=ibkr`
 - Multi-provider routing (Theta for stock/option/index; IBKR for futures/crypto):
   ```bash
@@ -726,9 +975,35 @@ IBKR backtesting uses the shared Data Downloader and is cached locally (and opti
     - `{"crypto":"ccxt"}` (auto-select exchange from existing env/credentials; defaults to Coinbase when no exchange credential/config is available), or
     - a supported CCXT backtesting exchange id directly, e.g. `{"crypto":"coinbase"}`.
 
-For `Asset.AssetType.CRYPTO_FUTURE`, routed backtesting fetches spot crypto history as the price source while storing bars against the original futures asset. Quote assets are preserved exactly. USDT contracts such as `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` use `BTC/USDT`, `ETH/USDT`, and `SOL/USDT`; if the exact pair has no provider data, LumiBot treats that as missing data instead of silently falling back to USD.
+For `Asset.AssetType.CRYPTO_FUTURE` on a spot-proxy route, routed backtesting fetches spot crypto history as the price source while storing bars against the original futures asset. Quote assets are preserved exactly. USDT contracts such as `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` use `BTC/USDT`, `ETH/USDT`, and `SOL/USDT`; if the exact pair has no provider data, LumiBot treats that as missing data instead of silently falling back to USD. Native perpetual routes described above retain the actual contract's data and terms.
+
+Spot-proxy routes have no contract terms or funding history. Since perpetual accounting (4.6.31) every order on them is rejected with "Derivative contract terms are unavailable", so such a backtest completes with zero trades. That default is intentionally unchanged.
+
+**Real perpetual route (opt-in): `{"crypto_future":"bitunix"}`.** `_BitunixPerpetualRoutingAdapter` (`uses_spot_proxy = False`) reads Bitunix public futures market data through `lumibot/tools/bitunix_market_data.py`: perpetual candles (`/kline`, shared bar cache provider `bitunix`), contract terms (`/trading_pairs`, quantities in base coin) and settled funding with its settlement mark price (`/get_funding_rate_history`). The router exposes `get_contract_spec` and `get_funding_events` only for adapters that define them, so `PerpetualAccount` charges real funding. Invariants: no spot substitution, empty or blocked answers raise `PerpetualDataUnavailable` (a `RoutingProviderError` whose message ends with a `PERPETUAL_DATA_UNAVAILABLE {json}` line: `reason`, `source`, `asset_class`, `symbol`, `alternatives`) before trading, transient empty kline pages are retried and stepped past rather than ending the series (seen mid-2026 on 1-minute history), coin-margined (inverse) symbols raise before trading because Bitunix does not publish face value or margin coin, and a USD budget is never converted into USDT collateral (the order error says to set a USDT quote asset). Tests: `tests/test_routed_bitunix_perpetuals.py` (recorded responses in `tests/fixtures/bitunix_public_perpetual_market.json`). Reachability from US cloud (2026-11-13): Bitunix, OKX, Kraken Futures, Bitget, KuCoin Futures, Deribit, Hyperliquid and Binance bulk files answer; Binance futures REST returns 451 and Bybit returns 403.
+
+Binance perpetual archive-tail failures additionally include `observed_request_tail`
+on `PerpetualDataUnavailable` and in its existing machine-readable error line.
+It records the exact simulation boundaries/timezone, fetch start including lookback,
+first/last returned candle opens, bar width and final candle end-exclusive. Its
+`scope="returned_request"` is deliberate: these observations neither establish
+global archive availability nor prove an interior gap-free interval. Other
+failure reasons omit the object. Callers can diagnose UTC/local-calendar boundary
+differences without changing dates or switching a provider. The producer does not
+choose a replacement window. Native coverage is in
+`test_unpublished_tail_reports_request_bound_bar_facts` (minute/hour) and
+`test_unpublished_tail_preserves_the_requested_timezone_and_dates`.
 
 #### Crypto daily bars (important semantics)
+
+CCXT OHLCV timestamps mark candle opens. Default research history and last-price
+queries expose only candles whose full minute/hour/day interval has closed at
+the simulated time (after any explicit timeshift). The broker execution path
+uses an explicit one-interval offset to retrieve the current execution candle;
+its existing timestamp checks still reject future bars and sparse-gap fills.
+Do not share that execution offset with AI research: a current candle's eventual
+high, low, close and volume are not known at its opening time. Coverage lives in
+`tests/test_backtesting_ccxt_execution_semantics.py` and includes actual adapter
+history plus broker execution against the same synthetic cached candles.
 
 IBKR's `bar=1d` history for crypto is not a clean midnight-to-midnight 24/7 day series, and its timestamps can lag the
 simulation clock used by daily-cadence strategies. To keep daily backtests stable (no “stale end of data” refresh loops),
@@ -847,3 +1122,49 @@ aws route53 list-resource-record-sets --hosted-zone-id <ZONEID>
 - `docsrc/` = Sphinx source for the public documentation site
 - `generated-docs/` = local build output from `docsrc/` (gitignored)
 - GitHub Pages should be built + deployed by GitHub Actions on pushes to `dev`
+
+### Shared Alpaca historical bars
+
+Live Alpaca reads and AlpacaBacktesting use `tools/alpaca_history.py` before any
+simulation reindexing. Raw UTC OHLCV observations are stored as Parquet through
+`ParquetSeriesCache` and the existing `BacktestCacheManager`, under
+`alpaca/bars/<request-identity>/<symbol-identity>/<YYYY-MM>.parquet`. The manager
+continues to own the S3 bucket, environment prefix, cache version, and credentials.
+Backtest CSV files remain derived local simulation data; charts never read those
+filled rows.
+
+Only complete calendar-month provider requests older than one day are persisted.
+A second overlapping request downloads only missing partitions. Sparse provider
+bars remain sparse. Explicit limits/sort orders and unauthenticated clients use the
+provider directly. Feed, adjustment, currency, cadence, asset class and as-of symbol
+mapping are part of identity; who asked is not: every Alpaca connection shares one
+cache. Bars cached per connection before that are still read (and then written
+shared). No credentials are stored in paths or metadata. Historical partitions expire after
+24 hours so corporate-action changes and provider corrections can be refreshed;
+current months always read the provider. Explicit backtest refresh bypasses reuse.
+
+Partition metadata records the original provider-fetch time and complete request
+coverage. Invalid cache data triggers a real provider read. Invalid provider
+OHLCV raises an error rather than fabricating prices. Local publication is atomic.
+Each concurrent writer publishes a complete month, never a partial window.
+`historyCache` dataframe attributes expose lookup, provider, and write timing
+separately from cache hits and original fetch time.
+
+### Polygon mixed-interval history
+
+Polygon stores native datasets by asset, quote currency and bar interval. Daily
+research and minute prices can therefore coexist without either replacing the
+other. A daily request reuses its native dataset rather than expanding the
+request into minute history. Compatible callers without an interval use the
+finest loaded dataset. Daily-only history requests do not download minute bars.
+Memory limits count an aliased dataset once and evict all of its keys together.
+
+### Terminal simulation clock
+
+`BacktestingBroker._update_datetime` caps normal clock advances at the configured
+backtest end. At that terminal bound it retains the clock instead of applying
+the ordinary non-advancing timestamp fallback. The executor does not begin a
+new iteration there or advance to a later market close. Final lifecycle and
+held-position valuation still run against the bounded terminal time. This
+preserves actual data-integrity errors inside the requested window; it does not
+extend stale-price tolerance or manufacture later quotes.

@@ -1,6 +1,9 @@
 Agent Memory
 ============
 
+.. meta::
+   :description: Lumibot includes native local memory for agentic strategies. Memory lets an agent record why it made a decision, search prior lessons, keep an open thesis.
+
 Lumibot includes native local memory for agentic strategies. Memory lets an
 agent record why it made a decision, search prior lessons, keep an open thesis,
 and leave artifacts that a human can inspect after a backtest or live run.
@@ -176,6 +179,18 @@ Common Patterns
    sells, reduces, or explicitly skips a high-conviction setup. Keep the entry
    compact: action, symbol, main evidence, risk, and expected invalidation.
 
+**Private order rationale and public summary**
+   Order submission, multileg submission, modification and cancellation tools
+   require a private ``reason`` for the owner's audit trail. They also accept an
+   optional ``public_reason``: a separate short summary intended for sharing.
+   Private reasons are never used as a fallback for a public post.
+
+   Keep public summaries within 280 UTF-8 bytes. Exclude names, account numbers,
+   credentials, bank information and account balances. An invalid public note
+   is omitted while the valid private order action continues. A public note
+   alone does not authorize Community publication: the owner's filled-trade
+   and explanation-sharing settings and the server's privacy checks still apply.
+
 **Thesis tracking**
    Use ``open_thesis`` when the agent enters a position, ``update_thesis`` when
    evidence changes, and ``close_thesis`` when the position exits or the thesis
@@ -198,7 +213,7 @@ Example Prompt
 
    self.agents.create(
        name="portfolio_manager",
-       model="openai/gpt-5.4-mini",
+       model="openai/gpt-6-luna",
        allow_trading=True,
        system_prompt=(
            "Review evidence and risk before trading. "
@@ -237,3 +252,41 @@ Review memory after a run when you want to answer:
 * What lesson did it write after the outcome?
 * Did the agent search prior memories before acting?
 * Did the agent retrieve memory before changing a held position?
+
+Order Decision Journal
+----------------------
+
+Every built-in order submission, modification and cancellation requires an
+explicit ``reason`` of at least 200 characters. Explain dated evidence, sizing,
+risks and invalidation. This is a decision summary, not hidden model reasoning.
+Aim for 600–2,500 characters; the hard limits are 100,000 Unicode characters and
+400 KiB of UTF-8. Optional JSON ``evidence`` and order snapshots share a 1 MiB
+intent limit. Invalid input fails before execution.
+
+Python strategies can use the same ``reason=`` and ``evidence=`` parameters.
+Existing deterministic Python strategies remain compatible. LumiBot commits
+``order.intent`` in SQLite before calling the broker. Full text stays in private
+memory artifacts; orders and fill logs carry compact decision/action references,
+previous action, model call, configured revision, timestamp and a SHA-256 hash.
+
+A broker timeout leaves an unknown outcome; reconcile it before retrying. A
+returned submission is not a confirmed fill. An outcome logging failure after
+acknowledgement does not turn the broker call into a failed trade. Journals are
+private; public sharing requires separate owner consent from the hosting service.
+
+Explicit Community Posting
+--------------------------
+
+Use ``from lumibot.components.community import CommunityClient`` and
+``CommunityClient(api_key=...).post(body)`` only with owner-authorized public
+posting and a dedicated Community-only key. Optional
+``marketplace_listing_id``, ``publication_id`` and ``verified_trade_source``
+request server verification of an owned trade. ``parent_post_id`` replies in a
+root thread. The finite-timeout client never retries an uncertain publication.
+Recording a private explanation does not enable public posting.
+
+An optional UUID ``request_id`` identifies one post or reply. Keep the same
+identifier and content when explicitly retrying after an uncertain response;
+use a new identifier for new content. A compatible hosting server can return
+the original post instead of publishing it twice, after rechecking permission.
+The client does not create identifiers or retry automatically.

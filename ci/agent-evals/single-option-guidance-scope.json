@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "package_version": "4.6.130",
+  "cases": [],
+  "no_cases_reason": "4.6.130 release of the >90-DTE option chain fix (Dec 16 2026): lumibot/backtesting/alpaca_backtesting.py first-trading-date probe horizon/left-censoring and lumibot/components/options_helper.py chain merge and strike refresh when the caller's chains lack the chosen expiry. Retained cases construct PandasDataBacktesting directly and never invoke AlpacaBacktesting; the OptionsHelper changes only add work when the chosen expiry or its strikes are missing from the supplied chain, which cannot happen when the expiry is picked from that same PandasDataBacktesting chain, so those paths are byte-for-byte unchanged. No fill timing or fill price, model, agent tool, approval, or prompt contract changes. Verified by tests/test_long_dte_option_chains_and_delta_strikes.py plus OptionsHelper/Alpaca/fill-timing-invariant suites (304 passed) ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+}

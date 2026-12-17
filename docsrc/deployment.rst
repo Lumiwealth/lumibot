@@ -1,79 +1,111 @@
 .. _secrets-configuration:
 
-Deployment Guide
-================
+Host and Deploy a LumiBot Trading Strategy 24/7
+===============================================
 
-This guide walks you through the options for running your Lumibot trading strategy outside your local machine. You have two paths:
+.. meta::
+   :description: Host and deploy a LumiBot Python trading strategy 24/7 with BotSpot Cloud managed hosting or a self-hosted Render or Replit server, including broker setup, logs, and alerts.
 
-- **Option A — BotSpot (recommended):** Managed Lumibot cloud. Hosted backtesting data, parallel backtests, broker connections, cheaper scheduled deployment, monitoring, logs, alerts, audit history, and kill switches are already wired together. Best for most users.
-- **Option B — Self-hosted (Render or Replit):** Deploy it yourself on a general-purpose cloud host. Full control, you manage everything. Best for developers who want to own the infrastructure.
+Choose the path that matches how long the strategy must run and who will own its
+infrastructure:
 
-Pick the option that matches how much infrastructure you want to manage. Both run the exact same Lumibot strategy code.
+- **Local process:** Start with :doc:`the complete backtest <getting_started>`,
+  then run the broker-connected strategy from a supervised terminal when you
+  need a short local test.
+- **Option A, BotSpot Cloud (recommended):** Open the managed `BotSpot Cloud setup
+  <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot_cloud&utm_content=deployment_chooser>`_
+  for fast 24/7 hosting, built-in market data, automatic broker token refreshes,
+  live logs, alerts, and an instant kill switch.
+- **Option B, self-hosted:** Continue to the Render or Replit instructions below
+  when you want to own the VPS, scheduler, credentials, monitoring, and uptime.
 
-Option A — Deploy on BotSpot (Recommended)
-------------------------------------------
+All three paths use the same LumiBot strategy code.
 
-`BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=deploy_top_text&sample=lumibot_deploy_sample>`_ is the managed cloud platform built around Lumibot. It is better than starting from a blank server because the expensive parts are already solved: market data setup, backtesting workers, broker connections, scheduling, logs, alerts, monitoring, audit history, and kill-switch controls.
+BotSpot Cloud vs. Self-Hosted VPS (Render / Replit)
+---------------------------------------------------
 
-BotSpot is also better than using a generic coding assistant by itself. Claude, Codex, Cursor, and ChatGPT can write Python, but BotSpot adds the Lumibot-specific layer around the code: tuned strategy prompts, hosted backtests, artifacts, broker setup, deployment, observability, and MCP tools your coding agent can call directly.
+.. list-table:: Side-by-side hosting comparison
+   :widths: 22 39 39
+   :header-rows: 1
 
-**Why BotSpot:**
+   * - **Criteria**
+     - **Option A: BotSpot Cloud (Recommended)**
+     - **Option B: Self-Hosted (Render / Replit / VPS)**
+   * - **Monthly cost**
+     - Low-cost managed infrastructure built for scheduled and 24/7 bots, cheaper than paying for a dedicated VPS per strategy.
+     - About $7/month per worker on Render or $6 to $25/month on Replit, plus any separate market-data subscriptions.
+   * - **Setup time**
+     - Seconds: upload your LumiBot Python file, link your broker in the web UI, and click deploy.
+     - 20 to 45+ minutes configuring repos, blueprints, workers, secrets, and manual redeploys.
+   * - **Broker token refreshes**
+     - Automatic OAuth/token refreshes and centralized broker linking with zero cron scripts.
+     - Manual ``.env`` / secret configuration, headless OAuth setup, and periodic token renewals.
+   * - **Market & research data**
+     - Built-in hosted market data, news, macro data, and SEC filings ready out of the box.
+     - Bring, configure, and pay for your own data APIs and downloaders.
+   * - **Live tracking & kill switch**
+     - Built-in Spot Charts, live fills, logs, alerts, audit history, and an instant kill switch.
+     - Raw server console logs only; build and maintain your own alerts and stop controls.
+   * - **Strategy code**
+     - Runs your exact LumiBot ``Strategy`` class unchanged.
+     - Runs your exact LumiBot ``Strategy`` class unchanged.
 
-- **Backtesting data included.** Use supported hosted data for stocks, futures, options, macro data, filings, and other strategy inputs without wrangling every vendor, API key, downloader, and local file yourself. Some data is included; premium datasets can be much cheaper than buying direct subscriptions.
-- **Cheaper deployment at scale.** Scheduled or periodic bots should not need a full always-on cloud server per strategy. BotSpot runs Lumibot bots on infrastructure built for this workload, so running many strategies can be dramatically cheaper than maintaining your own servers.
-- **Lumibot-tuned AI.** BotSpot's AI workflows are built for Lumibot strategy structure, broker setup, backtests, artifacts, and deployment. That produces a stronger workflow than asking a generic coding assistant to write a file and leaving the rest to you.
-- **MCP for your coding agents.** Connect BotSpot to Codex, Claude Code, Cursor, and other MCP clients so your assistant can run backtests, inspect artifacts, compare results, and prepare deployment instead of only generating code.
-- **Work from anywhere.** Start in the web app, continue from your phone, Telegram, Discord, Claude, ChatGPT, or another connected client, and keep the same strategies, backtests, logs, and broker context in one place.
-- **Marketplace and strategy library.** Browse existing strategies, clone or adapt code when the author allows it, run marketplace strategies yourself, and publish your own strategies for others to use.
-- **Broker connections built in.** Connect supported brokers through the website instead of hand-wiring secrets, environment variables, and account checks on every server you run.
-- **Observability and control.** Inspect why a strategy acted, review charts, trades, logs, artifacts, audit trails, alerts, account checks, and kill switches without building that stack yourself.
+Option A: Deploy on BotSpot Cloud (Recommended)
+-----------------------------------------------
 
-.. image:: ../docs/assets/readme/cta_deploy_on_botspot.png
-   :alt: Try deploying a sample Lumibot strategy on BotSpot
-   :align: center
-   :width: 520px
-   :target: https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=deploy_primary_button&sample=lumibot_deploy_sample
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
 
-Browse the `BotSpot marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=marketplace_text>`_, or connect the `BotSpot MCP server <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=mcp_text>`_.
+`BotSpot <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot_cloud&utm_content=deploy_top_text>`_ is the managed cloud platform built specifically for LumiBot strategies. Upload the exact Python code you tested locally and go live in seconds, with market data, broker auth, monitoring, and controls handled in one place.
+
+**Why traders pick BotSpot Cloud over a DIY server:**
+
+- **Cheaper at scale than dedicated VPS boxes.** Scheduled and periodic LumiBot strategies share trading-optimized cloud infrastructure so you stop overpaying for idle servers as you add strategies.
+- **Deploy in seconds with your exact code.** Paste or upload your existing LumiBot strategy, pick paper or live mode, and start immediately without wiring blueprints, Dockerfiles, or cron jobs.
+- **Built-in market & fundamental data.** Access hosted market data for stocks, options, futures, news, macro series, and SEC filings without juggling separate vendor keys and downloaders.
+- **Automatic broker token refreshes.** Connect supported brokers once in the web UI and keep sessions healthy without babysitting headless OAuth tokens on a remote VM.
+- **Live tracking, alerts, and instant kill switch.** Watch every order, fill, log line, and Spot Chart in real time from web, mobile, Claude, Codex, Antigravity, or ChatGPT, and stop a strategy in one click.
+- **Optional Marketplace & BotSpot MCP.** Browse or clone strategies in the `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=marketplace_text>`_, or connect the free `BotSpot MCP server <https://botspot.trade/agents?utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=mcp_text>`_ to run cloud backtests and manage live bots from Claude, Codex, Antigravity, Cursor, or ChatGPT.
 
 .. tip::
 
-   **Already have a Lumibot strategy you wrote locally?** You can bring your own code into BotSpot through the strategy editor. You can also use BotSpot's AI agent to adapt existing strategies.
+   **Already have a LumiBot strategy you wrote locally?** Upload your exact strategy file directly into BotSpot's strategy editor and switch between paper and live trading without rewriting your code.
 
-Option B — Self-hosted Deployment (Render or Replit)
-----------------------------------------------------
+Option B: Self-hosted Deployment (Render or Replit)
+---------------------------------------------------
 
-If you want full control of your infrastructure, you can deploy Lumibot yourself on any cloud host that runs Python. This guide covers the two platforms we have tested end-to-end: **Render** and **Replit**.
+If you want full control of your own server, you can deploy LumiBot on any cloud host that runs Python. This guide covers the two self-hosted platforms we have tested end-to-end: **Render** and **Replit**.
 
 .. note::
 
-   Self-hosting means you manage the server, scheduler, environment variables, broker credentials, logs, alerts, and uptime. If any of that sounds like more work than you want to take on, use :doc:`Option A — BotSpot <deployment>` instead.
+   Self-hosting means you own the server, scheduler, environment variables, broker credentials, token refreshes, logs, alerts, and uptime. If you want faster setup and lower per-bot overhead, use Option A (BotSpot Cloud) above instead.
 
 Example Strategy for Deployment
 -------------------------------
 
 .. important::
 
-   **Important:** This example strategy is for those without a strategy ready to deploy. If you have your own strategy, skip to `Choosing Your Self-hosted Platform <#id1>`_.
+   **Important:** This example strategy is for those without a strategy ready to deploy. If you have your own strategy, skip to :ref:`Choosing Your Self-hosted Platform <choosing-self-hosted-platform>`.
 
 Use this example to see the self-hosted deployment process in action. It's not intended for real-money use. More details are available in the GitHub repository: `Example Algorithm GitHub <https://github.com/Lumiwealth-Strategies/stock_example_algo>`_
 
-To run the example strategy yourself, click the Deploy to Render button or the Run on Repl.it button below. If you would rather skip the infrastructure setup entirely, `try deploying a sample strategy on BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=example_botspot_text&sample=lumibot_deploy_sample>`_ instead.
+To run the example strategy yourself, click the Deploy to Render button or the Run on Repl.it button below. If you want to launch a sample strategy on managed cloud hosting in seconds, `try deploying a sample strategy on BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=deployment_guide&utm_campaign=lumibot&utm_content=example_botspot_text&sample=lumibot_deploy_sample>`_ instead.
 
 .. raw:: html
 
-    <div style="display: flex; justify-content: center; gap: 20px; margin-bottom: 20px;">
-        <a href="https://render.com/deploy?repo=https://github.com/Lumiwealth-Strategies/stock_example_algo" target="_blank">
-            <img src="https://render.com/images/deploy-to-render-button.svg" alt="Deploy to Render" style="width: 200px; height: auto;">
+    <div style="display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px; margin: 20px 0 24px;">
+        <a href="https://render.com/deploy?repo=https://github.com/Lumiwealth-Strategies/stock_example_algo" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 22px; border-radius: 10px; background: #4351e8; color: #ffffff; font-weight: 700; text-decoration: none;">
+            Deploy to Render &#8594;
         </a>
-        <a href="https://replit.com/new/github/Lumiwealth-Strategies/stock_example_algo" target="_blank">
-            <img src="https://replit.com/badge/github/Lumiwealth-Strategies/stock_example_algo" alt="Replit" style="width: 200px; height: auto;">
+        <a href="https://replit.com/new/github/Lumiwealth-Strategies/stock_example_algo" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 22px; border-radius: 10px; background: #1c2333; border: 1px solid rgba(148, 163, 184, 0.35); color: #f8fafc; font-weight: 700; text-decoration: none;">
+            Run on Replit &#8594;
         </a>
     </div>
 
 .. tip::
 
    **Tip:** Scroll down to the :ref:`Secrets Configuration <secrets-configuration>` section for detailed information on setting up your environment variables.
+
+.. _choosing-self-hosted-platform:
 
 Choosing Your Self-hosted Platform
 ----------------------------------
@@ -287,6 +319,13 @@ Replit is a versatile platform that allows you to deploy applications quickly. F
 
       **Note:** Monitor the bot's performance regularly to ensure that it is functioning correctly and making profitable trades.
 
+Want Free Market Data, Cloud Backtests, and 1-Click Deploy Inside Claude, Codex, or Antigravity?
+------------------------------------------------------------------------------------------------
+
+Connect the free BotSpot MCP to give Claude, Codex, Antigravity, Cursor, VS Code, or ChatGPT (web or mobile) institutional news, SEC filings, tracked cloud backtests on Spot Charts, broker linking, and 1-click cloud deploy with zero local setup:
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Secrets Configuration
 ---------------------
 
@@ -405,7 +444,7 @@ Coinbase is a cryptocurrency broker that is easy to set up and operates across a
      - organizations/a7df3e75-5gg5-4b0d-805c-e91c02fd63b8/apiKeys/1abb999e-8442-4607-lkc7-423eb8d478e3
    * - COINBASE_PRIVATE_KEY
      - Your private key for Coinbase. **Required** if you are using Coinbase as your broker.  
-     - -----BEGIN EC PRIVATE KEY-----\nPLjCAQEEIFOxfolkj7JmTkEUyctOqAq0hQt02SRBy7GnJHGQyb56jToAoGCCqGSM49\nAwEHoUQDQgAEg1VBKEVkqhy+9eHxeao7b7cMsbXXeB/Ggm2sYKEm2Ebrhq67Nobj\n5ze8ddf78UFICjOcooHovd+1oFcZZ+RLQ==\n-----END EC PRIVATE KEY-----\n"
+     - <your Coinbase EC private key PEM, stored only in your secret manager>
    * - COINBASE_API_PASSPHRASE
      - Your API passphrase for Coinbase. **Optional** if you are using Coinbase as your broker.
      - 123456
@@ -1078,7 +1117,7 @@ In addition to broker-specific secrets, the following environment variables are 
      - Your live config file, only needed for strategies that have multiple configurations (there will be a folder named "configurations" in the src/ folder) and if you are running the strategy live.
      - paper_1
    * - IS_BACKTESTING
-     - **(Optional)** Set to **"True"** to run the strategy in backtesting mode, set to **"False"** to run the strategy live (defaults to False).
+     - **(Optional)** Available to startup code that explicitly checks it. A broker runner and broker configuration are still required for paper or live execution; see :doc:`strategy_run_modes`.
      - False
    * - BACKTESTING_START
      - **(Optional)** The start date for backtesting in the format "YYYY-MM-DD". Only needed if you are backtesting.
@@ -1130,6 +1169,78 @@ After configuring all the necessary environment variables and deploying your app
 Conclusion
 ----------
 
-Deploying your application is straightforward with our GitHub deployment buttons for **Render** and **Replit**. By following this guide, you can quickly set up your environment variables and get your application live. Happy deploying! 🎉
+Deploying your application is straightforward with managed hosting on BotSpot Cloud or our GitHub deployment buttons for **Render** and **Replit**. By following this guide, you can quickly set up your environment variables and keep your strategy running 24/7.
 
 For further assistance, refer to the `Render Documentation <https://render.com/docs>`_ or the `Replit Documentation <https://docs.replit.com/>`_.
+
+Frequently asked questions
+--------------------------
+
+How do I deploy a LumiBot trading bot?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+You have three paths. You can run the strategy as a local process for a short
+test, use BotSpot for managed hosting, or host it yourself on a service such as
+Render or Replit. All three paths use the same LumiBot strategy code.
+
+Can I run LumiBot on my own server?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Yes. You can deploy LumiBot on any cloud host that runs Python. This guide
+covers Render and Replit, the two platforms tested end to end. When you host it
+yourself, you manage the server, scheduler, environment variables, broker
+credentials, logs, alerts, and uptime.
+
+How much does it cost to host a bot on Render or Replit?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+At the time this guide was written, Render cost about $7 a month and Replit
+cost about $25 a month. Neither company is part of LumiBot or BotSpot, and
+prices change, so check `Render <https://render.com/docs>`_ and
+`Replit <https://docs.replit.com/>`_ for current pricing.
+
+Where do I put my broker API keys when I deploy?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Set them as environment variables, which Render and Replit call secrets. Add
+the secrets for your one broker first, then any general settings. On your own
+computer, put the same values in a ``.env`` file in the same folder as
+``main.py``. See :ref:`secrets-configuration` and :doc:`environment_variables`.
+
+How do I switch Alpaca between paper trading and live trading?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Set ``ALPACA_IS_PAPER``. Use ``True`` for the Alpaca paper trading API and
+``False`` for the real money API. If you do not set it, LumiBot uses paper
+trading.
+
+Can I use one broker for trading and a different source for market data?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Yes. Set ``TRADING_BROKER`` to the broker that places your orders and
+``DATA_SOURCE`` to the provider for market data. For example, you can trade
+with Tradier and read data from DataBento. If you leave ``DATA_SOURCE`` unset,
+the trading broker also supplies the data.
+
+Which brokers can I set with TRADING_BROKER?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The listed values are ``alpaca``, ``tradier``, ``ccxt``, ``coinbase``,
+``kraken``, ``weex``, ``ib`` (or ``interactivebrokers``), ``ibrest`` (or
+``interactivebrokersrest``), ``tradovate``, ``schwab``, ``bitunix``, and
+``projectx``. The values are not case sensitive.
+
+Does IS_BACKTESTING=False make my bot trade live?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+No. ``IS_BACKTESTING`` is only read by startup code that checks it. Paper or
+live trading still needs a broker runner and a broker configuration. See
+:doc:`strategy_run_modes` for how each mode starts.
+
+Can LumiBot trade futures through ProjectX accounts like TopstepX?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+ProjectX is a futures only broker path that is currently documented for
+TopstepX. Set ``PROJECTX_TOPSTEPX_API_KEY`` and ``PROJECTX_TOPSTEPX_USERNAME``.
+The adapter also has prefixes for other firms, but those firms should be
+checked before you use them with real money.

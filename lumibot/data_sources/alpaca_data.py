@@ -5,8 +5,16 @@ import os
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
 from .data_source import DataSource
+from .exceptions import InvalidBars, UnsupportedAsset
 
 logger = LazyLogger(__name__)
+
+
+def index_option_root(symbol, expiration):
+    """Lazy wrapper: keeps index_option_roots (datetime, typing) out of the startup import path."""
+    from lumibot.tools.index_option_roots import index_option_root as _root
+
+    return _root(symbol, expiration)
 TYPE_CHECKING = False
 dt = LazyModule("datetime")
 pd = LazyModule("pandas")
@@ -19,6 +27,12 @@ LUMIBOT_DEFAULT_QUOTE_ASSET_TYPE = "forex"
 
 if TYPE_CHECKING:
     from lumibot.entities import Bars, Quote
+
+
+def _shared_alpaca_bars(client, request, method):
+    from lumibot.tools.alpaca_history import fetch_alpaca_bars
+
+    return fetch_alpaca_bars(client, request, method)
 
 
 def _is_new_york_timezone(tzinfo) -> bool:
@@ -42,6 +56,70 @@ def _parse_alpaca_timestep_value(timestep):
     # so Alpaca forward and reverse paths stay on the same contract as every
     # other broker data source.
     return canonicalize_timestep(timestep)
+
+
+# Alpaca serves Hour bars with an amount of 1 through 23.
+_ALPACA_MAX_HOUR_AMOUNT = 23
+
+
+def _alpaca_hour_amount(timestep):
+    """Return N when ``timestep`` is an N-hour interval Alpaca serves natively, else None.
+
+    Minute forms that are whole hours (``60min``) count as hours, because Alpaca
+    only accepts minute amounts below 60.
+    """
+    from lumibot.tools.helpers import parse_canonical_timestep
+
+    parsed = parse_canonical_timestep(timestep)
+    if parsed is None:
+        return None
+    quantity, unit = parsed
+    if unit == "minute" and quantity >= 60 and quantity % 60 == 0:
+        quantity, unit = quantity // 60, "hour"
+    if unit == "hour" and 1 <= quantity <= _ALPACA_MAX_HOUR_AMOUNT:
+        return quantity
+    return None
+
+
+def _intraday_bar_minutes(timestep):
+    """Minutes covered by one minute- or hour-based bar; None for any other unit."""
+    from lumibot.tools.helpers import parse_canonical_timestep
+
+    parsed = parse_canonical_timestep(timestep)
+    if parsed is None:
+        return None
+    quantity, unit = parsed
+    if unit == "minute":
+        return quantity
+    if unit == "hour":
+        return quantity * 60
+    return None
+
+
+def _history_days_needed(timestep, length, buffer_days):
+    """Trading days of history to request for ``length`` intraday bars.
+
+    Sized from 390 regular-session minutes per trading day, which covers stock
+    sessions and over-covers 24/7 crypto (extra rows are trimmed afterwards).
+    """
+    bar_minutes = _intraday_bar_minutes(timestep) or 1
+    return (length * bar_minutes // 390) + buffer_days
+
+
+def _drop_incomplete_bars(df, timestep, now):
+    """Remove the bar that has not closed yet as of ``now``.
+
+    One-minute and daily behavior is unchanged. Multi-minute and hourly bars keep
+    every bar from today that has already closed.
+    """
+    if timestep == "minute":
+        current_minute = now.replace(second=0, microsecond=0)
+        return df[df.index < current_minute]
+    bar_minutes = _intraday_bar_minutes(timestep)
+    if bar_minutes is not None and bar_minutes > 1:
+        return df[df.index + pd.Timedelta(minutes=bar_minutes) <= now]
+    current_date = now.date()
+    return df[df.index.date < current_date]
 
 
 class AlpacaData(DataSource):
@@ -109,6 +187,9 @@ class AlpacaData(DataSource):
     def _parse_source_timestep(self, timestep, reverse=False):
         parsed = _parse_alpaca_timestep_value(timestep)
         lookup_key = parsed if parsed is not None else timestep
+        hour_amount = _alpaca_hour_amount(timestep) if reverse else None
+        if hour_amount is not None:
+            lookup_key = "hour" if hour_amount == 1 else f"{hour_amount} hours"
 
         if not reverse:
             if parsed is not None:
@@ -161,6 +242,17 @@ class AlpacaData(DataSource):
             return mapping[timestep]
         return super()._parse_source_timestep(lookup_key, reverse=True)
 
+    def supports_native_timestep(self, timestep, include_after_hours=True) -> bool:
+        """Return whether Alpaca can serve ``timestep`` bars directly.
+
+        Hourly intervals (1 to 23 hours) are downloaded as hourly bars instead of
+        sixty times as many minute bars. Regular-session-only requests keep the
+        minute path, because Alpaca's hourly bars include extended hours.
+        """
+        if not include_after_hours:
+            return False
+        return _alpaca_hour_amount(timestep) is not None
+
     def _handle_auth_error(self, e, operation="data request"):
         """
         Handle authentication errors with helpful error messages.
@@ -190,10 +282,9 @@ class AlpacaData(DataSource):
                     f"2. Verify your OAuth token is valid and not expired\n"
                     f"3. **MOST LIKELY**: Your OAuth token lacks MARKET DATA permissions\n"
                     f"   - OAuth tokens need separate scopes for trading vs market data\n"
-                    f"   - Visit botspot.trade to re-authenticate with market data permissions\n"
+                    f"   - Re-authorize through your application with market data permissions\n"
                     f"4. Alternative: Use API key/secret instead by setting ALPACA_API_KEY and ALPACA_API_SECRET\n"
                     f"5. For paper trading, ensure your OAuth token has paper trading permissions\n\n"
-                    f"🔑 Current OAuth token: {self.oauth_token[:10]}... (first 10 chars)\n"
                     f"📋 Paper trading: {getattr(self, 'is_paper', 'Unknown')}\n"
                     f"💡 Note: Trading operations may work while market data fails due to different OAuth scopes\n\n"
                 )
@@ -203,14 +294,14 @@ class AlpacaData(DataSource):
                     "2. Verify your API credentials are valid\n"
                     "3. Check that your account has proper data permissions\n\n"
                 )
-            error_msg += f"💀 STOPPING STRATEGY EXECUTION\n\nOriginal error: {e}"
+            error_msg += f"💀 STOPPING STRATEGY EXECUTION\n\nProvider error type: {type(e).__name__}"
             logger.error(error_msg)
 
             # Mark the data source as failed to stop further requests
             self._auth_failed = True
 
             # Raise a regular exception that will be caught by the strategy
-            raise ValueError(f"Authentication failed: {auth_method} is invalid or expired. {error_msg}")
+            raise ValueError(f"Authentication failed: {auth_method} is invalid or expired. {error_msg}") from None
         else:
             # For non-auth errors, log the error but don't mark as auth failed
             logger.warning(f"Non-authentication error during {operation}: {e}")
@@ -304,13 +395,22 @@ class AlpacaData(DataSource):
             delay: Optional[int] = None,
             tzinfo: Optional[pytz.timezone] = None,
             remove_incomplete_current_bar: bool = False,
+            stock_client=None,
+            crypto_client=None,
+            option_client=None,
             **kwargs
     ) -> None:
         """
         Initializes the Alpaca Data Source.
 
         Parameters:
-        - config (dict): Configuration containing API keys for Alpaca.
+        - config (dict): Configuration containing API keys or OAuth authentication.
+        - stock_client, crypto_client, option_client: Optional caller-owned clients
+          implementing the respective Alpaca historical-data SDK interfaces. Each
+          supplied client owns its authentication and survives authentication reset.
+          Other product clients are created lazily from config when requested.
+          Config may also provide STOCK_CLIENT, CRYPTO_CLIENT and OPTION_CLIENT;
+          explicit keyword arguments take precedence over these values.
         - max_workers (int, optional): The maximum number of workers for parallel processing. Default is 20.
         - chunk_size (int, optional): The size of chunks for batch requests. Default is 100.
         - delay (Optional[int], optional): A delay parameter to control how many minutes to delay non-crypto data for. 
@@ -352,7 +452,17 @@ class AlpacaData(DataSource):
 
         # Initialize these to none so they will be lazily created and kept around
         # for better performance.
-        self._stock_client = self._crypto_client = self._option_client = None
+        def configured_client(supplied, name):
+            if supplied is not None:
+                return supplied
+            return config.get(name) if isinstance(config, dict) else getattr(config, name, None)
+
+        self._provided_clients = (
+            configured_client(stock_client, "STOCK_CLIENT"),
+            configured_client(crypto_client, "CRYPTO_CLIENT"),
+            configured_client(option_client, "OPTION_CLIENT"),
+        )
+        self._stock_client, self._crypto_client, self._option_client = self._provided_clients
 
         # Initialize authentication credentials
         self.api_key = None
@@ -378,7 +488,7 @@ class AlpacaData(DataSource):
             self.oauth_token = config["OAUTH_TOKEN"]
         elif hasattr(config, "OAUTH_TOKEN") and config.OAUTH_TOKEN:
             self.oauth_token = config.OAUTH_TOKEN
-        else:
+        elif all(client is None for client in self._provided_clients):
             raise ValueError("Either OAuth token or API key/secret must be provided for Alpaca authentication")
 
         # If an ENDPOINT is provided, warn the user that it is not used anymore
@@ -411,16 +521,22 @@ class AlpacaData(DataSource):
         This allows the data source to retry authentication after a failure.
         """
         self._auth_failed = False
-        self._stock_client = None
-        self._crypto_client = None
-        self._option_client = None
+        self._stock_client, self._crypto_client, self._option_client = self._provided_clients
         logger.info("Authentication failure state has been reset - will retry API calls")
 
     def _sanitize_base_and_quote_asset(self, base_asset, quote_asset) -> tuple[Asset, Asset]:
         from lumibot.tools.alpaca_helpers import sanitize_base_and_quote_asset
 
         asset, quote = sanitize_base_and_quote_asset(base_asset, quote_asset)
+        self._validate_market_data_asset(asset)
         return asset, quote
+
+    @staticmethod
+    def _validate_market_data_asset(asset: Asset) -> None:
+        if asset.asset_type not in {Asset.AssetType.STOCK, Asset.AssetType.OPTION, Asset.AssetType.CRYPTO}:
+            raise UnsupportedAsset(
+                f"Alpaca market data is unavailable for asset type {asset.asset_type} ({asset.symbol})"
+            )
 
     @staticmethod
     def _option_chain_snapshots(raw_chain_data) -> dict:
@@ -495,10 +611,8 @@ class AlpacaData(DataSource):
             logger.warning("Authentication failure flag is set - attempting to clear and retry")
             # Instead of immediately failing, reset the flag and let the actual error show
             self._auth_failed = False
-            # Clear the cached clients so they get recreated
-            self._stock_client = None
-            self._crypto_client = None
-            self._option_client = None
+            # Recreate adapter-owned clients; retain caller-owned authentication.
+            self._stock_client, self._crypto_client, self._option_client = self._provided_clients
 
         try:
             # Use the existing option client getter which has proper error handling
@@ -777,6 +891,11 @@ class AlpacaData(DataSource):
             else:
                 logger.warning(f"Unsupported asset entry {a}, skipping")
 
+        # Validate the entire batch before any request; unsupported contracts must
+        # never be interpreted as stock symbols with the same root.
+        for asset in norm_assets:
+            self._validate_market_data_asset(asset)
+
         # Determine timeframe
         timeframe = self._parse_source_timestep(timestep, reverse=True)
         now = dt.datetime.now(self.tzinfo)
@@ -795,8 +914,7 @@ class AlpacaData(DataSource):
         if timestep == "day":
             days_needed = length
         else:
-            minutes_per_day = 390
-            days_needed = (length // minutes_per_day) + 2  # + buffer
+            days_needed = _history_days_needed(timestep, length, buffer_days=2)
         start_date = _date_n_trading_days_from_date(
             n_days=days_needed,
             start_datetime=end_dt,
@@ -833,12 +951,7 @@ class AlpacaData(DataSource):
             if not include_after_hours and timestep == "minute" and _is_new_york_timezone(self.tzinfo):
                 df = df[_regular_market_hours_mask(df.index)]
             if self._remove_incomplete_current_bar:
-                if timestep == "minute":
-                    current_minute = now.replace(second=0, microsecond=0)
-                    df = df[df.index < current_minute]
-                else:
-                    current_date = now.date()
-                    df = df[df.index.date < current_date]
+                df = _drop_incomplete_bars(df, timestep, now)
             if len(df) > length:
                 df = df.iloc[-length:]
             return df
@@ -847,7 +960,7 @@ class AlpacaData(DataSource):
         def _option_symbol(a: Asset) -> str:
             strike_formatted = f"{a.strike:08.3f}".replace('.', '').rjust(8, '0')
             date = a.expiration.strftime("%y%m%d")
-            return f"{a.symbol}{date}{a.right[0]}{strike_formatted}"
+            return f"{index_option_root(a.symbol, a.expiration)}{date}{a.right[0]}{strike_formatted}"
 
         # Chunking utility
         def _chunks(lst, size):
@@ -870,7 +983,7 @@ class AlpacaData(DataSource):
                     adjustment=adjustment,
                 )
                 try:
-                    barset = client.get_stock_bars(params)
+                    barset = _shared_alpaca_bars(client, params, client.get_stock_bars)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -903,6 +1016,8 @@ class AlpacaData(DataSource):
                                 raw=cleaned,
                                 tzinfo=self.tzinfo,
                             )
+                except InvalidBars:
+                    raise
                 except Exception as e:
                     logger.error(f"Could not get stock pricing data from Alpaca for batch ({len(syms)} symbols): {e}")
 
@@ -918,7 +1033,7 @@ class AlpacaData(DataSource):
                     end=end_dt,
                 )
                 try:
-                    barset = client.get_option_bars(params)
+                    barset = _shared_alpaca_bars(client, params, client.get_option_bars)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -950,6 +1065,8 @@ class AlpacaData(DataSource):
                                 raw=cleaned,
                                 tzinfo=self.tzinfo,
                             )
+                except InvalidBars:
+                    raise
                 except Exception as e:
                     logger.error(f"Could not get option pricing data from Alpaca batch ({len(syms)} symbols): {e}")
 
@@ -972,7 +1089,7 @@ class AlpacaData(DataSource):
                     end=end_dt,
                 )
                 try:
-                    barset = client.get_crypto_bars(params)
+                    barset = _shared_alpaca_bars(client, params, client.get_crypto_bars)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -1006,6 +1123,8 @@ class AlpacaData(DataSource):
                                 raw=cleaned,
                                 tzinfo=self.tzinfo,
                             )
+                except InvalidBars:
+                    raise
                 except Exception as e:
                     logger.error(f"Could not get crypto pricing data from Alpaca batch ({len(syms)} symbols): {e}")
 
@@ -1082,9 +1201,8 @@ class AlpacaData(DataSource):
         if timestep == 'day':
             days_needed = length
         else:
-            # For minute bars, calculate additional days needed accounting for weekends/holidays
-            minutes_per_day = 390  # ~6.5 hours of trading per day
-            days_needed = (length // minutes_per_day) + 1
+            # Intraday bars: size the window from the bar length, accounting for weekends/holidays
+            days_needed = _history_days_needed(timestep, length, buffer_days=1)
 
         start_date = _date_n_trading_days_from_date(
             n_days=days_needed,
@@ -1108,12 +1226,12 @@ class AlpacaData(DataSource):
                     start=start_dt,
                     end=end_dt,
                 )
-                barset = client.get_crypto_bars(params)
+                barset = _shared_alpaca_bars(client, params, client.get_crypto_bars)
 
             elif asset.asset_type == Asset.AssetType.OPTION:
                 strike_formatted = f"{asset.strike:08.3f}".replace('.', '').rjust(8, '0')
                 date = asset.expiration.strftime("%y%m%d")
-                symbol = f"{asset.symbol}{date}{asset.right[0]}{strike_formatted}"
+                symbol = f"{index_option_root(asset.symbol, asset.expiration)}{date}{asset.right[0]}{strike_formatted}"
                 client = self._get_option_client()
 
                 # noinspection PyArgumentList
@@ -1123,7 +1241,7 @@ class AlpacaData(DataSource):
                     start=start_dt,
                     end=end_dt,
                 )
-                barset = client.get_option_bars(params)
+                barset = _shared_alpaca_bars(client, params, client.get_option_bars)
 
             else:  # Stock/ETF
                 symbol = asset.symbol
@@ -1137,10 +1255,12 @@ class AlpacaData(DataSource):
                     end=end_dt,
                     adjustment=Adjustment.ALL if self._auto_adjust else Adjustment.RAW
                 )
-                barset = client.get_stock_bars(params)
+                barset = _shared_alpaca_bars(client, params, client.get_stock_bars)
 
             df = barset.df
 
+        except InvalidBars:
+            raise
         except Exception as e:
             logger.error(f"Could not get pricing data from Alpaca for {symbol} with error: {e}")
             return None
@@ -1171,14 +1291,7 @@ class AlpacaData(DataSource):
 
         # Check for incomplete bars
         if self._remove_incomplete_current_bar:
-            if timestep == "minute":
-                # For minute bars, remove the current minute
-                current_minute = now.replace(second=0, microsecond=0)
-                df = df[df.index < current_minute]
-            else:
-                # For daily bars, remove today's bar if market is open
-                current_date = now.date()
-                df = df[df.index.date < current_date]
+            df = _drop_incomplete_bars(df, timestep, now)
 
         # Ensure df only contains the last N bars
         if len(df) > length:
@@ -1211,10 +1324,8 @@ class AlpacaData(DataSource):
             logger.warning("Authentication failure flag is set - attempting to clear and retry")
             # Instead of immediately failing, reset the flag and let the actual error show
             self._auth_failed = False
-            # Clear the cached clients so they get recreated
-            self._stock_client = None
-            self._crypto_client = None
-            self._option_client = None
+            # Recreate adapter-owned clients; retain caller-owned authentication.
+            self._stock_client, self._crypto_client, self._option_client = self._provided_clients
 
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
         if asset.asset_type == Asset.AssetType.CRYPTO:
@@ -1245,50 +1356,12 @@ class AlpacaData(DataSource):
         elif asset.asset_type == Asset.AssetType.OPTION:
             # Note: Alpaca only supports "market" and "limit" as valid order types for multi-leg orders.
             # If you pass "credit" or "debit" as the type, Alpaca will return an "invalid order type" error.
-            strike_formatted = f"{asset.strike:08.3f}".replace('.', '').rjust(8, '0')
-            date = asset.expiration.strftime("%y%m%d")
-            symbol = f"{asset.symbol}{date}{asset.right[0]}{strike_formatted}"
-            
-            
+            symbol = self._latest_quote_option_symbol(asset)
             client = self._get_option_client()
             from alpaca.data.requests import OptionLatestQuoteRequest
             req = OptionLatestQuoteRequest(symbol_or_symbols=symbol)
             trade = client.get_option_latest_quote(req)
-            t = trade[symbol]
-            # Option trades may not have bid/ask, so use price for both
-            # not sure what above comment was trying to say.
-
-            """
-            structure of t:
-            {     
-                'ask_exchange': 'B',
-                'ask_price': 2.86,
-                'ask_size': 10.0,
-                'bid_exchange': 'C',
-                'bid_price': 2.6,
-                'bid_size': 9.0,
-                'conditions': ' ',
-                'symbol': 'PEP251031P00137000',
-                'tape': None,
-                'timestamp': datetime.datetime(2025, 9, 18, 17, 18, 27, 139174, tzinfo=TzInfo(UTC))
-            } """
-
-            return Quote(
-                asset=asset,
-                price= round((t.bid_price + t.ask_price) / 2, 2) if t.bid_price and t.ask_price else None,  #using mid?
-                bid=getattr(t, "bid_price", None),
-                ask=getattr(t, "ask_price", None),
-                bid_size=getattr(t, "bid_size", None),
-                ask_size=getattr(t, "ask_size", None),
-                volume=None, #not in data from alpaca
-                timestamp=getattr(t, "timestamp", None),
-                raw_data={
-                    "exchange": getattr(t, "ask_exchange", None), #using ask_exchange, ignoring bid_exchange
-                    "conditions": getattr(t, "conditions", None),
-                    "symbol": symbol,
-                    "original_response": t
-                }
-            )
+            return self._option_latest_quote(asset, symbol, trade[symbol])
         else:
             # Stocks
             symbol = asset.symbol
@@ -1315,6 +1388,66 @@ class AlpacaData(DataSource):
                 }
             )
 
+    @staticmethod
+    def _latest_quote_option_symbol(asset: Asset) -> str:
+        strike_formatted = f"{asset.strike:08.3f}".replace('.', '').rjust(8, '0')
+        date = asset.expiration.strftime("%y%m%d")
+        return f"{index_option_root(asset.symbol, asset.expiration)}{date}{asset.right[0]}{strike_formatted}"
+
+    @staticmethod
+    def _option_latest_quote(asset: Asset, symbol: str, t):
+        """The Quote ``get_quote`` returns for one Alpaca latest option quote ``t``."""
+        from lumibot.entities import Quote
+
+        return Quote(
+            asset=asset,
+            price= round((t.bid_price + t.ask_price) / 2, 2) if t.bid_price and t.ask_price else None,  #using mid?
+            bid=getattr(t, "bid_price", None),
+            ask=getattr(t, "ask_price", None),
+            bid_size=getattr(t, "bid_size", None),
+            ask_size=getattr(t, "ask_size", None),
+            volume=None, #not in data from alpaca
+            timestamp=getattr(t, "timestamp", None),
+            raw_data={
+                "exchange": getattr(t, "ask_exchange", None), #using ask_exchange, ignoring bid_exchange
+                "conditions": getattr(t, "conditions", None),
+                "symbol": symbol,
+                "original_response": t
+            }
+        )
+
+    # Alpaca's latest-quote endpoints accept up to 100 symbols per request.
+    LATEST_QUOTE_SYMBOLS_PER_REQUEST = 100
+
+    def get_quotes(self, assets, quote=None, exchange=None):
+        """Latest quotes for many assets; options go out up to 100 contracts per request.
+
+        Returns every requested Asset mapped to the Quote ``get_quote`` would build for it, or
+        None when Alpaca returned no quote for that contract (a single ``get_quote`` fails
+        for it). Other asset types are fetched one at a time with ``get_quote``. Request
+        failures raise, so callers can tell them apart from an empty market.
+        """
+        assets = list(dict.fromkeys(assets))
+        result = {}
+        options = [a for a in assets if a.asset_type == Asset.AssetType.OPTION]
+        if options:
+            from alpaca.data.requests import OptionLatestQuoteRequest
+
+            client = self._get_option_client()
+            symbols = {a: self._latest_quote_option_symbol(a) for a in options}
+            step = self.LATEST_QUOTE_SYMBOLS_PER_REQUEST
+            for offset in range(0, len(options), step):
+                batch = options[offset:offset + step]
+                wanted = list(dict.fromkeys(symbols[a] for a in batch))
+                response = client.get_option_latest_quote(OptionLatestQuoteRequest(symbol_or_symbols=wanted))
+                for a in batch:
+                    t = response.get(symbols[a])
+                    result[a] = self._option_latest_quote(a, symbols[a], t) if t is not None else None
+        for a in assets:
+            if a not in result:
+                result[a] = self.get_quote(a, quote=quote, exchange=exchange)
+        return {a: result[a] for a in assets}
+
     def query_greeks(self, asset: Asset):
         """
         Get the option greeks for an option asset via Alpaca Market Data API.
@@ -1327,7 +1460,7 @@ class AlpacaData(DataSource):
         # Format option symbol for Alpaca Data API
         strike_formatted = f"{asset.strike:08.3f}".replace('.', '').rjust(8, '0')
         date = asset.expiration.strftime("%y%m%d")
-        option_symbol = f"{asset.symbol}{date}{asset.right[0]}{strike_formatted}"
+        option_symbol = f"{index_option_root(asset.symbol, asset.expiration)}{date}{asset.right[0]}{strike_formatted}"
 
         # Initialize the historical data client
         from alpaca.data.requests import OptionSnapshotRequest

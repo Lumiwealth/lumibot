@@ -1,7 +1,14 @@
-Alpaca
-======================================================
+Alpaca API Trading with LumiBot
+===============================
 
-The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading.
+.. meta::
+   :description: Connect LumiBot to Alpaca for stock, ETF, option, and crypto trading with API credentials, paper or live mode, and runnable Python examples.
+
+The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading. For brokerage-side endpoints, account rules, and rate limits, see the `Alpaca API documentation <https://docs.alpaca.markets/>`__.
+
+Go directly to :ref:`Alpaca setup <alpaca-getting-started>`,
+:ref:`authentication <alpaca-authentication>`, :ref:`configuration
+<alpaca-configuration>`, or :ref:`runnable examples <alpaca-examples>`.
 
 Features
 --------
@@ -14,6 +21,31 @@ Features
 * **Multi-leg Options**: Support for complex options strategies
 * **Live Streaming**: Real-time trade updates and market data
 * **Cash Events**: Live cloud payloads can include normalized broker cash events such as deposits, withdrawals, interest, dividends, fees, journals, and adjustments
+
+Multi-leg option order reads preserve the package and its individual contracts.
+Alpaca labels both with ``mleg``; LumiBot treats only the container with child
+legs as a package. Individual legs retain their underlying, expiry, strike,
+call/put and multiplier for subsequent quote reads and SmartLimit closes.
+
+Submitting a multi-leg package with ``submit_orders(legs, is_multileg=True)``:
+when every leg is a market order and no package ``price`` is given, LumiBot
+sends one market ``mleg`` order (time in force ``day``). A package ``price`` (or
+``order_type="limit"``, ``"credit"``, ``"debit"``) sends a limit ``mleg`` order,
+and a limit package without a price is refused before anything is sent.
+Alpaca must have the account approved for multi-leg options (options level 3).
+
+Alpaca market-data reads support stocks, options and crypto. Requests for futures,
+continuous futures, crypto futures, forex bases or indices raise ``ValueError``
+before making a provider request. This error remains visible through
+``Strategy.get_quote()`` and ``Strategy.get_last_price()`` instead of becoming
+an empty quote or missing price. They are never treated as equity tickers sharing
+the same symbol. A forex quote currency such as USD remains valid for crypto pairs.
+Historical batches containing unsupported asset types fail before any request;
+separate those assets and use a data source that supports their contract type.
+
+.. include:: _snippets/botspot_competition_callout.rst
+
+.. _alpaca-getting-started:
 
 Getting Started
 ---------------
@@ -71,6 +103,8 @@ Getting Started
        trader.add_strategy(strategy)
        trader.run_all()
 
+.. _alpaca-authentication:
+
 Authentication Methods
 ----------------------
 
@@ -106,6 +140,8 @@ For OAuth authentication, visit `botspot.trade <https://botspot.trade>`__ to set
     ALPACA_OAUTH_TOKEN=your_oauth_token_here
     ALPACA_IS_PAPER=true
 
+.. _alpaca-configuration:
+
 Configuration Options
 ---------------------
 
@@ -135,6 +171,8 @@ All configuration should be done via environment variables in your `.env` file:
      - bool
      - ``true``
      - Toggle paper trading (``true``) versus live trading (``false``).
+
+.. _alpaca-examples:
 
 Usage Examples
 --------------
@@ -232,6 +270,8 @@ Advanced Order Types
     
     self.submit_order(bracket_order)
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
 Cash Events
 -----------
 
@@ -297,6 +337,11 @@ Important Notes
 **Data & Pricing**
     * Stock and options data has a 15-minute delay unless you have a paid data subscription
     * Cryptocurrency data is real-time
+    * Hourly history (``"1h"``, ``"hour"``, ``"4 hours"``, up to 23 hours) is downloaded
+      as Alpaca hourly bars rather than built from minute bars, so long hourly
+      histories stay small. With ``include_after_hours=False`` hourly bars are still
+      built from regular-session minute bars, because Alpaca's hourly bars include
+      extended hours.
     * Price precision varies by asset type
 
 **Order Limitations**
@@ -356,6 +401,8 @@ Troubleshooting
     * Check if your account is approved for the asset type you're trading
     * Verify ``ALPACA_IS_PAPER=false`` for live trading
 
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
 API Reference
 -------------
 
@@ -380,6 +427,70 @@ Market Hours Methods
 .. automethod:: lumibot.brokers.alpaca.Alpaca.is_market_open
    :no-index:
 
+Frequently asked questions
+--------------------------
+
+Where do I find my Alpaca API key and secret key?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Log in to the `Alpaca dashboard <https://app.alpaca.markets>`__ and open the API Keys page. Click "Create New Key" and copy both the API key and the secret key.
+
+Save the secret key right away. Alpaca only shows it once.
+
+Are Alpaca paper trading keys different from live keys?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Alpaca says your paper trading account has a different API key from your live account (see the `Alpaca paper trading docs <https://docs.alpaca.markets/docs/paper-trading>`__).
+
+Use paper keys with ``ALPACA_IS_PAPER=true`` and live keys with ``ALPACA_IS_PAPER=false``.
+
+What environment variables does LumiBot use for Alpaca?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+LumiBot reads ``ALPACA_API_KEY``, ``ALPACA_API_SECRET`` and ``ALPACA_IS_PAPER``. If you use OAuth, it reads ``ALPACA_OAUTH_TOKEN``.
+
+``ALPACA_IS_PAPER`` defaults to ``true`` when it is not set. LumiBot does not read the ``APCA_API_KEY_ID`` or ``APCA_API_SECRET_KEY`` names that some Alpaca tools use, so copy your keys into the ``ALPACA_`` names.
+
+Do I have to put my Alpaca keys in my code?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. If you create a strategy without a broker, LumiBot picks one from your environment variables. It chooses Alpaca when ``ALPACA_API_KEY`` or ``ALPACA_OAUTH_TOKEN`` is set. You can also set ``TRADING_BROKER=alpaca`` to force it.
+
+To build the broker yourself, import the settings with ``from lumibot.credentials import ALPACA_CONFIG`` and pass them in with ``Alpaca(ALPACA_CONFIG)``.
+
+How do I switch from Alpaca paper trading to live trading?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``ALPACA_IS_PAPER=false`` and use the API key and secret from your live account. Then restart your strategy.
+
+Test the same strategy in paper trading first.
+
+What can I trade on Alpaca with LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Stocks, ETFs, options and crypto. Order types include market, limit, stop, stop-limit and trailing stop, plus bracket, OCO and OTO orders.
+
+Alpaca data requests for futures, forex bases or indexes raise a ``ValueError``. Use a different data source for those assets.
+
+What time in force does LumiBot use for Alpaca crypto and options orders?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+LumiBot sends Alpaca crypto orders as ``gtc`` (good till canceled) and Alpaca option orders as ``day``. Stock orders keep the time in force you set on the order.
+
+Is Alpaca market data real time on the free plan?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Partly. On Alpaca's free Basic plan, real-time stock data comes from the IEX exchange only, and options use an indicative price feed. The paid Algo Trader Plus plan covers all US stock exchanges and the OPRA options feed.
+
+See `Alpaca's market data docs <https://docs.alpaca.markets/docs/about-market-data-api>`__ for the current plans.
+
+Can I use Alpaca OAuth instead of API keys?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Set ``ALPACA_OAUTH_TOKEN`` instead of the key and secret. You can get an OAuth token through `botspot.trade <https://botspot.trade>`__.
+
+With OAuth only, LumiBot checks for order updates by polling every 5 seconds. With an API key and secret, it uses Alpaca's live stream.
+
 Additional Resources
 --------------------
 
@@ -388,3 +499,18 @@ Additional Resources
 * `Alpaca API Documentation <https://alpaca.markets/docs/api-documentation/>`__ - Technical details
 * `botspot.trade <https://botspot.trade>`__ - OAuth integration platform
 * `Lumibot Examples <https://github.com/Lumiwealth/lumibot/tree/master/lumibot/example_strategies>`__ - More strategy examples
+
+Caller-owned SDK clients
+------------------------
+
+Applications that manage Alpaca SDK clients can supply ``trading_client`` to
+``Alpaca`` and ``stock_client``, ``crypto_client`` and ``option_client`` to
+``AlpacaData``. Each supplied client owns its authentication. The equivalent
+configuration keys are ``TRADING_CLIENT``, ``STOCK_CLIENT``, ``CRYPTO_CLIENT``
+and ``OPTION_CLIENT``; explicit constructor arguments take precedence.
+
+Passing these keys to ``Alpaca(config)`` also configures its default data source.
+Supply a separate ``data_source`` to keep using another market-data provider.
+Injected trading clients use the existing REST order-polling lifecycle.
+Authentication resets retain supplied clients; they do not replace their
+authentication or credentials. API-key and OAuth construction remains available.

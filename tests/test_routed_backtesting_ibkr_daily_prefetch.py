@@ -8,12 +8,41 @@ import pytest
 
 from lumibot.backtesting.routed_backtesting import RoutedBacktestingPandas
 from lumibot.entities import Asset
+from tests.test_ccxt_unified_spot import make_broker
+
+
+@pytest.mark.parametrize("when,expected", [
+    ("2026-09-18 17:55", 104.), ("2026-09-20 17:55", 104.),
+    # Within the short grace after a reopening with no bar yet, the last real close values the
+    # position (4.6.76); a later gap with still no bar stays missing.
+    ("2026-09-20 18:05", 104.),
+    ("2026-09-20 19:30", None),
+])
+def test_routed_futures_closed_market_mark(monkeypatch, when, expected):
+    from lumibot.backtesting.thetadata_backtesting_pandas import ThetaDataBacktestingPandas
+    from lumibot.entities import Data
+
+    source = RoutedBacktestingPandas.__new__(RoutedBacktestingPandas)
+    source._routing = {"default": "ibkr"}
+    source._update_cadence_from_dt = lambda dt: None
+    source.get_datetime = lambda: pd.Timestamp(when, tz="America/New_York").to_pydatetime()
+    source._has_loaded_intraday_series = lambda *a: True
+    source.datetime_end = pd.Timestamp("2026-09-21", tz="America/New_York").to_pydatetime()
+    source._update_pandas_data = lambda *a, **kw: None
+    asset = Asset("MES", asset_type="future", expiration=datetime(2026, 12, 18).date())
+    quote = Asset("USD", "forex")
+    idx = pd.date_range("2026-09-18 16:58", periods=2, freq="min", tz="America/New_York")
+    frame = pd.DataFrame({"open": [100., 101.], "high": [103., 105.],
+                          "low": [99., 100.], "close": [102., 104.], "volume": 10}, index=idx)
+    source._data_store = {(asset, quote, "minute"): Data(asset, frame, timestep="minute", quote=quote)}
+    monkeypatch.setattr(ThetaDataBacktestingPandas, "get_last_price", lambda *a, **kw: None)
+    assert source.get_last_price(asset, quote=quote) == expected
 
 
 def test_routed_backtesting_prefetches_ibkr_crypto_daily_window_once(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         idx = pd.date_range(start=start_dt, end=end_dt, freq="D")
         df = pd.DataFrame(
@@ -80,7 +109,7 @@ def test_routed_backtesting_prefetches_ibkr_crypto_daily_window_once(monkeypatch
 
 
 def test_routed_backtesting_crypto_daily_tuple_lookup_uses_prefetched_canonical_key(monkeypatch):
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         idx = pd.date_range(start=start_dt, end=end_dt, freq="D")
         df = pd.DataFrame(
             {
@@ -129,7 +158,7 @@ def test_routed_ibkr_crypto_intraday_rejects_stale_underfilled_last_price_and_qu
     sim_ts = pd.Timestamp("2026-04-17 10:00", tz=ny)
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         df = pd.DataFrame(
             {
@@ -185,7 +214,7 @@ def test_routed_ibkr_crypto_intraday_rejects_future_underfilled_last_price_and_q
     sim_ts = pd.Timestamp("2026-03-12 07:00", tz=ny)
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         df = pd.DataFrame(
             {
@@ -236,9 +265,12 @@ def test_routed_ibkr_crypto_intraday_rejects_future_underfilled_last_price_and_q
 def test_routed_backtesting_prefetches_ibkr_stock_daily_with_full_lookback(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
-        idx = pd.date_range(start=start_dt, end=end_dt, freq="D")
+        import pandas_market_calendars as mcal
+
+        schedule = mcal.get_calendar("NYSE").schedule(start_dt.date(), end_dt.date())
+        idx = pd.DatetimeIndex(schedule["market_close"])
         df = pd.DataFrame(
             {
                 "open": 100.0,
@@ -274,8 +306,8 @@ def test_routed_backtesting_prefetches_ibkr_stock_daily_with_full_lookback(monke
     def _get_timestep(self):
         return "day"
 
-    # For 200+ day SMA lookbacks, the start window should be substantially deeper than
-    # "backtest start - ~225 calendar days".
+    # The generic caller padding is deliberately too deep. The equity adapter
+    # must request exactly 220 completed exchange sessions and then reuse them.
     def _get_start_datetime_and_ts_unit(self, length, ts, start_dt=None, start_buffer=timedelta(0)):
         end_dt = start_dt if isinstance(start_dt, datetime) else backtest_start
         return end_dt - timedelta(days=352), "day"
@@ -295,7 +327,10 @@ def test_routed_backtesting_prefetches_ibkr_stock_daily_with_full_lookback(monke
 
     routed._update_pandas_data(base, quote, 220, "day", start_dt=backtest_start)
     assert calls, "Expected ibkr_helper.get_price_data to be called"
-    assert calls[0][0] == backtest_start - timedelta(days=352)
+    # Feb 20 through Dec 31 contains 220 NYSE sessions, including holiday closures.
+    assert calls[0][0] == datetime(2020, 2, 20, 14, 30, tzinfo=timezone.utc)
+    data = routed._data_store[(base, quote, "day")]
+    assert len(data.df.loc[data.df.index < backtest_start]) == 220
     assert calls[0][1] == backtest_end
 
     routed._update_pandas_data(base, quote, 220, "day", start_dt=backtest_start + timedelta(days=1))
@@ -305,7 +340,7 @@ def test_routed_backtesting_prefetches_ibkr_stock_daily_with_full_lookback(monke
 def test_routed_backtesting_stock_daily_prefetch_stays_unloaded_when_coverage_fails(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         idx = pd.date_range(start=start_dt, periods=5, freq="D")
         df = pd.DataFrame(
@@ -370,7 +405,7 @@ def test_routed_backtesting_stock_daily_prefetch_stays_unloaded_when_coverage_fa
 def test_routed_backtesting_stock_minute_prefetch_stays_unloaded_when_coverage_fails(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         idx = pd.date_range(start=start_dt, periods=5, freq="1min")
         df = pd.DataFrame(
@@ -433,7 +468,7 @@ def test_routed_backtesting_stock_minute_prefetch_stays_unloaded_when_coverage_f
 def test_routed_backtesting_future_minute_prefetch_stays_unloaded_when_coverage_fails(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         idx = pd.date_range(start=start_dt, periods=5, freq="1min")
         df = pd.DataFrame(
@@ -496,7 +531,7 @@ def test_routed_backtesting_future_minute_prefetch_stays_unloaded_when_coverage_
 def test_routed_backtesting_crypto_daily_prefetch_stays_unloaded_when_coverage_fails(monkeypatch):
     calls: list[tuple[datetime, datetime, str]] = []
 
-    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None):
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None, include_after_hours=True, source=None, history_as_of=None):
         calls.append((start_dt, end_dt, str(timestep)))
         idx = pd.date_range(start=start_dt, periods=5, freq="D")
         df = pd.DataFrame(
@@ -564,14 +599,16 @@ def test_routed_backtesting_crypto_daily_prefetch_stays_unloaded_when_coverage_f
         ("day", "day", "1d"),
     ],
 )
-def test_routed_ccxt_crypto_prefetches_full_backtest_window_once(monkeypatch, timestep, ts_unit, expected_timeframe):
+def test_routed_ccxt_crypto_prefetches_full_backtest_window_once(monkeypatch, timestep, ts_unit, expected_timeframe,
+                                                               make_broker):
     import lumibot.tools.ccxt_data_store as ccxt_data_store
 
     calls: list[dict[str, object]] = []
 
-    class FakeCcxtCacheDB:
+    class FakeCcxtCacheDB(ccxt_data_store.CcxtCacheDB):
         def __init__(self, exchange_id):
             self.exchange_id = exchange_id
+            self.api = make_broker(exchange_id).api
 
         def download_ohlcv(self, symbol, timeframe, start, end):
             calls.append(
@@ -654,14 +691,15 @@ def test_routed_ccxt_crypto_prefetches_full_backtest_window_once(monkeypatch, ti
     assert len(calls) == 1
 
 
-def test_routed_ccxt_crypto_expands_prefetch_when_later_lookback_is_deeper(monkeypatch):
+def test_routed_ccxt_crypto_expands_prefetch_when_later_lookback_is_deeper(monkeypatch, make_broker):
     import lumibot.tools.ccxt_data_store as ccxt_data_store
 
     calls: list[dict[str, object]] = []
 
-    class FakeCcxtCacheDB:
+    class FakeCcxtCacheDB(ccxt_data_store.CcxtCacheDB):
         def __init__(self, exchange_id):
             self.exchange_id = exchange_id
+            self.api = make_broker(exchange_id).api
 
         def download_ohlcv(self, symbol, timeframe, start, end):
             calls.append(
@@ -733,14 +771,15 @@ def test_routed_ccxt_crypto_expands_prefetch_when_later_lookback_is_deeper(monke
     assert calls[1]["end"] == backtest_end
 
 
-def test_routed_ccxt_crypto_empty_full_window_is_not_retried_each_step(monkeypatch):
+def test_routed_ccxt_crypto_empty_full_window_is_not_retried_each_step(monkeypatch, make_broker):
     import lumibot.tools.ccxt_data_store as ccxt_data_store
 
     calls: list[dict[str, object]] = []
 
-    class FakeCcxtCacheDB:
+    class FakeCcxtCacheDB(ccxt_data_store.CcxtCacheDB):
         def __init__(self, exchange_id):
             self.exchange_id = exchange_id
+            self.api = make_broker(exchange_id).api
 
         def download_ohlcv(self, symbol, timeframe, start, end):
             calls.append({"symbol": symbol, "timeframe": timeframe, "start": start, "end": end})
@@ -786,3 +825,53 @@ def test_routed_ccxt_crypto_empty_full_window_is_not_retried_each_step(monkeypat
     assert len(calls) == 1
     assert calls[0]["symbol"] == "BTC/USDT"
     assert routed._data_store == {}
+
+
+def test_routed_stock_minute_prefetch_reaches_the_previous_session(monkeypatch):
+    """A short lookback at the first session open must be able to use the previous session.
+
+    The lookback start counts one bar per minute, so 20 one-minute bars at 09:31 on the first
+    day land in that morning's pre-market. The prefetch began at the backtest start (midnight),
+    so a thinly traded stock had only that morning's prints: production failed a month-long
+    backtest with insufficient_required_history (20 requested, 16 returned) at 09:31 on day
+    one. The IBKR-only source already keeps a five-day buffer; the router must too.
+    """
+    calls = []
+
+    def _fake_get_price_data(*, asset, quote, timestep, start_dt, end_dt, exchange=None,
+                             include_after_hours=True, source=None, history_as_of=None):
+        calls.append((start_dt, end_dt, str(timestep)))
+        idx = pd.date_range(start=start_dt, periods=5, freq="1min")
+        frame = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}, index=idx)
+        frame.index.name = "timestamp"
+        return frame
+
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _fake_get_price_data)
+    monkeypatch.setattr(ibkr_helper, "frame_covers_requested_window", lambda *args, **kwargs: True)
+
+    ny = "America/New_York"
+    backtest_start = pd.Timestamp("2026-09-01 00:00", tz=ny).to_pydatetime()
+    now = pd.Timestamp("2026-09-01 09:31", tz=ny).to_pydatetime()
+    routed = RoutedBacktestingPandas.__new__(RoutedBacktestingPandas)
+    routed._routing = {"default": "thetadata", "stock": "ibkr"}
+    routed._ibkr_fully_loaded_series = set()
+    routed._fully_loaded_series = set()
+    routed._data_store = {}
+    routed.datetime_start = backtest_start
+    routed.datetime_end = pd.Timestamp("2026-09-30 00:00", tz=ny).to_pydatetime()
+    routed.get_datetime = MethodType(lambda self: now, routed)
+    routed.get_timestep = MethodType(lambda self: "minute", routed)
+    routed.get_start_datetime_and_ts_unit = MethodType(
+        lambda self, length, ts, start_dt=None, start_buffer=timedelta(0): (start_dt - timedelta(minutes=int(length)), "minute"),
+        routed,
+    )
+    routed._build_dataset_keys = MethodType(lambda self, asset, quote, ts: ((asset, quote, ts), (asset, quote)), routed)
+
+    base = Asset("MIDC", asset_type=Asset.AssetType.STOCK)
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+    routed._update_pandas_data(base, quote, 20, "minute", start_dt=now)
+
+    assert calls, "no prefetch"
+    assert pd.Timestamp(calls[0][0]).tz_convert(ny) <= pd.Timestamp("2026-08-31 04:00", tz=ny)

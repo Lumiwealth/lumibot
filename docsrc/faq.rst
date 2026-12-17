@@ -1,6 +1,9 @@
 Frequently Asked Questions (FAQ)
 =================================
 
+.. meta::
+   :description: This page answers common questions about LumiBot. If you're new, start with the getting_started guide.
+
 This page answers common questions about LumiBot. If you're new, start with the :doc:`getting_started` guide.
 
 Getting Started
@@ -64,13 +67,14 @@ We recommend **Alpaca** for beginners because they offer free paper trading acco
 Do I need a broker account to backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account. Polygon.io offers a free tier. ThetaData requires a subscription but provides the best options data. You only need a broker account when you're ready to paper trade or go live.
+No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account, while Alpaca, Polygon.io, and Databento provide intraday stocks, options, crypto, and futures historical data. You only need a broker account when you're ready to paper trade or go live.
 
 Can I use LumiBot without writing code?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If you want to create trading strategies without coding, check out `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=faq&utm_campaign=lumibot&utm_content=no_code_answer&sample=lumibot_deploy_sample>`_ -- a platform built on LumiBot that lets you build, test, and run strategies using AI and natural language. LumiBot itself is a Python library and does require coding.
 
+.. include:: _snippets/botspot_competition_callout.rst
 
 AI Trading Agents
 -----------------
@@ -118,20 +122,20 @@ The replay cache is fully automatic. No configuration needed.
 What LLM providers does LumiBot support for agents?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-LumiBot's agent runtime is built on `Google ADK <https://google.github.io/adk-docs/>`_ (Agent Development Kit). The default model is **Gemini** (``gemini-3.1-flash-lite-preview``). The architecture supports routing to other providers (OpenAI, Anthropic, xAI/Grok, and others) through Google ADK's LiteLLM bridge. You need a ``GEMINI_API_KEY`` environment variable set for Gemini:
+LumiBot's agent runtime is built on `Google ADK <https://google.github.io/adk-docs/>`_ (Agent Development Kit). The default model is **OpenAI GPT-6 Luna** (``openai/gpt-6-luna``) on medium reasoning. The architecture supports other providers (Gemini, Anthropic, xAI/Grok, and others) through Google ADK's LiteLLM bridge. You need an ``OPENAI_API_KEY`` environment variable set for the default model:
 
 .. code-block:: python
 
     self.agents.create(
         name="research",
-        default_model="gemini-3.1-flash-lite-preview",
+        default_model="openai/gpt-6-luna",
         system_prompt="Your strategy prompt here.",
     )
 
 How do I create my first AI trading agent?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Create the agent in ``initialize()`` and run it from ``on_trading_iteration()``. You need ``GEMINI_API_KEY`` set in your environment for Gemini:
+Create the agent in ``initialize()`` and run it from ``on_trading_iteration()``. You need ``OPENAI_API_KEY`` set in your environment for the default model:
 
 .. code-block:: python
 
@@ -142,7 +146,7 @@ Create the agent in ``initialize()`` and run it from ``on_trading_iteration()``.
             self.sleeptime = "1D"
             self.agents.create(
                 name="research",
-                default_model="gemini-3.1-flash-lite-preview",
+                default_model="openai/gpt-6-luna",
                 system_prompt="Analyze the market and trade conservatively.",
             )
 
@@ -176,7 +180,7 @@ Create it with ``allow_trading=False``:
 
     self.agents.create(
         name="researcher",
-        model="openai/gpt-5.4-mini",
+        model="openai/gpt-6-luna",
         allow_trading=False,
         system_prompt="Research the setup. Do not place, modify, or cancel orders.",
     )
@@ -241,7 +245,7 @@ What is ``@agent_tool`` and how do I use it?
 What are MCP servers and how do they work with LumiBot?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. LumiBot can connect to any MCP-compatible server via URL -- there are over 20,000 available today covering news, economic data, filings, social sentiment, and more. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
+MCP (Model Context Protocol) servers are external services that provide tools and data to AI agents. The example below connects to a Streamable HTTP server. Replace the URL with your endpoint and ``get_quote`` with a tool your server offers. While MCP servers work well for live trading, the ``@agent_tool`` pattern (wrapping REST APIs directly) is more reliable for backtesting:
 
 .. code-block:: python
 
@@ -249,12 +253,19 @@ MCP (Model Context Protocol) servers are external services that provide tools an
 
     self.agents.create(
         name="research",
-        default_model="gpt-4.1-mini",
+        default_model="openai/gpt-6-luna",
         system_prompt="Your strategy prompt.",
         mcp_servers=[
-            MCPServer(name="my-server", url="https://my-mcp-server.example.com/mcp"),
+            MCPServer(
+                name="my-server",
+                url="https://my-mcp-server.example.com/mcp",
+                transport="streamable_http",
+                exposed_tools=["get_quote"],
+            ),
         ],
     )
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 How long should my AI agent's system prompt be?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -284,9 +295,11 @@ How do I debug an AI agent's decisions?
 LumiBot provides a full observability system:
 
 1. **Summary log lines** -- every run emits agent name, model, cache status, tool count, and summary
-2. **Structured JSON traces** -- the full record of prompts, tool calls, results, and reasoning
+2. **``*_agent_detail.parquet``** -- the table to query. A backtest writes it next to the tear sheet. On macOS, live and paper write it under ``~/Library/Caches/lumibot/1.0/agent_runtime/``. Set ``LUMIBOT_CACHE_FOLDER`` before importing lumibot to move it. The ``call_summary`` row has ``effective_system_prompt``.
 3. **Warning system** -- flags suspicious conditions (no tools called, future-dated data, unsupported orders)
-4. Access the trace path via ``(result.payload or {}).get("trace_path")``
+4. Access one call's JSON trace via ``(result.payload or {}).get("trace_path")``
+
+Raising ``LUMIBOT_LOG_LEVEL`` only changes printed logs. It does not store the prompt or the tool calls.
 
 See :doc:`agents_observability` for the complete debugging workflow.
 
@@ -310,19 +323,19 @@ Yes, this is a core design principle. Your strategy code is identical for backte
 What are the canonical demo strategies for AI agents?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-LumiBot ships four reference demo strategies in ``lumibot/example_strategies/``:
+LumiBot ships short one-agent demos in ``lumibot/example_strategies/``, each a few sentences of plain English using only built-in tools:
 
-1. **News Sentiment** (``agent_news_sentiment.py``) -- event-driven stock selection using Alpaca news
-2. **Macro Risk** (``agent_macro_risk.py``) -- macro regime allocation using Alpaca market data
-3. **Momentum Allocator** (``agent_momentum_allocator.py``) -- momentum + sentiment using price bars and news
-4. **M2 Liquidity** (``agent_m2_liquidity.py``) -- liquidity-driven allocation using FRED money supply data
+1. **News Sentiment** (``agent_news_sentiment.py``) -- buys stocks with strong good news
+2. **Trend** (``agent_macro_risk.py``) -- holds TQQQ or SHV based on the price trend
+3. **Momentum and News** (``agent_momentum_allocator.py``) -- holds TQQQ or SHV based on trend and news
+4. **M2 Liquidity** (``agent_m2_liquidity.py``) -- holds TQQQ or SHV based on money supply data
 
 Start with a demo that only uses built-in market data if you want the fewest credentials. FRED macro tools require ``FRED_API_KEY`` because LumiBot uses official FRED/ALFRED vintage parameters for point-in-time macro backtests instead of revised public CSV data.
 
 How much does it cost to run AI agent backtests?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The first run of an AI agent backtest incurs one LLM API call per bar. For example, a daily strategy over 5 years is ~1,260 Gemini API calls. With replay caching, all subsequent reruns are **free** -- zero LLM calls. This makes iterating on strategy parameters or re-running for reporting extremely cost-effective. The Gemini models used by default are among the most affordable LLM APIs available.
+The first run of an AI agent backtest incurs one LLM API call per bar. For example, a daily strategy over 5 years is about 1,260 model calls. The cost of that first run depends on the model you choose and your provider's current pricing, so start with a short date range. With replay caching, all subsequent reruns are **free** -- zero LLM calls. This makes iterating on strategy parameters or re-running for reporting extremely cost-effective.
 
 Can I use multiple AI agents in a single strategy?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -332,9 +345,9 @@ Yes. Create multiple agents in ``initialize()`` with different names, prompts, a
 .. code-block:: python
 
     def initialize(self):
-        self.agents.create(name="macro", default_model="gemini-3.1-flash-lite-preview",
+        self.agents.create(name="macro", default_model="openai/gpt-6-luna",
                            system_prompt="Analyze macro conditions.")
-        self.agents.create(name="technicals", default_model="gemini-3.1-flash-lite-preview",
+        self.agents.create(name="technicals", default_model="openai/gpt-6-luna",
                            system_prompt="Analyze technical indicators.")
 
     def on_trading_iteration(self):
@@ -351,6 +364,8 @@ How does LumiBot prevent look-ahead bias in AI agent backtests?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 LumiBot provides the agent with the simulated datetime (not the real current time) and warns if tool results contain data published after the simulated time. The ``@agent_tool`` pattern gives you control over what date parameters are passed to external APIs. Always use ``self.get_datetime()`` for the current date -- never ``datetime.now()``.
+
+These controls do not make every backtest bias-free. Model training can include later events, and an external API may return current or revised data even when passed a historical date. Verify each source's availability timestamps and macro vintages; use prospective evaluation for claims about decisions made before their outcomes are known.
 
 What is the ``AgentRunResult`` object?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -375,7 +390,7 @@ What data sources are available for backtesting?
 LumiBot supports multiple backtesting data sources:
 
 - **Yahoo Finance** -- free, daily stock/ETF data. Best for quick prototyping.
-- **ThetaData** -- premium stocks and options data with deep history. Recommended for options.
+- **Alpaca** -- stocks, options, and crypto historical data with free paper API access.
 - **Polygon.io** -- stocks, options, crypto, forex. Free tier available.
 - **DataBento** -- high-quality data for stocks, futures, and options. Only source for futures backtesting.
 - **Interactive Brokers REST** -- via the LumiBot Data Downloader.
@@ -385,8 +400,8 @@ Which data source should I use?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 - **Quick prototyping (stocks):** Yahoo Finance -- free, no setup
-- **Options backtesting:** ThetaData -- best coverage and quality. Use promo code ``BotSpot10`` for 10% off.
-- **Futures backtesting:** DataBento -- only source that supports futures
+- **Options backtesting:** Polygon.io, Alpaca, or DataBento
+- **Futures backtesting:** DataBento -- supports continuous futures and full history
 - **Crypto backtesting:** Polygon.io or CCXT
 - **Custom data:** Pandas backtesting with your own CSV files
 
@@ -437,13 +452,14 @@ Can I set backtest parameters via environment variables?
 
 Yes. LumiBot supports several environment variables for backtest configuration:
 
-- ``IS_BACKTESTING`` -- ``True`` to enable backtesting mode
+- ``IS_BACKTESTING`` -- available to a runner that explicitly checks it; it does not choose a runner by itself
 - ``BACKTESTING_START`` / ``BACKTESTING_END`` -- date range (``YYYY-MM-DD``)
 - ``BACKTESTING_BUDGET`` -- starting cash (e.g., ``100000``)
-- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``polygon``, ``thetadata``, etc.)
+- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``alpaca``, ``polygon``, ``databento``, etc.)
 - ``LUMIBOT_STRATEGY_PARAMETERS`` -- JSON string of reusable strategy parameters (backtest and live)
 
-See :doc:`environment_variables` for the full list.
+See :doc:`environment_variables` for the full list and
+:doc:`strategy_run_modes` for the backtest/broker distinction.
 
 How do I benchmark my strategy against an index?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -463,7 +479,7 @@ The tearsheet will show your strategy's performance compared to the benchmark.
 Can I backtest options strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use ThetaData or Polygon as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
+Yes. Use Polygon.io, Alpaca, or DataBento as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
 
 Can I backtest futures strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -629,7 +645,7 @@ What is OptionsHelper and why should I use it?
 Why is my options backtest slow?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The most common cause is brute-force delta or strike selection -- scanning many strikes and calling ``get_greeks()`` per strike. Each call can trigger additional data downloads. Use ``OptionsHelper.find_strike_for_delta()`` instead, which uses bounded probing and caching. Also call ``self.get_chains()`` once per iteration and reuse the result.
+The most common cause is brute-force delta or strike selection -- scanning many strikes and calling ``get_greeks()`` per strike. Each call can trigger additional data downloads. Use ``OptionsHelper.find_strike_for_delta()`` instead, which loads candidate strikes in one batch where the data source allows it and returns the strike whose delta is closest to the target. Also call ``self.get_chains()`` once per iteration and reuse the result.
 
 Why are my option position sizes off by 100x?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -951,7 +967,6 @@ Use ``add_line()`` for continuous data (indicators) and ``add_marker()`` for inf
         self.add_marker("Buy Signal", price, color="green", asset=my_asset)
 
 Never add markers every iteration -- it will crash the chart.
-
 
 Advanced Topics
 ---------------

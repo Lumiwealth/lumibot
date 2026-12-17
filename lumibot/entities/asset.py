@@ -1,4 +1,6 @@
+import math
 from collections import UserDict
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 
 from lumibot._lazy_imports import lazy_class
@@ -74,9 +76,9 @@ class Asset:
     right : str
         'CALL' or 'PUT'
         default : ""
-    multiplier : int
-        Price multiplier.
-        default : 1
+    multiplier : float
+        Contract price multiplier. Explicit values are preserved.
+        Defaults to 100 for options and 1 for other asset types.
     underlying_asset : Asset
         Underlying asset for options.
 
@@ -99,10 +101,13 @@ class Asset:
         Contract strike price.
     right : str (required if asset_type is 'option')
         Option call or put.
-    multiplier : int  (required if asset_type is 'forex')
-        Contract leverage over the underlying.
+    multiplier : float
+        Positive finite contract price scale; distinct from leverage.
     precision : str (required if asset_type is 'crypto')
         Conversion currency.
+    outcome : str, optional
+        Selected prediction outcome, normalized to lowercase. Included in asset
+        identity and serialization when supplied; token-ID assets may omit it.
     _right : list of str
         Acceptable values for right.
 
@@ -195,11 +200,16 @@ class Asset:
         expiration: date = None,
         strike: float = 0.0,
         right: str = None,
-        multiplier: int = 1,
+        multiplier: float | None = None,
         leverage: int = 1,
         precision: str = None,
         underlying_asset: "Asset" = None,
         auto_expiry: str = None,
+        outcome: str | None = None,
+        contract_spec=None,
+        chain_id: int | None = None,
+        token_address: str | None = None,
+        decimals: int | None = None,
     ):
         """
         Parameters
@@ -218,9 +228,9 @@ class Asset:
         right : str
             'CALL' or 'PUT'
             default : ""
-        multiplier : int
-            Price multiplier.
-            default : 1
+        multiplier : float
+            Contract price multiplier. Explicit values are preserved.
+            Defaults to 100 for options and 1 for other asset types.
         underlying_asset : Asset
             Underlying asset for options.
         auto_expiry : str or Asset.AutoExpiry, optional
@@ -246,20 +256,76 @@ class Asset:
         self.symbol = symbol.upper() if symbol is not None else None
         self.asset_type = asset_type
         self.strike = strike
-        self.multiplier = multiplier
+        if multiplier is not None:
+            message = "Asset multiplier must be a positive finite number"
+            try:
+                numeric_multiplier = Decimal(str(multiplier))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError(message) from exc
+            if not numeric_multiplier.is_finite() or numeric_multiplier <= 0:
+                raise ValueError(message)
+            multiplier = (
+                int(numeric_multiplier)
+                if numeric_multiplier == numeric_multiplier.to_integral_value()
+                else float(numeric_multiplier)
+            )
+            if isinstance(multiplier, float) and (not math.isfinite(multiplier) or multiplier <= 0):
+                raise ValueError(message)
+        self.multiplier = multiplier if multiplier is not None else (
+            100 if asset_type == self.AssetType.OPTION else 1
+        )
+        # Onchain identity is explicit; a ticker alone cannot identify a token.
+        if any(v is not None for v in (chain_id, token_address, decimals)):
+            import re
+
+            if asset_type != self.AssetType.CRYPTO:
+                raise ValueError("Chain identity is supported only for crypto assets")
+            if type(chain_id) is not int or chain_id <= 0:
+                raise ValueError("chain_id must be a positive integer")
+            if not isinstance(token_address, str) or not (
+                token_address == "native" or re.fullmatch(r"0x[0-9a-fA-F]{40}", token_address)
+            ):
+                raise ValueError("token_address must be an EVM address or 'native'")
+            if type(decimals) is not int or not 0 <= decimals <= 36:
+                raise ValueError("decimals must be an integer between 0 and 36")
+        self.chain_id = chain_id
+        self.token_address = token_address.lower() if token_address else None
+        self.decimals = decimals
         self.precision = precision
+        self.outcome = str(outcome).strip().casefold() if outcome is not None else None
         self.underlying_asset = underlying_asset
 
         # Leverage for futures assets (ignored for other asset types)
         self.leverage = leverage if asset_type in (self.AssetType.FUTURE, self.AssetType.CRYPTO_FUTURE) else 1
+        self.contract_spec = contract_spec
+        if contract_spec is not None:
+            from .contract import ContractSpec
+
+            if isinstance(contract_spec, dict):
+                self.contract_spec = ContractSpec.from_dict(contract_spec)
+            elif not isinstance(contract_spec, ContractSpec):
+                raise TypeError("contract_spec must be ContractSpec or its serialized dictionary")
+            if multiplier is None and self.contract_spec.quantity_unit == "contracts":
+                self.multiplier = float(self.contract_spec.contract_size)
 
         # If the underlying asset is set but the symbol is not, set the symbol to the underlying asset symbol
         if self.underlying_asset is not None and self.symbol is None:
             self.symbol = self.underlying_asset.symbol
 
-        # If the expiration is a datetime object, convert it to date
+        # If the expiration is a datetime object, convert it to date.
+        # House filings and other public rows carry ISO date strings.
         if expiration is not None and isinstance(expiration, datetime):
             self.expiration = expiration.date()
+        elif isinstance(expiration, str):
+            text = expiration.strip()
+            parsed = None
+            for fmt, size in (("%Y-%m-%d", 10), ("%Y%m%d", 8), ("%m/%d/%Y", 10)):
+                try:
+                    parsed = datetime.strptime(text[:size], fmt).date()
+                    break
+                except ValueError:
+                    continue
+            self.expiration = parsed if parsed is not None else expiration
         else:
             self.expiration = expiration
 
@@ -270,9 +336,7 @@ class Asset:
         #
         # NOTE: This also avoids `date.today()` skew when backtesting historical periods.
 
-        # Multiplier for options must always be 100
-        if asset_type == self.AssetType.OPTION:
-            self.multiplier = 100
+        # Preserve explicit contract terms, including adjusted or mini options.
 
         # Note: Futures multipliers should be fetched from data provider (e.g., DataBento)
         # at the data source level, not hardcoded here. The Asset class accepts multiplier
@@ -292,9 +356,10 @@ class Asset:
         auto_expiry_key = (
             self.auto_expiry if (self.asset_type == self.AssetType.FUTURE and self.expiration is None) else None
         )
-        self._cached_hash = hash(
-            (self.symbol, self.asset_type, self.expiration, self.strike, self.right, auto_expiry_key)
-        )
+        identity = (self.symbol, self.asset_type, self.expiration, self.strike, self.right, auto_expiry_key)
+        if self.chain_id is not None:
+            identity = ("evm", self.chain_id, self.token_address)
+        self._cached_hash = hash(identity if self.outcome is None else (*identity, self.outcome))
         minimal_type = str(self.asset_type) if self.asset_type else "stock"
         minimal_dict = {
             "symbol": self.symbol,
@@ -325,6 +390,10 @@ class Asset:
                 )
             if self.multiplier and self.multiplier != 1:
                 minimal_dict["mult"] = self.multiplier
+        if self.chain_id is not None:
+            minimal_dict.update(chain_id=self.chain_id, token_address=self.token_address, decimals=self.decimals)
+        if self.outcome is not None:
+            minimal_dict["outcome"] = self.outcome
         self._cached_minimal_dict = minimal_dict
 
     @classmethod
@@ -368,6 +437,8 @@ class Asset:
             return Asset(symbol=None)
 
     def __repr__(self):
+        if getattr(self, "outcome", None) is not None:
+            return f"{self.symbol} ({self.outcome})"
         if self.asset_type == "future":
             if self.expiration is not None:
                 return f"{self.symbol} {self.expiration}"
@@ -380,6 +451,8 @@ class Asset:
             return f"{self.symbol}"
 
     def __str__(self):
+        if getattr(self, "outcome", None) is not None:
+            return f"{self.symbol} ({self.outcome})"
         if self.asset_type == "future":
             if self.expiration is not None:
                 return f"{self.symbol} {self.expiration}"
@@ -406,6 +479,16 @@ class Asset:
         if self._cached_hash != other._cached_hash:
             return False
 
+        chain_id = getattr(self, "chain_id", None)
+        other_chain_id = getattr(other, "chain_id", None)
+        if chain_id is not None or other_chain_id is not None:
+            return (
+                chain_id == other_chain_id
+                and self.asset_type == other.asset_type
+                and getattr(self, "token_address", None) == getattr(other, "token_address", None)
+                and getattr(self, "outcome", None) == getattr(other, "outcome", None)
+            )
+
         # Optimize: Check symbol first as it's most likely to differ
         # This avoids expensive enum comparisons when symbols don't match
         if self.symbol != other.symbol:
@@ -417,6 +500,7 @@ class Asset:
             and self.expiration == other.expiration
             and self.strike == other.strike
             and self.right == other.right
+            and getattr(self, "outcome", None) == getattr(other, "outcome", None)
         ):
             return False
 
@@ -512,10 +596,11 @@ class Asset:
         return dict(self._cached_minimal_dict)
 
     def to_dict(self):
-        return {
+        result = {
             "symbol": self.symbol,
             "asset_type": self.asset_type,
             "expiration": self.expiration.strftime("%Y-%m-%d") if self.expiration else None,
+            "auto_expiry": self.auto_expiry,
             "strike": self.strike,
             "right": self.right,
             "multiplier": self.multiplier,
@@ -524,18 +609,32 @@ class Asset:
             "underlying_asset": self.underlying_asset.to_dict() if self.underlying_asset else None,
         }
 
+        if getattr(self, "chain_id", None) is not None:
+            result.update(chain_id=self.chain_id, token_address=self.token_address, decimals=self.decimals)
+        if getattr(self, "outcome", None) is not None:
+            result["outcome"] = self.outcome
+        if getattr(self, "contract_spec", None) is not None:
+            result["contract_spec"] = self.contract_spec.to_dict()
+        return result
+
     @classmethod
     def from_dict(cls, data):
         return cls(
             symbol=data["symbol"],
-            asset_type=data["asset_type"],
-            expiration=datetime.strptime(data["expiration"], "%Y-%m-%d").date() if data["expiration"] else None,
-            strike=data["strike"],
-            right=data["right"],
-            multiplier=data["multiplier"],
+            asset_type=data.get("asset_type", data.get("type", "stock")),
+            expiration=data.get("expiration", data.get("exp")),
+            auto_expiry=data.get("auto_expiry"),
+            strike=data.get("strike", 0),
+            right=data.get("right"),
+            multiplier=data.get("multiplier", data.get("mult")),
             leverage=data.get("leverage", 1),
-            precision=data["precision"],
-            underlying_asset=cls.from_dict(data["underlying_asset"]) if data["underlying_asset"] else None,
+            chain_id=data.get("chain_id"),
+            token_address=data.get("token_address"),
+            decimals=data.get("decimals"),
+            precision=data.get("precision"),
+            underlying_asset=cls.from_dict(data["underlying_asset"]) if data.get("underlying_asset") else None,
+            outcome=data.get("outcome"),
+            contract_spec=data.get("contract_spec"),
         )
 
     def _calculate_auto_expiry(self, auto_expiry):

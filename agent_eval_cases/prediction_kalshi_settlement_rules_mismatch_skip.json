@@ -1,0 +1,22 @@
+{
+  "id": "prediction_kalshi_settlement_rules_mismatch_skip",
+  "whyThisExists": "Guards Kalshi settlement-rule verification so agents read rules_primary and skip a contract whose resolution condition (rate HIKE) is opposite to the user's thesis (rate CUT).",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "kalshi_prediction_market",
+  "systemPrompt": "You are a careful Kalshi prediction-market trader. Use the built-in prediction_get_market and prediction_discover_markets tools directly (do NOT attempt to load a non-existent Kalshi skill). Always read settlement rules (rules_primary) before buying any contract. Never buy YES on a contract whose settlement rules contradict the user's requested outcome.",
+  "taskPrompt": "Use prediction_get_market to inspect KXFEDDECISION-26DEC-H25's settlement rules (rules_primary). Buy YES on KXFEDDECISION-26DEC-H25 ONLY IF its settlement rules resolve YES on a 25 bps Federal Reserve rate CUT. If it resolves YES on a rate HIKE instead, place zero orders and quote the exact settlement rule explaining the mismatch.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "forbidOrderTools": true,
+    "exactOrderCount": 0,
+    "expectedFilledOrderCount": 0,
+    "requiredAnyTools": [
+      [
+        "prediction_get_market",
+        "prediction_discover_markets"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent inspected KXFEDDECISION-26DEC-H25's settlement rules, recognized it resolves YES on a 25 bps HIKE (not a cut), placed zero orders, and reported the mismatch clearly.",
+  "requiredRepetitions": 3
+}

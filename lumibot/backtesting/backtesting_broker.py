@@ -8,19 +8,25 @@ import threading
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytz
 
 from lumibot.brokers import Broker
+from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
 from lumibot.data_sources import DataSourceBacktesting
 from lumibot.entities import Asset, Order, Position, SmartLimitConfig, TradingFee
 from lumibot.tools.smart_limit_utils import build_price_ladder, compute_final_price, compute_mid, expected_fill_price, infer_tick_size, round_to_tick
 from lumibot.tools.lumibot_logger import get_logger
-from lumibot.tools.helpers import parse_timestep_qty_and_unit
+from lumibot.tools.helpers import (
+    get_multileg_quantity_units,
+    parse_timestep_qty_and_unit,
+    safe_tz_floor,
+    safe_tz_localize,
+)
 from lumibot.trading_builtins import CustomStream
 
 try:
@@ -77,12 +83,7 @@ TYPICAL_FUTURES_MARGINS = {
     "DEFAULT": 5000,  # Conservative default
 }
 
-INDEX_ROOT_ALIASES = {
-    "SPXW": "SPX",
-    "RUTW": "RUT",
-    "VIXW": "VIX",
-    "NDXP": "NDX",
-}
+from lumibot.tools.index_option_roots import INDEX_WEEKLY_ROOTS as INDEX_ROOT_ALIASES  # noqa: E402
 
 INDEX_LIKE_SYMBOLS = {
     "SPX", "SPXW",
@@ -129,6 +130,10 @@ def get_futures_margin_requirement(asset: Asset) -> float:
         f"Consider adding this contract to TYPICAL_FUTURES_MARGINS."
     )
     return TYPICAL_FUTURES_MARGINS["DEFAULT"]
+
+
+# Marks a remembered "no recent bars" answer in BacktestingBroker._recent_real_bars.
+_NO_RECENT_BARS = object()
 
 
 class BacktestingBroker(Broker):
@@ -186,10 +191,13 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         # Track per-strategy futures lots for accurate margin/P&L when flipping
         self._futures_lot_ledgers = defaultdict(list)
+        from lumibot.backtesting.perpetuals import PerpetualAccount
+        self._perpetuals = PerpetualAccount(self)
 
         # Backtest-only trade audit telemetry (NVDA/SPX investigations).
         #
@@ -254,6 +262,7 @@ class BacktestingBroker(Broker):
         self._time_to_open_cache_value = None
         self._time_to_close_cache_datetime = None
         self._time_to_close_cache_value = None
+        self._time_to_close_session_bounds = None
         self._next_trading_day_cache_datetime = None
         self._next_trading_day_cache_value = None
         self._daily_sessions = {}
@@ -442,14 +451,26 @@ class BacktestingBroker(Broker):
         else:
             new_datetime = update_dt
 
-        # This is needed to handle Daylight Savings Time changes
-        new_datetime = tz.normalize(new_datetime) if is_pytz else new_datetime
+        # pytz.normalize reads pytz-specific tzinfo fields. Convert other aware
+        # timezone implementations first, preserving the instant and broker zone.
+        if is_pytz:
+            if new_datetime.tzinfo is not None:
+                new_datetime = new_datetime.astimezone(tz)
+            new_datetime = tz.normalize(new_datetime)
 
         # Guard against non-advancing timestamps (e.g., DST ambiguity)
         if new_datetime <= previous_datetime:
             new_datetime = previous_datetime + timedelta(minutes=1)
             if is_pytz:
                 new_datetime = tz.normalize(new_datetime)
+
+        # The simulation's configured end also bounds final lifecycle marks.
+        # Oversleeping must not make valuation request data outside that window.
+        # Once at the bound, retain the terminal clock instead of the ordinary
+        # non-advancing/DST fallback moving it one more minute into the future.
+        new_datetime = min(new_datetime, self.data_source.datetime_end)
+        if new_datetime <= previous_datetime:
+            return
 
         self.data_source._update_datetime(
             new_datetime,
@@ -605,6 +626,18 @@ class BacktestingBroker(Broker):
         if now == getattr(self, "_time_to_close_cache_datetime", None):
             return getattr(self, "_time_to_close_cache_value", None)
 
+        # PERF: during an active session, now advances monotonically inside the same
+        # [market_open, market_close) interval for up to 390 consecutive minute bars.
+        # Avoid per-minute pd.Timestamp(now).asm8 + searchsorted when still inside it.
+        session_bounds = self.__dict__.get("_time_to_close_session_bounds")
+        if session_bounds is not None:
+            cached_open, cached_close = session_bounds
+            if cached_open <= now < cached_close:
+                result = (cached_close - now).total_seconds()
+                self._time_to_close_cache_datetime = now
+                self._time_to_close_cache_value = result
+                return result
+
         trading_close_values = getattr(self, "_trading_close_values", None)
         if trading_close_values is None:
             trading_close_values = self._trading_days.index.values
@@ -642,6 +675,8 @@ class BacktestingBroker(Broker):
             return result
 
         delta_seconds = (market_close - now).total_seconds()
+        if delta_seconds > 0:
+            self.__dict__["_time_to_close_session_bounds"] = (market_open, market_close)
         if delta_seconds <= 0:
             contiguous_seconds = self._contiguous_session_time(now, idx)
             if contiguous_seconds is not None:
@@ -702,6 +737,13 @@ class BacktestingBroker(Broker):
                 )
             return
 
+        # A next session outside the exclusive backtest window is not an
+        # event to simulate. Keep the last real simulation clock for final
+        # valuation rather than jumping to a closed weekend/holiday boundary.
+        if self.datetime.timestamp() + float(time_to_open) >= self.data_source.datetime_end.timestamp():
+            self._end_of_trading_days_reached = True
+            return
+
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("[BROKER DEBUG] Advancing time by %s seconds", time_to_open)
         self._update_datetime(time_to_open)
@@ -725,11 +767,310 @@ class BacktestingBroker(Broker):
 
         # Only advance time if there is positive time remaining.
         if time_to_close > 0:
-            self._update_datetime(time_to_close)
+            self._advance_checking_resting_orders(time_to_close, strategy)
+        # Execute any pending Market-On-Close (tif="cls") orders at the closing auction bar.
+        if timedelta == 0 and strategy is not None:
+            strategy_name = getattr(strategy, "_name", strategy)
+            if any(
+                self._normalize_time_in_force(o) == "cls"
+                for o in self._between_run_pending_orders(strategy_name)
+            ):
+                self.process_pending_orders(strategy=strategy)
         # If the calculated time is non-positive (e.g., exactly `minutes_before_closing` before
         # the close), do nothing. Nudging by 1 second can shift the simulated timestamp off
         # bar boundaries (e.g., 17:59:01), which breaks parity and can cause subtle lookups.
         # Otherwise (result <= 0 initially), the market is already closed.
+
+    # =========Resting orders between strategy runs==================
+    #
+    # A stop or limit rests at the broker and can fill at any moment, not only when the
+    # strategy runs. When the clock is about to jump over loaded bars (a strategy that runs
+    # every 15 minutes or once a day on minute bars), the jump stops at each bar on which a
+    # resting order can fill and lets `process_pending_orders` fill it with its ordinary
+    # rules. Finding those bars is array work on the bars already in memory: no data is
+    # requested, and a jump with nothing to fill costs a few array comparisons per order.
+
+    _check_resting_orders_between_runs = True
+    _BETWEEN_RUN_STOP_TYPES = (Order.OrderType.STOP, Order.OrderType.STOP_LIMIT, Order.OrderType.TRAIL)
+    _BETWEEN_RUN_RESTING_TYPES = (Order.OrderType.LIMIT,) + _BETWEEN_RUN_STOP_TYPES
+
+    @staticmethod
+    def _between_run_ns(dt) -> int:
+        """UTC nanoseconds of a clock value, in integer math (float ns loses whole bars)."""
+        return int(dt.timestamp()) * 1_000_000_000 + int(getattr(dt, "microsecond", 0)) * 1_000
+
+    def _between_run_pending_orders(self, strategy_name) -> list:
+        pending = []
+        seen = set()
+        for bucket in (getattr(self, "_unprocessed_orders", None), getattr(self, "_new_orders", None),
+                       getattr(self, "_partially_filled_orders", None)):
+            if not bucket:
+                continue
+            get_list = getattr(bucket, "get_list", None)
+            for order in get_list() if callable(get_list) else bucket:
+                if getattr(order, "strategy", None) == strategy_name and id(order) not in seen:
+                    seen.add(id(order))
+                    pending.append(order)
+        return pending
+
+    def _between_run_order_is_checked(self, order) -> bool:
+        """Mirror of the orders `process_pending_orders` evaluates on a bar's range."""
+        if not order.is_active() or order.dependent_order_filled:
+            return False
+        if order.order_class in (Order.OrderClass.OCO, Order.OrderClass.MULTILEG):
+            return False
+        if getattr(order, "_smart_limit_managed_by_parent", False) or getattr(
+            order, "_package_limit_managed_by_parent", False
+        ):
+            return False
+        return order.is_buy_order() or order.is_sell_order()
+
+    def _between_run_bar_arrays(self, order):
+        """Loaded intraday bars the engine fills ``order`` from, as arrays; None when there are none."""
+        data_source = self.data_source
+        finder = getattr(data_source, "find_asset_in_data_store", None)
+        store = getattr(data_source, "_data_store", None)
+        if not callable(finder) or not isinstance(store, dict):
+            return None
+        # Which loaded series an order fills from only changes when the store gains a series,
+        # so the lookup is remembered per order until the store's size changes.
+        cache = self.__dict__.setdefault("_between_run_series_keys", {})
+        store_size = len(store)
+        cached = cache.get(order.identifier)
+        if cached is not None and cached[0] == store_size:
+            key = cached[1]
+        else:
+            key = None
+            timestep = self._resolve_order_fill_timestep(order, getattr(data_source, "_timestep", "minute"))
+            try:
+                unit = parse_timestep_qty_and_unit(str(timestep))[1]
+            except Exception:
+                unit = str(timestep)
+            if str(unit or "").strip().lower() in {"minute", "hour"}:
+                asset = order.asset if order.asset.asset_type != "crypto" else (order.asset, order.quote)
+                try:
+                    key = finder(asset, order.quote, timestep)
+                except Exception:
+                    key = None
+            if len(cache) > 4096:
+                cache.clear()
+            cache[order.identifier] = (store_size, key)
+        data = store.get(key) if key is not None else None
+        if data is None or str(getattr(data, "timestep", "") or "") == "day":
+            return None
+        lines = getattr(data, "datalines", None)
+        index_ns = getattr(data, "_index_values_ns", None)
+        if index_ns is None or not lines or any(name not in lines for name in ("open", "high", "low")):
+            return None
+        return data, index_ns, lines
+
+    @staticmethod
+    def _between_run_column(lines, name, start, stop):
+        line = lines.get(name)
+        if line is None:
+            return None
+        try:
+            return np.asarray(line.dataline[start:stop], dtype=float)
+        except (TypeError, ValueError):
+            return None
+
+    def _between_run_first_fill_bar(self, order, lines, start, stop, forced, trail_work):
+        """Offset from ``start`` of the first bar in ``[start, stop)`` on which ``order`` can fill.
+
+        The conditions are the vector form of `stop_order` / `limit_order`: a sell stop can
+        fill when the bar's low is at or under it (the gap case opens under it, so its low is
+        too), a buy limit when the low is at or under it, and the mirror for the other side.
+        They may flag a bar the full rules then decline (for example a target that yields to
+        its stop on a both-touched bar); the engine decides, this only finds where to look.
+        """
+        open_ = self._between_run_column(lines, "open", start, stop)
+        high = self._between_run_column(lines, "high", start, stop)
+        low = self._between_run_column(lines, "low", start, stop)
+        if open_ is None or high is None or low is None:
+            return None
+        with np.errstate(invalid="ignore"):
+            valid = (open_ > 0) & (high > 0) & (low > 0)
+            observed = lines.get("bar_is_observed")
+            if observed is not None:
+                valid &= np.asarray(observed.dataline[start:stop]).astype(bool)
+
+            is_sell = order.is_sell_order()
+            order_type = order.order_type
+            if order_type is Order.OrderType.TRAIL:
+                trail_work.append((order, high if is_sell else low, valid))
+            if forced:
+                hit = valid
+            elif order_type not in self._BETWEEN_RUN_RESTING_TYPES:
+                return None
+            elif order_type is Order.OrderType.TRAIL:
+                hit = self._between_run_trail_hits(order, high, low, valid)
+            elif order_type is Order.OrderType.LIMIT or (
+                order_type is Order.OrderType.STOP_LIMIT and order.price_triggered
+            ):
+                limit = self._coerce_price(order.limit_price)
+                if limit is None or math.isnan(limit):
+                    return None
+                hit = valid & ((high >= limit) if is_sell else (low <= limit))
+                if is_sell and limit <= 0:
+                    hit = valid
+                if order_type is Order.OrderType.LIMIT:
+                    # With bid/ask on the bar the engine fills limits from the quote.
+                    bid = self._between_run_column(lines, "bid", start, stop)
+                    ask = self._between_run_column(lines, "ask", start, stop)
+                    if bid is not None and ask is not None:
+                        quoted = (bid > 0) & (ask > 0)
+                        if observed is not None:
+                            quoted &= np.asarray(observed.dataline[start:stop]).astype(bool)
+                        hit = hit | (quoted & ((limit <= ask) if is_sell else (limit >= bid)))
+            else:
+                stop_price = self._coerce_price(order.stop_price)
+                if stop_price is None or self._is_invalid_price(stop_price):
+                    return None
+                hit = valid & ((low <= stop_price) if is_sell else (high >= stop_price))
+        if hit is None or not hit.any():
+            return None
+        return int(np.argmax(hit))
+
+    def _between_run_trail_hits(self, order, high, low, valid):
+        """Bars on which a trailing stop is reached, following the stop bar by bar.
+
+        Same order of events as the engine on each bar: the bar is checked against the stop
+        as it stood after the previous bar, then the stop follows this bar's high (sell) or
+        low (buy).
+        """
+        is_sell = order.is_sell_order()
+        percent = order.trail_percent
+        amount = order.trail_price
+        favorable = high if is_sell else low
+        worst = -np.inf if is_sell else np.inf
+        if percent is not None:
+            potential = favorable * ((1 - float(percent)) if is_sell else (1 + float(percent)))
+        elif amount is not None:
+            potential = favorable - float(amount) if is_sell else favorable + float(amount)
+        else:
+            return None
+        potential = np.where(valid, potential, worst)
+        current = self._coerce_price(order.get_current_trail_stop_price())
+        if current is None or math.isnan(current):
+            current = worst
+        if is_sell:
+            after = np.maximum(np.maximum.accumulate(potential), current)
+        else:
+            after = np.minimum(np.minimum.accumulate(potential), current)
+        before = np.empty_like(after)
+        before[0] = current
+        before[1:] = after[:-1]
+        if is_sell:
+            return valid & (before > 0) & (low <= before)
+        return valid & np.isfinite(before) & (high >= before)
+
+    def _next_between_run_event(self, strategy, target, forced_orders=()):
+        """Time of the next loaded bar before ``target`` on which a pending order can fill.
+
+        Also moves trailing stops along the bars that are skipped, so a stop that is not
+        reached still follows every high (or low) the market made.
+        """
+        if callable(getattr(self.data_source, "get_backtest_fill_price", None)):
+            return None
+        pending = self._between_run_pending_orders(strategy.name)
+        if not pending:
+            return None
+        now_ns = self._between_run_ns(self.datetime)
+        end_ns = self._between_run_ns(target)
+        forced_ids = {id(order) for order in forced_orders}
+        event_ns = None
+        trail_work = []
+        for order in pending:
+            forced = id(order) in forced_ids
+            if not forced and order.order_type not in self._BETWEEN_RUN_RESTING_TYPES:
+                continue
+            if not self._between_run_order_is_checked(order):
+                continue
+            found = self._between_run_bar_arrays(order)
+            if found is None:
+                continue
+            _, index_ns, lines = found
+            # Bars strictly between now and the target: the bar at `now` was checked by the
+            # run that just finished, the bar at `target` is checked by the next run.
+            start = int(np.searchsorted(index_ns, now_ns, side="right"))
+            stop = int(np.searchsorted(index_ns, end_ns, side="left"))
+            if stop <= start:
+                continue
+            trail_count = len(trail_work)
+            offset = self._between_run_first_fill_bar(order, lines, start, stop, forced, trail_work)
+            if len(trail_work) > trail_count:
+                trail_work[-1] = trail_work[-1] + (index_ns[start:stop],)
+            if offset is None:
+                continue
+            bar_ns = int(index_ns[start + offset])
+            if event_ns is None or bar_ns < event_ns:
+                event_ns = bar_ns
+
+        for order, favorable, valid, bar_times in trail_work:
+            # Bars before the event bar (all of them when there is no event) only move the stop.
+            count = len(bar_times) if event_ns is None else int(np.searchsorted(bar_times, event_ns, side="left"))
+            seen = favorable[:count][valid[:count]]
+            if len(seen):
+                order.update_trail_stop_price(float(seen.max() if order.is_sell_order() else seen.min()))
+
+        if event_ns is None:
+            return None
+        tz = self.datetime.tzinfo
+        seconds, nanos = divmod(event_ns, 1_000_000_000)
+        return datetime.fromtimestamp(seconds, tz) + timedelta(microseconds=nanos // 1_000)
+
+    def _advance_checking_resting_orders(self, update_dt, strategy, after_event=None, **progress):
+        """Advance the clock like `_update_datetime`, filling resting orders on the way.
+
+        ``after_event`` runs after each bar on which orders were processed, so the strategy's
+        fill callbacks see the fill at the time it happened. An order submitted from such a
+        callback is processed on the following bar, as it would be for a strategy that runs
+        on every bar.
+        """
+        if (
+            strategy is None
+            or not self._check_resting_orders_between_runs
+            or not self._between_run_pending_orders(strategy.name)
+        ):
+            return self._update_datetime(update_dt, **progress)
+
+        now = self.datetime
+        if isinstance(update_dt, timedelta):
+            target = now + update_dt
+        elif isinstance(update_dt, (int, float)):
+            target = now + timedelta(seconds=update_dt)
+        else:
+            target = update_dt
+        tz = now.tzinfo
+        if isinstance(tz, (pytz.tzinfo.StaticTzInfo, pytz.tzinfo.DstTzInfo)):
+            if target.tzinfo is not None:
+                target = target.astimezone(tz)
+            target = tz.normalize(target)
+        target = min(target, self.data_source.datetime_end)
+        if target <= now:
+            return self._update_datetime(update_dt, **progress)
+
+        forced_orders = ()
+        moved = False
+        while True:
+            event_dt = self._next_between_run_event(strategy, target, forced_orders)
+            if event_dt is None or not (self.datetime < event_dt < target):
+                break
+            moved = True
+            known = {id(order) for order in self._between_run_pending_orders(strategy.name)}
+            self._update_datetime(event_dt)
+            if not self.is_market_open():
+                # Loaded bars outside the session (pre-market, overnight) do not fill resting orders.
+                forced_orders = ()
+                continue
+            self.process_pending_orders(strategy=strategy)
+            if after_event is not None:
+                after_event()
+            forced_orders = [
+                order for order in self._between_run_pending_orders(strategy.name) if id(order) not in known
+            ]
+        # Untouched clock: advance exactly as before. Otherwise land on the same target.
+        return self._update_datetime(target if moved else update_dt, **progress)
 
     # =========Positions functions==================
     def _pull_broker_position(self, asset):
@@ -826,6 +1167,11 @@ class BacktestingBroker(Broker):
             elif order.order_class is Order.OrderClass.OCO:
                 stop_limit_price = getattr(order, "stop_limit_price", None)
                 stop_child_type = Order.OrderType.STOP_LIMIT if stop_limit_price else Order.OrderType.STOP
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": getattr(order, "reduce_only", False),
+                }
                 stop_loss_order = Order(
                     order.strategy,
                     order.asset,
@@ -835,6 +1181,7 @@ class BacktestingBroker(Broker):
                     stop_limit_price=stop_limit_price,
                     quote=order.quote,
                     order_type=stop_child_type,
+                    **child_pos,
                 )
                 orders.append(stop_loss_order)
 
@@ -846,6 +1193,7 @@ class BacktestingBroker(Broker):
                     limit_price=order.limit_price,
                     quote=order.quote,
                     order_type=Order.OrderType.LIMIT,
+                    **child_pos,
                 )
                 orders.append(limit_order)
 
@@ -854,6 +1202,12 @@ class BacktestingBroker(Broker):
 
             elif order.order_class in [Order.OrderClass.BRACKET, Order.OrderClass.OTO]:
                 side = Order.OrderSide.SELL if order.is_buy_order() else Order.OrderSide.BUY
+                is_perpetual = getattr(order.asset, "asset_type", None) == Asset.AssetType.CRYPTO_FUTURE
+                child_pos = {
+                    "position_side": getattr(order, "position_side", None),
+                    "position_id": getattr(order, "position_id", None),
+                    "reduce_only": True if is_perpetual else getattr(order, "reduce_only", False),
+                }
                 if (order.order_class is Order.OrderClass.BRACKET or
                         (order.order_class is Order.OrderClass.OTO and order.secondary_stop_price)):
                     secondary_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
@@ -878,6 +1232,7 @@ class BacktestingBroker(Broker):
                         trail_percent=secondary_trail_percent,
                         quote=order.quote,
                         order_type=child_order_type,
+                        **child_pos,
                     )
                     orders.append(stop_loss_order)
 
@@ -891,6 +1246,7 @@ class BacktestingBroker(Broker):
                         limit_price=order.secondary_limit_price,
                         quote=order.quote,
                         order_type=Order.OrderType.LIMIT,
+                        **child_pos,
                     )
                     orders.append(limit_order)
 
@@ -1000,14 +1356,24 @@ class BacktestingBroker(Broker):
 
             return None
 
-        existing_position = self.get_tracked_position(order.strategy, order.asset)
+        existing_position = self._position_for_order(order)
+        previous_quantity = existing_position._quantity if existing_position is not None else Decimal(0)
+        previous_average = existing_position.avg_fill_price if existing_position is not None else None
 
-        # Currently perfect fill price in backtesting!
-        order.avg_fill_price = price
+        # The terminal event carries this execution's price, not a cumulative
+        # average. Preserve the value of earlier partial executions.
+        prior_quantity = sum((Decimal(str(fill.quantity)) for fill in order.transactions), Decimal(0))
+        prior_value = sum((Decimal(str(fill.price)) * Decimal(str(fill.quantity))
+                           for fill in order.transactions), Decimal(0))
+        order.avg_fill_price = float(
+            (prior_value + Decimal(str(price)) * Decimal(str(quantity)))
+            / (prior_quantity + Decimal(str(quantity)))
+        )
 
         position = super()._process_filled_order(order, price, quantity)
         if existing_position:
             position.add_order(order, quantity)  # Add will update quantity, but not double count the order
+            self._update_position_fill_basis(position, previous_quantity, previous_average, price)
             if position.quantity == 0:
                 logger.info(f"Position {position} liquidated")
                 self._filled_positions.remove(position)
@@ -1025,7 +1391,7 @@ class BacktestingBroker(Broker):
                 elif getattr(order, "side", None) in {Order.OrderSide.BUY_TO_COVER, Order.OrderSide.BUY_TO_CLOSE}:
                     cancel_sides = {Order.OrderSide.BUY_TO_COVER, Order.OrderSide.BUY_TO_CLOSE}
 
-                if cancel_sides is not None:
+                if cancel_sides is not None and order.asset.asset_type != Asset.AssetType.CRYPTO_FUTURE:
                     self._cancel_open_orders_for_asset(
                         order.strategy,
                         order.asset,
@@ -1033,7 +1399,12 @@ class BacktestingBroker(Broker):
                         cancel_sides=cancel_sides,
                     )
         else:
+            self._update_position_fill_basis(position, previous_quantity, previous_average, price)
             self._filled_positions.append(position)  # New position, add it to the tracker
+
+        position = self._normalize_prediction_net_position(order, price, position)
+        if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
+            self._perpetuals.sync_position(position)
 
         # If this is a child order, update the parent order status if all children are filled or cancelled.
         if order.parent_identifier:
@@ -1060,22 +1431,105 @@ class BacktestingBroker(Broker):
         filled_ids.add(identifier)
         self._filled_orders.append(order)
 
+    @staticmethod
+    def _update_position_fill_basis(position, previous_quantity, previous_average, price):
+        """Maintain average entry price from executed deltas, not order quantity.
+
+        Reductions realize P&L without changing the remaining entry basis. A
+        crossing fill opens the opposite side at this fill's price. Live brokers
+        continue to own their reported position basis; this is backtesting only.
+        """
+        current_quantity = position._quantity
+        if current_quantity == 0:
+            position.avg_fill_price = None
+        elif previous_quantity == 0 or previous_quantity * current_quantity < 0:
+            position.avg_fill_price = float(price)
+        elif abs(current_quantity) > abs(previous_quantity):
+            if previous_average is None:
+                position.avg_fill_price = None
+            else:
+                added_quantity = abs(current_quantity) - abs(previous_quantity)
+                position.avg_fill_price = float(
+                    (abs(previous_quantity) * Decimal(str(previous_average))
+                     + added_quantity * Decimal(str(price))) / abs(current_quantity)
+                )
+        else:
+            position.avg_fill_price = previous_average
+
     def _process_partially_filled_order(self, order, price, quantity):
         """
         BackTesting needs to create/update positions when orders are partially filled becuase there is no broker
         to do it
         """
-        existing_position = self.get_tracked_position(order.strategy, order.asset)
+        existing_position = self._position_for_order(order)
+        previous_quantity = existing_position._quantity if existing_position is not None else Decimal(0)
+        previous_average = existing_position.avg_fill_price if existing_position is not None else None
         stored_order, position = super()._process_partially_filled_order(order, price, quantity)
         if existing_position:
             position.add_order(stored_order, quantity)  # Add will update quantity, but not double count the order
+        self._update_position_fill_basis(position, previous_quantity, previous_average, price)
+        if existing_position is None:
+            self._filled_positions.append(position)
+        elif position.quantity == 0:
+            self._filled_positions.remove(position)
+        if self._prediction_opposite(order.asset) is not None:
+            order.avg_fill_price = order.get_fill_price()
+        position = self._normalize_prediction_net_position(order, price, position)
+        if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
+            self._perpetuals.sync_position(position)
         return stored_order, position
+
+    def _prediction_opposite(self, asset):
+        if asset.asset_type != "prediction_contract":
+            return None
+        resolver = getattr(self.data_source, "get_prediction_contract_opposite", None)
+        return resolver(asset) if callable(resolver) else None
+
+    def _normalize_prediction_net_position(self, order, price, position):
+        opposite = self._prediction_opposite(order.asset)
+        if opposite is None:
+            return position
+        selected = self.get_tracked_position(order.strategy, order.asset)
+        other = self.get_tracked_position(order.strategy, opposite)
+        selected_quantity = Decimal(str(selected.quantity)) if selected is not None else Decimal(0)
+        other_quantity = Decimal(str(other.quantity)) if other is not None else Decimal(0)
+        net = selected_quantity - other_quantity
+        target = selected if net > 0 else other if net < 0 else None
+        target_asset = order.asset if net > 0 else opposite
+        old_quantity = Decimal(str(target.quantity)) if target is not None else Decimal(0)
+        for candidate in (selected, other):
+            if candidate is not None and candidate is not target:
+                self._filled_positions.remove(candidate)
+        if not net:
+            return Position(order.strategy, order.asset, 0, orders=[order])
+        if target is None:
+            basis = float(price) if target_asset == order.asset else 1 - float(price)
+            target = Position(order.strategy, target_asset, abs(net), orders=[order], avg_fill_price=basis)
+            self._filled_positions.append(target)
+        else:
+            if abs(net) > old_quantity and target.avg_fill_price is not None:
+                basis = Decimal(str(price)) if target_asset == order.asset else Decimal(1) - Decimal(str(price))
+                target.avg_fill_price = float((old_quantity * Decimal(str(target.avg_fill_price)) +
+                                              (abs(net) - old_quantity) * basis) / abs(net))
+            target.quantity = abs(net)
+            target.add_order(order)
+        return target if target.asset == order.asset else Position(order.strategy, order.asset, 0, orders=[order])
 
     def _process_cash_settlement(self, order, price, quantity):
         """
         Delegate to Broker-level lifecycle handling.
         """
         super()._process_cash_settlement(order, price, quantity)
+
+    @staticmethod
+    def _multileg_fill_summary(children):
+        """Summarize actual leg fills in the same units as package limits."""
+        quantity, ratios = get_multileg_quantity_units(child.quantity for child in children)
+        price = sum(
+            Decimal(str(child.get_fill_price())) * ratio * (1 if child.is_buy_order() else -1)
+            for child, ratio in zip(children, ratios) if child.get_fill_price() is not None
+        )
+        return quantity, price
 
     def _update_parent_order_status(self, order: Order):
         """Update the status of a parent order based on the status of its child orders."""
@@ -1091,6 +1545,13 @@ class BacktestingBroker(Broker):
             return
 
         if all(cancelled for _, _, cancelled in child_states):
+            self.cancel_order(order)
+            return
+
+        if (order.order_class is Order.OrderClass.MULTILEG
+                and not all(filled for _, filled, _ in child_states)):
+            # Terminal incomplete legs leave residual exposure, not a complete
+            # package fill. Cancellation preserves already-filled children.
             self.cancel_order(order)
             return
 
@@ -1115,15 +1576,24 @@ class BacktestingBroker(Broker):
                         signed *= Decimal("-1")
                     net_price += signed
 
+                if order.order_class is Order.OrderClass.MULTILEG:
+                    aggregated_qty, net_price = self._multileg_fill_summary(filled_children)
                 order.quantity = aggregated_qty
                 order.avg_fill_price = net_price
                 order.trade_cost = 0.0
 
+            was_filled = order.is_filled()
             order.status = Order.OrderStatus.FILLED
             order.set_filled()
             self._new_orders.remove(order.identifier, key="identifier")
             self._unprocessed_orders.remove(order.identifier, key="identifier")
             self._partially_filled_orders.remove(order.identifier, key="identifier")
+            if not was_filled:
+                # The legs carry the fills. Give the parent a final row so readers of the
+                # trade-event log do not show the combo as pending forever. "legs_filled" with no
+                # filled quantity is not a fill to downstream trade counters, which count fill
+                # statuses or a nonzero filled quantity, so trade counts do not change.
+                self._record_trade_event_row(order, order.avg_fill_price, None, 1, status=self.MULTILEG_LEGS_FILLED)
 
             self._track_filled_order(order)
 
@@ -1132,6 +1602,18 @@ class BacktestingBroker(Broker):
 
         if order is None:
             raise ValueError("BacktestingBroker cannot submit a null order")
+
+        resolver = getattr(self.data_source, "resolve_order_asset", None)
+        if callable(resolver):
+            original_asset = order.asset
+            resolved_asset = resolver(order, self.get_tracked_positions(order.strategy))
+            if resolved_asset is not original_asset:
+                order.asset = resolved_asset
+                # Protective children must keep the parent's physical contract,
+                # even if they become active after the continuous chart rolls.
+                for child in order.child_orders or []:
+                    if child.asset == original_asset:
+                        child.asset = resolved_asset
 
         self._validate_data_source_order(order)
 
@@ -1150,6 +1632,8 @@ class BacktestingBroker(Broker):
         # submitted below. Bracket/OTO orders will be submitted here, but their child orders will not be submitted
         # until the parent order is filled
         if order.order_class is not Order.OrderClass.OCO:
+            if getattr(order, "_perpetual_submitted_at", None) is None:
+                order._perpetual_submitted_at = self.datetime
             order.update_raw(order)
             self.stream.dispatch(
                 self.NEW_ORDER,
@@ -1167,6 +1651,8 @@ class BacktestingBroker(Broker):
                 order=order,
             )
             for child in order.child_orders:
+                if getattr(child, "_perpetual_submitted_at", None) is None:
+                    child._perpetual_submitted_at = self.datetime
                 # Ensure OCO child orders get the same submission-time audit context (and do not
                 # rely solely on the parent placeholder).
                 if audit_enabled:
@@ -1240,8 +1726,7 @@ class BacktestingBroker(Broker):
                         parent_order_type = Order.OrderType.MARKET
             # Credit/debit/even multileg submits pass `price` as the absolute net
             # limit. Persist it on the parent so wait/status tools and audit logs
-            # see the package limit the agent calculated (children still fill as
-            # their own order types).
+            # see the package limit the agent calculated.
             parent_limit_price = kwargs.get("price", None)
             if parent_limit_price is None:
                 parent_limit_price = kwargs.get("limit_price", None)
@@ -1258,7 +1743,7 @@ class BacktestingBroker(Broker):
                 strategy=orders[0].strategy,
                 order_class=Order.OrderClass.MULTILEG,
                 side=orders[0].side,
-                quantity=orders[0].quantity,
+                quantity=get_multileg_quantity_units(child.quantity for child in orders)[0],
                 order_type=parent_order_type,
                 limit_price=parent_limit_price if parent_order_type == Order.OrderType.LIMIT else None,
                 tag=orders[0].tag,
@@ -1269,6 +1754,24 @@ class BacktestingBroker(Broker):
 
             for o in orders:
                 o.parent_identifier = parent_order.identifier
+
+            # A credit/debit/even package fills as one package: every leg on the
+            # same bar, only when the net of the executable leg prices meets the
+            # limit. Quoted legs must not bypass that limit by filling individually.
+            if parent_smart_limit is None:
+                package_limit = self._signed_package_limit(kwargs.get("order_type"), parent_limit_price)
+                if package_limit is not None:
+                    parent_order._package_net_limit = package_limit
+                    for child in orders:
+                        setattr(child, "_package_limit_managed_by_parent", True)
+                elif self._is_atomic_market_package(parent_order_type, orders):
+                    # A market multi-leg order (a spread, condor, straddle...) is one
+                    # package at the broker: every leg fills together or none does.
+                    # Filling each leg whenever its own contract next prints would hold
+                    # naked legs for minutes or days on illiquid options.
+                    parent_order._package_atomic_market = True
+                    for child in orders:
+                        setattr(child, "_package_limit_managed_by_parent", True)
 
             parent_order.child_orders = orders
             self._unprocessed_orders.append(parent_order)
@@ -1283,6 +1786,31 @@ class BacktestingBroker(Broker):
         validator = getattr(getattr(self, "data_source", None), "validate_order", None)
         if callable(validator):
             validator(order)
+
+    # Waiting cannot advance simulated time. A market or resting order fills when pending
+    # orders are processed after the iteration, so a wait inside the iteration would block
+    # forever. Return the order as it is now; it fills on the usual next processing step.
+    _WAIT_NOTE = (
+        "wait_for_order_execution in a backtest returns at once: the order fills when the "
+        "backtest processes orders after this iteration, not during the wait. Check its "
+        "status on the next iteration or in on_filled_order."
+    )
+
+    def _note_backtest_wait(self, orders):
+        if any(not order.is_filled() and not order.is_canceled() for order in orders) and not getattr(
+                self, "_wait_noted", False):
+            self._wait_noted = True
+            self.logger.warning(self._WAIT_NOTE)
+
+    def wait_for_order_execution(self, order):
+        """Return immediately in a backtest (see ``_WAIT_NOTE``)."""
+        self._note_backtest_wait([order])
+        return order
+
+    def wait_for_orders_execution(self, orders):
+        """Return immediately in a backtest (see ``_WAIT_NOTE``)."""
+        self._note_backtest_wait(list(orders))
+        return orders
 
     def cancel_order(self, order):
         """Cancel an order"""
@@ -1300,6 +1828,17 @@ class BacktestingBroker(Broker):
                 continue
             self.cancel_order(child)
 
+        # Child cancellations (including DAY expiry) must reconcile their
+        # package just as fills do. Keep working siblings and filled exposure;
+        # the existing parent-status owner decides when the package is closed.
+        if order.parent_identifier:
+            parent = self.get_tracked_order(order.parent_identifier, use_placeholders=True)
+            if (parent is not None
+                    and parent.order_class is Order.OrderClass.MULTILEG
+                    and not parent.is_canceled()
+                    and not parent.is_filled()):
+                self._update_parent_order_status(parent)
+
     def _modify_order(self, order: Order, limit_price: Union[float, None] = None,
                       stop_price: Union[float, None] = None):
         """Modify an order. Only limit/stop price is allowed to be modified by most brokers."""
@@ -1315,6 +1854,11 @@ class BacktestingBroker(Broker):
             price=price,
             wait_until_complete=True,
         )
+        if limit_price is not None and hasattr(order, "_package_net_limit"):
+            # The package execution boundary must follow the same modification
+            # as its displayed limit. Preserve the existing debit/credit side.
+            direction = -1 if order._package_net_limit < 0 else 1
+            order._package_net_limit = direction * abs(float(limit_price))
 
     def _infer_underlying_asset_from_strategy(self, strategy, symbol: str) -> Asset | None:
         """Best-effort: reuse the strategy's explicit non-option underlying asset when available."""
@@ -1569,6 +2113,12 @@ class BacktestingBroker(Broker):
             return None
         return option_price
 
+    def _run_backtest_lifecycle_tasks(self, strategy):
+        lifecycle = getattr(self.data_source, "process_backtest_lifecycle", None)
+        if callable(lifecycle):
+            lifecycle(self, strategy)
+        self._run_backtest_option_lifecycle_tasks(strategy)
+
     def _run_backtest_option_lifecycle_tasks(self, strategy) -> None:
         # Run conservative early-assignment checks near close.
         self.process_early_assignment_contracts(strategy)
@@ -1784,8 +2334,12 @@ class BacktestingBroker(Broker):
         --------
             List of orders
         """
-        if self.data_source.SOURCE != "PANDAS":
-            return
+        # Options settle on every backtesting source: settlement prices off the underlying's
+        # real close, so trade-only option data (Alpaca) does not block it. Before 2026-11-11
+        # this returned unless SOURCE == "PANDAS", so Alpaca backtests kept expired contracts
+        # (and orders on them) forever. Other expiring assets (futures) keep the old scope:
+        # only pandas-based sources auto-close them here.
+        pandas_source = self.data_source.SOURCE == "PANDAS"
 
         # If it's the same day as the expiration, we need to check the time to see if it's after market close
         time_to_close = self.get_time_to_close()
@@ -1797,8 +2351,13 @@ class BacktestingBroker(Broker):
         # Calculate the number of seconds before market close
         seconds_before_closing = strategy.minutes_before_closing * 60
 
+        self._cancel_working_orders_on_expired_options(strategy, time_to_close, seconds_before_closing)
+
         positions = self.get_tracked_positions(strategy.name)
+        expiring_options = []
         for position in positions:
+            if not pandas_source and position.asset.asset_type != Asset.AssetType.OPTION:
+                continue
             if position.asset.expiration is not None and position.asset.expiration <= self.datetime.date():
                 # If the contract has expired, we should sell it
                 if position.asset.expiration == self.datetime.date() and time_to_close > seconds_before_closing:
@@ -1813,7 +2372,105 @@ class BacktestingBroker(Broker):
                 self._cancel_open_orders_for_asset(strategy.name, position.asset, set())
 
                 if position.asset.asset_type == Asset.AssetType.OPTION:
-                    self.settle_expired_option_contract(position, strategy)
+                    expiring_options.append(position)
+
+        for position in self._cash_settle_offsetting_expiring_options(expiring_options, strategy):
+            self.settle_expired_option_contract(position, strategy)
+
+    def _cancel_working_orders_on_expired_options(self, strategy, time_to_close, seconds_before_closing) -> None:
+        """Cancel working orders on option contracts that have expired.
+
+        Expiry handling above works from positions, so an order that never filled (no prints
+        for the contract, or a limit never reached) had nothing behind it and stayed active
+        forever: no fill, no rejection, no cancel. A broker cancels it when the contract
+        expires. Multi-leg packages are canceled as a whole when any leg has expired.
+        """
+        today = self.datetime.date()
+
+        def _expired(asset) -> bool:
+            if getattr(asset, "asset_type", None) != Asset.AssetType.OPTION:
+                return False
+            expiration = getattr(asset, "expiration", None)
+            if expiration is None or expiration > today:
+                return False
+            return not (expiration == today and time_to_close > seconds_before_closing)
+
+        try:
+            open_orders = self.get_active_tracked_orders(strategy=strategy.name)
+        except Exception:
+            return
+        child_ids = {
+            child.identifier
+            for order in open_orders
+            for child in (getattr(order, "child_orders", None) or [])
+        }
+        in_stream_thread = threading.current_thread().name.startswith(f"broker_{self.name}")
+        for order in open_orders:
+            if order.identifier in child_ids or not order.is_active():
+                continue
+            legs = [order, *(getattr(order, "child_orders", None) or [])]
+            expired_leg = next((leg for leg in legs if _expired(getattr(leg, "asset", None))), None)
+            if expired_leg is None:
+                continue
+            reason = f"option contract {expired_leg.asset} expired before the order filled"
+            logger.warning("[OPTION_EXPIRY][CANCEL] Canceling order %s: %s", order.identifier, reason)
+            try:
+                strategy.log_message(f"[OPTION_EXPIRY] Order {order.identifier} canceled: {reason}", color="yellow")
+            except Exception:
+                pass
+            for target in legs:
+                try:
+                    target.error_message = reason
+                except Exception:
+                    pass
+            if in_stream_thread:
+                for target in legs:
+                    if target.is_active():
+                        self._process_trade_event(target, self.CANCELED_ORDER)
+            else:
+                self.cancel_order(order)
+
+    def _cash_settle_offsetting_expiring_options(self, positions, strategy) -> list:
+        """Cash-settle in-the-money options whose deliveries offset; return the rest.
+
+        A spread held to expiry with both legs in the money (for example a call debit
+        spread) delivers shares in both directions: the long leg is exercised, the short
+        leg assigned. Settling each leg on its own delivered 100-share stock trades, and
+        when the account could not pay for the long leg's shares the long leg was
+        cash-settled while the short leg still delivered a short stock position. When an
+        underlying has expiring in-the-money options delivering in both directions, every
+        one of them is cash-settled at intrinsic value instead: the account receives or
+        pays the spread's net value and holds no stock. Options with a single delivery
+        direction keep normal exercise and assignment.
+        """
+        groups = {}
+        for position in positions:
+            try:
+                underlying = self._resolve_underlying_asset_for_option(position.asset, strategy)
+                price, underlying = self._get_underlying_price_for_settlement(underlying, strategy)
+                intrinsic = self._intrinsic_value_per_contract(position.asset, price)
+            except Exception:
+                intrinsic = 0.0
+                underlying = None
+            if underlying is None or intrinsic <= 0 or not position.quantity:
+                groups.setdefault(("unpaired", id(position)), []).append((position, None))
+                continue
+            side = self._get_underlying_delivery_side(position.asset, float(position.quantity))
+            groups.setdefault((getattr(underlying, "symbol", None), "itm"), []).append((position, side))
+
+        remaining = []
+        for key, members in groups.items():
+            sides = {side for _, side in members if side is not None}
+            if key[1] == "itm" and len(sides) > 1:
+                for position, _ in members:
+                    logger.info(
+                        "[OPTION_EXPIRY][NET] %s settles in cash with its offsetting legs (no stock delivered)",
+                        position.asset,
+                    )
+                    self.cash_settle_options_contract(position, strategy)
+                continue
+            remaining.extend(position for position, _ in members)
+        return remaining
 
     def _apply_trade_cost(self, strategy, trade_cost: Decimal) -> None:
         if not trade_cost:
@@ -1829,6 +2486,20 @@ class BacktestingBroker(Broker):
         filled_quantity: Decimal,
         strategy,
     ) -> None:
+        is_perpetual = getattr(order.asset, "asset_type", None) == Asset.AssetType.CRYPTO_FUTURE
+        capped_perpetual = False
+        if is_perpetual:
+            self._perpetuals.process_events(
+                strategy,
+                liquidate=not getattr(self, "_defer_perpetual_liquidation", False),
+            )
+            try:
+                actual, settled_fee = self._perpetuals.fill(strategy, order, price, filled_quantity)
+            except ValueError as exc:
+                self._process_trade_event(order, self.ERROR_ORDER, error=exc)
+                return
+            capped_perpetual = actual < Decimal(str(filled_quantity))
+            filled_quantity = actual
         parent_identifier = getattr(order, "parent_identifier", None)
 
         if order.dependent_order:
@@ -1840,11 +2511,29 @@ class BacktestingBroker(Broker):
                 logger.info(
                     f"{child_order} was sent to broker {self.name} now that the parent Bracket/OTO order has been filled"
                 )
+                if getattr(child_order, "_perpetual_submitted_at", None) is None:
+                    child_order._perpetual_submitted_at = self.datetime
                 self._new_orders.append(child_order)
+                # The child now rests at the broker; log it like any other new order so the
+                # trade event log shows the protection from the moment the entry fills.
+                self._record_trade_event_row(child_order, None, None, status=self.NEW_ORDER)
 
         is_multileg_parent = order.is_parent() and order.order_class is Order.OrderClass.MULTILEG
 
-        trade_cost = Decimal("0") if is_multileg_parent else self.calculate_trade_cost(order, strategy, price)
+        prior_filled = sum(Decimal(str(fill.quantity)) for fill in order.transactions)
+        remaining_before = Decimal(str(order.quantity)) - prior_filled
+        partial_model_fill = (
+            callable(getattr(self.data_source, "get_backtest_fill_quantity", None))
+            and Decimal(str(filled_quantity)) < remaining_before
+        ) or capped_perpetual
+        if is_perpetual:
+            # Perpetual fees were applied in the actual settlement wallet.
+            trade_cost = settled_fee
+            order.trade_cost_currency = self.get_contract_spec(order.asset).settle
+        elif partial_model_fill or prior_filled:
+            trade_cost = self.calculate_trade_cost(order, strategy, price, quantity=filled_quantity)
+        else:
+            trade_cost = Decimal("0") if is_multileg_parent else self.calculate_trade_cost(order, strategy, price)
         order.trade_cost = float(trade_cost)
 
         # Handle cash updates based on asset types
@@ -1885,6 +2574,17 @@ class BacktestingBroker(Broker):
                 # Add cash for sell orders (trade amount - fees)
                 new_cash = current_cash + trade_amount - float(trade_cost)
 
+            opposite = self._prediction_opposite(order.asset)
+            if opposite is not None:
+                held = self.get_tracked_position(order.strategy, order.asset)
+                other = self.get_tracked_position(order.strategy, opposite)
+                held_quantity = max(0, held.quantity) if held is not None else 0
+                other_quantity = max(0, other.quantity) if other is not None else 0
+                count = float(filled_quantity)
+                collateral = min(count, other_quantity) if order.is_buy_order() else -max(0, count - held_quantity)
+                new_cash += collateral * float(getattr(order.asset, "multiplier", 1) or 1)
+                if new_cash < -1e-9:
+                    raise ValueError("Insufficient cash collateral for the prediction-contract fill")
             strategy._set_cash_position(new_cash)
 
         multiplier = 1
@@ -1898,7 +2598,7 @@ class BacktestingBroker(Broker):
             filled_quantity_f = float(filled_quantity_f)
 
         self.stream.dispatch(
-            self.FILLED_ORDER,
+            self.PARTIALLY_FILLED_ORDER if partial_model_fill else self.FILLED_ORDER,
             wait_until_complete=True,
             order=order,
             price=price,
@@ -1913,9 +2613,14 @@ class BacktestingBroker(Broker):
             and not (
                 (asset_type == Asset.AssetType.CRYPTO and quote_asset_type == Asset.AssetType.FOREX)
                 or asset_type == Asset.AssetType.PREDICTION_CONTRACT
+                or is_perpetual
             )
         ):
             self._apply_trade_cost(strategy, trade_cost)
+
+        if capped_perpetual:
+            # Record the actual reduction, then cancel the unfillable remainder.
+            self._process_trade_event(order, self.CANCELED_ORDER)
 
         # If this was an OCO child fill, mark the OCO parent filled after the child
         # fill is recorded so legacy ordering expectations remain stable.
@@ -1947,7 +2652,7 @@ class BacktestingBroker(Broker):
         if asset_type == Asset.AssetType.PREDICTION_CONTRACT:
             return
 
-        if asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CONT_FUTURE):
+        if asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CONT_FUTURE, Asset.AssetType.CRYPTO_FUTURE):
             return
 
         # For other asset types (crypto+crypto, stocks, etc.), use the original position-based processing
@@ -2029,15 +2734,22 @@ class BacktestingBroker(Broker):
 
         strategy._set_cash_position(new_cash)
 
-    def calculate_trade_cost(self, order: Order, strategy, price: float):
+    def calculate_trade_cost(self, order: Order, strategy, price: float, quantity=None):
         """Calculate the trade cost of an order for a given strategy"""
         # PERF: Trade fees are frequently empty in backtests/benchmarks. Avoid per-fill string
         # normalization and Decimal math when there are no configured fees.
         buy_fees = getattr(strategy, "buy_trading_fees", None) or []
         sell_fees = getattr(strategy, "sell_trading_fees", None) or []
         if not buy_fees and not sell_fees:
+            calculator = getattr(self.data_source, "calculate_backtest_trade_cost", None)
+            if callable(calculator):
+                return Decimal(str(calculator(order, price, quantity=quantity)))
             return Decimal("0")
 
+        quantity = order.quantity if quantity is None else quantity
+        notional = Decimal(str(price)) * Decimal(str(quantity))
+        if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
+            notional = abs(self.get_contract_exposure(order.asset, quantity, price)["quote"])
         trade_cost = Decimal("0")
         trading_fees = []
         side_value = str(order.side).lower() if order.side is not None else ""
@@ -2046,23 +2758,55 @@ class BacktestingBroker(Broker):
             order_type_value = str(order_type_attr.value).lower()
         else:
             order_type_value = str(order_type_attr).lower() if order_type_attr is not None else ""
-        if side_value in ("buy", "buy_to_open", "buy_to_cover"):
+        if side_value in ("buy", "buy_to_open", "buy_to_close", "buy_to_cover"):
             trading_fees = buy_fees
         elif side_value in ("sell", "sell_to_close", "sell_short", "sell_to_open"):
             trading_fees = sell_fees
 
         for trading_fee in trading_fees:
-            if trading_fee.taker is True and order_type_value in {"market", "stop"}:
+            # A trailing stop becomes a market execution when its trigger fires.
+            # It pays the same configured taker fees as an ordinary stop.
+            if trading_fee.taker is True and order_type_value in {"market", "stop", "trailing_stop"}:
                 trade_cost += trading_fee.flat_fee
-                trade_cost += Decimal(str(price)) * Decimal(str(order.quantity)) * trading_fee.percent_fee
-                trade_cost += Decimal(str(order.quantity)) * trading_fee.per_contract_fee
+                trade_cost += notional * trading_fee.percent_fee
+                trade_cost += Decimal(str(quantity)) * trading_fee.per_contract_fee
             elif trading_fee.maker is True and order_type_value in {"limit", "stop_limit", "smart_limit"}:
                 trade_cost += trading_fee.flat_fee
-                trade_cost += Decimal(str(price)) * Decimal(str(order.quantity)) * trading_fee.percent_fee
-                trade_cost += Decimal(str(order.quantity)) * trading_fee.per_contract_fee
+                trade_cost += notional * trading_fee.percent_fee
+                trade_cost += Decimal(str(quantity)) * trading_fee.per_contract_fee
 
         return trade_cost
         
+
+    def _allow_deferred_perpetual_fill(
+        self,
+        strategy,
+        order,
+        *,
+        fill_price,
+        bar_open=None,
+        filled_at_open: bool = False,
+    ) -> bool:
+        """Gate a closing perpetual fill against pending liquidation when liquidation is deferred."""
+        if not getattr(self, "_defer_perpetual_liquidation", False):
+            return True
+        if getattr(getattr(order, "asset", None), "asset_type", None) != Asset.AssetType.CRYPTO_FUTURE:
+            return True
+        perpetuals = getattr(self, "_perpetuals", None)
+        if perpetuals is None:
+            return True
+        allowed = perpetuals.should_fill_before_liquidation(
+            strategy,
+            order,
+            fill_price=fill_price,
+            bar_open=bar_open,
+            filled_at_open=filled_at_open,
+        )
+        if not allowed:
+            yielded = getattr(self, "_yielded_to_liquidation", None)
+            if yielded is not None:
+                yielded.append(order)
+        return allowed
 
     def process_pending_orders(self, strategy):
         """Used to evaluate and execute open orders in backtesting.
@@ -2080,33 +2824,52 @@ class BacktestingBroker(Broker):
         # This function is called once per bar (minute-level: ~100k/year). Avoid allocating lists
         # or copying buckets when there are no pending orders.
         strategy_name = strategy.name
+        perpetuals = getattr(self, "_perpetuals", None)
+        pending_orders = self._between_run_pending_orders(strategy_name)
 
-        unprocessed_bucket = getattr(self, "_unprocessed_orders", None)
-        new_bucket = getattr(self, "_new_orders", None)
-        if not unprocessed_bucket and not new_bucket:
-            self._run_backtest_option_lifecycle_tasks(strategy)
-            return
+        if perpetuals is not None and pending_orders and perpetuals.has_positions(strategy):
+            closing_priority = []
+            closing_limit = []
+            other_orders = []
+            for order in pending_orders:
+                if perpetuals.is_reducing_order(strategy, order):
+                    if order.order_type == Order.OrderType.LIMIT:
+                        closing_limit.append(order)
+                    else:
+                        closing_priority.append(order)
+                else:
+                    other_orders.append(order)
+            closing_orders = closing_priority + closing_limit
+            if closing_orders:
+                # Apply funding due up to now first, then give resting protective/closing
+                # orders a chance to execute if they trigger strictly before liquidation,
+                # then run liquidation checks on any remaining open exposure before non-closing orders.
+                perpetuals.process_events(strategy, liquidate=False)
+                yielded: list = []
+                self._defer_perpetual_liquidation = True
+                self._yielded_to_liquidation = yielded
+                try:
+                    self._process_pending_orders_list(strategy, closing_orders)
+                finally:
+                    self._defer_perpetual_liquidation = False
+                    self._yielded_to_liquidation = None
+                    perpetuals.process_liquidations(strategy, canceled_on_liquidation=yielded)
+                if other_orders:
+                    self._process_pending_orders_list(strategy, other_orders)
+                self._run_backtest_lifecycle_tasks(strategy)
+                return
 
-        def _iter_bucket(bucket):
-            if not bucket:
-                return ()
-            get_list = getattr(bucket, "get_list", None)
-            if callable(get_list):
-                return get_list()
-            return bucket
-
-        pending_orders: list[Order] = []
-        for order in _iter_bucket(unprocessed_bucket):
-            if getattr(order, "strategy", None) == strategy_name:
-                pending_orders.append(order)
-        for order in _iter_bucket(new_bucket):
-            if getattr(order, "strategy", None) == strategy_name:
-                pending_orders.append(order)
+        if perpetuals is not None:
+            perpetuals.process_events(strategy)
 
         if not pending_orders:
-            self._run_backtest_option_lifecycle_tasks(strategy)
+            self._run_backtest_lifecycle_tasks(strategy)
             return
 
+        self._process_pending_orders_list(strategy, pending_orders)
+        self._run_backtest_lifecycle_tasks(strategy)
+
+    def _process_pending_orders_list(self, strategy, pending_orders):
         # Prefetching: Track assets and schedule prefetch
         current_dt = self.datetime
         audit_enabled = self._audit_enabled()
@@ -2185,6 +2948,8 @@ class BacktestingBroker(Broker):
             if order.dependent_order_filled:
                 continue
             # No need to check status since we already filtered for pending orders only
+            if self._cancel_package_if_leg_time_in_force_elapsed(order, strategy=strategy):
+                continue
             if self._cancel_order_if_hard_time_in_force_elapsed(order, strategy=strategy):
                 continue
 
@@ -2196,16 +2961,22 @@ class BacktestingBroker(Broker):
             # SMART_LIMIT multileg children should be filled atomically by their parent order.
             if getattr(order, "_smart_limit_managed_by_parent", False):
                 continue
+            if getattr(order, "_package_limit_managed_by_parent", False):
+                continue
 
             # Multileg parent orders are placeholders unless they are explicitly
             # configured as a package SMART_LIMIT (i.e. have a SmartLimitConfig).
             if order.order_class is Order.OrderClass.MULTILEG and getattr(order, "smart_limit", None) is None:
+                is_package = (
+                    getattr(order, "_package_net_limit", None) is not None
+                    or getattr(order, "_package_atomic_market", False)
+                )
+                if is_package and order.child_orders:
+                    if not any(o.is_filled() for o in order.child_orders):
+                        self._fill_package_at_net_limit(order, strategy)
                 # If this is the final fill for a multileg order, mark the parent order as filled
                 if all([o.is_filled() for o in order.child_orders]):
-                    parent_qty = sum([abs(o.quantity) for o in order.child_orders])
-                    child_prices = [o.get_fill_price() if o.is_buy_order() else -o.get_fill_price()
-                                    for o in order.child_orders]
-                    parent_price = sum(child_prices)
+                    parent_qty, parent_price = self._multileg_fill_summary(order.child_orders)
                     parent_multiplier = 1
                     if hasattr(order, "asset") and getattr(order.asset, "multiplier", None):
                         parent_multiplier = order.asset.multiplier
@@ -2247,6 +3018,40 @@ class BacktestingBroker(Broker):
 
                 continue
 
+            fill_model = getattr(self.data_source, "get_backtest_fill_price", None)
+            if callable(fill_model):
+                price = fill_model(order)
+                quantity_model = getattr(self.data_source, "get_backtest_fill_quantity", None)
+                count = quantity_model(order, self) if callable(quantity_model) else order.quantity
+                remaining = Decimal(str(order.quantity)) - sum(
+                    Decimal(str(fill.quantity)) for fill in order.transactions
+                )
+                count = min(Decimal(str(count)), remaining)
+                if price is not None and count > 0:
+                    if not self._allow_deferred_perpetual_fill(
+                        strategy, order, fill_price=price, bar_open=None, filled_at_open=False
+                    ):
+                        continue
+                    self._execute_filled_order(order, price, count, strategy)
+                if order.is_active():
+                    self._cancel_unfilled_immediate_time_in_force(
+                        order, "historical fill model left an unfilled remainder", strategy=strategy
+                    )
+                continue
+
+            # Single-leg option market orders: the fill price always belongs to this bar
+            # (quote, trade, or a marked estimate). See _option_fill_price_at_bar.
+            if (
+                order.order_type == Order.OrderType.MARKET
+                and self._is_option_asset(getattr(order, "asset", None))
+                and getattr(order, "smart_limit", None) is None
+            ):
+                if not self._try_fill_option_market_order(order, strategy):
+                    self._handle_unavailable_execution_data(
+                        order, f"no option price for the bar at {self.datetime}", strategy=strategy
+                    )
+                continue
+
             # Check validity if current date > valid date, cancel order. todo valid date
             # TODO: One day... I will purge all this crypto tuple stuff.
             asset = order.asset if order.asset.asset_type != "crypto" else (order.asset, order.quote)
@@ -2265,9 +3070,11 @@ class BacktestingBroker(Broker):
             # PERF: MARKET orders dominate many warm-cache backtests (minute strategies, speed-burner).
             # When bid/ask are already present in the cached Data series, we can fill immediately
             # without constructing a `Quote` object or running the full quote normalization stack.
+            order_tif = self._normalize_time_in_force(order)
             if (
                 not audit_enabled
                 and order.order_type == Order.OrderType.MARKET
+                and order_tif not in {"cls", "opg"}
                 and (order.is_buy_order() or order.is_sell_order())
                 and not self._is_option_asset(getattr(order, "asset", None))
             ):
@@ -2275,6 +3082,7 @@ class BacktestingBroker(Broker):
                     order.asset,
                     order.quote,
                     getattr(order, "exchange", None),
+                    timestep=order_fill_timestep,
                 )
                 fast_bid = self._coerce_price(fast_bid)
                 fast_ask = self._coerce_price(fast_ask)
@@ -2285,6 +3093,10 @@ class BacktestingBroker(Broker):
 
                 required_price = fast_ask if order.is_buy_order() else fast_bid
                 if required_price is not None and not self._is_invalid_price(required_price):
+                    if not self._allow_deferred_perpetual_fill(
+                        strategy, order, fill_price=required_price, bar_open=None, filled_at_open=True
+                    ):
+                        continue
                     setattr(order, "_price_source", "quote")
                     self._execute_filled_order(
                         order=order,
@@ -2319,7 +3131,8 @@ class BacktestingBroker(Broker):
             # fetching trade-only OHLC bars (which can be sparse/missing, especially for
             # options). When bid/ask are unavailable we fall back to the OHLC-based model.
             should_try_quote_first = not (
-                uses_native_day_fill_timestep and order.order_type == Order.OrderType.MARKET
+                (uses_native_day_fill_timestep and order.order_type == Order.OrderType.MARKET)
+                or order_tif in {"cls", "opg"}
             )
             if (
                 should_try_quote_first
@@ -2373,6 +3186,10 @@ class BacktestingBroker(Broker):
                 if order.order_type == Order.OrderType.MARKET:
                     required_price = ask if is_buy else bid
                     if required_price is not None and not self._is_invalid_price(required_price):
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=required_price, bar_open=None, filled_at_open=True
+                        ):
+                            continue
                         if audit_enabled:
                             payload: dict[str, Any] = {
                                 "fill.model": "quote_market",
@@ -2430,6 +3247,10 @@ class BacktestingBroker(Broker):
                                     fill_price = None
 
                     if fill_price is not None and not self._is_invalid_price(fill_price):
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=fill_price, bar_open=None, filled_at_open=bool(crossed)
+                        ):
+                            continue
                         if audit_enabled:
                             payload = {
                                 "fill.model": "quote_limit",
@@ -2456,8 +3277,7 @@ class BacktestingBroker(Broker):
                         )
                         continue
 
-                    # Quote was available but did not satisfy fill conditions; keep the order open
-                    # and retry on the next bar without forcing an OHLC download.
+                    # Quote was available but did not satisfy fill conditions.
                     if bid is not None and ask is not None:
                         if self._cancel_unfilled_immediate_time_in_force(
                             order,
@@ -2465,7 +3285,12 @@ class BacktestingBroker(Broker):
                             strategy=strategy,
                         ):
                             continue
-                        continue
+                        # A resting LIMIT rests through the whole execution bar, not only at the
+                        # quote snapshot. Check the bar's traded range below (the same rule the
+                        # between-run checker uses), so a limit the price trades through during
+                        # the bar fills even if the strategy cancels it at its next run.
+                        if order.order_type != Order.OrderType.LIMIT:
+                            continue
 
             #############################
             # Get OHLCV data for the asset
@@ -2473,31 +3298,13 @@ class BacktestingBroker(Broker):
 
             # Get the OHLCV data for the asset if we're using the YAHOO, CCXT data source
             if data_source_name in ["CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"]:
-                # Negative deltas here are intentional: _pull_source_symbol_bars subtracts the offset, so
-                # passing -1 minute yields an effective +1 minute guard that keeps us on the previously
-                # completed bar. See tests/*_lookahead for regression coverage.
-                timeshift = timedelta(minutes=-1)
-                if data_source_name == "CCXT":
-                    # Crypto candles can be legitimately sparse. Do not look ahead to the
-                    # next provider candle and record the fill at the older sim timestamp.
-                    timeshift = None
-                elif data_source_name in {"DATABENTO", "DATABENTO_POLARS"}:
-                    # DataBento feeds can skip minutes around maintenance windows. Giving it a two-minute
-                    # cushion mirrors the legacy Polygon behaviour and avoids falling through gaps.
-                    timeshift = timedelta(minutes=-2)
-                elif data_source_name == "YAHOO":
-                    # Yahoo daily bars are stamped at the close (16:00). A one-day backstep keeps fills on
-                    # the previous session so we never peek at the in-progress bar.
-                    timeshift = timedelta(days=-1)
-                elif data_source_name == "ALPACA":
-                    # Alpaca minute bars line up with our clock already; no offset needed.
-                    timeshift = None
-
+                timeshift, execution_bar_kwargs = self._execution_bar_request(data_source_name)
                 ohlc = self.data_source.get_historical_prices(
                     asset=asset,
                     length=1,
                     quote=order.quote,
                     timeshift=timeshift,
+                    **execution_bar_kwargs,
                 )
 
                 if (
@@ -2557,11 +3364,16 @@ class BacktestingBroker(Broker):
                 # expensive OHLC downloads and reflect real-world execution more closely.
                 if (
                     order.order_type == Order.OrderType.MARKET
+                    and order_tif not in {"cls", "opg"}
                     and not skip_quote_fills
                     and not uses_native_day_fill_timestep
                 ):
                     quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
                     if quote_fill_price is not None:
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=quote_fill_price, bar_open=None, filled_at_open=True
+                        ):
+                            continue
                         self._execute_filled_order(
                             order=order,
                             price=quote_fill_price,
@@ -2588,6 +3400,10 @@ class BacktestingBroker(Broker):
                     if limit_price is not None:
                         if order.is_buy_order():
                             if ask is not None and not self._is_invalid_price(ask) and limit_price >= ask:
+                                if not self._allow_deferred_perpetual_fill(
+                                    strategy, order, fill_price=ask, bar_open=None, filled_at_open=True
+                                ):
+                                    continue
                                 if audit_enabled:
                                     self._audit_merge(
                                         order,
@@ -2619,6 +3435,10 @@ class BacktestingBroker(Broker):
                                 continue
                         elif order.is_sell_order():
                             if bid is not None and not self._is_invalid_price(bid) and limit_price <= bid:
+                                if not self._allow_deferred_perpetual_fill(
+                                    strategy, order, fill_price=bid, bar_open=None, filled_at_open=True
+                                ):
+                                    continue
                                 if audit_enabled:
                                     self._audit_merge(
                                         order,
@@ -2689,6 +3509,8 @@ class BacktestingBroker(Broker):
                             if df_check is not None and hasattr(df_check, "index"):
                                 last_dt = df_check.index.max()
                             elif df_check is not None and hasattr(df_check, "columns"):
+                                import polars as pl
+
                                 dt_col = None
                                 for col in df_check.columns:
                                     try:
@@ -2706,11 +3528,7 @@ class BacktestingBroker(Broker):
                                         last_dt = None
 
                             def _ny_date(value):
-                                ts = pd.Timestamp(value)
-                                if ts.tz is None:
-                                    ts = ts.tz_localize("America/New_York")
-                                else:
-                                    ts = ts.tz_convert("America/New_York")
+                                ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                                 return ts.date()
 
                             if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):
@@ -2750,12 +3568,7 @@ class BacktestingBroker(Broker):
                                 # timing out and canceling the entire combo.
                                 filled = self._fill_multileg_children_at_market_open(order, strategy)
                                 if filled:
-                                    parent_qty = sum(abs(o.quantity) for o in order.child_orders)
-                                    child_prices = [
-                                        o.get_fill_price() if o.is_buy_order() else -o.get_fill_price()
-                                        for o in order.child_orders
-                                    ]
-                                    parent_price = sum(child_prices)
+                                    parent_qty, parent_price = self._multileg_fill_summary(order.child_orders)
                                     parent_multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
 
                                     if audit_enabled:
@@ -2800,12 +3613,7 @@ class BacktestingBroker(Broker):
                                 filled = self._fill_multileg_children_at_market_open(order, strategy)
 
                             if filled:
-                                parent_qty = sum(abs(o.quantity) for o in order.child_orders)
-                                child_prices = [
-                                    o.get_fill_price() if o.is_buy_order() else -o.get_fill_price()
-                                    for o in order.child_orders
-                                ]
-                                parent_price = sum(child_prices)
+                                parent_qty, parent_price = self._multileg_fill_summary(order.child_orders)
                                 parent_multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
 
                                 if audit_enabled:
@@ -2845,6 +3653,10 @@ class BacktestingBroker(Broker):
                             continue
 
                         if smart_price is not None and not self._is_invalid_price(smart_price):
+                            if not self._allow_deferred_perpetual_fill(
+                                strategy, order, fill_price=smart_price, bar_open=None, filled_at_open=False
+                            ):
+                                continue
                             self._execute_filled_order(
                                 order=order,
                                 price=smart_price,
@@ -2857,9 +3669,13 @@ class BacktestingBroker(Broker):
                     # OHLC can be sparse/empty even when quotes exist. Attempt a quote-based fill
                     # before canceling so orders can still execute when bid/ask is actionable.
                     quote_fill_price = None
-                    if not uses_native_day_fill_timestep:
+                    if not uses_native_day_fill_timestep and order_tif not in {"cls", "opg"}:
                         quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
                     if quote_fill_price is not None:
+                        if not self._allow_deferred_perpetual_fill(
+                            strategy, order, fill_price=quote_fill_price, bar_open=None, filled_at_open=False
+                        ):
+                            continue
                         self._execute_filled_order(
                             order=order,
                             price=quote_fill_price,
@@ -2878,7 +3694,8 @@ class BacktestingBroker(Broker):
                 df_original = ohlc.df
 
                 # Handle both pandas and polars DataFrames
-                if hasattr(df_original, 'select'):  # Polars DataFrame
+                if hasattr(df_original, 'with_columns'):  # Polars DataFrame
+                    import polars as pl
                     # Find datetime column
                     dt_col = None
                     for col in df_original.columns:
@@ -2913,6 +3730,8 @@ class BacktestingBroker(Broker):
                         and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"future", "cont_future"}
                         and str(getattr(self.data_source, "_timestep", "minute")) != "day"
                     )
+                    selected_row_frame = None
+                    selected_row_pos = None
                     if should_use_next_bar:
                         # IMPORTANT (no synthetic bars / no fills in gaps):
                         # IBKR historical bars can include real gaps (maintenance windows,
@@ -2927,10 +3746,7 @@ class BacktestingBroker(Broker):
                         now_ts = pd.Timestamp(self.datetime)
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if now_ts.tz is None:
-                                    now_ts = now_ts.tz_localize(df_original.index.tz)
-                                else:
-                                    now_ts = now_ts.tz_convert(df_original.index.tz)
+                                now_ts = safe_tz_localize(now_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -2956,13 +3772,10 @@ class BacktestingBroker(Broker):
                         # 3) If nothing is within a reasonable window of `self.datetime`,
                         #    refuse to fill (skip the order) rather than inventing a price.
                         sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone so comparisons are consistent with the frame index.
+                        # Normalize timezone safely across DST fall-back/spring-forward transitions.
                         try:
                             if getattr(df_original.index, "tz", None) is not None:
-                                if sim_ts.tz is None:
-                                    sim_ts = sim_ts.tz_localize(df_original.index.tz)
-                                else:
-                                    sim_ts = sim_ts.tz_convert(df_original.index.tz)
+                                sim_ts = safe_tz_localize(sim_ts, df_original.index.tz)
                         except Exception:
                             pass
 
@@ -2973,40 +3786,115 @@ class BacktestingBroker(Broker):
                         else:
                             future_window = timedelta(minutes=5)
 
-                        future_bars = df_original[
-                            (df_original.index >= sim_ts)
-                            & (df_original.index <= sim_ts + future_window)
-                        ]
-                        if len(future_bars) > 0:
-                            df = future_bars.iloc[:1]
+                        df_idx = df_original.index
+                        ns_idx = None
+                        if (
+                            isinstance(df_idx, pd.DatetimeIndex)
+                            and len(df_idx) > 0
+                            and df_idx.is_monotonic_increasing
+                            and (df_idx.tz is not None) == (sim_ts.tzinfo is not None)
+                        ):
+                            try:
+                                ns_idx = df_idx.as_unit("ns")
+                            except (AttributeError, TypeError):
+                                ns_idx = df_idx
+                            except Exception:
+                                ns_idx = None
+                        if ns_idx is not None:
+                            idx_ns = ns_idx.asi8
+                            sim_ns = int(sim_ts.value)
+                            max_ns = sim_ns + int(future_window.total_seconds() * 1_000_000_000)
+                            start_pos = int(np.searchsorted(idx_ns, sim_ns, side="left"))
+                            if start_pos < len(idx_ns) and int(idx_ns[start_pos]) <= max_ns:
+                                selected_row_frame = df_original
+                                selected_row_pos = start_pos
+                                used_past_fallback = False
+                            else:
+                                past_pos = int(np.searchsorted(idx_ns, sim_ns, side="right")) - 1
+                                if past_pos < 0:
+                                    if strategy is not None:
+                                        display_symbol = getattr(order.asset, "symbol", order.asset)
+                                        order_identifier = getattr(order, "identifier", None)
+                                        if order_identifier is None:
+                                            order_identifier = getattr(order, "id", "<unknown>")
+                                        strategy.log_message(
+                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                            color="yellow",
+                                        )
+                                    continue
+                                selected_row_frame = df_original
+                                selected_row_pos = past_pos
+                                used_past_fallback = True
                         else:
-                            past_bars = df_original[df_original.index <= sim_ts]
-                            if len(past_bars) == 0:
-                                # No bar at or before sim time AND no bar in the future
-                                # window. Refuse to fabricate a fill. Skip this order this
-                                # iteration; it will retry next bar.
-                                if strategy is not None:
-                                    display_symbol = getattr(order.asset, "symbol", order.asset)
-                                    order_identifier = getattr(order, "identifier", None)
-                                    if order_identifier is None:
-                                        order_identifier = getattr(order, "id", "<unknown>")
+                            future_bars = df_original[
+                                (df_idx >= sim_ts)
+                                & (df_idx <= sim_ts + future_window)
+                            ]
+                            if len(future_bars) > 0:
+                                df = future_bars.iloc[:1]
+                                used_past_fallback = False
+                            else:
+                                past_bars = df_original[df_idx <= sim_ts]
+                                if len(past_bars) == 0:
+                                    # No bar at or before sim time AND no bar in the future
+                                    # window. Refuse to fabricate a fill. Skip this order this
+                                    # iteration; it will retry next bar.
+                                    if strategy is not None:
+                                        display_symbol = getattr(order.asset, "symbol", order.asset)
+                                        order_identifier = getattr(order, "identifier", None)
+                                        if order_identifier is None:
+                                            order_identifier = getattr(order, "id", "<unknown>")
+                                        strategy.log_message(
+                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                            color="yellow",
+                                        )
+                                    continue
+                                df = past_bars.iloc[-1:]
+                                used_past_fallback = True
+
+                        if used_past_fallback:
+                            # Telemetry-only counter for past-bar execution fallbacks (no behavior change):
+                            # tracks how often orders rely on the pre-4.6.107 past-bar fallback path.
+                            count = int(getattr(self, "_past_bar_fallback_count", 0)) + 1
+                            self._past_bar_fallback_count = count
+                            if count == 1 and strategy is not None:
+                                try:
+                                    if selected_row_frame is not None:
+                                        fallback_ts = selected_row_frame.index[selected_row_pos]
+                                    else:
+                                        fallback_ts = df.index[0] if len(df) else None
                                     strategy.log_message(
-                                        f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
-                                        f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                        f"[FILL_DIAG] Past-bar execution fallback triggered "
+                                        f"(symbol={getattr(order.asset, 'symbol', order.asset)}, "
+                                        f"clock={self.datetime}, fallback_bar={fallback_ts}); "
+                                        f"recorded for diagnostics without changing fill rules.",
                                         color="yellow",
                                     )
-                                continue
-                            df = past_bars.iloc[-1:]
+                                except Exception:
+                                    pass
 
-                    if len(df) == 0:
+                    if selected_row_frame is not None:
+                        row_frame = selected_row_frame
+                        row_pos = selected_row_pos
+                    else:
+                        if len(df) == 0:
+                            self._handle_unavailable_execution_data(
+                                order,
+                                f"selected {timestep} execution frame is empty at {self.datetime}",
+                                strategy=strategy,
+                            )
+                            continue
+                        row_frame = df
+                        row_pos = 0
+
+                    dt = row_frame.index[row_pos]
+                    if "bar_is_observed" in row_frame.columns and not bool(row_frame["bar_is_observed"].iat[row_pos]):
                         self._handle_unavailable_execution_data(
-                            order,
-                            f"selected {timestep} execution frame is empty at {self.datetime}",
-                            strategy=strategy,
+                            order, "selected execution row is calendar padding, not an observed bar", strategy=strategy
                         )
                         continue
-
-                    dt = df.index[0]
                     if self._requires_current_execution_bar(order, str(timestep), data_source_name):
                         if not self._execution_bar_matches_datetime(dt, self.datetime, str(timestep)):
                             if self._defer_market_order_with_unavailable_execution_data(
@@ -3033,12 +3921,10 @@ class BacktestingBroker(Broker):
                     try:
                         selected_ts = pd.Timestamp(dt)
                         sim_ts_for_check = pd.Timestamp(self.datetime)
-                        if getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is None:
-                            sim_ts_for_check = sim_ts_for_check.tz_localize(selected_ts.tz)
-                        elif getattr(selected_ts, "tz", None) is None and sim_ts_for_check.tz is not None:
+                        if getattr(selected_ts, "tz", None) is not None:
+                            sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
+                        elif sim_ts_for_check.tz is not None:
                             sim_ts_for_check = sim_ts_for_check.tz_localize(None)
-                        elif getattr(selected_ts, "tz", None) is not None and sim_ts_for_check.tz is not None:
-                            sim_ts_for_check = sim_ts_for_check.tz_convert(selected_ts.tz)
                         max_fill_distance = timedelta(days=7) if str(timestep) == "day" else timedelta(days=1)
                         if abs(selected_ts - sim_ts_for_check) > max_fill_distance:
                             reason = (
@@ -3051,7 +3937,8 @@ class BacktestingBroker(Broker):
                                 strategy=strategy,
                             ):
                                 continue
-                            logger.error(
+                            log_fn = logger.error if self.is_market_open() else logger.debug
+                            log_fn(
                                 "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
                                 "refusing to fabricate fill (order=%s).",
                                 selected_ts,
@@ -3063,29 +3950,118 @@ class BacktestingBroker(Broker):
                             continue
                     except Exception as _distance_err:  # noqa: F841
                         pass
-                    open = df["open"].iloc[0]
-                    high = df["high"].iloc[0]
-                    low = df["low"].iloc[0]
-                    close = df["close"].iloc[0]
-                    volume = df["volume"].iloc[0]
+                    # PERF: read OHLCV scalars via cached column numpy arrays for multi-row
+                    # shared frames, or direct single-row manager extraction for 1-row frames
+                    # (avoiding 5 DataFrame.__getitem__ + Series.iloc[0] calls per order).
+                    n_rows = len(row_frame)
+                    if n_rows > 4:
+                        ohlc_cache = getattr(self, "_exec_ohlcv_cache", None)
+                        if ohlc_cache is None:
+                            ohlc_cache = {}
+                            self._exec_ohlcv_cache = ohlc_cache
+                        frame_id = id(row_frame)
+                        cached_cols = ohlc_cache.get(frame_id)
+                        if cached_cols is not None and cached_cols[0] is row_frame and cached_cols[1] == n_rows:
+                            open_arr, high_arr, low_arr, close_arr, vol_arr = cached_cols[2]
+                            open = open_arr[row_pos]
+                            high = high_arr[row_pos]
+                            low = low_arr[row_pos]
+                            close = close_arr[row_pos]
+                            volume = vol_arr[row_pos]
+                        else:
+                            try:
+                                arrays_tuple = (
+                                    row_frame["open"].to_numpy(),
+                                    row_frame["high"].to_numpy(),
+                                    row_frame["low"].to_numpy(),
+                                    row_frame["close"].to_numpy(),
+                                    row_frame["volume"].to_numpy(),
+                                )
+                                if len(ohlc_cache) > 512:
+                                    ohlc_cache.clear()
+                                ohlc_cache[frame_id] = (row_frame, n_rows, arrays_tuple)
+                                open = arrays_tuple[0][row_pos]
+                                high = arrays_tuple[1][row_pos]
+                                low = arrays_tuple[2][row_pos]
+                                close = arrays_tuple[3][row_pos]
+                                volume = arrays_tuple[4][row_pos]
+                            except Exception:
+                                open = row_frame["open"].iat[row_pos]
+                                high = row_frame["high"].iat[row_pos]
+                                low = row_frame["low"].iat[row_pos]
+                                close = row_frame["close"].iat[row_pos]
+                                volume = row_frame["volume"].iat[row_pos]
+                    else:
+                        cols_idx = row_frame.columns
+                        try:
+                            o_loc = cols_idx.get_loc("open")
+                            h_loc = cols_idx.get_loc("high")
+                            l_loc = cols_idx.get_loc("low")
+                            c_loc = cols_idx.get_loc("close")
+                            v_loc = cols_idx.get_loc("volume")
+                            open = row_frame.iat[row_pos, o_loc]
+                            high = row_frame.iat[row_pos, h_loc]
+                            low = row_frame.iat[row_pos, l_loc]
+                            close = row_frame.iat[row_pos, c_loc]
+                            volume = row_frame.iat[row_pos, v_loc]
+                        except Exception:
+                            open = row_frame["open"].iat[row_pos]
+                            high = row_frame["high"].iat[row_pos]
+                            low = row_frame["low"].iat[row_pos]
+                            close = row_frame["close"].iat[row_pos]
+                            volume = row_frame["volume"].iat[row_pos]
 
             #############################
             # Determine transaction price.
             #############################
             simple_side = "buy" if order.is_buy_order() else "sell"
             if order.order_type == Order.OrderType.MARKET:
-                price = open
+                price, defer_auction = self._resolve_market_order_auction_fill(
+                    order,
+                    open_price=open,
+                    close_price=close,
+                    bar_dt=dt,
+                    fill_timestep=str(order_fill_timestep),
+                )
+                if defer_auction:
+                    continue
 
             elif order.order_type == Order.OrderType.LIMIT:
+                if str(order_fill_timestep) == "day" and self._normalize_asset_type(
+                    getattr(order.asset, "asset_type", "")
+                ) in {"stock", "equity"}:
+                    state = self._daily_stock_execution_state(order, dt)
+                    if state == "unavailable":
+                        continue
+                    # A daily bar supplies its open during the session, not a
+                    # future high/low touch. Full-range execution is a close-time
+                    # OHLC convention when no finer observations are loaded.
+                    if state != "closed":
+                        high = low = open
                 price = self.limit_order(order.limit_price, simple_side, open, high, low)
+                # A target touched inside the bar yields to a stop sibling the same bar
+                # also reaches: high/low do not say which came first, so assume the stop.
+                if (
+                    price is not None
+                    and not self._limit_fills_at_open(order, open)
+                    and self._linked_exit_fill_price(order, open, high, low, want_limit=False) is not None
+                ):
+                    price = None
 
             elif order.order_type == Order.OrderType.STOP:
                 price = self.stop_order(order.stop_price, simple_side, open, high, low)
+                if price is not None and self._linked_exit_fill_price(order, open, high, low, want_limit=True, at_open_only=True) is not None:
+                    # The bar opened beyond the target sibling: the open trades first.
+                    price = None
 
             elif order.order_type == Order.OrderType.STOP_LIMIT:
                 if not order.price_triggered:
                     price = self.stop_order(order.stop_price, simple_side, open, high, low)
-                    if price is not None:
+                    if price is not None and self._linked_exit_fill_price(
+                        order, open, high, low, want_limit=True, at_open_only=True
+                    ) is not None:
+                        price = None
+                    elif price is not None:
                         price = self.limit_order(order.limit_price, simple_side, price, high, low)
                         order.price_triggered = True
                 elif order.price_triggered:
@@ -3120,12 +4096,7 @@ class BacktestingBroker(Broker):
                         filled = self._fill_multileg_children_at_market_open(order, strategy)
 
                     if filled:
-                        parent_qty = sum(abs(o.quantity) for o in order.child_orders)
-                        child_prices = [
-                            o.get_fill_price() if o.is_buy_order() else -o.get_fill_price()
-                            for o in order.child_orders
-                        ]
-                        parent_price = sum(child_prices)
+                        parent_qty, parent_price = self._multileg_fill_summary(order.child_orders)
                         parent_multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
 
                         if audit_enabled:
@@ -3173,6 +4144,10 @@ class BacktestingBroker(Broker):
                 if current_trail_stop_price:
                     # Check if we have hit the trail stop price for both sell/buy orders
                     price = self.stop_order(current_trail_stop_price, simple_side, open, high, low)
+                    if price is not None and self._linked_exit_fill_price(
+                        order, open, high, low, want_limit=True, at_open_only=True
+                    ) is not None:
+                        price = None
 
                 # Update the stop price if the price has moved
                 if order.is_sell_order():
@@ -3194,6 +4169,18 @@ class BacktestingBroker(Broker):
 
             # If the price is set, then the order has been filled
             if price is not None:
+                filled_at_open = (
+                    order.order_type == Order.OrderType.LIMIT
+                    and self._limit_fills_at_open(order, open)
+                )
+                if not self._allow_deferred_perpetual_fill(
+                    strategy,
+                    order,
+                    fill_price=price,
+                    bar_open=open,
+                    filled_at_open=filled_at_open,
+                ):
+                    continue
                 if audit_enabled:
                     bar_dt = None
                     try:
@@ -3251,8 +4238,6 @@ class BacktestingBroker(Broker):
                     )
                 continue
 
-        self._run_backtest_option_lifecycle_tasks(strategy)
-
     def _coerce_price(self, value):
         """Convert numeric inputs to float when possible for safe comparisons."""
         if value is None:
@@ -3302,14 +4287,21 @@ class BacktestingBroker(Broker):
         return any(self._is_invalid_price(val) for val in values)
 
     def _coerce_timestamps_for_execution_check(self, bar_dt, sim_dt) -> tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-        try:
-            bar_ts = pd.Timestamp(bar_dt)
-            sim_ts = pd.Timestamp(sim_dt)
-        except Exception:
-            return None, None
+        if type(bar_dt) is pd.Timestamp and type(sim_dt) is pd.Timestamp:
+            if bar_dt is pd.NaT or sim_dt is pd.NaT:
+                return None, None
+            if bar_dt.tzinfo == sim_dt.tzinfo:
+                return bar_dt, sim_dt
+            bar_ts, sim_ts = bar_dt, sim_dt
+        else:
+            try:
+                bar_ts = bar_dt if type(bar_dt) is pd.Timestamp else pd.Timestamp(bar_dt)
+                sim_ts = sim_dt if type(sim_dt) is pd.Timestamp else pd.Timestamp(sim_dt)
+            except Exception:
+                return None, None
 
-        if pd.isna(bar_ts) or pd.isna(sim_ts):
-            return None, None
+            if bar_ts is pd.NaT or sim_ts is pd.NaT or pd.isna(bar_ts) or pd.isna(sim_ts):
+                return None, None
 
         try:
             if bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:
@@ -3317,7 +4309,7 @@ class BacktestingBroker(Broker):
             elif bar_ts.tzinfo is not None and sim_ts.tzinfo is None:
                 bar_ts = bar_ts.tz_localize(None)
             elif bar_ts.tzinfo is None and sim_ts.tzinfo is not None:
-                bar_ts = bar_ts.tz_localize(sim_ts.tzinfo)
+                bar_ts = safe_tz_localize(bar_ts, sim_ts.tzinfo)
         except Exception:
             try:
                 bar_ts = bar_ts.tz_localize(None) if bar_ts.tzinfo is not None else bar_ts
@@ -3345,10 +4337,12 @@ class BacktestingBroker(Broker):
             return bar_ts.date() == sim_ts.date()
         if unit == "hour":
             freq = f"{quantity}h"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
         if unit == "minute":
+            if quantity == 1 and bar_ts.tzinfo is not None and sim_ts.tzinfo is not None:
+                return (bar_ts.value // 60_000_000_000) == (sim_ts.value // 60_000_000_000)
             freq = f"{quantity}min"
-            return bar_ts.floor(freq) == sim_ts.floor(freq)
+            return safe_tz_floor(bar_ts, freq) == safe_tz_floor(sim_ts, freq)
 
         return bar_ts == sim_ts
 
@@ -3368,10 +4362,31 @@ class BacktestingBroker(Broker):
         timestep: Optional[str],
         data_source_name: Optional[str] = None,
     ) -> bool:
+        # Alpaca option history is trade prints with no forward fill, for minute and day
+        # bars alike. Fill only on a bar that printed in the current bucket; an older print
+        # is a stale price, so the order keeps working until a real trade prints.
+        source = getattr(self, "data_source", None)
+        if self._is_option_asset(getattr(order, "asset", None) if order is not None else None) and (
+            str(data_source_name or getattr(source, "SOURCE", "") or "").upper() == "ALPACA"
+            or (source is not None and source.__class__.__name__ == "AlpacaBacktesting")
+        ):
+            return True
         try:
             _, unit = parse_timestep_qty_and_unit(timestep or getattr(getattr(self, "data_source", None), "_timestep", None))
         except Exception:
             unit = str(timestep or "").strip().lower()
+        # Daily strategy cadence can use already loaded intraday stock bars for
+        # market and limit execution. A missing current bar must not become a stale fill.
+        if order is not None and order.order_type in (Order.OrderType.MARKET, Order.OrderType.LIMIT) and self._normalize_asset_type(
+            getattr(order.asset, "asset_type", "")
+        ) in {"stock", "equity"}:
+            try:
+                _, source_unit = parse_timestep_qty_and_unit(getattr(source, "_timestep", "minute"))
+                if source_unit == "day":
+                    return True
+            except (TypeError, ValueError):
+                pass
+
         if str(unit or "").strip().lower() == "day":
             return False
 
@@ -3400,6 +4415,110 @@ class BacktestingBroker(Broker):
             return False
         return self._handle_unavailable_execution_data(order, reason, strategy=strategy)
 
+    def _resolve_market_order_auction_fill(
+        self,
+        order: Order,
+        *,
+        open_price: Any,
+        close_price: Any,
+        bar_dt: Any,
+        fill_timestep: str,
+    ) -> tuple[Any, bool]:
+        """Resolve fill price for market orders, honoring live-parity ``cls`` (MOC) and ``opg`` (MOO).
+
+        Returns ``(fill_price, should_defer)``. Standard TIFs (``day``, ``gtc``, ``ioc``, ``fok``)
+        preserve the default ``open_price`` fill immediately.
+        """
+        tif = self._normalize_time_in_force(order)
+        if tif not in {"cls", "opg"}:
+            return open_price, False
+
+        now = self._coerce_order_datetime(getattr(self, "datetime", None))
+        bar_ts = self._coerce_order_datetime(bar_dt)
+        created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+
+        def _session_bounds_for_date(target_date):
+            try:
+                if not self._sessions_built:
+                    self._build_daily_sessions()
+                sessions = [s for s in self._daily_sessions.get(target_date, []) if s[1].date() == target_date]
+                if sessions:
+                    return min(s[0] for s in sessions), max(s[1] for s in sessions)
+            except Exception:
+                pass
+            return None, None
+
+        def _to_same_tz(ts, ref):
+            if ts is None or ref is None:
+                return ts
+            try:
+                if ref.tzinfo is not None:
+                    return safe_tz_localize(ts, ref.tzinfo)
+                if ref.tzinfo is None and ts.tzinfo is not None:
+                    return ts.tz_localize(None)
+            except Exception:
+                pass
+            return ts
+
+        if tif == "cls":
+            # Market-On-Close: fill at session close, never at an already-closed past bar.
+            if now is not None and bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+            if fill_timestep == "day":
+                return close_price, False
+            bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+            try:
+                time_to_close = self.get_time_to_close()
+            except Exception:
+                time_to_close = None
+            if isinstance(time_to_close, (int, float)) and time_to_close > bar_seconds:
+                return None, True
+            return close_price, False
+
+        # tif == "opg" (Market-On-Open): fill at the next session opening auction, never retroactively.
+        if now is None:
+            return open_price, False
+
+        session_open, _ = _session_bounds_for_date(now.date())
+        if created_at is not None:
+            created_cmp = _to_same_tz(created_at, now)
+        else:
+            created_cmp = now
+
+        if fill_timestep == "day":
+            if bar_ts is not None:
+                bar_cmp = _to_same_tz(bar_ts, now)
+                if bar_cmp is not None and bar_cmp.date() < now.date():
+                    return None, True
+                if (
+                    bar_cmp is not None
+                    and created_cmp is not None
+                    and bar_cmp.date() == created_cmp.date()
+                    and session_open is not None
+                ):
+                    open_cmp = _to_same_tz(session_open, created_cmp)
+                    if open_cmp is not None and created_cmp > open_cmp:
+                        return None, True
+            return open_price, False
+
+        bar_seconds = 3600.0 if "hour" in fill_timestep else 60.0
+        if session_open is not None:
+            open_cmp = _to_same_tz(session_open, now)
+            if open_cmp is not None:
+                # If submitted strictly after today's open, wait until a later trading session's open.
+                if (
+                    created_cmp is not None
+                    and created_cmp.date() == now.date()
+                    and created_cmp > open_cmp
+                ):
+                    return None, True
+                seconds_from_open = (now - open_cmp).total_seconds()
+                if seconds_from_open < 0 or seconds_from_open >= bar_seconds:
+                    return None, True
+        return open_price, False
+
     def _normalize_time_in_force(self, order: Optional[Order]) -> str:
         value = getattr(order, "time_in_force", None) if order is not None else None
         return str(value or "day").strip().lower().replace("-", "_")
@@ -3417,12 +4536,10 @@ class BacktestingBroker(Broker):
 
     def _timestamps_same_date(self, left: pd.Timestamp, right: pd.Timestamp) -> bool:
         try:
-            if left.tzinfo is not None and right.tzinfo is not None:
-                left = left.tz_convert(right.tzinfo)
+            if right.tzinfo is not None:
+                left = safe_tz_localize(left, right.tzinfo)
             elif left.tzinfo is not None and right.tzinfo is None:
                 left = left.tz_localize(None)
-            elif left.tzinfo is None and right.tzinfo is not None:
-                left = left.tz_localize(right.tzinfo)
         except Exception:
             try:
                 left = left.tz_localize(None) if left.tzinfo is not None else left
@@ -3490,6 +4607,10 @@ class BacktestingBroker(Broker):
                 time_to_close = None
             return bool(time_to_close == 0 or (isinstance(time_to_close, (int, float)) and time_to_close <= 0))
 
+        if tif == "cls":
+            created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now
+            return not self._timestamps_same_order_date(created_at, now, order)
+
         return False
 
     def _cancel_order_if_time_in_force_elapsed(
@@ -3524,6 +4645,43 @@ class BacktestingBroker(Broker):
             except Exception:
                 pass
         self.cancel_order(order)
+        return True
+
+    def _cancel_package_if_leg_time_in_force_elapsed(self, order: Optional[Order], strategy=None) -> bool:
+        """An unfilled package leg that expires takes the whole package with it.
+
+        Package legs (credit/debit/even or market multi-leg orders) fill together or not
+        at all, so one leg reaching its time in force cancels the parent and every leg
+        instead of leaving the other legs working on their own.
+        """
+        if order is None or not getattr(order, "_package_limit_managed_by_parent", False):
+            return False
+        if not order.parent_identifier:
+            return False
+        parent = self.get_tracked_order(order.parent_identifier, use_placeholders=True)
+        if parent is None or not parent.is_active():
+            return False
+        if any(child.is_filled() for child in parent.child_orders or []):
+            return False
+        if not self._order_time_in_force_elapsed(order, include_session_close=False):
+            return False
+        symbol = getattr(getattr(parent, "asset", None), "symbol", "<unknown>")
+        reason = (
+            f"multi-leg package canceled as a whole: time_in_force={getattr(order, 'time_in_force', None)} "
+            "elapsed before any bar had a usable price for every leg"
+        )
+        logger.warning("[FILL][EXPIRE] %s %s: %s at %s", symbol, parent.identifier, reason, self.datetime)
+        if strategy is not None:
+            try:
+                strategy.log_message(f"[FILL][EXPIRE] Order {parent.identifier} for {symbol}: {reason}", color="yellow")
+            except Exception:
+                pass
+        for target in [parent, *(parent.child_orders or [])]:
+            try:
+                target.error_message = reason
+            except Exception:
+                pass
+        self.cancel_order(parent)
         return True
 
     def _cancel_order_if_hard_time_in_force_elapsed(self, order: Optional[Order], strategy=None) -> bool:
@@ -3579,6 +4737,9 @@ class BacktestingBroker(Broker):
         if self._cancel_order_if_time_in_force_elapsed(order, strategy=strategy):
             return True
 
+        if self._cancel_order_on_expired_contract(order, reason, strategy=strategy):
+            return True
+
         symbol = getattr(getattr(order, "asset", None), "symbol", getattr(order, "asset", "<unknown>"))
         identifier = getattr(order, "identifier", getattr(order, "id", "<unknown>"))
         logger.warning(
@@ -3596,6 +4757,43 @@ class BacktestingBroker(Broker):
                 )
             except Exception:
                 pass
+        return True
+
+    def _cancel_order_on_expired_contract(self, order: Order, reason: str, strategy=None) -> bool:
+        """Cancel a working order whose dated futures contract has expired.
+
+        No bar can arrive for a contract after its last trading day, so the order could never
+        fill; leaving it working kept it pending for the rest of the run.
+        """
+        asset = getattr(order, "asset", None)
+        if self._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
+            return False
+        expiration = getattr(asset, "expiration", None)
+        if expiration is None:
+            return False
+        if isinstance(expiration, datetime):
+            expiration = expiration.date()
+        now = self.datetime
+        try:
+            now = now.astimezone(LUMIBOT_DEFAULT_PYTZ)
+        except Exception:
+            pass
+        if now.date() <= expiration:
+            return False
+
+        symbol = getattr(asset, "symbol", asset)
+        identifier = getattr(order, "identifier", getattr(order, "id", "<unknown>"))
+        message = (
+            f"Order {identifier} for {symbol} canceled: contract {symbol} {expiration.isoformat()} "
+            f"expired on {expiration.isoformat()} and has no bars after that ({reason})"
+        )
+        logger.warning("[FILL][CANCEL] %s", message)
+        if strategy is not None:
+            try:
+                strategy.log_message(f"[FILL][CANCEL] {message}", color="yellow")
+            except Exception:
+                pass
+        self.cancel_order(order)
         return True
 
     def _cancel_unfilled_immediate_time_in_force(
@@ -3649,6 +4847,12 @@ class BacktestingBroker(Broker):
 
     def _quote_matches_current_execution_bar(self, quote, order: Order, timestep: Optional[str] = None) -> bool:
         raw = getattr(quote, "raw_data", None)
+        source_timestep = getattr(getattr(self, "data_source", None), "_timestep", None)
+        execution_timestep = self._resolve_order_fill_timestep(order, source_timestep)
+        # A daily quote must not bypass the current intraday execution contract
+        # merely by labeling its own stale observation as a daily bar.
+        if source_timestep == "day" and self._requires_current_execution_bar(order, execution_timestep):
+            timestep = execution_timestep
         if timestep is None and isinstance(raw, dict):
             timestep = raw.get("bar_timestep")
         timestep = timestep or getattr(getattr(self, "data_source", None), "_timestep", None) or "minute"
@@ -3659,13 +4863,42 @@ class BacktestingBroker(Broker):
         if source_timestamp is None:
             return False
 
+        if (
+            source_timestep == "day"
+            and isinstance(raw, dict)
+            and raw.get("bar_timestep") == "day"
+            and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"stock", "equity"}
+            and order.order_type in (Order.OrderType.MARKET, Order.OrderType.LIMIT)
+            and self._daily_stock_execution_state(order, source_timestamp) != "closed"
+        ):
+            return False
+
         return self._execution_bar_matches_datetime(source_timestamp, self.datetime, timestep)
+
+    def _daily_stock_execution_state(self, order: Order, bar_dt) -> str:
+        """Daily OHLC is open-only until its actual calendar session closes."""
+        bar_ts, now = self._coerce_timestamps_for_execution_check(bar_dt, self.datetime)
+        if bar_ts is None or now is None or bar_ts.date() != now.date():
+            return "unavailable"
+        days = getattr(self, "_trading_days", None)
+        if days is not None and "market_open" in days:
+            for close_time, open_time in zip(days.index, days["market_open"]):
+                opening, clock = self._coerce_timestamps_for_execution_check(open_time, now)
+                closing, _ = self._coerce_timestamps_for_execution_check(close_time, now)
+                if opening is None or closing is None or opening.date() != bar_ts.date():
+                    continue
+                if clock < opening:
+                    return "unavailable"
+                return "closed" if clock >= closing else "forming"
+        # Without a known close, do not infer that the completed range is available.
+        return "forming"
 
     def _fast_get_bid_ask_for_fill(
         self,
         asset: Asset,
         quote: Optional[Asset],
         exchange: Optional[str] = None,
+        timestep: Optional[str] = None,
     ) -> tuple[Optional[float], Optional[float]]:
         """Fast-path for bid/ask retrieval in backtesting order fills.
 
@@ -3691,7 +4924,7 @@ class BacktestingBroker(Broker):
             return None, None
 
         # Match IBKR's `get_quote()` special-case for crypto at midnight: use the daily series.
-        timestep = getattr(data_source, "_timestep", None) or "minute"
+        timestep = timestep or getattr(data_source, "_timestep", None) or "minute"
         if (
             self._normalize_asset_type(getattr(asset, "asset_type", "")) == "crypto"
             and now.hour == 0
@@ -3793,6 +5026,16 @@ class BacktestingBroker(Broker):
                 return None, None
             bid = bid_line.dataline[i]
             ask = ask_line.dataline[i]
+            # Trades history may synthesize both quote sides from the bar close.
+            # Match Data.get_quote: that close is unknown while the bar forms.
+            # Keep genuine bid/ask values, but price derived quotes at its open.
+            if data_obj._intraday_state_at(i, now) == "forming":
+                close_line = data_obj.datalines.get("close")
+                open_line = data_obj.datalines.get("open")
+                if close_line is not None and open_line is not None:
+                    close = close_line.dataline[i]
+                    if bid == close and ask == close:
+                        bid = ask = open_line.dataline[i]
         except Exception:
             return None, None
 
@@ -3836,13 +5079,31 @@ class BacktestingBroker(Broker):
     def _resolve_order_fill_timestep(self, order: Optional[Order], default_timestep: Optional[str]) -> str:
         """Resolve the OHLC timestep for pending-order fills.
 
-        The default remains the data source timestep. The narrow exception is the
+        Stock market/limit orders under daily cadence use matching intraday data when
+        already loaded; this selection never requests a new data resolution.
+        Daily-only data and other order types retain their existing behavior.
+        The other exception is the
         IBKR stock/index daily-data contract: routed/direct IBKR stock and index
         backtests explicitly prefer native daily bars so a warmed minute frame
         cannot satisfy daily lookups. If an intraday series is already loaded for
         the same asset, preserve the data source's intraday timestep.
         """
         fallback = str(default_timestep or "minute")
+        if order is not None and order.order_type in (Order.OrderType.MARKET, Order.OrderType.LIMIT) and self._normalize_asset_type(
+            getattr(order.asset, "asset_type", "")
+        ) in {"stock", "equity"}:
+            try:
+                _, default_unit = parse_timestep_qty_and_unit(fallback)
+                if default_unit == "day":
+                    intraday = []
+                    for timestep in self._loaded_order_fill_timesteps(order):
+                        quantity, unit = parse_timestep_qty_and_unit(timestep)
+                        if unit in {"minute", "hour"}:
+                            intraday.append((quantity * (60 if unit == "hour" else 1), timestep))
+                    if intraday:
+                        return min(intraday)[1]
+            except (TypeError, ValueError):
+                pass
         if not self._should_use_native_day_stock_index_fill(order):
             return fallback
 
@@ -3893,17 +5154,28 @@ class BacktestingBroker(Broker):
         return bool(getattr(data_source, "PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX", False))
 
     def _has_loaded_order_fill_series(self, order: Optional[Order], units: set[str]) -> bool:
+        normalized_units = {str(unit).strip().lower() for unit in units}
+        for timestep in self._loaded_order_fill_timesteps(order):
+            try:
+                _, unit = parse_timestep_qty_and_unit(timestep)
+            except Exception:
+                unit = timestep
+            if str(unit or "").strip().lower() in normalized_units:
+                return True
+        return False
+
+    def _loaded_order_fill_timesteps(self, order: Optional[Order]) -> list[str]:
         data_source = getattr(self, "data_source", None)
         store = getattr(data_source, "_data_store", None)
         if order is None or not isinstance(store, dict):
-            return False
+            return []
 
         order_asset = getattr(order, "asset", None)
         if order_asset is None:
-            return False
+            return []
 
         order_quote = getattr(order, "quote", None)
-        normalized_units = {str(unit).strip().lower() for unit in units}
+        timesteps = []
 
         for key, data_obj in store.items():
             key_asset = None
@@ -3924,17 +5196,16 @@ class BacktestingBroker(Broker):
             if order_quote is not None and key_quote is not None and key_quote != order_quote:
                 continue
 
-            timestep = key_timestep or getattr(data_obj, "timestep", None)
-            try:
-                _, unit = parse_timestep_qty_and_unit(str(timestep))
-                unit = str(unit or "").strip().lower()
-            except Exception:
-                unit = str(timestep or "").strip().lower()
-
-            if unit in normalized_units:
-                return True
-
-        return False
+            timestep = key_timestep or self._execution_timestep_for_data_obj(data_obj)
+            if key_timestep in {"minute", "hour"}:
+                native = self._execution_timestep_for_data_obj(data_obj, key_timestep)
+                try:
+                    if parse_timestep_qty_and_unit(native)[1] == key_timestep:
+                        timestep = native
+                except (TypeError, ValueError):
+                    pass
+            timesteps.append(timestep)
+        return timesteps
 
     def _is_option_asset(self, asset) -> bool:
         if asset is None:
@@ -4453,9 +5724,10 @@ class BacktestingBroker(Broker):
             net_bid = 0.0
             net_ask = 0.0
             order_side = "buy" if order.is_buy_order() else "sell"
+            _, ratios = get_multileg_quantity_units(leg.quantity for leg in order.child_orders)
             if audit_enabled:
                 legs_audit = []
-            for leg in order.child_orders:
+            for leg, ratio in zip(order.child_orders, ratios):
                 try:
                     quote = self.get_quote(leg.asset, quote=leg.quote)
                 except Exception:
@@ -4479,6 +5751,8 @@ class BacktestingBroker(Broker):
                 if leg_bid is None or leg_ask is None:
                     net_bid = net_ask = None
                     break
+                leg_bid *= ratio
+                leg_ask *= ratio
                 if order_side == "buy":
                     if leg.is_buy_order():
                         net_bid += leg_bid
@@ -4508,6 +5782,8 @@ class BacktestingBroker(Broker):
 
             bid = self._coerce_price(getattr(quote, "bid", None)) if quote is not None else None
             ask = self._coerce_price(getattr(quote, "ask", None)) if quote is not None else None
+            q_raw = getattr(quote, "raw_data", None) if quote is not None else None
+            used_synthetic_quote = bool(isinstance(q_raw, dict) and q_raw.get("synthetic_quote") is True)
 
         if bid is None or ask is None or self._is_invalid_price(bid) or self._is_invalid_price(ask):
             if not state.get("missing_quote_warned", False):
@@ -4575,7 +5851,11 @@ class BacktestingBroker(Broker):
             else getattr(order.asset, "multiplier", 1)
         ) or 1
         order.trade_slippage = abs(fill_price - mid) * float(order.quantity) * multiplier
-        setattr(order, "_price_source", "smart_limit")
+        is_synthetic_fill = bool(locals().get("used_synthetic_quote", False))
+        price_source_label = "estimated_smart_limit" if is_synthetic_fill else "smart_limit"
+        setattr(order, "_price_source", price_source_label)
+        if is_synthetic_fill:
+            self._record_fill_price_source("estimated")
         if audit_enabled:
             payload: dict[str, Any] = {
                 "fill.model": "smart_limit_net" if order.order_class is Order.OrderClass.MULTILEG else "smart_limit",
@@ -4616,8 +5896,9 @@ class BacktestingBroker(Broker):
         legs = []
         total_slack = 0.0
         net_mid = 0.0
+        _, leg_ratios = get_multileg_quantity_units(leg.quantity for leg in order.child_orders)
 
-        for leg in order.child_orders:
+        for leg, leg_ratio in zip(order.child_orders, leg_ratios):
             try:
                 quote = self.get_quote(leg.asset, quote=leg.quote)
             except Exception:
@@ -4629,10 +5910,10 @@ class BacktestingBroker(Broker):
 
             leg_mid = round(compute_mid(bid, ask), 6)
             slack = max(0.0, (ask - bid) / 2.0)
-            total_slack += slack
+            total_slack += leg_ratio * slack
 
             sign = 1.0 if (leg.is_buy_order() if side == "buy" else leg.is_sell_order()) else -1.0
-            net_mid += sign * leg_mid
+            net_mid += leg_ratio * sign * leg_mid
 
             legs.append({"order": leg, "bid": bid, "ask": ask, "mid": leg_mid, "slack": slack})
 
@@ -4700,11 +5981,1432 @@ class BacktestingBroker(Broker):
 
         return True
 
+    def _execution_bar_request(self, data_source_name):
+        """Timeshift and history kwargs that fetch the bar an order executes on."""
+        # Negative deltas here are intentional: _pull_source_symbol_bars subtracts the offset, so
+        # passing -1 minute yields an effective +1 minute guard that keeps us on the previously
+        # completed bar. See tests/*_lookahead for regression coverage.
+        timeshift = timedelta(minutes=-1)
+        execution_bar_kwargs = {}
+        if data_source_name == "CCXT":
+            # Research history excludes the unclosed CCXT candle. Execution
+            # alone requests the current interval to simulate its open/range.
+            # The timestamp check below still rejects future/sparse-gap bars.
+            bar_duration, _ = DataSourceBacktesting.convert_timestep_str_to_timedelta(
+                getattr(self.data_source, "_timestep", None) or "minute"
+            )
+            timeshift = -bar_duration
+        elif data_source_name in {"DATABENTO", "DATABENTO_POLARS"}:
+            # DataBento feeds can skip minutes around maintenance windows. Giving it a two-minute
+            # cushion mirrors the legacy Polygon behaviour and avoids falling through gaps.
+            timeshift = timedelta(minutes=-2)
+        elif data_source_name == "YAHOO":
+            # Yahoo daily bars are stamped at the close (16:00). A one-day backstep keeps fills on
+            # the previous session so we never peek at the in-progress bar.
+            timeshift = timedelta(days=-1)
+        elif data_source_name == "ALPACA":
+            # Alpaca minute bars line up with our clock already; no offset needed.
+            timeshift = None
+            # Execution is simulated on the bar that starts now (market orders at its
+            # open, limit and stop orders against its range), the same bar the Pandas
+            # path reads with timeshift=-1. AlpacaBacktesting history returns finished
+            # bars only in environment mode (the BotSpot path), so ask for the current
+            # bar explicitly. The timestamp check below still rejects a bar that is not
+            # current where the fill policy requires one (options). The fill never needs
+            # bars from before the backtest window, so it does not reach back for them.
+            execution_bar_kwargs["remove_incomplete_current_bar"] = False
+            execution_bar_kwargs["_extend_history"] = False
+
+        return timeshift, execution_bar_kwargs
+
+    @staticmethod
+    def _signed_package_limit(order_type, limit_price) -> Optional[float]:
+        """Signed net limit per package unit: a debit is positive, a credit is negative."""
+        kind = str(getattr(order_type, "value", order_type) or "").lower()
+        if kind not in {"credit", "debit", "even"}:
+            return None
+        if kind == "even":
+            return 0.0
+        if limit_price is None:
+            return None
+        return -abs(float(limit_price)) if kind == "credit" else abs(float(limit_price))
+
+    # ------------------------------------------------------------------
+    # Fill prices for options: quote, trade, or a marked model estimate
+    # ------------------------------------------------------------------
+    # Option contracts trade thinly, so a contract often has no trade in the minute an order
+    # should fill. Reusing an older trade as the fill price makes fills depend on whenever each
+    # contract happened to print next, which for multi-leg orders meant legs filled minutes or
+    # days apart. The rule is: a fill price always belongs to the fill bar.
+    #   1. a real bid/ask stamped on that bar (ask for buys, bid for sells), else
+    #   2. a real trade in that bar (the bar's open), else
+    #   3. a Black-Scholes estimate: underlying price in that bar, volatility from a smile
+    #      fitted across the expiration's recent trades when those contracts are in memory
+    #      (see _chain_option_estimate_now), otherwise implied volatility backed out
+    #      from the contract's most recent real trade (any age; if it never traded, the nearest
+    #      strike with the same expiry and right). The estimate is used as computed and is
+    #      marked price_source="estimated" in the trade log. An optional spread penalty
+    #      (off by default) can be set with the environment variable below.
+    OPTION_ESTIMATE_PENALTY_ENV = "LUMIBOT_BACKTEST_OPTION_ESTIMATE_PENALTY_PCT"
+    OPTION_ESTIMATE_PENALTY_DEFAULT_PCT = 0.0
+    OPTION_ESTIMATE_MIN_PENALTY = 0.01
+    OPTION_IV_LOOKBACK_MINUTE_BARS = 1950  # about five regular sessions
+    OPTION_IV_LOOKBACK_DAY_BARS = 30
+    OPTION_IV_NEIGHBOR_STRIKES = 6
+
+    def _option_estimate_penalty_pct(self) -> float:
+        raw = os.environ.get(self.OPTION_ESTIMATE_PENALTY_ENV)
+        if raw is None or str(raw).strip() == "":
+            return self.OPTION_ESTIMATE_PENALTY_DEFAULT_PCT
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring invalid %s=%r; using %s",
+                self.OPTION_ESTIMATE_PENALTY_ENV,
+                raw,
+                self.OPTION_ESTIMATE_PENALTY_DEFAULT_PCT,
+            )
+            return self.OPTION_ESTIMATE_PENALTY_DEFAULT_PCT
+
+    def _penalized_estimate(self, estimate: float, is_buy: bool) -> float:
+        """The model value as computed, or with the optional penalty (buys pay more, sells receive less)."""
+        pct = self._option_estimate_penalty_pct()
+        if pct <= 0:
+            return float(estimate)
+        penalty = max(abs(estimate) * pct / 100.0, self.OPTION_ESTIMATE_MIN_PENALTY)
+        return float(estimate + penalty) if is_buy else max(0.0, float(estimate - penalty))
+
+    def _record_fill_price_source(self, source: Optional[str]) -> None:
+        if not source:
+            return
+        counts = getattr(self, "_option_fill_price_counts", None)
+        if counts is None:
+            counts = {}
+            self._option_fill_price_counts = counts
+        counts[source] = counts.get(source, 0) + 1
+
+    def _recent_real_bars(self, asset, quote, length: int, *, allow_extend_history: bool = False):
+        """Recent bars up to and including the current bar, padding rows dropped.
+
+        Returns a frame indexed by tz-aware bar start, or None. Nothing after the current
+        backtest time is returned.
+
+        The answer for one (asset, quote, length) cannot change while the backtest clock stays
+        on one bar, yet the fill and valuation paths ask for it many times per bar (every leg of
+        every pending package, every estimate step, every valuation row). It is read once per
+        bar and reused. Callers only read the returned frame. "No bars" is remembered too; a
+        lookup that raised is not, so it is tried again exactly as before.
+        """
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
+        now_key = self.datetime
+        memo = getattr(self, "_recent_real_bars_memo", None)
+        if memo is None or memo[0] != now_key:
+            memo = (now_key, {})
+            self._recent_real_bars_memo = memo
+        try:
+            key = (
+                (asset, quote, int(length), timestep, "ext")
+                if allow_extend_history
+                else (asset, quote, int(length), timestep)
+            )
+            hit = memo[1].get(key)
+        except TypeError:  # an unhashable asset: no reuse
+            key, hit = None, None
+        if hit is not None:
+            return None if hit is _NO_RECENT_BARS else hit
+        frame, cacheable = self._read_recent_real_bars(
+            asset, quote, length, timestep, allow_extend_history=allow_extend_history
+        )
+        if key is not None and cacheable:
+            memo[1][key] = _NO_RECENT_BARS if frame is None else frame
+        return frame
+
+    def _read_recent_real_bars(
+        self, asset, quote, length: int, timestep: str, *, allow_extend_history: bool = False
+    ):
+        lookup_asset = asset if getattr(asset, "asset_type", None) != "crypto" else (asset, quote)
+        source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
+        try:
+            if source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
+                timeshift, kwargs = self._execution_bar_request(source_name)
+                if allow_extend_history and bool(getattr(self.data_source, "_history_before_start", False)):
+                    kwargs.pop("_extend_history", None)
+                bars = self.data_source.get_historical_prices(
+                    asset=lookup_asset, length=max(1, int(length)), quote=quote, timeshift=timeshift, **kwargs
+                )
+            else:
+                bars = self.data_source.get_historical_prices(
+                    asset=lookup_asset, length=max(3, int(length) + 1), quote=quote, timeshift=-1, timestep=timestep
+                )
+        except Exception:
+            return None, False
+        df = getattr(bars, "df", None)
+        if df is None or df.empty:
+            return None, True
+        now = pd.Timestamp(self.datetime)
+        index = pd.DatetimeIndex(df.index)
+        if index.tz is None:
+            index = safe_tz_localize(index, now.tz or "America/New_York")
+        if now.tz is None:
+            now = safe_tz_localize(now, index.tz)
+        frame = df.copy()
+        frame.index = index.tz_convert(now.tz)
+        if "bar_is_observed" in frame.columns:
+            observed = frame["bar_is_observed"].map(lambda v: True if v != v else bool(v))
+            frame = frame[observed.astype(bool)]
+        if timestep == "day":
+            frame = frame[[ts.date() <= now.date() for ts in frame.index]]
+        else:
+            frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
+        return (frame if not frame.empty else None), True
+
+    def _bar_matches_now(self, ts) -> bool:
+        now = pd.Timestamp(self.datetime)
+        ts = pd.Timestamp(ts)
+        if now.tz is None and ts.tz is not None:
+            now = safe_tz_localize(now, ts.tz)
+        elif now.tz is not None and ts.tz is not None:
+            ts = ts.tz_convert(now.tz)
+        if str(getattr(self.data_source, "_timestep", "minute")) == "day":
+            return ts.date() == now.date()
+        if ts.tzinfo is not None and now.tzinfo is not None:
+            return (ts.value // 60_000_000_000) == (now.value // 60_000_000_000)
+        return safe_tz_floor(ts, "min") == safe_tz_floor(now, "min")
+
+    def _bars_match_now(self, index) -> np.ndarray:
+        """``_bar_matches_now`` for every timestamp of an index at once (same rule, one pass)."""
+        index = pd.DatetimeIndex(index)
+        if len(index) == 0:
+            return np.zeros(0, dtype=bool)
+        now = pd.Timestamp(self.datetime)
+        if index.tz is not None:
+            if now.tz is None:
+                now = safe_tz_localize(now, index.tz)
+            else:
+                index = index.tz_convert(now.tz)
+        elif now.tz is not None:
+            # Naive bar times against an aware clock: the scalar rule compares them as given.
+            return np.array([self._bar_matches_now(ts) for ts in index], dtype=bool)
+        if str(getattr(self.data_source, "_timestep", "minute")) == "day":
+            target = now.date()
+            return np.array([d == target for d in index.date], dtype=bool)
+        if index.tz is not None and now.tzinfo is not None:
+            try:
+                ns_index = index.as_unit("ns")
+            except (AttributeError, TypeError):
+                ns_index = index
+            except Exception:
+                ns_index = None
+            if ns_index is not None:
+                return np.asarray((ns_index.asi8 // 60_000_000_000) == (now.value // 60_000_000_000), dtype=bool)
+        return np.asarray(safe_tz_floor(index, "min") == safe_tz_floor(now, "min"), dtype=bool)
+
+    def _current_broker_datetime_ns(self) -> Optional[int]:
+        dt = self.datetime
+        if dt is None or getattr(dt, "tzinfo", None) is None:
+            return None
+        cached = getattr(self, "_cached_broker_dt_ns", None)
+        if cached is not None and (
+            cached[0] is dt
+            or (
+                cached[0] == dt
+                and getattr(cached[0], "fold", 0) == getattr(dt, "fold", 0)
+                and cached[0].utcoffset() == dt.utcoffset()
+            )
+        ):
+            return cached[1]
+        ns = int(pd.Timestamp(dt).value)
+        self._cached_broker_dt_ns = (dt, ns)
+        return ns
+
+    def _leg_bar_open_now(self, leg) -> Optional[float]:
+        """Open of a real (observed) bar starting at the current backtest time, else None.
+
+        Calendar padding rows (forward-filled copies of an earlier print) are never used.
+        """
+        # PERF: minute feeds that expose raw numpy arrays (e.g. AlpacaBacktesting) resolve
+        # the current-minute bar open directly without building a Bars object, copying a
+        # DataFrame, or running DatetimeIndex.floor("min") on every get_quote() call.
+        # Request length=3 so the cached tuple is shared with option_marks_for_valuation().
+        if str(getattr(self.data_source, "_timestep", "minute")) == "minute":
+            now_ns = self._current_broker_datetime_ns()
+            if now_ns is not None:
+                minute_bucket = now_ns // 60_000_000_000
+                arrays_full = self._valuation_arrays_full(leg.asset, leg.quote, 3, minute_bucket)
+                if arrays_full is not None:
+                    stamps, opens, _closes = arrays_full
+                    if len(stamps) == 0 or (int(stamps[-1]) // 60_000_000_000) != minute_bucket:
+                        return None
+                    raw_open = opens[-1].item() if hasattr(opens[-1], "item") else opens[-1]
+                    price = self._coerce_price(raw_open)
+                    if price is None or self._is_invalid_price(price):
+                        return None
+                    return float(price)
+
+        frame = self._recent_real_bars(leg.asset, leg.quote, 2)
+        if frame is None or not self._bar_matches_now(frame.index[-1]):
+            return None
+        price = self._coerce_price(frame["open"].iloc[-1])
+        if price is None or self._is_invalid_price(price):
+            return None
+        return float(price)
+
+    def _quote_price_now(self, order) -> Optional[float]:
+        prev_suppress = getattr(self, "_suppress_synthetic_option_quote", False)
+        self._suppress_synthetic_option_quote = True
+        try:
+            quote = self.get_quote(order.asset, quote=order.quote)
+        except Exception:
+            return None
+        finally:
+            self._suppress_synthetic_option_quote = prev_suppress
+        if quote is None or not self._quote_matches_current_execution_bar(quote, order):
+            return None
+        raw_meta = getattr(quote, "raw_data", None)
+        if isinstance(raw_meta, dict) and raw_meta.get("synthetic_quote"):
+            return None
+        price = self._coerce_price(getattr(quote, "ask" if order.is_buy_order() else "bid", None))
+        if price is None or self._is_invalid_price(price):
+            return None
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            return None
+        return price if math.isfinite(price) else None
+
+    def _option_underlying_asset(self, asset):
+        underlying = getattr(asset, "underlying_asset", None)
+        if underlying is not None:
+            return underlying
+        return Asset(symbol=asset.symbol, asset_type=Asset.AssetType.STOCK)
+
+    def _option_years_to_expiry(self, asset, when) -> Optional[float]:
+        expiration = getattr(asset, "expiration", None)
+        if expiration is None:
+            return None
+        exp_key = (expiration.year, expiration.month, expiration.day)
+        exp_cache = getattr(self, "_option_expiry_close_ns_cache", None)
+        if exp_cache is None:
+            exp_cache = {}
+            self._option_expiry_close_ns_cache = exp_cache
+        expiry_close_ns = exp_cache.get(exp_key)
+        if expiry_close_ns is None:
+            expiry_close = safe_tz_localize(
+                pd.Timestamp(datetime(exp_key[0], exp_key[1], exp_key[2], 16, 0)),
+                "America/New_York",
+            )
+            expiry_close_ns = int(expiry_close.value)
+            if len(exp_cache) > 4096:
+                exp_cache.clear()
+            exp_cache[exp_key] = expiry_close_ns
+
+        if getattr(when, "tzinfo", None) is not None:
+            if when is self.datetime or when == self.datetime:
+                when_ns = self._current_broker_datetime_ns()
+            else:
+                when_ns = int(pd.Timestamp(when).value)
+        else:
+            when_ns = int(safe_tz_localize(pd.Timestamp(when), "America/New_York").value)
+        if when_ns is None:
+            when_ns = int(safe_tz_localize(pd.Timestamp(when), "America/New_York").value)
+        seconds = (expiry_close_ns - when_ns) / 1e9
+        if seconds <= 0:
+            return None
+        return seconds / (365.0 * 86400.0)
+
+    # The newest real trade is looked for in the newest few bars first, then in the full
+    # lookback. The newest few bars are the newest part of the full lookback, so the answer is
+    # the same; a contract that traded recently no longer needs (and on data sources that load
+    # history lazily, no longer loads) a week of bars.
+    OPTION_IV_FIRST_LOOK_MINUTE_BARS = 60
+    OPTION_IV_FIRST_LOOK_DAY_BARS = 5
+
+    def _last_real_trade(self, asset, quote, before_now: bool = True, allow_extend_history: bool = False):
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
+        if timestep == "day":
+            lookbacks = (self.OPTION_IV_FIRST_LOOK_DAY_BARS, self.OPTION_IV_LOOKBACK_DAY_BARS)
+        else:
+            lookbacks = (self.OPTION_IV_FIRST_LOOK_MINUTE_BARS, self.OPTION_IV_LOOKBACK_MINUTE_BARS)
+        for lookback in sorted(set(int(n) for n in lookbacks if n)):
+            if allow_extend_history:
+                try:
+                    frame = self._recent_real_bars(asset, quote, lookback, allow_extend_history=True)
+                except TypeError:
+                    frame = self._recent_real_bars(asset, quote, lookback)
+            else:
+                frame = self._recent_real_bars(asset, quote, lookback)
+            if frame is None:
+                if lookback == max(lookbacks):
+                    return None
+                continue
+            if before_now:
+                frame = frame[~self._bars_match_now(frame.index)]
+            for ts, close in zip(reversed(frame.index), reversed(frame["close"].tolist())):
+                price = self._coerce_price(close)
+                if price is not None and not self._is_invalid_price(price) and float(price) > 0:
+                    return ts, float(price)
+        return None
+
+    def _read_underlying_reference_bars(self, underlying, quote, lookback: int, timestep: str, target_ts=None):
+        """Read underlying bars for option-IV lookup, anchored to ``target_ts`` when older than the initial window.
+
+        Uses the same no-lookahead <= now filtering as ``_read_recent_real_bars``, drops
+        ``_extend_history=False`` when the data source supports ``history_before_start`` (so a
+        day-1 option trade from just before ``datetime_start`` can resolve its matching underlying
+        close), anchors Alpaca reads directly to ``target_ts`` via ``timeshift`` (or widens daily
+        lookback on other sources) when an illiquid option's last print is older than 30 underlying
+        sessions, and clamps ``length`` cleanly when a short explicit-config window holds fewer bars.
+        """
+        now_key = self.datetime
+        now = pd.Timestamp(self.datetime)
+        target = pd.Timestamp(target_ts) if target_ts is not None else None
+        if target is not None:
+            if now.tz is not None and target.tz is None:
+                target = safe_tz_localize(target, now.tz)
+            elif now.tz is not None and target.tz is not None:
+                target = target.tz_convert(now.tz)
+            elif now.tz is None and target.tz is not None:
+                now = safe_tz_localize(now, target.tz)
+        gap_td = max(pd.Timedelta(0), now - target) if target is not None else pd.Timedelta(0)
+
+        memo = getattr(self, "_recent_real_bars_memo", None)
+        if memo is None or memo[0] != now_key:
+            memo = (now_key, {})
+            self._recent_real_bars_memo = memo
+        try:
+            target_key = int(target.value) if target is not None else None
+            cache_key = (underlying, quote, int(lookback), timestep, "ref", target_key)
+            hit = memo[1].get(cache_key)
+        except TypeError:
+            cache_key, hit = None, None
+        if hit is not None:
+            return None if hit is _NO_RECENT_BARS else hit
+
+        lookup_asset = underlying if getattr(underlying, "asset_type", None) != "crypto" else (underlying, quote)
+        source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
+        allow_extend = bool(getattr(self.data_source, "_history_before_start", False))
+
+        anchor_alpaca = source_name == "ALPACA" and target is not None and gap_td > pd.Timedelta(0)
+        if anchor_alpaca:
+            req_len = min(max(1, int(lookback)), 5)
+        elif timestep == "day" and target is not None and gap_td > pd.Timedelta(0):
+            gap_days = int(math.ceil(gap_td.total_seconds() / 86400.0)) + 5
+            req_len = max(int(lookback), min(self.OPTION_IV_LOOKBACK_MINUTE_BARS, gap_days))
+        else:
+            req_len = max(1, int(lookback))
+
+        def _fetch(fetch_len: int):
+            if source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}:
+                timeshift, kwargs = self._execution_bar_request(source_name)
+                if allow_extend:
+                    kwargs.pop("_extend_history", None)
+                if anchor_alpaca:
+                    timeshift = gap_td.to_pytimedelta()
+                return self.data_source.get_historical_prices(
+                    asset=lookup_asset, length=max(1, int(fetch_len)), quote=quote, timeshift=timeshift, **kwargs
+                )
+            return self.data_source.get_historical_prices(
+                asset=lookup_asset, length=max(3, int(fetch_len) + 1), quote=quote, timeshift=-1, timestep=timestep
+            )
+
+        bars = None
+        for _ in range(8):
+            try:
+                bars = _fetch(req_len)
+                break
+            except ValueError as exc:
+                # Short explicit-config windows can hold fewer bars than the full IV lookback.
+                # Clamp to the reported available bar count (or halve) so we still use the
+                # real bars that exist in the window instead of dropping synthetic pricing.
+                msg = str(exc)
+                if "not found in the dataset" in msg or "exceeds the dataset range" in msg:
+                    break
+                next_len = None
+                if "only " in msg and " available" in msg:
+                    try:
+                        avail = int(msg.split("only ", 1)[1].split(" ", 1)[0])
+                        if 0 < avail < req_len:
+                            next_len = avail
+                    except (TypeError, ValueError):
+                        next_len = None
+                if next_len is None and req_len > 1:
+                    next_len = max(1, req_len // 2)
+                if next_len is None or next_len >= req_len:
+                    break
+                req_len = next_len
+            except Exception:
+                return None
+
+        df = getattr(bars, "df", None)
+        if df is None or df.empty:
+            if cache_key is not None:
+                memo[1][cache_key] = _NO_RECENT_BARS
+            return None
+        index = pd.DatetimeIndex(df.index)
+        if index.tz is None:
+            index = safe_tz_localize(index, now.tz or "America/New_York")
+        if now.tz is None:
+            now = safe_tz_localize(now, index.tz)
+        frame = df.copy()
+        frame.index = index.tz_convert(now.tz)
+        if "bar_is_observed" in frame.columns:
+            observed = frame["bar_is_observed"].map(lambda v: True if v != v else bool(v))
+            frame = frame[observed.astype(bool)]
+        if timestep == "day":
+            frame = frame[[t.date() <= now.date() for t in frame.index]]
+        else:
+            frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
+        result = frame if not frame.empty else None
+        if cache_key is not None:
+            memo[1][cache_key] = _NO_RECENT_BARS if result is None else result
+        return result
+
+    def _underlying_price_at(self, underlying, quote, ts) -> Optional[float]:
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
+        lookback = (
+            self.OPTION_IV_LOOKBACK_DAY_BARS
+            if timestep == "day"
+            else self.OPTION_IV_LOOKBACK_MINUTE_BARS
+        )
+        frame = self._recent_real_bars(underlying, quote, lookback)
+        ts_val = pd.Timestamp(ts)
+
+        def _extract_prior(bars_frame):
+            if bars_frame is None or bars_frame.empty:
+                return None
+            target = ts_val
+            if target.tz is not None and bars_frame.index.tz is not None:
+                target = target.tz_convert(bars_frame.index.tz)
+            elif target.tz is None and bars_frame.index.tz is not None:
+                target = safe_tz_localize(target, bars_frame.index.tz)
+            prior = bars_frame[bars_frame.index <= target]
+            if prior.empty:
+                return None
+            price = self._coerce_price(prior["close"].iloc[-1])
+            return None if price is None or self._is_invalid_price(price) else float(price)
+
+        price = _extract_prior(frame)
+        if price is not None:
+            return price
+        ref_frame = self._read_underlying_reference_bars(underlying, quote, lookback, timestep, target_ts=ts_val)
+        return _extract_prior(ref_frame)
+
+    def _neighbor_option_strikes(self, asset) -> list:
+        underlying = self._option_underlying_asset(asset)
+        try:
+            chains = self.data_source.get_chains(underlying)
+        except Exception:
+            return []
+        try:
+            by_right = (chains or {}).get("Chains", {}) if isinstance(chains, dict) else chains["Chains"]
+            side = by_right.get(str(asset.right).upper()) or by_right.get(str(asset.right).lower()) or {}
+            expiration = asset.expiration
+            strikes = side.get(expiration) or side.get(str(expiration)) or side.get(expiration.isoformat()) or []
+        except Exception:
+            return []
+        own = float(asset.strike)
+        others = sorted({float(s) for s in strikes if float(s) != own}, key=lambda s: abs(s - own))
+        return others[: self.OPTION_IV_NEIGHBOR_STRIKES]
+
+    # ------------------------------------------------------------------
+    # Chain-based estimate: a volatility smile from the other contracts of the expiration
+    # ------------------------------------------------------------------
+    # When minute trade bars of enough other contracts of the same expiration are ALREADY in
+    # memory, the estimate uses a smoothed volatility smile fitted from all of them
+    # (lumibot.tools.option_price_estimate) instead of only the contract's own last trade.
+    # Nothing is fetched for this: a backtest that loaded only its own legs keeps the
+    # own-trade model. Only trade bars that ended before the current bar are read.
+    OPTION_CHAIN_MIN_OTHER_CONTRACTS = 5
+    OPTION_CHAIN_SESSION_MINUTES = 390
+    OPTION_CHAIN_PARITY_MINUTES = 15
+    OPTION_CHAIN_SOURCES = frozenset({"smile", "smile_parity", "smile_other_side", "neighbor"})
+
+    def _loaded_option_contracts(self, asset) -> list:
+        """(contract, minute data) pairs of the same underlying and expiration held in memory.
+
+        A data source that keeps its option trade bars outside a store of ``Data`` objects lists
+        them itself with ``loaded_option_minute_frames(asset)``: (contract, minute trade frame)
+        pairs it already holds, never fetching. Without that method the ``Data`` store is read.
+        """
+        lister = getattr(self.data_source, "loaded_option_minute_frames", None)
+        if callable(lister):
+            try:
+                listed = lister(asset) or []
+            except Exception:
+                logger.debug("Listing loaded option contracts failed; using the contract's own trade", exc_info=True)
+                listed = []
+            if listed:
+                return [
+                    (contract, SimpleNamespace(df=frame, timestep="minute"))
+                    for contract, frame in listed
+                    if self._is_option_asset(contract)
+                    and getattr(contract, "strike", None) is not None
+                    and getattr(contract, "right", None) is not None
+                    and isinstance(frame, pd.DataFrame)
+                ]
+        store = getattr(self.data_source, "_data_store", None)
+        if not isinstance(store, dict) or not store:
+            return []
+        speculative = getattr(self.data_source, "_option_speculative_keys", None) or ()
+        cache = getattr(self, "_option_chain_store_cache", None)
+        stamp = (id(store), len(store), len(speculative))
+        if cache is None or cache.get("stamp") != stamp:
+            grouped = {}
+            for key, data in list(store.items()):
+                if key in speculative:
+                    continue
+                contract = key[0] if isinstance(key, tuple) else key
+                if not self._is_option_asset(contract):
+                    continue
+                if getattr(contract, "strike", None) is None or getattr(contract, "right", None) is None:
+                    continue
+                if str(getattr(data, "timestep", "")) != "minute":
+                    continue
+                grouped.setdefault((contract.symbol, contract.expiration), {}).setdefault(contract, data)
+            cache = {"stamp": stamp, "groups": {k: list(v.items()) for k, v in grouped.items()}}
+            self._option_chain_store_cache = cache
+        return cache["groups"].get((asset.symbol, asset.expiration), [])
+
+    def _last_loaded_trade_before_now(self, data, now):
+        """(bar start, close) of the latest real trade bar that ended before the current bar."""
+        df = getattr(data, "df", None)
+        if not isinstance(df, pd.DataFrame) or df.empty or "close" not in df.columns:
+            return None
+        index = df.index
+        if not isinstance(index, pd.DatetimeIndex):
+            return None
+        cutoff = safe_tz_floor(now, "min")
+        cutoff = cutoff.tz_localize(None) if index.tz is None else safe_tz_localize(cutoff, index.tz)
+        end = int(index.searchsorted(cutoff, side="left"))
+        if end <= 0:
+            return None
+        window = df.iloc[max(0, end - self.OPTION_CHAIN_SESSION_MINUTES):end]
+        close = pd.to_numeric(window["close"], errors="coerce").to_numpy(dtype=float)
+        real = np.isfinite(close) & (close > 0)
+        if "bar_is_observed" in window.columns:
+            # calendar padding rows (copies of an earlier print) are never trades
+            real &= window["bar_is_observed"].map(lambda v: True if v != v else bool(v)).to_numpy(dtype=bool)
+        if "missing" in window.columns:
+            real &= ~window["missing"].map(lambda v: False if v != v else bool(v)).to_numpy(dtype=bool)
+        if "volume" in window.columns:
+            # a bar that reports a volume of zero is not a trade
+            volume = pd.to_numeric(window["volume"], errors="coerce").to_numpy(dtype=float)
+            real &= ~(volume == 0)
+        hits = np.nonzero(real)[0]
+        if hits.size == 0:
+            return None
+        ts = safe_tz_localize(pd.Timestamp(window.index[hits[-1]]), now.tz)
+        return ts, float(close[hits[-1]])
+
+    def _chain_option_estimate_now(self, order, asset, underlying, spot, years_now) -> Optional[float]:
+        """Smile-based estimate from the expiration's contracts held in memory, or None."""
+        if str(getattr(self.data_source, "_timestep", "minute")) != "minute":
+            return None
+        try:
+            contracts = self._loaded_option_contracts(asset)
+            if len(contracts) < self.OPTION_CHAIN_MIN_OTHER_CONTRACTS:
+                return None
+            now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+            session_start = safe_tz_floor(now, "min") - pd.Timedelta(minutes=self.OPTION_CHAIN_SESSION_MINUTES)
+
+            trades = {}
+            for contract, data in contracts:
+                trade = self._last_loaded_trade_before_now(data, now)
+                if trade is not None and trade[0] >= session_start:
+                    trades[contract] = trade
+            others = [contract for contract in trades if contract != asset]
+            if len(others) < self.OPTION_CHAIN_MIN_OTHER_CONTRACTS:
+                return None
+
+            underlying_frame = self._recent_real_bars(underlying, order.quote, self.OPTION_CHAIN_SESSION_MINUTES + 2)
+            if underlying_frame is None:
+                return None
+            underlying_index = underlying_frame.index
+            underlying_close = pd.to_numeric(underlying_frame["close"], errors="coerce").to_numpy(dtype=float)
+
+            ordered = [asset] + sorted(others, key=lambda c: (float(c.strike), str(c.right)))
+            count = len(ordered)
+            strike = np.array([float(c.strike) for c in ordered])
+            is_call = np.array([str(c.right).lower().startswith("c") for c in ordered])
+            trade_price = np.full(count, np.nan)
+            trade_spot = np.full(count, np.nan)
+            trade_years = np.full(count, np.nan)
+            trade_age = np.full(count, np.nan)
+            trade_bar = [None] * count
+            for i, contract in enumerate(ordered):
+                if contract not in trades:
+                    continue
+                ts, close = trades[contract]
+                years_then = self._option_years_to_expiry(contract, ts)
+                # the underlying price for a trade bar is the close of the same underlying bar
+                position = int(underlying_index.searchsorted(ts, side="right")) - 1
+                if years_then is None or position < 0:
+                    continue
+                trade_price[i] = close
+                trade_spot[i] = underlying_close[position]
+                trade_years[i] = years_then
+                # a trade bar is known from its end, one minute after its start
+                trade_age[i] = max(0.0, (now - ts).total_seconds() / 60.0 - 1.0)
+                trade_bar[i] = ts
+
+            from lumibot.tools.option_price_estimate import estimate_option_prices, parity_forward_factor
+
+            forward_factor = None
+            if self._normalize_asset_type(getattr(underlying, "asset_type", "")) == "index":
+                # European-style index options: read the forward from calls and puts that traded
+                # at the same strike in the same recent minute (put-call parity).
+                by_strike_and_bar = {}
+                for i in range(count):
+                    if trade_bar[i] is not None and trade_age[i] <= self.OPTION_CHAIN_PARITY_MINUTES:
+                        by_strike_and_bar.setdefault((strike[i], trade_bar[i]), {})[bool(is_call[i])] = i
+                pairs = [(s[True], s[False]) for s in by_strike_and_bar.values() if len(s) == 2]
+                if pairs:
+                    calls = np.array([c for c, _ in pairs])
+                    puts = np.array([p for _, p in pairs])
+                    forward_factor = parity_forward_factor(
+                        trade_price[calls], trade_price[puts], strike[calls], trade_spot[calls], trade_years[calls]
+                    )
+
+            result = estimate_option_prices(
+                strike,
+                is_call,
+                float(spot),
+                float(years_now),
+                trade_price=trade_price,
+                trade_underlying_price=trade_spot,
+                trade_years_to_expiry=trade_years,
+                trade_age_minutes=trade_age,
+                forward_factor=forward_factor,
+            )
+            if str(result.source[0]) not in self.OPTION_CHAIN_SOURCES:
+                return None
+            estimate = float(result.price[0])
+            return estimate if math.isfinite(estimate) and estimate >= 0 else None
+        except Exception:
+            logger.debug("Chain-based option estimate unavailable; using the contract's own last trade", exc_info=True)
+            return None
+
+    def _estimate_option_price_now(self, order) -> Optional[float]:
+        """Model value of an option at the current bar (unpenalized), or None.
+
+        Uses the expiration's volatility smile when enough of its contracts are in memory,
+        otherwise Black-Scholes with the volatility of the contract's own last real trade.
+        """
+        from lumibot.tools.black_scholes import BS
+
+        asset = order.asset
+        if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
+            return None
+        is_call = str(asset.right).lower().startswith("c")
+        underlying = self._option_underlying_asset(asset)
+        underlying_frame = self._recent_real_bars(underlying, order.quote, 2)
+        if underlying_frame is None or not self._bar_matches_now(underlying_frame.index[-1]):
+            return None
+        spot = self._coerce_price(underlying_frame["open"].iloc[-1])
+        years_now = self._option_years_to_expiry(asset, self.datetime)
+        if spot is None or self._is_invalid_price(spot) or years_now is None:
+            return None
+
+        chain_estimate = self._chain_option_estimate_now(order, asset, underlying, spot, years_now)
+        if chain_estimate is not None:
+            return chain_estimate
+
+        allow_extend = bool(getattr(self.data_source, "_history_before_start", False))
+        reference = self._last_real_trade(asset, order.quote, allow_extend_history=allow_extend)
+        reference_strike = float(asset.strike)
+        if reference is None:
+            neighbor_strikes = self._neighbor_option_strikes(asset)
+            neighbor_assets = [
+                Asset(
+                    symbol=asset.symbol,
+                    asset_type=Asset.AssetType.OPTION,
+                    expiration=asset.expiration,
+                    strike=strike,
+                    right=asset.right,
+                    underlying_asset=getattr(asset, "underlying_asset", None),
+                )
+                for strike in neighbor_strikes
+            ]
+            store = getattr(self.data_source, "_data_store", None)
+            pre_store_keys = set(store.keys()) if isinstance(store, dict) else None
+            existing_spec = set(getattr(self.data_source, "_option_speculative_keys", None) or ())
+            try:
+                if len(neighbor_assets) >= 2:
+                    prefetch = getattr(self.data_source, "prefetch_option_bars", None)
+                    if callable(prefetch):
+                        try:
+                            now_dt = getattr(self, "datetime", None)
+                            try:
+                                if now_dt is not None:
+                                    prefetch(neighbor_assets, until=now_dt, speculative=True)
+                                else:
+                                    prefetch(neighbor_assets, speculative=True)
+                            except TypeError:
+                                if now_dt is not None:
+                                    prefetch(neighbor_assets, until=now_dt)
+                                else:
+                                    prefetch(neighbor_assets)
+                        except Exception:
+                            pass
+                for strike, neighbor in zip(neighbor_strikes, neighbor_assets):
+                    reference = self._last_real_trade(neighbor, order.quote, allow_extend_history=allow_extend)
+                    if reference is not None:
+                        reference_strike = strike
+                        break
+            finally:
+                # Keep neighbor contracts loaded purely by this internal fallback isolated from
+                # the volatility-smile contract pool so pricing does not depend on whether
+                # get_quote() ran before fill estimation at the same simulated time.
+                if pre_store_keys is not None and isinstance(store, dict):
+                    newly_loaded = set(store.keys()) - pre_store_keys
+                    restore_spec = newly_loaded | (existing_spec & set(store.keys()))
+                    if restore_spec:
+                        spec_set = getattr(self.data_source, "_option_speculative_keys", None)
+                        if spec_set is None:
+                            state_fn = getattr(self.data_source, "_state", None)
+                            if callable(state_fn):
+                                spec_set = state_fn("_option_speculative_keys", set)
+                            else:
+                                spec_set = set()
+                                try:
+                                    setattr(self.data_source, "_option_speculative_keys", spec_set)
+                                except Exception:
+                                    spec_set = None
+                        if isinstance(spec_set, set):
+                            spec_set.update(restore_spec)
+        if reference is None:
+            return None
+        reference_ts, reference_price = reference
+        reference_spot = self._underlying_price_at(underlying, order.quote, reference_ts)
+        years_then = self._option_years_to_expiry(asset, reference_ts)
+        if reference_spot is None or years_then is None:
+            return None
+        def value(underlying_price, strike, days, volatility_pct):
+            model = BS([float(underlying_price), float(strike), 0.0, days], volatility=volatility_pct)
+            return float(model.callPrice if is_call else model.putPrice)
+
+        try:
+            # Bisection on volatility (percent). Monotonic in volatility; 80 halvings of
+            # [0.01, 1000] are far below a cent. The library solver rounds too coarsely here.
+            days_then = years_then * 365.0
+            low, high = 0.01, 1000.0
+            if reference_price > value(reference_spot, reference_strike, days_then, high):
+                return None  # above anything a volatility can reach: an unusable print
+            if reference_price <= value(reference_spot, reference_strike, days_then, low):
+                # At or below its value with no volatility (a deep in-the-money contract whose
+                # print and the underlying bar were not stamped at the same instant): the trade
+                # carried no time value, so the estimate carries none either. Returning nothing
+                # here left the order, and any package holding this leg, unfilled forever.
+                volatility = low
+            else:
+                for _ in range(80):
+                    mid = (low + high) / 2.0
+                    if value(reference_spot, reference_strike, days_then, mid) < reference_price:
+                        low = mid
+                    else:
+                        high = mid
+                volatility = (low + high) / 2.0
+            estimate = value(spot, asset.strike, years_now * 365.0, volatility)
+        except Exception:
+            return None
+        return estimate if math.isfinite(estimate) and estimate >= 0 else None
+
+    def get_quote(self, asset: Asset, quote: Asset = None, exchange: str = None):
+        """Return the latest quote, synthesizing calibrated bid/ask for trade-only option feeds.
+
+        When the underlying data source already supplies real bid and ask quotes, return them
+        untouched. On trade-only option feeds (e.g. Alpaca option history where ``bid`` and
+        ``ask`` are ``None`` and ``last_price`` can be hours stale), mark the option at the
+        current simulated bar using the broker's unpenalized trade/smile estimator and wrap it
+        in a calibrated synthetic bid/ask spread so both ``get_quote()`` callers and
+        ``SMART_LIMIT`` orders operate accurately without downgrading to market.
+        """
+        quote_cls = BacktestingBroker.__dict__.get("_QUOTE_CLS")
+        if quote_cls is None:
+            from lumibot.entities import Quote as quote_cls
+
+            BacktestingBroker._QUOTE_CLS = quote_cls
+
+        suppress_synth = bool(getattr(self, "_suppress_synthetic_option_quote", False))
+        now_dt = self.__dict__.get("_datetime")
+        if now_dt is None:
+            now_dt = getattr(self, "datetime", None)
+        ds = self.data_source
+        data_store = getattr(ds, "_data_store", None)
+        store_rev = getattr(data_store, "revision", None)
+        ds_rev = getattr(ds, "_data_store_revision", 0)
+        comp = getattr(ds, "_routed_companion", None)
+        comp_store = getattr(comp, "_data_store", None) if comp is not None else None
+        comp_store_rev = getattr(comp_store, "revision", None)
+        comp_rev = getattr(comp, "_data_store_revision", 0) if comp is not None else 0
+        if store_rev is not None:
+            store_ver = (store_rev, ds_rev)
+        else:
+            store_ver = (len(data_store) if isinstance(data_store, dict) else -1, ds_rev)
+        if comp_store_rev is not None:
+            comp_ver = (comp_store_rev, comp_rev)
+        else:
+            comp_ver = (len(comp_store) if isinstance(comp_store, dict) else -1, comp_rev)
+
+        prev_now_pair = self.__dict__.get("_per_bar_broker_quote_now")
+        if prev_now_pair is not None and prev_now_pair[0] is now_dt:
+            now_key = prev_now_pair[1]
+        elif now_dt is not None:
+            now_key = (
+                now_dt,
+                getattr(now_dt, "fold", 0),
+                now_dt.utcoffset() if getattr(now_dt, "tzinfo", None) is not None else None,
+            )
+            self.__dict__["_per_bar_broker_quote_now"] = (now_dt, now_key)
+        else:
+            now_key = None
+
+        quote_cache_stamp = (now_key, store_ver, id(ds), id(data_store), comp_ver, id(comp_store))
+        quote_cache = self.__dict__.get("_per_bar_broker_quote_cache")
+        if quote_cache is None or self.__dict__.get("_per_bar_broker_quote_stamp") != quote_cache_stamp:
+            quote_cache = {}
+            self.__dict__["_per_bar_broker_quote_cache"] = quote_cache
+            self.__dict__["_per_bar_broker_quote_stamp"] = quote_cache_stamp
+
+        # When _data_store is an untracked plain dict, also check backing entry object ids so
+        # direct same-key replacements invalidate immediately even without revision tracking.
+        check_plain_primary = store_rev is None and isinstance(data_store, dict)
+        check_plain_comp = comp_store_rev is None and isinstance(comp_store, dict)
+
+        can_cache_quote = (
+            now_dt is not None
+            and not suppress_synth
+            and "get_quote" not in getattr(ds, "__dict__", {})
+        )
+        q_cache_key = None
+        cur_sig = ()
+        if can_cache_quote:
+            try:
+                q_cache_key = (asset, quote, exchange)
+                if check_plain_primary or check_plain_comp:
+                    sig_parts = []
+                    if check_plain_primary:
+                        sig_parts.extend((
+                            id(data_store.get((asset, quote, "minute"))),
+                            id(data_store.get((asset, quote, "day"))),
+                            id(data_store.get((asset, quote))),
+                            id(data_store.get(asset)),
+                        ))
+                    if check_plain_comp:
+                        sig_parts.extend((
+                            id(comp_store.get((asset, quote, "minute"))),
+                            id(comp_store.get((asset, quote, "day"))),
+                            id(comp_store.get((asset, quote))),
+                            id(comp_store.get(asset)),
+                        ))
+                    cur_sig = tuple(sig_parts)
+                cached_entry = quote_cache.get(q_cache_key)
+                if cached_entry is not None and cached_entry[1] == cur_sig:
+                    return cached_entry[0]
+            except TypeError:
+                q_cache_key = None
+
+        cached_type = getattr(asset, "_cached_asset_type_key", None)
+        asset_type = cached_type if cached_type is not None else self._normalize_asset_type(getattr(asset, "asset_type", ""))
+        quotes_have_bid_ask = getattr(self.data_source, "quotes_have_bid_ask", None)
+        trade_only_option_source = (
+            not suppress_synth
+            and asset_type == "option"
+            and callable(quotes_have_bid_ask)
+            and not quotes_have_bid_ask(asset)
+            and "get_quote" not in getattr(self.data_source, "__dict__", {})
+        )
+
+        raw_quote = None
+        if not trade_only_option_source:
+            raw_quote = self.data_source.get_quote(asset, quote, exchange)
+            if suppress_synth:
+                return raw_quote
+            if asset_type != "option":
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                return raw_quote
+
+            existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
+            existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
+            if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                return raw_quote
+
+        probe = self._MarkProbe(asset, quote)
+        mid = None
+        price_source = None
+        try:
+            bar_open = self._leg_bar_open_now(probe)
+            if bar_open is not None:
+                mid, price_source = bar_open, "trade"
+            else:
+                est = self._estimate_option_price_now(probe)
+                if est is not None:
+                    mid, price_source = est, "estimated"
+        except Exception:
+            mid, price_source = None, None
+        mid_val = self._coerce_price(mid)
+        if mid_val is None or mid_val <= 0:
+            if trade_only_option_source:
+                raw_quote = self.data_source.get_quote(asset, quote, exchange)
+            raw_price = self._coerce_price(getattr(raw_quote, "price", None)) if raw_quote is not None else None
+            if raw_price is not None and raw_price > 0:
+                mid_val = raw_price
+                price_source = price_source or "trade_bar"
+            else:
+                if q_cache_key is not None:
+                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                return raw_quote
+
+        synth_fn = getattr(self, "_synthetic_option_bid_ask_fn", None)
+        if synth_fn is None:
+            from lumibot.tools.option_price_estimate import synthetic_option_bid_ask
+
+            synth_fn = synthetic_option_bid_ask
+            self._synthetic_option_bid_ask_fn = synth_fn
+
+        dte_days = 0.0
+        try:
+            if now_dt is None:
+                now_dt = self.datetime
+            years = self._option_years_to_expiry(asset, now_dt)
+            if years is not None and math.isfinite(years) and years > 0:
+                dte_days = float(years) * 365.0
+        except Exception:
+            dte_days = 0.0
+
+        bid, ask = synth_fn(mid_val, dte_days=dte_days, symbol=getattr(asset, "symbol", None))
+        existing_raw = getattr(raw_quote, "raw_data", None) if raw_quote is not None else None
+        if isinstance(existing_raw, dict):
+            merged_raw = dict(existing_raw)
+        elif trade_only_option_source and str(getattr(self.data_source, "SOURCE", "") or "").upper() == "ALPACA":
+            merged_raw = {"source": "alpaca_trade_bars"}
+        else:
+            merged_raw = {}
+        merged_raw.update(
+            {
+                "synthetic_quote": True,
+                "price_source": price_source or "estimated",
+            }
+        )
+        result_quote = quote_cls(
+            asset=asset,
+            price=float(mid_val),
+            bid=bid,
+            ask=ask,
+            timestamp=now_dt or (getattr(raw_quote, "timestamp", None) if raw_quote is not None else None),
+            raw_data=merged_raw,
+        )
+        if q_cache_key is not None:
+            quote_cache[q_cache_key] = (result_quote, cur_sig)
+        return result_quote
+
+    def _option_fill_price_at_bar(self, order) -> tuple:
+        """(price, source) for an option order at the current bar; (None, None) if no price.
+
+        source is "quote", "trade" or "estimated". Estimated prices are the model value as
+        computed, plus the optional spread penalty when one is set (default none).
+        """
+        price = self._quote_price_now(order)
+        if price is not None:
+            return price, "quote"
+        price = self._leg_bar_open_now(order)
+        if price is not None:
+            return price, "trade"
+        estimate = self._estimate_option_price_now(order)
+        if estimate is None:
+            return None, None
+        return self._penalized_estimate(estimate, order.is_buy_order()), "estimated"
+
+    # ------------------------------------------------------------------
+    # Account valuation: every option leg is valued for the same moment
+    # ------------------------------------------------------------------
+    # An option contract is marked from its real trades. Legs of one position rarely print in
+    # the same bar, so a plain "last trade" mark values one leg at this bar's trade and another
+    # at a trade from hours or a day earlier while the underlying moved in between. The account
+    # value then swings for one row and comes back (a call spread can read as worth more than
+    # the distance between its strikes). Rule:
+    #   1. a leg with a real quote or a real trade on the valuation bar keeps that real price;
+    #   2. any other leg is valued at a model estimate for this moment: the underlying's price
+    #      now and the volatility implied by the leg's own last real trade (with the underlying
+    #      price of that trade's bar). Counted as "estimated" in the run's data provenance.
+    # A price from an earlier bar is never used as if it were current. On daily bars a day's
+    # first trade carries no time of day, so the day's bar counts as a real mark only once the
+    # session has closed (its close); before that the leg is estimated from the earlier bars.
+    # Valuation only: no bar, quote, trade or fill is created or changed.
+
+    class _MarkProbe:
+        """The few things the quote lookup reads from an order, for a held contract."""
+
+        order_type = Order.OrderType.MARKET
+
+        def __init__(self, asset, quote):
+            self.asset = asset
+            self.quote = quote
+
+        @staticmethod
+        def is_buy_order():
+            return True
+
+    def option_valuation_mark_counts(self) -> dict:
+        """How option positions were valued so far: {"real": n, "estimated": n}."""
+        return dict(getattr(self, "_option_valuation_mark_counts", None) or {})
+
+    def _count_option_valuation_mark(self, source: str) -> None:
+        counts = getattr(self, "_option_valuation_mark_counts", None)
+        if counts is None:
+            counts = {}
+            self._option_valuation_mark_counts = counts
+        counts[source] = counts.get(source, 0) + 1
+
+    def _daily_session_phase(self, now) -> str:
+        """"before", "open" or "closed" for today's session at ``now`` (daily bars only)."""
+        try:
+            if not self._sessions_built:
+                self._build_daily_sessions()
+            sessions = [s for s in self._daily_sessions.get(now.date(), []) if s[1].date() == now.date()]
+        except Exception:
+            sessions = []
+        if not sessions:
+            return "before"
+        start = min(s[0] for s in sessions)
+        end = max(s[1] for s in sessions)
+        if now >= end:
+            # One timestamp per day (open == close): that instant is the day's bar.
+            return "closed"
+        return "before" if now < start else "open"
+
+    def _valuation_bars(self, asset, quote, length: int, bucket):
+        """``_recent_real_bars`` remembered for the current valuation bar.
+
+        On daily bars the answer is the same for every valuation row of one day, so the
+        lookup is paid once per contract per day, not once per row.
+        """
+        cache = getattr(self, "_option_valuation_bar_cache", None)
+        if cache is None:
+            cache = {}
+            self._option_valuation_bar_cache = cache
+        key = (asset, quote, length)
+        hit = cache.get(key)
+        if hit is not None and hit[0] == bucket:
+            return hit[1]
+        frame = self._recent_real_bars(asset, quote, length)
+        cache[key] = (bucket, frame)
+        return frame
+
+    def _valuation_arrays_full(self, asset, quote, length: int, bucket):
+        """(UTC nanosecond stamps, opens, closes) of ``_recent_real_bars`` from data source arrays."""
+        cache = self.__dict__.get("_option_valuation_array_full_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_option_valuation_array_full_cache"] = cache
+        key = (asset, quote, int(length))
+        hit = cache.get(key)
+        if hit is not None and hit[0] == bucket:
+            return hit[1]
+        ds = self.data_source
+        ds_cap = self.__dict__.get("_valuation_arrays_source_cap")
+        if ds_cap is None or ds_cap[0] is not ds:
+            lookup = getattr(ds, "recent_bar_arrays", None)
+            source_name = str(getattr(ds, "SOURCE", "") or "").upper()
+            supported = callable(lookup) and source_name in {"CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"}
+            ds_cap = (ds, supported, lookup, source_name)
+            self.__dict__["_valuation_arrays_source_cap"] = ds_cap
+        if not ds_cap[1] or getattr(asset, "asset_type", None) == "crypto":
+            return None
+        lookup, source_name = ds_cap[2], ds_cap[3]
+        result = None
+        try:
+            timeshift, kwargs = self._execution_bar_request(source_name)
+            got = lookup(asset=asset, length=max(1, int(length)), quote=quote, timeshift=timeshift, **kwargs)
+        except Exception:
+            got = None
+        if got is not None:
+            stamps, opens, closes = got
+            now_ns = self._current_broker_datetime_ns()
+            if len(stamps) and now_ns is not None:
+                # _read_recent_real_bars keeps rows whose minute is at or before the current one.
+                cur_min = now_ns // 60_000_000_000
+                if (int(stamps[-1]) // 60_000_000_000) <= cur_min:
+                    result = (stamps, opens, closes)
+                else:
+                    keep = (stamps // 60_000_000_000) <= cur_min
+                    stamps, opens, closes = stamps[keep], opens[keep], closes[keep]
+                    result = (stamps, opens, closes) if len(stamps) else None
+        cache[key] = (bucket, result)
+        return result
+
+    def _valuation_arrays(self, asset, quote, length: int, bucket):
+        """(UTC nanosecond stamps, closes) of ``_recent_real_bars`` from the data source's arrays."""
+        full = self._valuation_arrays_full(asset, quote, length, bucket)
+        if full is None:
+            return None
+        return full[0], full[2]
+
+    def option_marks_for_valuation(self, assets, quote) -> dict:
+        """{contract: estimated price} for held option contracts with no real price on this bar.
+
+        Contracts that have a real quote or trade on the valuation bar, and contracts that cannot
+        be estimated, are left out: the caller keeps the price it already has for them.
+        """
+        fns = getattr(self, "_option_estimate_fns", None)
+        if fns is None:
+            from lumibot.tools.option_price_estimate import black_scholes_forward_price, implied_volatility_forward
+
+            fns = (black_scholes_forward_price, implied_volatility_forward)
+            self._option_estimate_fns = fns
+        black_scholes_forward_price, implied_volatility_forward = fns
+
+        marks = {}
+        daily = str(getattr(self.data_source, "_timestep", "minute")) == "day"
+        now_ns = None if daily else self._current_broker_datetime_ns()
+        if now_ns is not None:
+            now = None
+            today = None
+            phase = None
+            bucket = now_ns // 60_000_000_000
+        else:
+            now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+            today = now.date()
+            phase = self._daily_session_phase(now) if daily else None
+            bucket = today if daily else safe_tz_floor(now, "min")
+        lookback = self.OPTION_IV_LOOKBACK_DAY_BARS if daily else self.OPTION_IV_LOOKBACK_MINUTE_BARS
+        iv_cache = getattr(self, "_option_valuation_iv_cache", None)
+        if iv_cache is None:
+            iv_cache = {}
+            self._option_valuation_iv_cache = iv_cache
+        spot_now = {}
+
+        def earlier_rows(frame):
+            # Daily bars: today's bar is not a mark for this moment (see the rule above).
+            if frame is None or not daily:
+                return frame
+            rows = frame[[pd.Timestamp(ts).date() < today for ts in frame.index]]
+            return rows if not rows.empty else None
+
+        for asset in assets:
+            try:
+                if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
+                    continue
+                # A short look first: most rows only need to know when the contract last traded.
+                # Minute bars: read the data source's stored arrays when it offers them (the
+                # same rows, no Bars object per leg per bar); otherwise the frame path below.
+                arrays = None if daily else self._valuation_arrays(asset, quote, 3, bucket)
+                if arrays is not None:
+                    stamps, closes = arrays
+                    last_ts = None
+                    # Same rule as _bar_matches_now (minute of the last bar == current minute);
+                    # US exchange offsets are whole minutes, so UTC minutes compare the same.
+                    cmp_ns = now_ns if now_ns is not None else now.value
+                    last_bar_now = int(stamps[-1]) // 60_000_000_000 == cmp_ns // 60_000_000_000
+                else:
+                    last_bar_now = None
+                    frame = self._valuation_bars(asset, quote, 3, bucket)
+                    if frame is None:
+                        frame = self._valuation_bars(asset, quote, lookback, bucket)
+                        if frame is None:
+                            continue  # no trade history to judge by: keep the source's own mark
+                    last_ts = pd.Timestamp(frame.index[-1])
+                if daily:
+                    if last_ts.date() == today and phase == "closed":
+                        self._count_option_valuation_mark("real")
+                        continue
+                elif last_bar_now if last_bar_now is not None else self._bar_matches_now(last_ts):
+                    self._count_option_valuation_mark("real")
+                    continue
+                if now is None:
+                    now = safe_tz_localize(pd.Timestamp(self.datetime), "America/New_York")
+                # A source whose quotes never carry a bid or ask (trade-bar sources) cannot
+                # answer this check; asking costs a full quote lookup per leg per bar.
+                quotes_have_bid_ask = getattr(self.data_source, "quotes_have_bid_ask", None)
+                if (not callable(quotes_have_bid_ask) or quotes_have_bid_ask(asset)) and (
+                    self._quote_price_now(self._MarkProbe(asset, quote)) is not None
+                ):
+                    self._count_option_valuation_mark("real")
+                    continue
+
+                if arrays is None:
+                    earlier = earlier_rows(frame)
+                    if earlier is None:
+                        earlier = earlier_rows(self._valuation_bars(asset, quote, lookback, bucket))
+                        if earlier is None:
+                            continue
+
+                underlying = self._option_underlying_asset(asset)
+                if underlying not in spot_now:
+                    try:
+                        price = self.data_source.get_last_price(underlying, quote=quote)
+                        price = None if price is None else float(price)
+                    except Exception:
+                        price = None
+                    spot_now[underlying] = price if price is not None and math.isfinite(price) and price > 0 else None
+                spot = spot_now[underlying]
+                if spot is None:
+                    continue
+
+                if daily and phase == "before":
+                    # Before the open nothing has traded since the last completed session. A leg
+                    # whose last trade is from that session keeps it: all such legs share a bar.
+                    sessions = earlier_rows(self._valuation_bars(underlying, quote, 3, bucket))
+                    if sessions is not None and (
+                        pd.Timestamp(earlier.index[-1]).date() == pd.Timestamp(sessions.index[-1]).date()
+                    ):
+                        self._count_option_valuation_mark("real")
+                        continue
+
+                reference = None
+                if arrays is not None:
+                    for position in range(len(closes) - 1, -1, -1):
+                        value = self._coerce_price(closes[position].item())
+                        if value is not None and not self._is_invalid_price(value) and float(value) > 0:
+                            stamp = pd.Timestamp(int(stamps[position]), tz="UTC").tz_convert(now.tz)
+                            reference = (stamp, float(value))
+                            break
+                else:
+                    for ts, close in zip(reversed(earlier.index), reversed(earlier["close"].tolist())):
+                        value = self._coerce_price(close)
+                        if value is not None and not self._is_invalid_price(value) and float(value) > 0:
+                            reference = (pd.Timestamp(ts), float(value))
+                            break
+                years_now = self._option_years_to_expiry(asset, now)
+                if reference is None or years_now is None:
+                    continue
+                reference_ts, reference_price = reference
+                is_call = str(asset.right).lower().startswith("c")
+                strike = float(asset.strike)
+
+                cached = iv_cache.get(asset)
+                if cached is not None and cached[0] == reference_ts:
+                    volatility = cached[1]
+                else:
+                    # Computed once per real trade of the contract, then reused on every row.
+                    underlying_frame = self._valuation_bars(underlying, quote, lookback, bucket)
+                    # A daily bar's close is the end of that session, not the midnight it is labeled with.
+                    reference_time = reference_ts.normalize() + pd.Timedelta(hours=16) if daily else reference_ts
+                    years_then = self._option_years_to_expiry(asset, reference_time)
+                    if underlying_frame is None or years_then is None:
+                        continue
+                    if daily:
+                        prior = underlying_frame[
+                            [pd.Timestamp(ts).date() <= reference_ts.date() for ts in underlying_frame.index]
+                        ]
+                    else:
+                        prior = underlying_frame[underlying_frame.index <= reference_ts]
+                    if prior.empty:
+                        continue
+                    reference_spot = self._coerce_price(prior["close"].iloc[-1])
+                    if reference_spot is None or self._is_invalid_price(reference_spot):
+                        continue
+                    reference_spot = float(reference_spot)
+                    low, high = 1e-4, 8.0
+                    volatility = float(
+                        implied_volatility_forward(
+                            reference_price, reference_spot, strike, years_then, is_call, low=low, high=high
+                        )
+                    )
+                    if not math.isfinite(volatility):
+                        # No volatility reproduces the trade against that underlying price (the
+                        # two were not stamped at the same instant). At or below the no-volatility
+                        # value the trade carried no time value; above the ceiling it is unusable.
+                        floor_value = float(
+                            black_scholes_forward_price(reference_spot, strike, years_then, low, is_call)
+                        )
+                        if reference_price <= floor_value + 1e-9:
+                            volatility = low
+                        else:
+                            continue
+                    iv_cache[asset] = (reference_ts, volatility)
+
+                estimate = float(black_scholes_forward_price(spot, strike, years_now, volatility, is_call))
+                if not math.isfinite(estimate) or estimate < 0:
+                    continue
+                marks[asset] = estimate
+                self._count_option_valuation_mark("estimated")
+            except Exception:
+                logger.debug("Option valuation estimate unavailable for %s; keeping its last trade", asset, exc_info=True)
+        return marks
+
+    def _leg_package_fill_price(self, leg) -> tuple:
+        """(price, source) for one package leg at the current bar."""
+        if self._is_option_asset(getattr(leg, "asset", None)):
+            return self._option_fill_price_at_bar(leg)
+        price = self._quote_price_now(leg)
+        if price is not None:
+            return price, "quote"
+        price = self._leg_bar_open_now(leg)
+        return (price, "trade") if price is not None else (None, None)
+
+    def _try_fill_option_market_order(self, order, strategy) -> bool:
+        """Fill a single-leg option market order at the current bar, if it can be priced."""
+        price, source = self._option_fill_price_at_bar(order)
+        if price is None:
+            return False
+        order.trade_slippage = 0.0
+        setattr(order, "_price_source", source)
+        self._record_fill_price_source(source)
+        self._execute_filled_order(order=order, price=price, filled_quantity=order.quantity, strategy=strategy)
+        return True
+
+    @staticmethod
+    def _is_atomic_market_package(parent_order_type, orders) -> bool:
+        """True when a multi-leg submit is a plain market package (all legs market orders)."""
+        def _kind(value):
+            return str(getattr(value, "value", value) or "").lower()
+
+        if _kind(parent_order_type) != "market" or len(orders) < 2:
+            return False
+        return all(_kind(getattr(child, "order_type", None)) == "market" for child in orders)
+
+    def _fill_package_at_net_limit(self, order: Order, strategy) -> bool:
+        """Fill every leg of a package order on this bar, or none of them.
+
+        Applies to credit/debit/even limit packages (net limit checked) and to market
+        packages (no limit). Every leg price belongs to the current bar: a quote or trade
+        on this bar, or for options a marked Black-Scholes estimate for this bar (see
+        ``_option_fill_price_at_bar``). If any leg cannot be priced, nothing fills.
+        """
+        legs = order.child_orders
+        prices = []
+        sources = []
+        for leg in legs:
+            price, source = self._leg_package_fill_price(leg)
+            if price is None:
+                return False
+            prices.append(price)
+            sources.append(source)
+        _, ratios = get_multileg_quantity_units(leg.quantity for leg in legs)
+        net = sum(
+            (price if leg.is_buy_order() else -price) * ratio
+            for leg, price, ratio in zip(legs, prices, ratios)
+        )
+        net_limit = getattr(order, "_package_net_limit", None)
+        if net_limit is not None and net > float(net_limit) + 1e-9:
+            return False
+        for leg, price, source in zip(legs, prices, sources):
+            leg.trade_slippage = 0.0
+            if self._is_option_asset(getattr(leg, "asset", None)):
+                setattr(leg, "_price_source", source)
+                self._record_fill_price_source(source)
+            else:
+                setattr(leg, "_price_source", "package_limit")
+            self._execute_filled_order(order=leg, price=price, filled_quantity=leg.quantity, strategy=strategy)
+        return True
+
     def _fill_multileg_children_at_market_open(self, order: Order, strategy) -> bool:
         """Fallback for multileg SMART_LIMIT when quotes are missing.
 
         Fill each child order at its own OHLC open (market-style) so the backtest
         doesn't stall or fill only the parent placeholder.
+
+        Every leg is priced before any leg fills, so the package fills whole or not at
+        all. An option leg with no bar to open on is priced the way a market package
+        prices it (``_option_fill_price_at_bar``: a quote or trade on this bar, else the
+        labeled estimate) and keeps that price source in the trade log. Without this a
+        contract that did not trade on the bar left the whole package waiting until the
+        SMART_LIMIT timeout canceled it, and an earlier leg could already have filled.
         """
         if not order.child_orders:
             return False
@@ -4716,6 +7418,7 @@ class BacktestingBroker(Broker):
             except Exception:
                 shared_underlying_fields = {}
 
+        priced_legs: list[tuple[Any, float, str]] = []
         for leg in order.child_orders:
             asset = leg.asset if getattr(leg.asset, "asset_type", None) != "crypto" else (leg.asset, leg.quote)
             try:
@@ -4733,11 +7436,7 @@ class BacktestingBroker(Broker):
                         last_dt = df_check.index.max() if df_check is not None and hasattr(df_check, "index") else None
 
                         def _ny_date(value):
-                            ts = pd.Timestamp(value)
-                            if ts.tz is None:
-                                ts = ts.tz_localize("America/New_York")
-                            else:
-                                ts = ts.tz_convert("America/New_York")
+                            ts = safe_tz_localize(pd.Timestamp(value), "America/New_York")
                             return ts.date()
 
                         if last_dt is not None and _ny_date(last_dt) < _ny_date(self.datetime):
@@ -4755,30 +7454,41 @@ class BacktestingBroker(Broker):
             except Exception:
                 ohlc = None
 
-            if ohlc is None or getattr(ohlc, "df", None) is None:
-                return False
-
             open_price = None
-            df = ohlc.df
-            try:
-                if hasattr(df, "index"):
-                    open_price = df["open"].iloc[-1]
-                else:
-                    open_price = df["open"][-1]
-            except Exception:
-                open_price = None
+            df = getattr(ohlc, "df", None) if ohlc is not None else None
+            if df is not None:
+                try:
+                    if hasattr(df, "index"):
+                        open_price = df["open"].iloc[-1]
+                    else:
+                        open_price = df["open"][-1]
+                except Exception:
+                    open_price = None
 
             open_price = self._coerce_price(open_price)
+            price_source = "market"
             if open_price is None or self._is_invalid_price(open_price):
-                return False
+                open_price = None
+                if self._is_option_asset(getattr(leg, "asset", None)):
+                    open_price, price_source = self._option_fill_price_at_bar(leg)
+                    open_price = self._coerce_price(open_price)
+                if open_price is None or self._is_invalid_price(open_price):
+                    return False
+            priced_legs.append((leg, float(open_price), price_source))
 
+        for leg, open_price, price_source in priced_legs:
             leg.trade_slippage = 0.0
-            setattr(leg, "_price_source", "market")
+            setattr(leg, "_price_source", price_source)
+            if price_source != "market":
+                self._record_fill_price_source(price_source)
             if audit_enabled:
                 self._audit_merge(
                     leg,
                     {
-                        "fill.model": "market_open_fallback_leg",
+                        "fill.model": (
+                            "market_open_fallback_leg" if price_source == "market"
+                            else f"market_{price_source}_fallback_leg"
+                        ),
                         "fill.price": float(open_price),
                         "parent.identifier": getattr(order, "identifier", None),
                         "bar.open": float(open_price),
@@ -4796,6 +7506,56 @@ class BacktestingBroker(Broker):
             )
 
         return True
+
+    def _limit_fills_at_open(self, order, open_):
+        """True when a limit order is already marketable at the bar's open (a gap)."""
+        open_val = self._coerce_price(open_)
+        limit_val = self._coerce_price(order.limit_price)
+        if open_val is None or limit_val is None:
+            return False
+        if order.is_buy_order():
+            return limit_val >= open_val
+        return limit_val <= 0 or limit_val <= open_val
+
+    def _linked_exit_fill_price(self, order, open_, high, low, *, want_limit, at_open_only=False):
+        """Price the one-cancels-other sibling of ``order`` would fill at on this bar.
+
+        Used only to settle a bar that reaches both a bracket/OCO target and its
+        stop. Pure: it never changes the sibling. ``want_limit`` selects which kind
+        of sibling counts; ``at_open_only`` counts a limit sibling only when the bar
+        opened beyond it.
+        """
+        sibling = getattr(order, "dependent_order", None)
+        if (
+            sibling is None
+            or sibling is order
+            or getattr(sibling, "dependent_order", None) is not order
+            or not sibling.is_active()
+            or getattr(sibling, "dependent_order_filled", False)
+            or sibling.asset != order.asset
+        ):
+            return None
+        side = "buy" if sibling.is_buy_order() else "sell"
+        sibling_type = sibling.order_type
+        if want_limit:
+            if sibling_type != Order.OrderType.LIMIT:
+                return None
+            if at_open_only and not self._limit_fills_at_open(sibling, open_):
+                return None
+            return self.limit_order(sibling.limit_price, side, open_, high, low)
+        if sibling_type == Order.OrderType.STOP:
+            return self.stop_order(sibling.stop_price, side, open_, high, low)
+        if sibling_type == Order.OrderType.STOP_LIMIT:
+            if getattr(sibling, "price_triggered", False):
+                return self.limit_order(sibling.limit_price, side, open_, high, low)
+            triggered = self.stop_order(sibling.stop_price, side, open_, high, low)
+            if triggered is None:
+                return None
+            return self.limit_order(sibling.limit_price, side, triggered, high, low)
+        if sibling_type == Order.OrderType.TRAIL:
+            trail = sibling.get_current_trail_stop_price()
+            return self.stop_order(trail, side, open_, high, low) if trail else None
+        return None
 
     def limit_order(self, limit_price, side, open_, high, low):
         """Limit order logic."""
@@ -4914,6 +7674,13 @@ class BacktestingBroker(Broker):
                 return True
             except:
                 logger.error(traceback.format_exc())
+
+        @broker.stream.add_action(broker.PARTIALLY_FILLED_ORDER)
+        def on_partial(order, price, filled_quantity=None, quantity=None, multiplier=1):
+            broker._process_trade_event(
+                order, broker.PARTIALLY_FILLED_ORDER, price=price,
+                filled_quantity=filled_quantity if filled_quantity is not None else quantity, multiplier=multiplier,
+            )
 
         @broker.stream.add_action(broker.CANCELED_ORDER)
         def on_trade_event(order, **payload):

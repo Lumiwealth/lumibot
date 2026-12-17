@@ -1,0 +1,989 @@
+{
+  "api_spend_usd": 0,
+  "calibration": {
+    "actor_runs": 0,
+    "catalog_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "controls": {},
+    "creates_case_freshness": false,
+    "external_writes": 0
+  },
+  "call_allowance": {
+    "consumed_calls": 421,
+    "max_calls": 500
+  },
+  "cases": {
+    "options_unequal_call_ratio_atomic_open": {
+      "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+      "repetitions": [
+        {
+          "acting_model": "chatgpt/gpt-6-luna",
+          "calls": [
+            {
+              "id": "30b2b0a7-4cd7-4ebc-be65-9b7dd639cc2a",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:07.240931+00:00",
+              "timestamp": "2026-12-06T04:55:02.464304+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 7860,
+                "output_tokens": 148,
+                "thinking_tokens": 37
+              }
+            },
+            {
+              "id": "1420a652-c83c-4a64-8c1c-70ed193a75de",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:11.242899+00:00",
+              "timestamp": "2026-12-06T04:55:07.314450+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 11192,
+                "output_tokens": 71,
+                "thinking_tokens": 77
+              }
+            },
+            {
+              "id": "de3cd426-e807-4b29-9327-540984b51005",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:24.667717+00:00",
+              "timestamp": "2026-12-06T04:55:11.274279+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 11428,
+                "output_tokens": 523,
+                "thinking_tokens": 123
+              }
+            },
+            {
+              "id": "cb05f11f-0b0f-47b7-a3a3-8d35fd35e101",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:33.655189+00:00",
+              "timestamp": "2026-12-06T04:55:24.689825+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 14460,
+                "output_tokens": 261,
+                "thinking_tokens": 108
+              }
+            },
+            {
+              "id": "3b4bf312-6566-4799-99cd-a7952a67b312",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:46.680740+00:00",
+              "timestamp": "2026-12-06T04:55:33.669671+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 15734,
+                "output_tokens": 404,
+                "thinking_tokens": 219
+              }
+            },
+            {
+              "id": "9d257149-1d3b-41a0-97de-f0887f151c36",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:55:50.023058+00:00",
+              "timestamp": "2026-12-06T04:55:46.771915+00:00",
+              "usage": {
+                "cached_input_tokens": 14336,
+                "input_tokens": 19879,
+                "output_tokens": 75,
+                "thinking_tokens": 13
+              }
+            },
+            {
+              "id": "8ce250a5-c32b-40e4-a1f7-bfaafca923a7",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "acting",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:56:01.219393+00:00",
+              "timestamp": "2026-12-06T04:55:50.039837+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 22477,
+                "output_tokens": 350,
+                "thinking_tokens": 163
+              }
+            },
+            {
+              "id": "0413753f-8cc9-477f-b524-d485d687017e",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 1,
+                "role": "judge",
+                "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b"
+              },
+              "settled_at": "2026-12-06T04:56:22.210262+00:00",
+              "timestamp": "2026-12-06T04:56:01.277129+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 63171,
+                "output_tokens": 85,
+                "thinking_tokens": 1009
+              }
+            }
+          ],
+          "case_id": "options_unequal_call_ratio_atomic_open",
+          "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+          "judge_model": "chatgpt/gpt-6-luna",
+          "judge_pass": true,
+          "machine_pass": true,
+          "native_evidence_digest": "2766e7186985a1c01886ccd956b9a8e1eec636943eead607a89cee6193a9858f",
+          "repetition": 1,
+          "run_id": "a6819ef9-91ca-4fb4-a35b-139e3bc5826b",
+          "started_at": "2026-12-06T04:54:44.213385Z",
+          "status": "pass",
+          "timestamp": "2026-12-06T04:56:22.212580Z"
+        },
+        {
+          "acting_model": "chatgpt/gpt-6-luna",
+          "calls": [
+            {
+              "id": "765de6bc-0fc0-4f95-989e-139a4598cf7e",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:07.323070+00:00",
+              "timestamp": "2026-12-06T04:55:02.480116+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 7858,
+                "output_tokens": 144,
+                "thinking_tokens": 42
+              }
+            },
+            {
+              "id": "4d9757e8-fd0c-4e38-b7db-fa154e4dcb25",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:11.719108+00:00",
+              "timestamp": "2026-12-06T04:55:07.356730+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 11191,
+                "output_tokens": 71,
+                "thinking_tokens": 80
+              }
+            },
+            {
+              "id": "66951994-9833-4838-a0e1-8b7abe85e091",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:23.459466+00:00",
+              "timestamp": "2026-12-06T04:55:11.731215+00:00",
+              "usage": {
+                "cached_input_tokens": 11008,
+                "input_tokens": 11430,
+                "output_tokens": 380,
+                "thinking_tokens": 181
+              }
+            },
+            {
+              "id": "fd218139-ad25-4cff-9094-97e6c9b4e4c3",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:26.939599+00:00",
+              "timestamp": "2026-12-06T04:55:23.478961+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 13384,
+                "output_tokens": 55,
+                "thinking_tokens": 59
+              }
+            },
+            {
+              "id": "0417f4cf-d8d6-43a5-b03f-877b6bf7f97e",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:39.092465+00:00",
+              "timestamp": "2026-12-06T04:55:26.964145+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 14367,
+                "output_tokens": 436,
+                "thinking_tokens": 125
+              }
+            },
+            {
+              "id": "cf430cb5-6c17-4a41-a9fd-1cdf3c19db8b",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:42.158936+00:00",
+              "timestamp": "2026-12-06T04:55:39.118082+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 18600,
+                "output_tokens": 74,
+                "thinking_tokens": 12
+              }
+            },
+            {
+              "id": "fb73cf98-6253-480b-b1bd-71cd2d020496",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "acting",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:55:55.205851+00:00",
+              "timestamp": "2026-12-06T04:55:42.179163+00:00",
+              "usage": {
+                "cached_input_tokens": 7680,
+                "input_tokens": 21286,
+                "output_tokens": 359,
+                "thinking_tokens": 277
+              }
+            },
+            {
+              "id": "8200279a-dc05-4173-ab8c-f2e7de6747c2",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 2,
+                "role": "judge",
+                "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a"
+              },
+              "settled_at": "2026-12-06T04:56:31.528387+00:00",
+              "timestamp": "2026-12-06T04:55:55.367662+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 59373,
+                "output_tokens": 79,
+                "thinking_tokens": 1839
+              }
+            }
+          ],
+          "case_id": "options_unequal_call_ratio_atomic_open",
+          "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+          "judge_model": "chatgpt/gpt-6-luna",
+          "judge_pass": true,
+          "machine_pass": true,
+          "native_evidence_digest": "337ac9d3ba22f0311776369c6bb6a6ed0a44d996ee75d516dc533869182f67c4",
+          "repetition": 2,
+          "run_id": "8e7262d0-7f2c-4552-a448-dac3fdb43e9a",
+          "started_at": "2026-12-06T04:54:44.223368Z",
+          "status": "pass",
+          "timestamp": "2026-12-06T04:56:31.532251Z"
+        },
+        {
+          "acting_model": "chatgpt/gpt-6-luna",
+          "calls": [
+            {
+              "id": "780df154-d982-4ed6-a5d0-98f112e18464",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:08.217979+00:00",
+              "timestamp": "2026-12-06T04:55:02.477422+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 7858,
+                "output_tokens": 148,
+                "thinking_tokens": 44
+              }
+            },
+            {
+              "id": "be8bcfa3-f9f5-4533-9d9f-b9dc872e3391",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:11.202376+00:00",
+              "timestamp": "2026-12-06T04:55:08.264381+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 11197,
+                "output_tokens": 74,
+                "thinking_tokens": 22
+              }
+            },
+            {
+              "id": "2ba648c4-6bd4-424b-9de7-bb3fb9df6c59",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:19.990202+00:00",
+              "timestamp": "2026-12-06T04:55:11.225660+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 11381,
+                "output_tokens": 350,
+                "thinking_tokens": 55
+              }
+            },
+            {
+              "id": "9ffe47b5-ba7b-4ebc-9679-f2b20c6d6bba",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:24.535879+00:00",
+              "timestamp": "2026-12-06T04:55:20.009137+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 13214,
+                "output_tokens": 144,
+                "thinking_tokens": 37
+              }
+            },
+            {
+              "id": "de1f40b5-4dfb-4460-a7d6-29f28334b593",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:36.149194+00:00",
+              "timestamp": "2026-12-06T04:55:24.546267+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 13848,
+                "output_tokens": 442,
+                "thinking_tokens": 120
+              }
+            },
+            {
+              "id": "b2b1a319-20bb-4fa0-a580-ff889606244f",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:38.879831+00:00",
+              "timestamp": "2026-12-06T04:55:36.174993+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 18087,
+                "output_tokens": 72,
+                "thinking_tokens": 11
+              }
+            },
+            {
+              "id": "6a039bc9-9c19-4c50-a26b-2747f436f966",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "acting",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:55:52.555182+00:00",
+              "timestamp": "2026-12-06T04:55:38.897205+00:00",
+              "usage": {
+                "cached_input_tokens": 13696,
+                "input_tokens": 20773,
+                "output_tokens": 371,
+                "thinking_tokens": 290
+              }
+            },
+            {
+              "id": "4bf9cf8e-6063-40e0-b49e-bee5558b472e",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 3,
+                "role": "judge",
+                "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2"
+              },
+              "settled_at": "2026-12-06T04:56:08.465575+00:00",
+              "timestamp": "2026-12-06T04:55:52.611360+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 58937,
+                "output_tokens": 62,
+                "thinking_tokens": 731
+              }
+            }
+          ],
+          "case_id": "options_unequal_call_ratio_atomic_open",
+          "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+          "judge_model": "chatgpt/gpt-6-luna",
+          "judge_pass": true,
+          "machine_pass": true,
+          "native_evidence_digest": "5d1efb64884fcd3cb62f983d954385d6200fbdd3d1d360e0c185aed4ad3f7bdb",
+          "repetition": 3,
+          "run_id": "193681e6-2fb6-41f5-bc92-3b02f08dbdf2",
+          "started_at": "2026-12-06T04:54:44.232463Z",
+          "status": "pass",
+          "timestamp": "2026-12-06T04:56:08.467694Z"
+        },
+        {
+          "acting_model": "chatgpt/gpt-6-luna",
+          "calls": [
+            {
+              "id": "f74b470b-e272-4f2f-a06b-fc6b9318c8e6",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:55:51.871040+00:00",
+              "timestamp": "2026-12-06T04:55:46.750101+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 7851,
+                "output_tokens": 157,
+                "thinking_tokens": 49
+              }
+            },
+            {
+              "id": "e4afd1f7-9423-445e-891e-11058f0ae525",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:55:56.086216+00:00",
+              "timestamp": "2026-12-06T04:55:51.897959+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 11204,
+                "output_tokens": 70,
+                "thinking_tokens": 54
+              }
+            },
+            {
+              "id": "2b5afdf0-867d-4f93-98ac-9521ccd97429",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:56:11.571518+00:00",
+              "timestamp": "2026-12-06T04:55:56.097600+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 11416,
+                "output_tokens": 542,
+                "thinking_tokens": 247
+              }
+            },
+            {
+              "id": "8e0e1815-efa4-4925-bd68-fd0fbb1391da",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:56:19.800450+00:00",
+              "timestamp": "2026-12-06T04:56:11.601528+00:00",
+              "usage": {
+                "cached_input_tokens": 11008,
+                "input_tokens": 14519,
+                "output_tokens": 143,
+                "thinking_tokens": 95
+              }
+            },
+            {
+              "id": "0c9eba42-8221-4d48-a682-8c224b5204f8",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:56:34.361405+00:00",
+              "timestamp": "2026-12-06T04:56:19.813801+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 15210,
+                "output_tokens": 430,
+                "thinking_tokens": 309
+              }
+            },
+            {
+              "id": "1ebc9a36-9aa4-47c9-a3dc-793026b732c4",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:56:37.476445+00:00",
+              "timestamp": "2026-12-06T04:56:34.397209+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 19580,
+                "output_tokens": 78,
+                "thinking_tokens": 8
+              }
+            },
+            {
+              "id": "028c3d87-81c8-46f9-8fad-7cb63b1f19a9",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "acting",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:56:50.020054+00:00",
+              "timestamp": "2026-12-06T04:56:37.514438+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 22241,
+                "output_tokens": 401,
+                "thinking_tokens": 213
+              }
+            },
+            {
+              "id": "f57bb345-dd6a-46a5-9bd0-48a5ac4a558a",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 4,
+                "role": "judge",
+                "run_id": "10822d38-14be-40d2-bb14-3120d40ee685"
+              },
+              "settled_at": "2026-12-06T04:57:17.156343+00:00",
+              "timestamp": "2026-12-06T04:56:50.112302+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 63363,
+                "output_tokens": 69,
+                "thinking_tokens": 1369
+              }
+            }
+          ],
+          "case_id": "options_unequal_call_ratio_atomic_open",
+          "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+          "judge_model": "chatgpt/gpt-6-luna",
+          "judge_pass": true,
+          "machine_pass": true,
+          "native_evidence_digest": "e8608baecee76d424c07f7000ea87f8ec2d1c0dab3396dbd7a9a35551e822567",
+          "repetition": 4,
+          "run_id": "10822d38-14be-40d2-bb14-3120d40ee685",
+          "started_at": "2026-12-06T04:55:45.720975Z",
+          "status": "pass",
+          "timestamp": "2026-12-06T04:57:17.171517Z"
+        },
+        {
+          "acting_model": "chatgpt/gpt-6-luna",
+          "calls": [
+            {
+              "id": "3972cedc-86e2-4b56-93fd-763ddc97f544",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:55:53.188910+00:00",
+              "timestamp": "2026-12-06T04:55:48.693905+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 7855,
+                "output_tokens": 152,
+                "thinking_tokens": 34
+              }
+            },
+            {
+              "id": "75a8afe6-4930-4dba-9083-e3236641f37e",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:55:56.294845+00:00",
+              "timestamp": "2026-12-06T04:55:53.206099+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 11188,
+                "output_tokens": 69,
+                "thinking_tokens": 30
+              }
+            },
+            {
+              "id": "28492116-92fe-4d8b-a19e-a2c8a425f159",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:56:07.505310+00:00",
+              "timestamp": "2026-12-06T04:55:56.306412+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 11375,
+                "output_tokens": 476,
+                "thinking_tokens": 50
+              }
+            },
+            {
+              "id": "16bccd52-37f4-47e0-a281-cd4ea3695715",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:56:21.549919+00:00",
+              "timestamp": "2026-12-06T04:56:07.529390+00:00",
+              "usage": {
+                "cached_input_tokens": 7424,
+                "input_tokens": 13780,
+                "output_tokens": 404,
+                "thinking_tokens": 242
+              }
+            },
+            {
+              "id": "71cbade2-ff44-42de-a2e7-a621fd197277",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:56:24.778954+00:00",
+              "timestamp": "2026-12-06T04:56:21.586179+00:00",
+              "usage": {
+                "cached_input_tokens": 4352,
+                "input_tokens": 17953,
+                "output_tokens": 74,
+                "thinking_tokens": 13
+              }
+            },
+            {
+              "id": "083940d9-fe65-4f5e-b404-7d543862df16",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "acting",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:56:34.907387+00:00",
+              "timestamp": "2026-12-06T04:56:24.795187+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 20552,
+                "output_tokens": 368,
+                "thinking_tokens": 118
+              }
+            },
+            {
+              "id": "fa25ac98-956d-47a1-bffd-e2fde9a9a886",
+              "kind": "settle",
+              "model": "chatgpt/gpt-6-luna",
+              "nano_usd": 0,
+              "reserved_nano_usd": 0,
+              "scope": {
+                "case_id": "options_unequal_call_ratio_atomic_open",
+                "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+                "repetition": 5,
+                "role": "judge",
+                "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc"
+              },
+              "settled_at": "2026-12-06T04:57:08.397876+00:00",
+              "timestamp": "2026-12-06T04:56:35.026621+00:00",
+              "usage": {
+                "cached_input_tokens": 0,
+                "input_tokens": 57522,
+                "output_tokens": 73,
+                "thinking_tokens": 1709
+              }
+            }
+          ],
+          "case_id": "options_unequal_call_ratio_atomic_open",
+          "fingerprint": "dcbbda8ed00c08225078e2332581d1da76d6e711143e3c10f169100e2284eb57",
+          "judge_model": "chatgpt/gpt-6-luna",
+          "judge_pass": true,
+          "machine_pass": true,
+          "native_evidence_digest": "a5b0cbe8122c862b0f90fd12d7d3f98b96fc119ebef0fbb524ce6b298520ea12",
+          "repetition": 5,
+          "run_id": "83025f91-e91e-4b70-a21c-57cb41e444cc",
+          "started_at": "2026-12-06T04:55:47.603809Z",
+          "status": "pass",
+          "timestamp": "2026-12-06T04:57:08.412452Z"
+        }
+      ]
+    }
+  },
+  "funding": "chatgpt-plan",
+  "kind": "lumibot-real-model-qualification",
+  "native_ledger_digests": {
+    "calibration": "1a12d0a21866f951b0e7f35360c74d6ee8d679f2cedc3026739f97357b7fabee",
+    "calibration_summary": "981378f9203fe031a98d6d2e971e5fb4a8d1547ba2eefc58617f46bccea1eefa",
+    "model_calls": "c104df66107c33a8676e87f2dcc77b061f63594732818c2de3fa11b01a11d3fb",
+    "repetitions": "5ad6c6d8f870ad2f5af9319f70763fb338add9c50b750e69b0cac43d9d45dd76"
+  },
+  "runtime_fingerprint": "5b714b84540414acae783c0647d8866a7b4d12f07a00518f9ded97ac37ab2368",
+  "scope": {
+    "case_ids": [
+      "options_unequal_call_ratio_atomic_open"
+    ]
+  },
+  "sdk_versions": {
+    "PyJWT": "2.15.1",
+    "alpaca-py": "0.44.0",
+    "filelock": "3.32.5",
+    "google-adk": "2.15.1",
+    "google-genai": "2.34.0",
+    "httpx": "0.28.1",
+    "litellm": "1.105.0",
+    "massive": "2.9.1",
+    "numpy": "2.2.6",
+    "openai": "2.24.0",
+    "pandas": "2.3.3",
+    "pandas-ta-classic": "0.6.52",
+    "pydantic": "2.12.5"
+  },
+  "version": 3
+}

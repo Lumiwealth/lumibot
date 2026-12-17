@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
 from collections import deque
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
-from .broker import Broker
+from .broker import Broker, LumibotBrokerAPIError
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 # Set up module-specific logger for enhanced logging
 
@@ -65,6 +67,22 @@ class Tradovate(Broker):
     """
     Tradovate broker that implements connection to the Tradovate API.
     """
+
+    # Single market, limit, stop and stop-limit orders only for now.
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE, "limit": ORDER_NATIVE, "stop": ORDER_NATIVE, "stop_limit": ORDER_NATIVE,
+        "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported by Tradovate in LumiBot. Use a "
+                          "stop or stop-limit order instead."),
+        "bracket": (ORDER_UNSUPPORTED, "Bracket orders are not supported by Tradovate in LumiBot yet. Submit the "
+                    "entry, then submit the stop and target as separate orders."),
+        "oto": (ORDER_UNSUPPORTED, "OTO orders are not supported by Tradovate in LumiBot yet. Submit the entry, "
+                "then submit the exit as a separate order."),
+        "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported by Tradovate in LumiBot yet. Submit the stop and "
+                "target as separate orders."),
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+    }
+
     NAME = "Tradovate"
     POLL_EVENT = "poll"
 
@@ -94,7 +112,7 @@ class Tradovate(Broker):
         self.account_spec = None
         self.account_id = None
         self.user_id = None
-        self._seen_fill_ids: set[int] = set()
+        self._order_fills: dict[str, dict[str, tuple[float, float]]] = {}
         self._fill_bootstrap_cutoff = datetime.now(timezone.utc)
         self._active_broker_identifiers: Optional[set[str]] = None
 
@@ -271,10 +289,17 @@ class Tradovate(Broker):
             response.raise_for_status()
             data = response.json()
 
-            # Check for authentication errors first
+            # Check for authentication errors first. Tradovate answers a refused
+            # login with HTTP 200 and an ``errorText`` body, so the transport
+            # status says nothing. Carry 401 (Unauthorized) so callers can tell
+            # a refused credential from a crash without reading message text.
             if "errorText" in data:
                 error_text = data["errorText"]
-                raise TradovateAPIError(f"Tradovate authentication failed: {error_text}")
+                raise TradovateAPIError(
+                    f"Tradovate authentication failed: {error_text}",
+                    status_code=401,
+                    response_text=response.text,
+                )
 
             # Check if CAPTCHA is required
             if data.get("p-captcha"):
@@ -287,8 +312,11 @@ class Tradovate(Broker):
                 # Determine correct web login URL
                 web_url = "https://tradovate.com/"
 
+                # A login throttle is a wait, not a refused credential: carry 429.
                 raise TradovateAPIError(
-                    f"Tradovate API is rate limiting login attempts. "
+                    status_code=429,
+                    response_text=response.text,
+                    message=f"Tradovate API is rate limiting login attempts. "
                     f"Please wait {p_time} {time_unit} before trying again, "
                     f"or log into your Tradovate account through the web interface "
                     f"({web_url}) to clear the restriction immediately."
@@ -630,6 +658,26 @@ class Tradovate(Broker):
         """
         self._check_and_renew_token()
 
+    @staticmethod
+    def _parse_tradovate_timestamp(value):
+        """Parse a Tradovate ISO-8601 or epoch timestamp into a UTC-aware datetime."""
+        if value in (None, ""):
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, (int, float)):
+            ts = float(value)
+            if abs(ts) > 1e11:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return None
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return None
+
     def _parse_broker_order(self, response: dict, strategy_name: str, strategy_object=None) -> Order:
         """
         Convert a Tradeovate order dictionary into a Lumibot Order object.
@@ -641,12 +689,12 @@ class Tradovate(Broker):
         - action: "Buy" or "Sell" (will be normalized to lowercase)
         - ordStatus: order status; possible values include "Working", "Filled", "PartialFill",
                     "Canceled", "Rejected", "Expired", "Submitted", etc.
-        - timestamp: an ISO timestamp string (with a trailing 'Z' for UTC)
-        - orderType, price, stopPrice: if provided
+        - timestamp / createdAt / updatedAt / filledAt: ISO timestamp strings (UTC)
+        - orderType, price, stopPrice, avgFillPrice / avgPx: if provided
         
         This function retrieves contract details (using _get_contract_details) to create an Asset,
-        maps raw statuses to Lumibot's expected statuses, converts the timestamp into a datetime object,
-        and creates the Order. The quote is set to USD.
+        maps raw statuses to Lumibot's expected statuses, converts timestamps into datetime objects,
+        populates all price fields, and creates the Order. The quote is set to USD.
         """
         try:
             order_id = response.get("id")
@@ -664,9 +712,30 @@ class Tradovate(Broker):
 
             quantity = response.get("orderQty", 0)
             action = response.get("action", "").lower()
-            order_type = response.get("orderType", "market").lower()
+            raw_order_type = str(response.get("orderType") or "market").strip().lower()
+            order_type = {
+                "stoplimit": Order.OrderType.STOP_LIMIT,
+                "stop_limit": Order.OrderType.STOP_LIMIT,
+                "trailingstop": Order.OrderType.TRAIL,
+                "trailing_stop": Order.OrderType.TRAIL,
+                "trailingstoplimit": Order.OrderType.TRAIL,
+                "mit": Order.OrderType.STOP,
+                "market": Order.OrderType.MARKET,
+                "limit": Order.OrderType.LIMIT,
+                "stop": Order.OrderType.STOP,
+            }.get(raw_order_type, raw_order_type)
             limit_price = response.get("price")
             stop_price = response.get("stopPrice")
+            stop_limit_price = limit_price if order_type == Order.OrderType.STOP_LIMIT else None
+            avg_fill_price = (
+                response.get("avgFillPrice")
+                if response.get("avgFillPrice") is not None
+                else response.get("avgPx")
+                if response.get("avgPx") is not None
+                else response.get("fillPrice")
+                if response.get("fillPrice") is not None
+                else response.get("avgPrice")
+            )
 
             # Map raw status to Lumibot's order status using common aliases.
             raw_status = response.get("ordStatus", "").lower()
@@ -681,29 +750,60 @@ class Tradovate(Broker):
             elif raw_status in ["rejected"]:
                 status = Order.OrderStatus.ERROR
             elif raw_status in ["expired"]:
-                status = Order.OrderStatus.CANCELED
+                status = Order.OrderStatus.EXPIRED
             elif raw_status in ["submitted", "new", "pending"]:
                 status = Order.OrderStatus.NEW
             else:
                 status = raw_status
 
-            timestamp_str = response.get("timestamp")
-            date_created = None
-            if timestamp_str:
-                # Replace the trailing 'Z' with '+00:00' to properly parse UTC time.
-                date_created = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+            created_at = self._parse_tradovate_timestamp(
+                response.get("createdAt") or response.get("created_at") or response.get("timestamp")
+            )
+            updated_at = self._parse_tradovate_timestamp(
+                response.get("updatedAt")
+                or response.get("updated_at")
+                or response.get("lastUpdateTimestamp")
+                or response.get("timestamp")
+            )
+            filled_at = self._parse_tradovate_timestamp(
+                response.get("filledAt") or response.get("filled_at") or response.get("fillTimestamp")
+            )
+            if filled_at is None and status == Order.OrderStatus.FILLED:
+                filled_at = updated_at or created_at
 
-            # Create the Lumibot Order. For unknown fields, we simply leave them out.
+            # Create the Lumibot Order with full price and timestamp metadata.
             order_obj = Order(
                 strategy=strategy_name,
                 asset=asset,
                 quantity=quantity,
                 side=action,
-                order_type=order_type,  # Fixed: use order_type instead of deprecated 'type'
+                limit_price=limit_price,
+                stop_price=stop_price,
+                stop_limit_price=stop_limit_price,
+                order_type=order_type,
                 identifier=order_id,
-                quote=Asset("USD", asset_type=Asset.AssetType.FOREX)
+                avg_fill_price=avg_fill_price,
+                date_created=created_at,
+                quote=Asset("USD", asset_type=Asset.AssetType.FOREX),
             )
             order_obj.status = status
+            filled_qty = (
+                response.get("filledQuantity")
+                if response.get("filledQuantity") is not None
+                else response.get("cumQty")
+            )
+            if filled_qty is not None:
+                from decimal import Decimal
+
+                filled_dec = Decimal(str(filled_qty))
+                if filled_dec > 0:
+                    order_obj.filled_quantity = filled_dec
+            order_obj.created_at = created_at
+            order_obj.updated_at = updated_at
+            order_obj.filled_at = filled_at
+            order_obj.broker_create_date = created_at
+            order_obj.broker_update_date = updated_at
+            order_obj.update_raw(response)
             return order_obj
         except Exception as e:
             logger.error(colored(f"Error parsing order: {e}", "red"))
@@ -891,71 +991,38 @@ class Tradovate(Broker):
     def _extract_fill_details(self, raw_order: dict, order: Order) -> tuple[Optional[float], Optional[float]]:
         """Attempt to derive fill price and quantity from a Tradovate order payload."""
 
-        def _normalize_number(value):
-            try:
-                if value in (None, "", "null"):
-                    return None
-                numeric = float(value)
-                if numeric == 0:
-                    return None
-                return numeric
-            except (TypeError, ValueError):
-                return None
+        def first_number(*keys):
+            for key in keys:
+                try:
+                    value = float(raw_order.get(key))
+                except (TypeError, ValueError):
+                    continue
+                if value and math.isfinite(value):
+                    return value
+            return None
 
-        def _to_float(value):
-            try:
-                if value in (None, "", "null"):
-                    return None
-                return float(value)
-            except (TypeError, ValueError):
-                return None
-
-        price_candidates = [
-            raw_order.get("avgFillPrice"),
-            raw_order.get("filledPrice"),
-            raw_order.get("tradePrice"),
-            raw_order.get("price"),
-            raw_order.get("stopPrice"),
-            raw_order.get("lastPrice"),
-            getattr(order, "avg_fill_price", None),
-            getattr(order, "limit_price", None),
-        ]
-        price = next((val for val in (_to_float(candidate) for candidate in price_candidates) if val is not None), None)
-
-        quantity_candidates = [
-            raw_order.get("filledQuantity"),
-            raw_order.get("filledQty"),
-            raw_order.get("execQuantity"),
-            raw_order.get("tradeQuantity"),
-            raw_order.get("quantity"),
-            getattr(order, "quantity", None),
-        ]
-
-        if getattr(order, "child_orders", None):
-            for child in order.child_orders:
-                quantity_candidates.append(getattr(child, "quantity", None))
-                price_candidates.append(getattr(child, "avg_fill_price", None))
-        quantity = next(
-            (val for val in (_to_float(candidate) for candidate in quantity_candidates) if val is not None),
-            None,
-        )
-
-        order_identifier = raw_order.get("id") or getattr(order, "identifier", None)
-        needs_fill_lookup = (
-            order_identifier
-            and (
-                price is None
-                or quantity in (None, 0, 0.0)
-            )
-        )
-        if needs_fill_lookup:
-            fill_price, fill_qty = self._fetch_recent_fill_details(order_identifier)
-            if fill_qty is not None:
-                quantity = _normalize_number(fill_qty)
-            if price is None and fill_price is not None:
-                price = _normalize_number(fill_price)
-
-        return price, quantity
+        # Limit and stop prices describe the instruction. A partial snapshot's
+        # orderQty describes the whole order. Neither confirms an execution.
+        price = first_number("avgFillPrice", "filledPrice", "tradePrice")
+        quantity = first_number("filledQuantity", "filledQty", "execQuantity", "tradeQuantity")
+        if quantity is None and order.is_filled():
+            quantity = first_number("orderQty", "quantity")
+        identifier = raw_order.get("id") or order.identifier
+        if price is not None and quantity is not None and quantity > 0:
+            # A subsequent fill list may only show newer IDs. Capture the
+            # partial's execution IDs while they're visible, without adding
+            # a synthetic ID that would double count a later full list.
+            if order.status == Order.OrderStatus.PARTIALLY_FILLED:
+                with self._lock:
+                    recorded = sum(qty for qty, _ in self._order_fills.get(str(identifier), {}).values())
+                if recorded < quantity:
+                    self._fetch_recent_fill_details(identifier)
+            return price, quantity
+        fill_price, fill_qty = self._fetch_recent_fill_details(identifier)
+        if quantity is not None and fill_qty != quantity:
+            # Snapshot arrived ahead of the matching execution list.
+            return None, None
+        return fill_price, fill_qty
 
     def _fetch_recent_fill_details(self, order_identifier) -> tuple[Optional[float], Optional[float]]:
         """Fallback to /fill/list when Tradovate omits fill price/quantity in order payloads."""
@@ -979,62 +1046,35 @@ class Tradovate(Broker):
         if not isinstance(fills, list):
             return None, None
 
-        new_fills = []
-        for fill in fills:
-            if str(fill.get("orderId")) != str(order_identifier):
-                continue
-
-            fill_id = fill.get("id")
-            if fill_id in self._seen_fill_ids:
-                continue
-
-            timestamp_str = fill.get("timestamp")
-            fill_dt = None
-            if timestamp_str:
+        # /fill/list may repeat old rows or expose only the newest fill.
+        # Both paths into polling need the same cumulative total and VWAP.
+        key = str(order_identifier)
+        with self._lock:
+            for fill in fills:
+                if str(fill.get("orderId")) != key or fill.get("id") in (None, ""):
+                    continue
+                timestamp = fill.get("timestamp")
+                if timestamp:
+                    try:
+                        stamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    if stamp < self._fill_bootstrap_cutoff:
+                        continue
                 try:
-                    fill_dt = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
-                except ValueError:
-                    fill_dt = None
-
-            if fill_dt and fill_dt < self._fill_bootstrap_cutoff:
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            qty = fill.get("qty")
-            price = fill.get("price")
-            if qty in (None, "", "null"):
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            try:
-                qty_val = float(qty)
-            except (TypeError, ValueError):
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            if qty_val == 0:
-                self._seen_fill_ids.add(fill_id)
-                continue
-
-            price_val = None
-            try:
-                price_val = float(price) if price is not None else None
-            except (TypeError, ValueError):
-                price_val = None
-
-            new_fills.append((fill_id, price_val, qty_val))
-            self._seen_fill_ids.add(fill_id)
-
-        if not new_fills:
-            return None, None
-
-        total_qty = sum(qty for _, _, qty in new_fills)
-        if total_qty <= 0:
-            return None, None
-
-        weighted_price = sum((price or 0.0) * qty for _, price, qty in new_fills)
-        avg_price = weighted_price / total_qty if weighted_price else None
-        return avg_price, total_qty
+                    qty, price = float(fill["qty"]), float(fill["price"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not math.isfinite(qty) or qty <= 0 or not math.isfinite(price):
+                    continue
+                self._order_fills.setdefault(key, {}).setdefault(str(fill["id"]), (qty, price))
+            executions = self._order_fills.get(key)
+            if not executions:
+                return None, None
+            total = sum(qty for qty, _ in executions.values())
+            return sum(qty * price for qty, price in executions.values()) / total, total
 
     def do_polling(self):
         """Poll Tradovate REST endpoints to keep order state synchronized."""
@@ -1058,7 +1098,7 @@ class Tradovate(Broker):
             return
 
         stored_orders = {
-            order.identifier: order
+            str(order.identifier): order
             for order in self.get_all_orders()
             if getattr(order, "identifier", None) is not None
         }
@@ -1080,7 +1120,7 @@ class Tradovate(Broker):
 
             identifier = str(parsed_order.identifier)
             seen_identifiers.add(identifier)
-            stored_order = stored_orders.get(parsed_order.identifier)
+            stored_order = stored_orders.get(identifier)
 
             status = parsed_order.status
             status_str = status.value if isinstance(status, Order.OrderStatus) else str(status).lower()
@@ -1095,7 +1135,9 @@ class Tradovate(Broker):
                 logger.debug(f"Tradovate polling: discovered new order {identifier} (status={parsed_order.status})")
                 if is_active_status:
                     self.stream.dispatch(self.NEW_ORDER, order=parsed_order)
-                price, quantity = self._extract_fill_details(raw_order, parsed_order)
+                price = quantity = None
+                if status in (Order.OrderStatus.FILLED, Order.OrderStatus.PARTIALLY_FILLED):
+                    price, quantity = self._extract_fill_details(raw_order, parsed_order)
 
                 if (status == Order.OrderStatus.FILLED or status_str == "filled") and price is not None and quantity is not None:
                     self.stream.dispatch(self.FILLED_ORDER, order=parsed_order, price=price, filled_quantity=quantity)
@@ -1113,6 +1155,16 @@ class Tradovate(Broker):
                     self.stream.dispatch(self.ERROR_ORDER, order=parsed_order, error_msg=error_msg)
                 continue
 
+            # Terminal snapshots remain in the order list. A status without
+            # processed executions still needs the normal reconciliation path.
+            if status == Order.OrderStatus.FILLED and stored_order.is_filled():
+                processed = max(
+                    sum(t.quantity for t in stored_order.transactions),
+                    getattr(stored_order, "_broker_synced_filled_quantity", 0),
+                )
+                if processed > 0 and processed == stored_order.quantity == parsed_order.quantity:
+                    continue
+
             # Refresh stored order attributes for downstream consumers.
             if parsed_order.limit_price is not None:
                 stored_order.limit_price = parsed_order.limit_price
@@ -1123,26 +1175,17 @@ class Tradovate(Broker):
             if parsed_order.quantity:
                 stored_order.quantity = parsed_order.quantity
 
-            if not parsed_order.equivalent_status(stored_order):
+            # Venue IDs are integers in snapshots and strings at submit.
+            # Polls report cumulative totals, including repeated partial statuses.
+            if status in (Order.OrderStatus.FILLED, Order.OrderStatus.PARTIALLY_FILLED):
                 price, quantity = self._extract_fill_details(raw_order, parsed_order)
-
-                if status == Order.OrderStatus.FILLED or status_str == "filled":
-                    if price is not None and quantity is not None:
-                        self.stream.dispatch(
-                            self.FILLED_ORDER,
-                            order=stored_order,
-                            price=price,
-                            filled_quantity=quantity,
-                        )
-                elif status == Order.OrderStatus.PARTIALLY_FILLED or status_str in {"partialfill", "partial_fill", "partially_filled"}:
-                    if price is not None and quantity is not None:
-                        self.stream.dispatch(
-                            self.PARTIALLY_FILLED_ORDER,
-                            order=stored_order,
-                            price=price,
-                            filled_quantity=quantity,
-                        )
-                elif status == Order.OrderStatus.CANCELED or status_str in {"canceled", "cancelled", "cancel"}:
+                if price is not None and quantity is not None:
+                    self._reconcile_cumulative_execution(
+                        stored_order, quantity, price, terminal=status == Order.OrderStatus.FILLED,
+                        raw=raw_order,
+                    )
+            elif not parsed_order.equivalent_status(stored_order):
+                if status == Order.OrderStatus.CANCELED or status_str in {"canceled", "cancelled", "cancel"}:
                     self.stream.dispatch(self.CANCELED_ORDER, order=stored_order)
                 elif status == Order.OrderStatus.ERROR or status_str in {"error", "rejected"}:
                     error_msg = raw_order.get("failureText") or raw_order.get("failureReason")
@@ -1159,23 +1202,18 @@ class Tradovate(Broker):
             if str(identifier) not in seen_identifiers and order.is_active():
                 fill_price, fill_qty = self._fetch_recent_fill_details(identifier)
                 if fill_qty:
-                    if fill_price is None:
-                        fill_price = getattr(order, "avg_fill_price", None)
-                    if fill_price is None:
-                        try:
-                            quote = self.get_quote(order.asset)
-                            fill_price = getattr(quote, "last", None)
-                        except Exception:  # pragma: no cover - defensive
-                            fill_price = None
-
                     if fill_price is not None:
-                        self.stream.dispatch(
-                            self.FILLED_ORDER,
-                            order=order,
-                            price=float(fill_price),
-                            filled_quantity=float(fill_qty),
-                        )
-                        continue
+                        if (order.transactions or getattr(order, "_broker_synced_filled_quantity", 0)
+                                or fill_qty != order.quantity):
+                            self._reconcile_cumulative_execution(
+                                order, fill_qty, fill_price, terminal=fill_qty == order.quantity,
+                            )
+                        else:
+                            self.stream.dispatch(
+                                self.FILLED_ORDER, order=order, price=float(fill_price), filled_quantity=float(fill_qty),
+                            )
+                    # An incomplete fill list cannot prove the remainder was canceled.
+                    continue
 
                 logger.debug(
                     f"Tradovate polling: order {identifier} missing from broker response; dispatching CANCEL to reconcile."
@@ -1296,6 +1334,32 @@ class Tradovate(Broker):
         is updated to 'submitted' and the raw response is attached to the order. Otherwise, 
         the order is marked with an error.
         """
+        # Placed as asked, or refused with a plain error. Never silently send a
+        # different order: a trailing stop sent as Market, or a bracket sent
+        # without its exits, leaves the position unprotected.
+        if order.order_class in (
+            Order.OrderClass.BRACKET, Order.OrderClass.OTO, Order.OrderClass.OCO, Order.OrderClass.MULTILEG
+        ) or order.child_orders:
+            order.set_error(LumibotBrokerAPIError(
+                f"{order.order_class} orders are not supported by Tradovate in LumiBot yet. Submit the "
+                "entry, then submit the stop and target as separate orders."
+            ))
+            return order
+        if order.order_type == Order.OrderType.MARKET:
+            order_type = "Market"
+        elif order.order_type == Order.OrderType.LIMIT:
+            order_type = "Limit"
+        elif order.order_type == Order.OrderType.STOP:
+            order_type = "Stop"
+        elif order.order_type == Order.OrderType.STOP_LIMIT:
+            order_type = "StopLimit"
+        else:
+            order.set_error(LumibotBrokerAPIError(
+                f"{order.order_type} orders are not supported by Tradovate in LumiBot. Use a stop or "
+                "stop-limit order instead."
+            ))
+            return order
+
         self._ensure_connected()
 
         # Pre-submission validation
@@ -1323,20 +1387,6 @@ class Tradovate(Broker):
         else:
             symbol = order.asset.symbol
 
-        # Determine the order type string based on the order type.
-        if order.order_type == Order.OrderType.MARKET:
-            order_type = "Market"
-        elif order.order_type == Order.OrderType.LIMIT:
-            order_type = "Limit"
-        elif order.order_type == Order.OrderType.STOP:
-            order_type = "Stop"
-        elif order.order_type == Order.OrderType.STOP_LIMIT:
-            order_type = "StopLimit"
-        else:
-            logger.warning(
-                f"Order type '{order.order_type}' is not fully supported. Defaulting to Market order."
-            )
-            order_type = "Market"
 
         # Build the payload with numeric values sent as numbers and booleans as True/False.
         payload = {
@@ -1352,6 +1402,11 @@ class Tradovate(Broker):
         # If a limit price is specified for limit orders, include it.
         if order.limit_price is not None:
             payload["price"] = float(order.limit_price)
+        # Tradovate's StopLimit carries its limit in `price` (documented: "a
+        # Stop-Limit will require a price and a stopPrice"); LumiBot keeps it in
+        # stop_limit_price.
+        if order_type == "StopLimit" and order.stop_limit_price is not None:
+            payload["price"] = float(order.stop_limit_price)
         # Similarly, include stop price if specified.
         if order.stop_price is not None:
             payload["stopPrice"] = float(order.stop_price)
@@ -1456,15 +1511,15 @@ class Tradovate(Broker):
         if target_order is None:
             target_order = self.get_tracked_order(identifier, use_placeholders=True)
 
-        if target_order is not None and hasattr(self, "stream"):
+        if target_order is not None and getattr(self, "stream", None) is not None:
             self.stream.dispatch(self.CANCELED_ORDER, order=target_order)
 
     def _pull_all_orders(self, strategy_name, strategy_object) -> list[Order]:
-        """Skip returning legacy orders during the initial sync to avoid duplicate NEW events."""
+        """Return all open and recent Tradovate orders, including on initial sync / restart / reconnect."""
+        orders = super()._pull_all_orders(strategy_name, strategy_object)
         if getattr(self, "_first_iteration", False):
-            logger.debug("Tradovate initial order sync skipped to allow polling to reconcile legacy orders")
-            return []
-        return super()._pull_all_orders(strategy_name, strategy_object)
+            self._first_iteration = False
+        return orders
 
     def _modify_order(self, order: Order, limit_price: Union[float, None] = None,
                       stop_price: Union[float, None] = None):

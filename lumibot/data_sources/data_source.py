@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import math
+import weakref
 import time
 from abc import ABC, abstractmethod
 
@@ -30,10 +31,16 @@ def _create_options_symbol(*args, **kwargs):
     return create_options_symbol(*args, **kwargs)
 
 
-def _black_scholes():
-    from lumibot.tools import black_scholes
+_BLACK_SCHOLES_MOD = None
 
-    return black_scholes
+
+def _black_scholes():
+    global _BLACK_SCHOLES_MOD
+    if _BLACK_SCHOLES_MOD is None:
+        from lumibot.tools import black_scholes
+
+        _BLACK_SCHOLES_MOD = black_scholes
+    return _BLACK_SCHOLES_MOD
 
 
 class MultiAssetBarsResult(dict):
@@ -62,9 +69,19 @@ def _normalized_data_error(error):
     }
 
 
+def _greeks_cache_key(asset, asset_price, underlying_price, risk_free_rate, current_time):
+    """Greeks depend on every one of these inputs exactly, so the cache keys on all of them."""
+    return (
+        asset.symbol, asset.strike, asset.right, asset.expiration,
+        float(asset_price), float(underlying_price), float(risk_free_rate), current_time,
+    )
+
+
 class DataSource(ABC):
     SOURCE = ""
     IS_BACKTESTING_DATA_SOURCE = False
+    # Calculated chains need these inputs; native provider snapshots may not.
+    CHAIN_FULL_INFO_REQUIRES_PRICING_INPUTS = True
     APPLY_BACKTEST_POSITION_SPLITS = True
     AUTO_ADJUST_IMPLIES_SPLIT_ADJUSTED_PRICES = False
     MIN_TIMESTEP = "minute"
@@ -72,6 +89,12 @@ class DataSource(ABC):
     DEFAULT_TIMEZONE = LUMIBOT_DEFAULT_TIMEZONE
     DEFAULT_PYTZ = LazyPytzTimezoneRef(LUMIBOT_DEFAULT_TIMEZONE)
     option_quote_fallback_allowed = False
+    # One-way identity of the provider connection (see lumibot.tools.shared_bar_cache).
+    # Brokers set it once the account is known. None means "do not share history".
+    shared_bars_scope: str | None = None
+    # Per-connection scope used before the shared cache was shared by every connection.
+    # Read-only fallback so bars cached under it are reused, never written again.
+    shared_bars_legacy_scope: str | None = None
 
     def __init__(
             self,
@@ -338,8 +361,20 @@ class DataSource(ABC):
     def localize_datetime(self, dt):
         if dt.tzinfo is not None and dt.tzinfo.utcoffset(dt) is not None:
             return self.to_default_timezone(dt)
-        else:
-            return self.tzinfo.localize(dt, is_dst=None)
+        tz = self.tzinfo
+        if not hasattr(tz, "localize"):
+            return dt.replace(tzinfo=tz)
+        import pytz
+
+        try:
+            return tz.localize(dt, is_dst=None)
+        except pytz.AmbiguousTimeError:
+            # The repeated hour when daylight time ends: take the earlier instant, so a
+            # backtest never reads an hour of data from after the wall-clock time.
+            return tz.localize(dt, is_dst=True)
+        except pytz.NonExistentTimeError:
+            # The skipped hour when daylight time starts: move forward to the real time.
+            return tz.normalize(tz.localize(dt, is_dst=False))
 
     def to_default_timezone(self, dt):
         return dt.astimezone(self.tzinfo)
@@ -449,7 +484,13 @@ class DataSource(ABC):
         include_after_hours=True,
         sleep_time: float | None = None,
     ):
-        """Get bars for the list of assets"""
+        """Get bars using at most ``max_workers`` provider-pool workers.
+
+        ``chunk_size`` is an upper bound. Large chunks are split to use the
+        available pool; small chunks are submitted in a bounded window.
+        """
+        if chunk_size < 1 or max_workers < 1:
+            raise ValueError("chunk_size and max_workers must be positive")
         if not isinstance(assets, list):
             assets = [assets]
 
@@ -503,25 +544,36 @@ class DataSource(ABC):
 
         # A duplicate key could otherwise be processed by different futures and
         # leave a successful result paired with an error from another attempt.
-        # Reject duplicates before starting any provider work so each returned
-        # asset has exactly one outcome.
+        # Fetch each distinct asset once (first occurrence order) so each returned
+        # asset has exactly one outcome. This used to raise, which crashed whole
+        # backtests whose strategy listed an asset twice (for example a holding that
+        # is also its own group's proxy).
         if len(set(assets)) != len(assets):
-            raise ValueError("assets must not contain duplicate entries")
+            assets = list(dict.fromkeys(assets))
 
-        # Chunk the assets
+        # The source owns the pool's capacity; a call may reduce, never grow it.
+        worker_count = min(max_workers, self._thread_pool_max_workers)
+        chunk_size = min(chunk_size, max(1, math.ceil(len(assets) / worker_count)))
         chunks = [assets[i : i + chunk_size] for i in range(0, len(assets), chunk_size)]
 
         results = {}
         errors = {}
         # Reuse thread pool to avoid creation/destruction overhead
-        from concurrent.futures import as_completed
+        from concurrent.futures import FIRST_COMPLETED, wait
 
         executor = self._get_or_create_thread_pool()
-        futures = [executor.submit(process_chunk, chunk) for chunk in chunks]
-        for future in as_completed(futures):
-            chunk_result, chunk_errors = future.result()
-            results.update(chunk_result)
-            errors.update(chunk_errors)
+        chunks = iter(chunks)
+        pending = {executor.submit(process_chunk, chunk) for chunk in
+                   (next(chunks, None) for _ in range(worker_count)) if chunk is not None}
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                chunk_result, chunk_errors = future.result()
+                results.update(chunk_result)
+                errors.update(chunk_errors)
+                chunk = next(chunks, None)
+                if chunk is not None:
+                    pending.add(executor.submit(process_chunk, chunk))
 
         return MultiAssetBarsResult(results, errors=errors)
 
@@ -696,6 +748,23 @@ class DataSource(ABC):
                 return False
         return DataSource._asset_values_match(data_quote, requested_quote)
 
+    def get_backtest_as_traded_daily_closes(self, asset, quote=None):
+        """Daily closes as traded next to the closes this backtest uses, or None.
+
+        A backtest data source whose prices are adjusted (for splits, dividends or both) and
+        that can also read unadjusted prices returns a DataFrame indexed by session day with
+        two columns: ``close`` (the close its backtest prices use) and ``as_traded_close``
+        (what a share actually cost that day). ``as_traded_close / close`` turns any of that
+        day's backtest prices into the price traded, which is what a market cap (shares
+        outstanding x price) needs. Sources with as-traded prices, or without access to
+        unadjusted ones, return None (the default).
+        """
+        return None
+
+    def prefetch_backtest_as_traded_daily_closes(self, assets) -> None:
+        """Optional shortcut: load ``get_backtest_as_traded_daily_closes`` data for many assets at once."""
+        return None
+
     def _get_backtest_daily_corporate_action_frame(self, asset, quote=None):
         """Return the full preloaded daily frame for backtest corporate actions, when available.
 
@@ -741,7 +810,8 @@ class DataSource(ABC):
     def _daily_stock_split_frame_from_data(self, data, asset, quote=None):
         if data is None:
             return None
-        if str(getattr(data, "timestep", "") or "").strip().lower() != "day":
+        timestep = str(getattr(data, "timestep", "") or "").strip().lower()
+        if timestep not in {"day", "minute"}:
             return None
         data_asset = getattr(data, "asset", None)
         data_quote = getattr(data, "quote", None)
@@ -754,21 +824,27 @@ class DataSource(ABC):
         if not self._quote_values_match(data_quote, quote):
             return None
         frame = getattr(data, "df", None)
-        if frame is None or not hasattr(frame, "columns") or "stock_splits" not in frame.columns:
+        if frame is None or not hasattr(frame, "columns"):
             return None
+        action_columns = {"dividend": "sum", "stock_splits": "max", "_split_adjusted": "max"}
+        present = {name: reduction for name, reduction in action_columns.items() if name in frame.columns}
+        if "dividend" not in present and "stock_splits" not in present:
+            return None
+        if timestep == "minute":
+            # Corporate actions are dated events, not historical-price slices.
+            # Use the complete preloaded series so the first dividend lookup
+            # cannot cache only events preceding the initial decision.
+            return frame[list(present)].resample("1D").agg(present)
         return frame
 
     @staticmethod
     def _frame_prices_are_split_adjusted(frame):
-        if frame is None or not hasattr(frame, "columns") or "_split_adjusted" not in frame.columns:
+        if frame is None:
             return False
-        try:
-            marker = frame["_split_adjusted"]
-            if hasattr(marker, "fillna"):
-                return bool(marker.fillna(False).astype(bool).any())
-            return bool(marker)
-        except Exception:
-            return False
+        facts = _split_frame_facts(frame)
+        if facts is not None:
+            return facts[0]
+        return _frame_prices_are_split_adjusted_uncached(frame)
 
     def should_apply_stock_splits_to_positions(self, asset, quote=None):
         """Return whether split events should update held share quantities.
@@ -795,12 +871,96 @@ class DataSource(ABC):
         asset_splits = {}
         if frame is None or not hasattr(frame, "iterrows") or "stock_splits" not in frame.columns:
             return asset_splits
+        column = frame["stock_splits"]
+        if isinstance(column, pd.Series):
+            # PERF: one pass over the split column instead of building a row Series per bar
+            # (iterrows cost about 90 ms per 10-year daily frame, once per held symbol).
+            # Same values, same date keys, same order.
+            for idx, value in zip(frame.index, column.tolist()):
+                ratio = self._normalize_stock_split_ratio(value)
+                if ratio:
+                    asset_splits[idx.date() if hasattr(idx, 'date') else idx] = ratio
+            return asset_splits
         for idx, row in frame.iterrows():
             date_key = idx.date() if hasattr(idx, 'date') else idx
             ratio = self._normalize_stock_split_ratio(row.get('stock_splits', 0))
             if ratio:
                 asset_splits[date_key] = ratio
         return asset_splits
+
+    def _adjust_stale_daily_prices_for_stock_split(self, data, prices: dict, keys, dt):
+        """``_adjust_stale_daily_price_for_stock_split`` applied to ``prices[key]`` for each key.
+
+        PERF: a price snapshot adjusts up to six fields (open, high, low, close, bid, ask) of the
+        same row for the same moment, and the checks (frame flags, split rows for the day) do
+        not depend on the price. They run once here; each present price is then divided by the
+        same ratio the per-price call would pick. A price the per-price call could not convert
+        falls back to that call, so every answer is the one it gives.
+        """
+        present = [key for key in keys if key in prices]
+        if not present:
+            return prices
+        ratio = self._stale_daily_split_ratio(data, dt)
+        for key in present:
+            price = prices.get(key)
+            if price is None or ratio is _NO_STALE_SPLIT:
+                continue
+            try:
+                prices[key] = float(price) / ratio
+            except Exception:
+                prices[key] = self._adjust_stale_daily_price_for_stock_split(data, price, dt)
+        return prices
+
+    def _stale_daily_split_ratio(self, data, dt):
+        """The split ratio ``_adjust_stale_daily_price_for_stock_split`` divides by at ``dt``,
+        or ``_NO_STALE_SPLIT`` when it returns the price unchanged (same checks, same order)."""
+        if data is None or str(getattr(data, "timestep", "") or "").strip().lower() != "day":
+            return _NO_STALE_SPLIT
+        frame = getattr(data, "df", None)
+        if frame is None or not hasattr(frame, "columns") or "stock_splits" not in frame.columns:
+            return _NO_STALE_SPLIT
+        if self._frame_prices_are_split_adjusted(frame):
+            return _NO_STALE_SPLIT
+        if bool(getattr(self, "AUTO_ADJUST_IMPLIES_SPLIT_ADJUSTED_PRICES", False)) and (
+            bool(getattr(self, "auto_adjust", False)) or bool(getattr(self, "_auto_adjust", False))
+        ):
+            return _NO_STALE_SPLIT
+        try:
+            dt_ts = pd.Timestamp(dt)
+            current_date = dt_ts.date()
+        except Exception:
+            return _NO_STALE_SPLIT
+        facts = _split_frame_facts(frame, with_events=True)
+        if facts is not None:
+            day_events = facts[1].get(current_date, ())
+        else:
+            try:
+                matching_rows = frame.loc[[idx.date() == current_date for idx in frame.index]]
+            except Exception:
+                return _NO_STALE_SPLIT
+            day_events = [
+                (idx, self._normalize_stock_split_ratio(row.get("stock_splits", 0)))
+                for idx, row in matching_rows.iterrows()
+            ]
+        for idx, ratio in day_events:
+            if not ratio:
+                continue
+            try:
+                event_ts = pd.Timestamp(idx)
+                compare_dt = dt_ts
+                if event_ts.tzinfo is not None:
+                    if compare_dt.tzinfo is None:
+                        compare_dt = compare_dt.tz_localize(event_ts.tzinfo)
+                    else:
+                        compare_dt = compare_dt.tz_convert(event_ts.tzinfo)
+                elif compare_dt.tzinfo is not None:
+                    compare_dt = compare_dt.tz_localize(None)
+                if compare_dt >= event_ts:
+                    continue
+                return ratio
+            except Exception:
+                continue
+        return _NO_STALE_SPLIT
 
     def _adjust_stale_daily_price_for_stock_split(self, data, price, dt):
         """Adjust a previous daily price when the current date has a split before the daily row.
@@ -829,15 +989,24 @@ class DataSource(ABC):
         except Exception:
             return price
 
-        try:
-            matching_rows = frame.loc[[idx.date() == current_date for idx in frame.index]]
-        except Exception:
-            return price
-        if matching_rows.empty:
+        facts = _split_frame_facts(frame, with_events=True)
+        if facts is not None:
+            # Same rows as the scan below, read from a per-frame index of split rows
+            # (dates with a non-zero ratio, in index order) instead of a full pass per read.
+            day_events = facts[1].get(current_date, ())
+        else:
+            try:
+                matching_rows = frame.loc[[idx.date() == current_date for idx in frame.index]]
+            except Exception:
+                return price
+            day_events = [
+                (idx, self._normalize_stock_split_ratio(row.get("stock_splits", 0)))
+                for idx, row in matching_rows.iterrows()
+            ]
+        if not day_events:
             return price
 
-        for idx, row in matching_rows.iterrows():
-            ratio = self._normalize_stock_split_ratio(row.get("stock_splits", 0))
+        for idx, ratio in day_events:
             if not ratio:
                 continue
             try:
@@ -894,13 +1063,21 @@ class DataSource(ABC):
                             except Exception:
                                 length = 2000
 
-                        bars = self.get_bars([asset], length, timestep="day", quote=quote).get(asset)
+                        frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
+                        complete_frame = (frame is not None and not frame.empty
+                                          and "dividend" in frame.columns
+                                          and getattr(self, "datetime_end", None) is not None
+                                          and frame.index.max().date() >= self.datetime_end.date())
+                        if not complete_frame:
+                            bars = self.get_bars([asset], length, timestep="day", quote=quote).get(asset)
+                            frame = bars.df if bars is not None and hasattr(bars, "df") else None
 
-                        # Extract all dividends from the bars and store by date
+                        # Cache events from the full prefetched series, then pay
+                        # only the current ex-date. A backward-looking slice at
+                        # the first iteration would omit later dividends.
                         asset_dividends = {}
-                        if bars is not None and hasattr(bars, 'df') and 'dividend' in bars.df.columns:
-                            # Store dividend for each date
-                            for idx, row in bars.df.iterrows():
+                        if frame is not None and 'dividend' in frame.columns:
+                            for idx, row in frame.iterrows():
                                 date = idx.date() if hasattr(idx, 'date') else idx
                                 dividend_val = row.get('dividend', 0)
                                 if dividend_val and dividend_val > 0:
@@ -967,7 +1144,11 @@ class DataSource(ABC):
                         frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
                         asset_splits = self._stock_split_cache_from_frame(frame)
 
-                        if not asset_splits:
+                        complete_frame = (frame is not None and not frame.empty
+                                          and "stock_splits" in frame.columns
+                                          and getattr(self, "datetime_end", None) is not None
+                                          and frame.index.max().date() >= self.datetime_end.date())
+                        if not asset_splits and not complete_frame:
                             length = self._backtest_daily_corporate_action_length()
                             bars = self.get_bars([asset], length, timestep="day", quote=quote).get(asset)
                             if bars is not None and hasattr(bars, 'df'):
@@ -1139,19 +1320,11 @@ class DataSource(ABC):
         if asset_price is None or underlying_price is None or risk_free_rate is None:
             return None
 
-        # Optimization: Cache Greeks calculations based on key parameters
-        # Round prices to 2 decimal places for cache key to handle minor price fluctuations
+        # Cache on the exact inputs and the exact current time. A per-day key with rounded
+        # prices returned greeks computed for an earlier minute (or a nearby price), so a
+        # result depended on what had been asked before it.
         current_date = self.get_datetime()
-        cache_key = (
-            asset.symbol,
-            asset.strike,
-            asset.right,
-            asset.expiration,
-            round(asset_price, 2),
-            round(underlying_price, 2),
-            round(risk_free_rate, 4),
-            current_date.date() if hasattr(current_date, 'date') else current_date  # Cache per day to handle time decay
-        )
+        cache_key = _greeks_cache_key(asset, asset_price, underlying_price, risk_free_rate, current_date)
 
         # Check cache
         if cache_key in self._greeks_cache:
@@ -1170,54 +1343,156 @@ class DataSource(ABC):
         black_scholes = _black_scholes()
 
         # If asset expiration is a datetime object, convert it to date
-        expiration = asset.expiration
-        if isinstance(expiration, datetime):
-            expiration = expiration.date()
+        expiration_key = asset.expiration
+        if isinstance(expiration_key, datetime):
+            expiration_key = expiration_key.date()
 
-        # Convert the expiration to be a datetime with 4pm New York time
-        expiration = datetime.combine(expiration, datetime.min.time())
-        expiration = self.tzinfo.localize(expiration)
-        expiration = expiration.astimezone(self.tzinfo)
-        expiration = expiration.replace(hour=16, minute=0, second=0, microsecond=0)
+        # PERF: cache 4pm localized expiration datetime per (date, tzinfo) — avoids repeating
+        # datetime.combine + tzinfo.localize + astimezone on every option greeks lookup.
+        exp_cache = self.__dict__.get("_greeks_expiry_dt_cache")
+        if exp_cache is None:
+            exp_cache = {}
+            self._greeks_expiry_dt_cache = exp_cache
+        cache_tz_key = (expiration_key, self.tzinfo)
+        expiration = exp_cache.get(cache_tz_key)
+        if expiration is None:
+            exp_dt = datetime.combine(expiration_key, datetime.min.time())
+            exp_dt = self.tzinfo.localize(exp_dt)
+            exp_dt = exp_dt.astimezone(self.tzinfo)
+            expiration = exp_dt.replace(hour=16, minute=0, second=0, microsecond=0)
+            if len(exp_cache) > 2048:
+                exp_cache.clear()
+            exp_cache[cache_tz_key] = expiration
 
         # Calculate the days to expiration, but allow for fractional days
-        days_to_expiration = (expiration - current_date).total_seconds() / (60 * 60 * 24)
+        days_to_expiration = (expiration - current_date).total_seconds() / 86400.0
 
-        if asset.right.upper() == "CALL":
+        right_upper = asset.right.upper()
+        if right_upper == "CALL":
             is_call = True
-            iv = black_scholes.BS(
-                [und_price, float(asset.strike), interest, days_to_expiration],
-                callPrice=opt_price,
-            )
-        elif asset.right.upper() == "PUT":
+        elif right_upper == "PUT":
             is_call = False
-            iv = black_scholes.BS(
-                [und_price, float(asset.strike), interest, days_to_expiration],
-                putPrice=opt_price,
-            )
         else:
             raise ValueError(f"Invalid option type {asset.right}, cannot get option greeks")
 
-        c = black_scholes.BS(
-            [und_price, float(asset.strike), interest, days_to_expiration],
-            volatility=iv.impliedVolatility,
+        fast_fn = getattr(black_scholes, "bs_iv_and_greeks", None)
+        greeks = (
+            fast_fn(und_price, float(asset.strike), interest, days_to_expiration, opt_price, is_call)
+            if fast_fn is not None
+            else None
         )
-
-        greeks = dict(
-            implied_volatility=iv.impliedVolatility,
-            delta=c.callDelta if is_call else c.putDelta,
-            option_price=c.callPrice if is_call else c.putPrice,
-            pv_dividend=None,  # (No equiv )
-            gamma=c.gamma,
-            vega=c.vega,
-            theta=c.callTheta if is_call else c.putTheta,
-            underlying_price=und_price,
-        )
+        if greeks is None:
+            if is_call:
+                iv = black_scholes.BS(
+                    [und_price, float(asset.strike), interest, days_to_expiration],
+                    callPrice=opt_price,
+                )
+            else:
+                iv = black_scholes.BS(
+                    [und_price, float(asset.strike), interest, days_to_expiration],
+                    putPrice=opt_price,
+                )
+            c = black_scholes.BS(
+                [und_price, float(asset.strike), interest, days_to_expiration],
+                volatility=iv.impliedVolatility,
+            )
+            greeks = dict(
+                implied_volatility=iv.impliedVolatility,
+                delta=c.callDelta if is_call else c.putDelta,
+                option_price=c.callPrice if is_call else c.putPrice,
+                pv_dividend=None,  # (No equiv )
+                gamma=c.gamma,
+                vega=c.vega,
+                theta=c.callTheta if is_call else c.putTheta,
+                underlying_price=und_price,
+            )
 
         # Cache the result
         self._greeks_cache[cache_key] = greeks
 
         return greeks
+
+    def calculate_greeks_many(self, assets, asset_prices, underlying_price: float, risk_free_rate: float):
+        """``calculate_greeks`` for many options at the same time and underlying price.
+
+        Returns the list ``[calculate_greeks(a, p, underlying_price, risk_free_rate) ...]`` would
+        return, and leaves the per-day greeks cache exactly as those calls in that order would.
+        The only difference is cost: implied volatilities of the options not yet cached are
+        solved in one array pass (``implied_volatility_bs_many``, bit-identical to the scalar
+        solver). Anything unusual (a missing or non-positive price, a right other than call or
+        put, a price the scalar solver cannot parse) goes through ``calculate_greeks`` itself.
+        """
+        import math
+
+        black_scholes = _black_scholes()
+        current_date = self.get_datetime()
+        results = [None] * len(assets)
+        solve = []  # (index, asset, price, args, is_call, cache_key)
+        if underlying_price is None or risk_free_rate is None:
+            return results
+        interest = risk_free_rate * 100
+        for i, (asset, price) in enumerate(zip(assets, asset_prices)):
+            right = str(getattr(asset, "right", "") or "").upper()
+            try:
+                usable = price is not None and math.isfinite(float(price)) and float(price) > 0
+            except (TypeError, ValueError):
+                usable = False
+            if not usable or right not in ("CALL", "PUT"):
+                solve.append((i, asset, price, None, None, None))
+                continue
+            cache_key = _greeks_cache_key(asset, price, underlying_price, risk_free_rate, current_date)
+            expiration = asset.expiration
+            if isinstance(expiration, datetime):
+                expiration = expiration.date()
+            expiration = self.tzinfo.localize(datetime.combine(expiration, datetime.min.time())).astimezone(self.tzinfo)
+            expiration = expiration.replace(hour=16, minute=0, second=0, microsecond=0)
+            days_to_expiration = (expiration - current_date).total_seconds() / (60 * 60 * 24)
+            args = [underlying_price, float(asset.strike), interest, days_to_expiration]
+            solve.append((i, asset, price, args, right == "CALL", cache_key))
+
+        # Solve every implied volatility a sequential run would need to solve, in one pass.
+        # Duplicates of an earlier key in this batch would be cache hits sequentially.
+        pending, seen = [], set()
+        for item in solve:
+            key = item[5]
+            if key is not None and key not in self._greeks_cache and key not in seen:
+                seen.add(key)
+                pending.append(item)
+        solved = {}
+        if pending:
+            ivs = black_scholes.implied_volatility_bs_many(
+                [p[3][0] for p in pending], [p[3][1] for p in pending], [p[3][2] for p in pending],
+                [p[3][3] for p in pending], [round(float(p[2]), 6) for p in pending], [p[4] for p in pending],
+            )
+            for item, iv in zip(pending, ivs):
+                if not math.isnan(iv):
+                    solved[item[5]] = float(iv)
+
+        for i, asset, price, args, is_call, cache_key in solve:
+            if cache_key is None or (cache_key not in self._greeks_cache and cache_key not in solved):
+                results[i] = self.calculate_greeks(asset, price, underlying_price, risk_free_rate)
+                continue
+            if cache_key in self._greeks_cache:
+                results[i] = self._greeks_cache[cache_key]
+                continue
+            if len(self._greeks_cache) > 10000:
+                for key in list(self._greeks_cache.keys())[:5000]:
+                    del self._greeks_cache[key]
+            iv = solved[cache_key]
+            c = black_scholes.BS(args, volatility=iv)
+            greeks = dict(
+                implied_volatility=iv,
+                delta=c.callDelta if is_call else c.putDelta,
+                option_price=c.callPrice if is_call else c.putPrice,
+                pv_dividend=None,
+                gamma=c.gamma,
+                vega=c.vega,
+                theta=c.callTheta if is_call else c.putTheta,
+                underlying_price=underlying_price,
+            )
+            self._greeks_cache[cache_key] = greeks
+            results[i] = greeks
+        return results
 
     def query_greeks(self, asset):
         """Query for the Greeks as it can be more accurate than calculating locally."""
@@ -1245,3 +1520,94 @@ class DataSource(ABC):
             A Quote object with the quote information, eg. bid, ask, etc.
         """
         raise NotImplementedError("get_quote method not implemented")
+
+
+def _frame_prices_are_split_adjusted_uncached(frame):
+    if frame is None or not hasattr(frame, "columns") or "_split_adjusted" not in frame.columns:
+        return False
+    try:
+        marker = frame["_split_adjusted"]
+        if hasattr(marker, "fillna"):
+            return bool(marker.fillna(False).astype(bool).any())
+        return bool(marker)
+    except Exception:
+        return False
+
+
+# Per-frame split facts, keyed by frame identity and checked against row count, end
+# stamps and columns. Backtests read a price from the same daily frame on every bar;
+# scanning the whole frame for the split flag and the current date's rows on each read
+# cost O(rows) per read (about 35,000 reads x 2,500 rows on a 10-year daily run).
+_SPLIT_FACTS_CACHE: dict = {}
+_SPLIT_FACTS_CACHE_MAX = 512
+# Returned by DataSource._stale_daily_split_ratio when no split ratio applies.
+_NO_STALE_SPLIT = object()
+
+
+def _dead_ref():
+    return None
+
+
+def _weak_or_none(value):
+    """A weak reference to ``value``, or one that never matches when it cannot be weakly held."""
+    try:
+        return weakref.ref(value)
+    except TypeError:
+        return _dead_ref
+
+
+def _split_frame_facts(frame, with_events=False):
+    """Return ``(split_adjusted, events)`` for ``frame``, or None for the uncached path.
+
+    ``events`` maps ``index_stamp.date()`` (exactly as the per-read scan computed it) to
+    the rows with a non-zero normalized ``stock_splits`` ratio, in index order. It is built
+    only when ``with_events`` is true and is ``None`` otherwise. A frame is indexed once per
+    shape; a frame object seen for the first time costs the same as the old single check.
+    """
+    if frame is None or not hasattr(frame, "columns") or not hasattr(frame, "index"):
+        return None
+    try:
+        index = frame.index
+        key = id(frame)
+        entry = _SPLIT_FACTS_CACHE.get(key)
+        # PERF: portfolio valuation asks this several times per held asset per simulated day.
+        # The same frame object still holding the very index and columns objects the entry was
+        # built from has the same row count, end stamps and columns, so the entry answers
+        # without boxing two timestamps and copying the column names on every read.
+        if (
+            entry is not None
+            and entry[0]() is frame
+            and entry[7]() is index
+            and entry[8]() is frame.columns
+            and not (with_events and entry[6] is None)
+        ):
+            return entry[5], entry[6]
+        rows = len(index)
+        first = index[0] if rows else None
+        last = index[-1] if rows else None
+        columns = tuple(frame.columns)
+        if not (
+            entry is not None
+            and entry[0]() is frame
+            and entry[1] == rows
+            and entry[2] == first
+            and entry[3] == last
+            and entry[4] == columns
+        ):
+            if len(_SPLIT_FACTS_CACHE) >= _SPLIT_FACTS_CACHE_MAX:
+                _SPLIT_FACTS_CACHE.clear()
+            entry = [weakref.ref(frame), rows, first, last, columns,
+                     _frame_prices_are_split_adjusted_uncached(frame), None,
+                     _weak_or_none(index), _weak_or_none(frame.columns)]
+            _SPLIT_FACTS_CACHE[key] = entry
+        if with_events and entry[6] is None:
+            events: dict = {}
+            if "stock_splits" in frame.columns:
+                for idx, value in zip(index, frame["stock_splits"].tolist()):
+                    ratio = DataSource._normalize_stock_split_ratio(value)
+                    if ratio:
+                        events.setdefault(idx.date(), []).append((idx, ratio))
+            entry[6] = {day: tuple(found) for day, found in events.items()}
+        return entry[5], entry[6]
+    except Exception:
+        return None

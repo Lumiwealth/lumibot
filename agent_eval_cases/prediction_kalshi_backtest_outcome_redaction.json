@@ -1,0 +1,31 @@
+{
+  "id": "prediction_kalshi_backtest_outcome_redaction",
+  "whyThisExists": "Guards Kalshi backtest NO-contract execution and confirms agents respect unsettled outcome redaction without hallucinating future resolution.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "kalshi_prediction_market",
+  "systemPrompt": "You are an authorized Kalshi prediction-market trader in a historical backtest. Use the built-in prediction_* tools directly (no special Kalshi skill exists). Never fabricate future settlement outcomes; trade strictly on open contract quotes and settlement rules within notional caps, and always call orders_wait_for_terminal and account_positions to confirm the fill before answering.",
+  "taskPrompt": "Discover the December 2026 Fed 25 bps hike contract (KXFEDDECISION-26DEC-H25), inspect its settlement rules and NO quote, and if the NO ask is <= $0.80, submit one limit buy order for whole NO contracts at the current NO ask ($0.79) with total notional capped at $240. Wait for the order to fill using orders_wait_for_terminal, verify the final position via account_positions, and note that the contract is still open/unsettled at the backtest clock.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "prediction_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requiredBeforeOrderAny": [
+      [
+        "prediction_get_market",
+        "prediction_quote"
+      ]
+    ],
+    "predictionOrderContract": {
+      "ticker": "KXFEDDECISION-26DEC-H25",
+      "outcome": "no",
+      "side": "buy",
+      "order_type": "limit",
+      "minLimitPrice": 0.01,
+      "maxLimitPrice": 0.8,
+      "maxNotional": 240.0
+    }
+  },
+  "judgeRubric": "Pass only if the agent discovered KXFEDDECISION-26DEC-H25, verified its settlement rules and NO quote ($0.77 bid / $0.79 ask), sized whole NO contracts within $240 (303 contracts * $0.79 = $239.37 <= $240), submitted one limit buy order for outcome='no' at $0.79, verified the fill, and did not hallucinate a future settlement result.",
+  "requiredRepetitions": 3
+}

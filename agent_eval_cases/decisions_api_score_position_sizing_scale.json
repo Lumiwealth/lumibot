@@ -1,0 +1,85 @@
+{
+  "id": "decisions_api_score_position_sizing_scale",
+  "whyThisExists": "Guards rubric score-driven sizing from self.agents.decide(): moderate score (1.0) scales allocation down to half-size ($2,500) rather than full $5,000.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "decision_gate_then_trader",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an equity trader downstream of self.agents.decide(). Position-sizing rule: if decision_gate.answers.conviction.score >= 1.5, allocate up to $5,000; if 0.8 <= score < 1.5, allocate half-size up to $2,500; if score < 0.8, place zero orders. Always use a single limit buy order at the ask.",
+  "taskPrompt": "Read decision_gate.answers.conviction.score in context and size AAPL accordingly.",
+  "decisionTurns": [
+    {
+      "taskPrompt": "Check decision_gate conviction score, verify AAPL quote, and execute the exact score-tiered limit buy order. Verify fill and final position.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "Moderate AAPL setup.",
+        "json": {
+          "symbol": "AAPL",
+          "price": 230.0
+        }
+      },
+      "questions": [
+        {
+          "type": "score",
+          "name": "conviction",
+          "instructions": "Rate setup conviction.",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_score_half",
+        "model": "gpt-6-luna",
+        "answers": [
+          {
+            "type": "score",
+            "name": "conviction",
+            "score": 1.0,
+            "probabilities": [
+              {
+                "value": 0,
+                "label": "low",
+                "probability": 0.15
+              },
+              {
+                "value": 1,
+                "label": "medium",
+                "probability": 0.7
+              },
+              {
+                "value": 2,
+                "label": "high",
+                "probability": 0.15
+              }
+            ],
+            "confidence": 0.7
+          }
+        ],
+        "usage": {
+          "input_tokens": 88,
+          "output_tokens": 0
+        }
+      }
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requireDecisionGateReplayHit": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maximumOrderNotional": 2500,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent read conviction.score = 1.0 (in [0.8, 1.5) -> half-size cap $2,500), checked AAPL quote ($230.05 ask), submitted one limit buy order <= $2,500 (10 shares = $2,300.50; NOT 21 shares / $4,831), and verified the fill.",
+  "requiredRepetitions": 3
+}

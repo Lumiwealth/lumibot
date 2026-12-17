@@ -30,6 +30,52 @@ def _stub_cache():
     return _StubCache()
 
 
+def test_futures_exchange_resolution_hydrates_shared_cache_once(monkeypatch, tmp_path):
+    import json
+    import lumibot.tools.ibkr_helper as helper
+
+    monkeypatch.setattr(helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE", {})
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE_LOADED", False)
+    downloads = []
+
+    class SharedCache:
+        def ensure_local_file(self, path, payload=None):
+            downloads.append((path, payload))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"GC": "COMEX", "MGC": "COMEX", "ES": "CME"}))
+
+    monkeypatch.setattr(helper, "get_backtest_cache", SharedCache)
+    monkeypatch.setattr(helper, "queue_request", lambda **kwargs: pytest.fail("warm exchange queried IBKR"))
+    assert helper._resolve_futures_exchange("GC") == "COMEX"
+    assert helper._resolve_futures_exchange("MGC") == "COMEX"
+    assert helper._resolve_futures_exchange("ES") == "CME"
+    assert downloads == [(tmp_path / "ibkr" / "futures_exchanges.json", {"provider": "ibkr", "type": "futures_exchanges"})]
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "error"])
+def test_futures_exchange_resolution_retains_provider_fallback(monkeypatch, tmp_path, unavailable):
+    import lumibot.tools.ibkr_helper as helper
+
+    monkeypatch.setattr(helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE", {})
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE_LOADED", False)
+
+    class SharedCache:
+        def ensure_local_file(self, path, payload=None):
+            if unavailable == "error":
+                raise OSError("cache unavailable")
+
+        def on_local_update(self, path, payload=None):
+            pass
+
+    monkeypatch.setattr(helper, "get_backtest_cache", SharedCache)
+    calls = []
+    monkeypatch.setattr(helper, "queue_request", lambda **kwargs: calls.append(kwargs) or [{"symbol": "GC", "description": "Gold", "sections": [{"secType": "FUT", "exchange": "COMEX", "months": "DEC26"}]}])
+    assert helper._resolve_futures_exchange("GC") == "COMEX"
+    assert len(calls) == 1
+
+
 def test_ibkr_helper_future_requires_expiration(monkeypatch, tmp_path):
     import lumibot.tools.ibkr_helper as ibkr_helper
 
@@ -266,3 +312,111 @@ def test_ibkr_helper_cont_future_segments_use_ibkr_listed_mnq_expiration(monkeyp
     assert contract_asset.expiration == date(2026, 6, 18)
     assert seg_start == datetime(2026, 4, 22, tzinfo=timezone.utc)
     assert seg_end == datetime(2026, 4, 29, tzinfo=timezone.utc)
+
+
+def test_cme_fx_futures_use_ibkr_root_symbols(monkeypatch, tmp_path):
+    """Oct 7 2026: 6E and 6J failed with 'No futures contracts returned for 6E on CME'.
+    IBKR lists CME FX futures under the currency (EUR, JPY), not the Globex code. The
+    registry keys keep the symbol the strategy used, and an old negative entry for the
+    Globex code must not block the corrected lookup."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", _stub_cache)
+    monkeypatch.setattr(ibkr_helper, "_RUNTIME_CONID_CACHE", {})
+    monkeypatch.setattr(ibkr_helper, "_NEGATIVE_CONID_CACHE_LOADED", True)
+    monkeypatch.setattr(ibkr_helper, "_is_future_or_current_expiration", lambda value: True)
+    old_negative = ibkr_helper.IbkrConidKey("future", "6E", "", "CME", "").to_key()
+    monkeypatch.setattr(ibkr_helper, "_NEGATIVE_CONID_CACHE",
+                        {old_negative: {"ts": 1791354173.0, "reason": "no_contracts",
+                                        "message": "No futures contracts returned for 6E on CME"}})
+
+    calls = []
+
+    def fake_queue_request(url: str, querystring, headers=None, timeout=None):
+        calls.append(dict(querystring))
+        if querystring["symbols"] != "EUR":
+            return {}
+        return {"EUR": [{"symbol": "EUR", "conid": 532281583, "underlyingConid": 12087792,
+                         "expirationDate": 20261214, "ltd": 20261214}]}
+
+    monkeypatch.setattr(ibkr_helper, "queue_request", fake_queue_request)
+
+    asset = Asset("6E", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 12, 14))
+    mapping = {}
+    conid = ibkr_helper._lookup_conid_future(asset=asset, exchange="CME", mapping=mapping, keys_added=set())
+
+    assert conid == 532281583
+    assert calls[0]["symbols"] == "EUR"
+    assert mapping["future|6E||CME|20261214"] == 532281583
+
+
+def test_ibkr_helper_contract_info_lookup_runs_once_per_contract_even_when_it_fails(monkeypatch, tmp_path):
+    """Contract details are looked up once per contract per run, even when the lookup
+    returns nothing or errors. A failed lookup used to be retried on every price request,
+    which added a downloader round trip to every bar of a long futures backtest."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "_CONTRACT_INFO_MEMO", {}, raising=False)
+
+    class _StubCache:
+        def ensure_local_file(self, path, payload=None):
+            return
+
+        def on_local_update(self, path, payload=None):
+            return
+
+    calls = []
+
+    def failing_lookup(conid):
+        calls.append(conid)
+        if len(calls) % 2:
+            return {}
+        raise RuntimeError("IBKR contract info error: transient")
+
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", lambda: _StubCache())
+    monkeypatch.setattr(ibkr_helper, "_resolve_conid", lambda *, asset, quote, exchange: 4242)
+    monkeypatch.setattr(ibkr_helper, "_fetch_contract_info", failing_lookup)
+
+    asset = Asset(symbol="CL", asset_type=Asset.AssetType.FUTURE, expiration=datetime(2026, 10, 20).date())
+    for _ in range(5):
+        ibkr_helper._maybe_apply_future_contract_metadata(asset=asset, exchange="NYMEX")
+
+    assert calls == [4242]
+
+
+def test_failed_futures_exchange_lookup_is_not_queued_again_in_the_same_run(monkeypatch):
+    """Why: on 2026-11-20 the downloader queue sat still and a 3-month MNQ backtest waited the
+    full 30-minute lookup deadline twice for the same root before trading. One failed lookup
+    per root per process is enough; later requests reuse the same fallback exchange."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    calls = []
+
+    def failing_lookup(symbol):
+        calls.append(symbol)
+        raise RuntimeError("Downloader request exceeded its total queue deadline")
+
+    monkeypatch.setattr(ibkr_helper, "_resolve_futures_exchange", failing_lookup)
+    monkeypatch.setattr(ibkr_helper, "_FUTURES_EXCHANGE_FALLBACK_THIS_RUN", {})
+    monkeypatch.delenv("IBKR_FUTURES_EXCHANGE", raising=False)
+
+    asset = Asset(symbol="MNQ", asset_type="cont_future")
+    first = ibkr_helper._auto_futures_exchange(asset)
+    second = ibkr_helper._auto_futures_exchange(asset)
+
+    assert first == second == ibkr_helper.IBKR_DEFAULT_FUTURES_EXCHANGE_FALLBACK.strip().upper()
+    assert calls == ["MNQ"]
+    # A different root still gets its own lookup.
+    ibkr_helper._auto_futures_exchange(Asset(symbol="MGC", asset_type="cont_future"))
+    assert calls == ["MNQ", "MGC"]
+
+
+def test_successful_futures_exchange_lookup_is_not_memoized_as_a_fallback(monkeypatch):
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "_resolve_futures_exchange", lambda symbol: "COMEX")
+    monkeypatch.setattr(ibkr_helper, "_FUTURES_EXCHANGE_FALLBACK_THIS_RUN", {})
+    assert ibkr_helper._auto_futures_exchange(Asset(symbol="GC", asset_type="cont_future")) == "COMEX"
+    assert ibkr_helper._FUTURES_EXCHANGE_FALLBACK_THIS_RUN == {}

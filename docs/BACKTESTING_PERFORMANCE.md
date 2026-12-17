@@ -169,6 +169,10 @@ This is the dominant cost for many option strategies on cold caches:
 
 **Primary levers**
 - reduce per-bar overhead (memoization, avoid repeated chain rebuilds)
+- keep `DataFrame.attrs` on preloaded bar frames empty or shared: pandas deep-copies `attrs` on every
+  column, row and slice (`__finalize__`), so a nested dict there is rebuilt on every price lookup.
+  Loaders call `lumibot.tools.frame_metadata.share_frame_attrs(frame)` before building `Data`
+  (see `docs/investigations/2026-11-14_BAR_METADATA_DEEPCOPY_AND_STARTUP.md`)
 - reduce expensive option pricing computations
 - prefer vectorized transforms where safe
 
@@ -327,6 +331,17 @@ Instead:
 
 ---
 
+## 3.2) Result parity gate (every speed change)
+
+`tests/test_backtest_result_parity_gate.py` runs four deterministic offline backtests on the bundled
+`data/` CSV files and compares every fill (time, symbol, side, quantity, price), the portfolio value
+at every iteration and the final value with `tests/backtest_parity/baselines.json`. It runs in the
+normal unit shards (about 3 seconds). A speed change must leave it green. A red result means the
+change altered trades or valuation: fix the change. Regenerate the baselines
+(`LUMIBOT_UPDATE_PARITY_BASELINES=1 pytest tests/test_backtest_result_parity_gate.py`) only for a
+proven accuracy fix, and explain the result change in the commit. Proof it catches real changes:
+moving the in-bar limit fill price by 0.25 fails both minute cases.
+
 ## 4) The #1 rule for speed work: measure twice (cold vs warm)
 
 For caching systems, a single run is ambiguous. You must measure at least:
@@ -424,6 +439,20 @@ If warm run #2 still submits a lot of the same request types:
 ---
 
 ## 6) Common slow patterns (what the logs look like)
+
+### Pattern 0 — Per-read work that scales with frame length (2026-11-20)
+
+**Symptoms**
+- daily backtests get slower per bar the longer the window (10 to 16 years)
+- a profile shows a helper called on every price read with time growing with frame rows
+  (examples fixed in 4.6.92: the split-adjusted marker and split-date scan, the OHLC presence check)
+- many calendar holiday builds (`MarketCalendar.holidays`) in one run
+
+**First action**
+- make the per-read check O(1): index the frame once (keyed by identity and shape) or look at the newest row first
+- reuse one calendar object per name (`lumibot.tools.shared_market_calendars.get_market_calendar`)
+- prove identical results with a with/without test (trade log and per-iteration values)
+
 
 ### Pattern A — Downloader storm
 
@@ -1191,3 +1220,147 @@ See:
 
 - Problem: repeated split/dividend fetches can thrash remote services.
 - Fix: memoize and add negative TTL to avoid retry storms.
+
+## Market-input evidence for long backtests
+
+Framework market-input capture has no default limit on read observations or
+unique rows. It streams deduplicated history and indicator inputs to a temporary
+SQLite spool rather than retaining the complete run in Python objects. The
+serialization cache is independently bounded to 50,000 rows, and CSV export and
+file hashing are streamed. Longer or more complex runs therefore grow disk
+usage, not the retained Python capture history. Available storage and real I/O
+errors remain practical limits; the manifest discloses capture errors instead
+of labeling truncated evidence complete.
+
+Explicit callers can still request a finite row or observation ceiling. Those
+limits affect only diagnostic capture, never the simulation's trading lifetime.
+The recorder is used for backtest inputs; it does not limit how long a live bot
+can trade. It records inputs actually returned by the framework, not broker
+fills, arbitrary custom data reads or proof of strategy correctness.
+
+`market_input_observations.csv` also records literal `get_last_price` results
+with `purpose=last_price`, the effective asset/quote, exchange argument and
+simulation time. Scalar observations carry `method`, `value`, `valueType` and
+`unavailableReason`; they are not added to historical rows or frame hashes.
+Decimal values retain their text precision. `None`, nonfinite returns and
+caught lookup errors remain explicit, while finite zero and negative values
+are preserved without imposing a product-wide price rule. A last-price result
+may be a daily close or a cached value; it is not necessarily an exchange quote.
+Framework valuation calls also use this API, so an observation does not prove
+that the strategy used that value to trade.
+
+Identical same-time scalar observations deduplicate, including cache hits.
+They share the existing optional observation allowance, streamed export,
+checksums and spool cleanup with frame observations. Scalar evidence also has
+a default **10 MiB encoded-payload budget per backtest**. An observation that
+does not fit is omitted; the manifest reports `complete: false`,
+`last_price_byte_limit`, `lastPriceByteLimit` and `lastPricePayloadBytes`.
+Historical capture and actual price fetching continue unchanged. Counts
+describe distinct observations, not API calls. Capture neither fetches another
+price nor changes return values, return types, trading decisions or live operation.
+
+A native storage measurement of 1,000 neutral scalar observations used 399,890
+encoded-payload bytes, 1,323,008 bytes in SQLite and 261,039 observation-CSV bytes.
+At the default budget, that shape projects to about 26,221 observations,
+34.7 MB of temporary SQLite storage and 6.84 MB of observation CSV. These are
+size estimates, not exact file-size limits: metadata and literal values vary,
+and history has a separate storage lifetime. Truncated diagnostic evidence
+does not mean market-data fetching or the backtest itself was truncated.
+
+Completed backtests export a hash-bound manifest and CSV files and remove their
+owned temporary spool. Export failure also closes that spool, and unrelated
+provenance-export failure does not suppress input export. Consumers may have
+their own transfer or read bounds: persisting a large artifact does not imply
+that every consumer can load the entire artifact at once.
+
+This is generic capture infrastructure for every backtest and indicator input,
+independent of a strategy, ticker, customer or grading outcome. Native regression
+coverage includes both former capture ceilings, bounded-cache eviction,
+concurrent duplicate reads, transaction rollback and actual backtest export.
+
+
+## Resting orders between runs (4.6.64)
+
+Checking resting orders on every bar between two strategy runs is event-indexed, not a
+per-bar loop: array comparisons find the bars where an order can fill, and only those bars
+run `process_pending_orders`. Guard: `tests/backtest/test_resting_orders_between_runs_speed.py`
+asserts operation counts (zero extra broker passes for a market-order strategy, at most two
+per fill for a bracket strategy) and records seconds as diagnostics. Full-year run:
+`LUMIBOT_SPEED_BENCH_MONTHS=12`. Measured 2026-11-14 (12 months, 5-minute runs on minute
+bars): market-only 36.5 s without and 34.5 s with the check; brackets 71.0 s and 66.7 s.
+
+### CCXT funding coverage intervals
+
+Phemex legacy perpetual product metadata expresses its funding interval in hours;
+newer product metadata uses seconds. Coverage reporting normalizes those units,
+so an eight-hour interval does not produce a false missing-funding warning as
+though it were eight seconds. Payment timestamps, rates and cashflows are
+unchanged; genuine missing history remains unavailable. See the public
+[perpetual backtesting guide](https://lumibot.lumiwealth.com/backtesting.perpetuals.html).
+
+---
+
+## High-frequency 1-minute option & high-trade-count hot-loop optimizations (Wave 1A)
+
+To measure and prevent regressions on 2-year `sleeptime="1M"` multi-underlying options strategies
+(for example SPY + SPX Iron Condors checking deltas, quotes, VIX, and VIX1D every minute) and
+high-trade-count minute strategies (16,000+ trades), the repo includes an offline deterministic
+harness:
+
+- Harness: `scripts/benchmark_boss_1m_iron_condor.py` (`--mode boss-quick`, `--mode boss-full`, `--mode high-trades`)
+- Parity & regression suite: `tests/test_boss_backtest_speed_and_parity.py`, `tests/test_dst_transition_safety.py`, `tests/test_ibkr_forex_conid_lookup.py`
+
+### Summary of generic hot-loop improvements (exact trade & equity parity preserved)
+
+1. **Monotonic cursor & array lookups (`AlpacaBacktesting`, `BacktestingBroker`, `ThetaDataBacktestingPandas`, `VixHelper`, `YahooHelper`)**:
+   - `AlpacaBacktesting._option_mark_arrays` + `_search_stamps_cursor`: O(1) monotonic cursor with binary-search fallback on jumps, empty-frame short-circuit, pointer-identity key cache (`_fast_option_store_key`), and fast float return without redundant `Decimal(str(x)).quantize(...)` for normal finite floats.
+   - `BacktestingBroker._leg_bar_open_now` & `get_quote`: read cached numpy bar arrays directly (sharing the `length=3` per-bar cache with `option_marks_for_valuation`), hoist `Quote` import, and skip redundant `data_source.get_quote()` calls on trade-only option feeds when a bar open or estimated mark already exists.
+   - `BacktestingBroker.get_time_to_close`: session-bounds cache (`market_open <= now < market_close`) avoids per-minute `pd.Timestamp.asm8` + `searchsorted`.
+   - `BacktestingBroker.process_pending_orders`: O(log N) `np.searchsorted` bar lookup and direct column array / `.iat` OHLCV extraction without 1-row DataFrame slices.
+   - `ThetaDataBacktestingPandas._has_loaded_intraday_series` & `_resolve_last_trade_close`: O(1) canonical key probe, cached int64 nanosecond index search, direct `Data.datalines` reads, and `DEBUG`-guarded parity logging.
+   - `VixHelper` & `YahooHelper`: in-memory pickle + formatted DataFrame cache, O(log N) `np.searchsorted` scalar/window lookups, and half-day `Strategy.risk_free_rate` cache in backtesting.
+2. **Single-pass Black-Scholes Greeks (`lumibot/tools/black_scholes.py`, `DataSource.calculate_greeks`)**:
+   - `bs_iv_and_greeks` solves implied volatility and single-side Greeks (call or put) in one scalar pass with bit-identical results to double `BS(...)` instantiation.
+3. **Portfolio valuation & OptionsHelper fast-paths (`_strategy.py`, `options_helper.py`)**:
+   - `_update_portfolio_value` exits immediately when flat (quote-only) and queries `option_marks_for_valuation` before `_get_price_from_source` so estimated option legs avoid duplicate lookups.
+   - `OptionsHelper._get_option_mark_from_quote` reads trade-only option marks directly without allocating transient `Quote` objects during strike walks.
+4. **High-trade-count scalability (`SafeList`, `Broker.get_tracked_orders`, `MarketInputEvidence`)**:
+   - `SafeList` tracks `trimmed_count` and `non_fifo_revision`; `Broker._sync_bucket_filter_index` maintains FIFO deques per `(strategy, asset)` in O(delta) across both appends and `trim_to_last` cleanups.
+   - `MarketInputEvidence.record_last_price` buffers monotonically-timestamped scalar observations inside `deferred_commits()` and flushes via `executemany()` in 4,096-row batches (flushing before any read, frame record, limit check, or close).
+5. **DST transition safety & IBKR forex conid resolution**:
+   - `safe_tz_localize` and `safe_tz_floor` (`lumibot/tools/helpers.py`) prevent `AmbiguousTimeError` and `NonExistentTimeError` across 24/7 fall-back and spring-forward transitions in `BacktestingBroker`, `AlpacaBacktesting`, `RoutedBacktestingPandas`, `InteractiveBrokersRESTBacktesting`, `Data`, and `VixHelper`.
+   - `ibkr_helper._lookup_conid_remote` enforces `CASH` (and `CMDTY`/`CASH` for spot metals `XAU`/`XAG`/`XPT`/`XPD`) plus base/quote currency verification for `asset_type="forex"`.
+
+### Measured local benchmark results (offline `$0.00` harness, exact SHA-256 fill & equity parity)
+
+| Benchmark | Window | Baseline (cProfile) | Optimized (cProfile) | Optimized (Unprofiled) | Function Calls (Baseline -> Optimized) | Parity (`fills_sha256` + `equity_sha256`) |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Boss 1M SPY+SPX Iron Condor (`boss-quick`) | 21 trading days (`8,190` bars) | `92.02s` | `17.05s` (`5.40x`) | `5.32s` (`1,538.5 bars/s`) | `227,138,079 -> 44,427,483` (`5.11x`) | Exact match (9/9 fields) |
+| Boss 1M SPY+SPX Iron Condor (`boss-full`) | 504 trading days (`195,480` bars, 2 years) | `2,208.4s` (`36.8m`, proj.) | N/A | `117.74s` (`1m 58s`, `1,660.3 bars/s`) | N/A | Deterministic (`5,466` fills) |
+| High-Trade-Count 1M Scalper (`high-trades`) | 45 trading days (`17,550` bars, `17,325` fills) | `28.16s` | `21.78s` (`1.29x`) | `7.87s` (`2,231.1 bars/s`) | `71,951,601 -> 49,046,225` (`1.47x`) | Exact match (9/9 fields) |
+| High-Trade-Count 1M Scalper (`--days 90`) | 90 trading days (`35,100` bars, `34,650` fills) | N/A | N/A | `20.28s` (`1,731.1 bars/s`) | N/A | Deterministic |
+
+---
+
+## Option expiry validation, IV-seeded delta walk, bulk option batching, and daily synthetic wing pricing
+
+Four generic platform bottlenecks and edge cases in `OptionsHelper`, `BacktestingBroker`, `AlpacaBacktesting`, and `Strategy` were addressed:
+
+1. **ATM-first expiry validation without Alpaca neighbor-scan storms (`OptionsHelper.get_expiration_on_or_after_date`)**:
+   - Probe the ATM strike nearest spot first on multi-probe paths, followed by a liquid ~5% OTM probe and the legacy 20%-OTM fallback on near/medium expiries (`<= 90` DTE) or 20%-OTM directly on LEAPS (`> 90` DTE), while preserving the legacy 20%-OTM primary strike for one-probe minute-cadence ThetaData equity backtests.
+   - Skip the redundant `snapshot=False` fallback when `_quote_already_checked_last_price` is true (trade-bar-only Alpaca backtests), preventing unlisted daily expiries from falling into `BacktestingBroker.get_quote()` synthetic neighbor scans (120+ sibling contracts per unlisted expiry).
+2. **Rolling observed-IV seeding and adaptive jump in delta strike walks (`OptionsHelper._delta_walk_start`, `_walk_strikes`)**:
+   - Cache clean observed implied volatilities per `(symbol, right)` and `(symbol, None)` in `[0.08, 2.0]` (using the exact risk-free-rate Black-Scholes inversion) so subsequent legs and rolls land within 1 to 2 strikes on the first batched prefetch.
+   - When a cold-start or volatility-regime shift lands far from `target_delta` (or in an unpriced deep-OTM band), jump directly to the observed-IV Black-Scholes strike or ATM-ward recovery strike (max 2 hops, without blind raw linear secant jumps when IV is unavailable) before running the two-sided `_DELTA_WALK_CONFIRM = 3` confirmation walk (matching the closest strike on monotonic chains).
+3. **Bulk option price & quote prefetching (`AlpacaBacktesting.get_last_prices`, `Strategy.get_quotes`)**:
+   - `AlpacaBacktesting.get_last_prices(assets)` and backtest `Strategy.get_quotes(assets)` batch-prefetch multiple option contracts via `prefetch_option_bars()` (100 contracts/request) before reading individual prices/quotes, turning 300-contract option scans from 300 sequential single-contract HTTP calls into ~3 batched calls while preserving `AssetsMapping` return shapes and `BacktestingBroker` synthetic quotes.
+4. **Daily backtest synthetic option pricing & `None`/malformed-order resilience (`BacktestingBroker`, `OptionsHelper`)**:
+   - `_underlying_price_at` uses `OPTION_IV_LOOKBACK_DAY_BARS` (30) for the fast initial read on daily backtests, anchors the fallback read to the option reference trade timestamp (handling older prints beyond 30 sessions, `history_before_start` reach-back, and short explicit windows while keeping the cutoff against later bars), separates pre-start option reference lookups from current-bar fill reads, and keeps speculatively prefetched neighbors isolated from the volatility-smile contract pool so untraded option pricing is independent of quote-read order.
+   - `execute_orders`, `calculate_multileg_limit_price`, and `check_spread_profit` validate order lists against empty, `None`, and malformed leg fields/quantities before any quote lookup or submission and return `False`/`None` cleanly without raising `AttributeError`.
+
+### Measured 2-year daily SPY 16-Delta Iron Condor benchmark (cold cache, `2024-12-02` to `2026-12-01`)
+
+| Benchmark | Baseline (`v4.6.114`) | Optimized | Improvement |
+| --- | ---: | ---: | ---: |
+| 2-Year Fixed-Date Selection Parity Audit (26 rolls) | `369.35s`, `1,105` Alpaca reqs (`1,068` option bars, `620` expiry) | `87.24s`, `280` Alpaca reqs (`243` option bars, `51` expiry) | **4.23x faster**, **-74.7% reqs**, **26/26 expiries & 52/52 strikes 100% identical** |
+| 2-Year End-to-End Iron Condor Backtest | `362.86s`, `1,087` reqs, `148` rate-limit waits (`167.34s`), `6` failed wing-build days | `93.16s`, `341` reqs, `9` rate-limit waits (`35.86s`), `0` failed wing-build days | **3.90x faster**, **-68.6% reqs**, **0 failed wing days** |

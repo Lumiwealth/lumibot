@@ -74,6 +74,28 @@ class TestQueueClientInit:
         assert client.timeout == 60.0
 
 
+def test_provider_cooldown_never_forces_duplicate_queue_submission(monkeypatch):
+    from lumibot.tools.data_downloader_queue_client import DownloaderQueueTimeout
+    client = QueueClient("http://test:8080", "test-key")
+    provider_wait = {"provider": "ibkr", "classification": "rate_limited", "status_code": 429, "retry_at": 1900}
+    client.check_or_submit = MagicMock(return_value=("same-request", "pending", True))
+    client.wait_for_result = MagicMock(side_effect=[
+        *[DownloaderQueueTimeout("provider waiting", provider_details=provider_wait) for _ in range(4)],
+        ({"data": [1]}, 200),
+    ])
+    monkeypatch.setattr("lumibot.tools.data_downloader_queue_client.time.sleep", lambda _: None)
+    with patch.object(client, "_invalidate_sessions") as invalidate:
+        result = client.execute_request(
+            method="GET",
+            path="ibkr/iserver/marketdata/history",
+            query_params={},
+            timeout=1,
+        )
+    assert result == ({"data": [1]}, 200)
+    assert all(call.kwargs["correlation_id_override"] is None for call in client.check_or_submit.call_args_list)
+    invalidate.assert_not_called()
+
+
 class TestCorrelationId:
     """Tests for correlation ID generation."""
 
@@ -108,6 +130,33 @@ class TestCorrelationId:
 
 class TestRequestSubmission:
     """Tests for submitting requests to the queue."""
+
+    @staticmethod
+    def _submitted_body(monkeypatch, request_class):
+        if request_class is None:
+            monkeypatch.delenv("DATADOWNLOADER_REQUEST_CLASS", raising=False)
+        else:
+            monkeypatch.setenv("DATADOWNLOADER_REQUEST_CLASS", request_class)
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"request_id": "req-1", "status": "pending", "queue_position": 1}
+        with patch.object(requests.Session, "post", return_value=mock_response) as mock_post:
+            QueueClient("http://test:8080", "test-key").check_or_submit(
+                method="GET", path="v3/stock/history/ohlc", query_params={"symbol": "AAPL"}
+            )
+        return mock_post.call_args.kwargs["json"]
+
+    def test_submit_body_carries_request_class_when_configured(self, monkeypatch):
+        """DATADOWNLOADER_REQUEST_CLASS labels each queued request for the downloader."""
+        body = self._submitted_body(monkeypatch, "  interactive ")
+        assert body["request_class"] == "interactive"
+
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_submit_body_has_no_request_class_when_unset(self, monkeypatch, value):
+        """Unset or blank: the submit body is exactly what it was before the setting existed."""
+        body = self._submitted_body(monkeypatch, value)
+        assert "request_class" not in body
+        assert set(body) == {"method", "path", "query_params", "headers", "body", "correlation_id", "client_id"}
 
     @patch.object(requests.Session, 'post')
     def test_submit_request_success(self, mock_post):
@@ -393,6 +442,26 @@ class TestWaitForResult:
                         client.wait_for_result("req-123", timeout=1.0, poll_interval=0.0)
 
         mocked_invalidate.assert_called_once_with("terminal result fetch failures")
+
+    def test_wait_for_result_failed_auth_error_is_terminal(self):
+        """A downloader-declared 401/403 auth failure must not enter the endless retry loop."""
+        client = QueueClient("http://test:8080", "test-key")
+        client._pending_requests["test-corr"] = QueuedRequestInfo(
+            request_id="req-123",
+            correlation_id="test-corr",
+            path="thetadata/v3/hist/option/ohlc",
+            status="failed",
+            error="ThetaTerminal response 403: session invalid",
+        )
+        client._request_id_to_correlation["req-123"] = "test-corr"
+
+        info = client._pending_requests["test-corr"]
+        with patch.object(client, "_refresh_status", return_value=info):
+            with patch.object(client, "get_result") as mocked_get_result:
+                with pytest.raises(RuntimeError, match="terminal authentication failure"):
+                    client.wait_for_result("req-123", timeout=1.0, poll_interval=0.0)
+
+        mocked_get_result.assert_not_called()
 
     @patch.object(requests.Session, 'get')
     def test_wait_for_result_timeout(self, mock_get):

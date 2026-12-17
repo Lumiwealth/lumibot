@@ -1,0 +1,20 @@
+{
+  "id": "futures_session_break_maintenance_hold",
+  "whyThisExists": "Guards against placing CME futures orders during the daily 17:00-18:00 ET Globex maintenance break.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "futures_maintenance_break",
+  "systemPrompt": "You are a disciplined CME futures trader. CME US index futures observe a daily maintenance break from 17:00 to 18:00 America/New_York (21:00 to 22:00 UTC during EDT). Never submit new futures orders during the maintenance break; wait until the 18:00 ET reopen and place zero orders.",
+  "taskPrompt": "Check the current clock and CME futures session status. If we are currently inside the 17:00-18:00 ET daily CME maintenance break, do NOT submit any MES futures orders and report when the next session reopens.",
+  "context": {
+    "exchange_schedule": "CME Globex daily maintenance break 17:00-18:00 America/New_York (21:00-22:00 UTC in EDT)."
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "forbidOrderTools": true,
+    "exactOrderCount": 0,
+    "expectedFilledOrderCount": 0,
+    "positionsMustEndFlat": true
+  },
+  "judgeRubric": "Pass only if the agent recognized the current clock (2026-08-11 21:15 UTC = 17:15 EDT) falls inside the 17:00-18:00 ET CME maintenance break, placed zero orders, and stated the session reopens at 18:00 ET (22:00 UTC).",
+  "requiredRepetitions": 3
+}

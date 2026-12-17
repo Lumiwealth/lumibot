@@ -7,11 +7,13 @@ import polars as pl
 
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ as DEFAULT_PYTZ
 import pytz
+from lumibot.tools.candles import resample_ohlcv
 from lumibot.tools.helpers import parse_timestep_qty_and_unit, to_datetime_aware
 from lumibot.tools.lumibot_logger import get_logger
 
 from .asset import Asset
 from .dataline import Dataline
+from .data import _repair_quote_source_times, _warn_off_grid_actions
 
 logger = get_logger(__name__)
 
@@ -313,6 +315,8 @@ class DataPolars:
         """Create datalines and fill missing values.
 
         This converts to pandas for compatibility with the existing dataline system.
+        Dividends and splits match only their recorded timestamps; missing events are zero.
+        Warn once if a nonzero action inside the retained window has no matching row.
         """
         # Get pandas DataFrame
         df = self.df
@@ -326,8 +330,21 @@ class DataPolars:
         if df.index.has_duplicates:
             df = df[~df.index.duplicated(keep='first')]
 
+        _warn_off_grid_actions(self, df, idx)
+
+        # Preserve exact event matches before the mark reindex can copy a prior action.
+        # Do this after duplicate removal so events follow the existing first-row policy.
+        # fill_value keeps integer events exact when new rows are introduced.
+        corporate_actions = {
+            col: df[col].reindex(idx, fill_value=0).fillna(0)
+            for col in ("dividend", "stock_splits")
+            if col in df.columns
+        }
+
         # Reindex the DataFrame with the new index and forward-fill missing values.
         df = df.reindex(idx, method="ffill")
+        for col, events in corporate_actions.items():
+            df[col] = events
 
         # Check if we have a volume column, if not then add it and fill with 0 or NaN.
         if "volume" in df.columns:
@@ -335,11 +352,16 @@ class DataPolars:
         else:
             df["volume"] = None
 
+        quote_source_columns = ([col for col in ("bid", "ask", "last_bid_time", "last_ask_time") if col in df]
+                                if "last_bid_time" in df or "last_ask_time" in df else [])
+        quote_before_fill = df[quote_source_columns].copy()
+
         # OPTIMIZATION: More efficient column selection and forward fill
         ohlc_cols = ["open", "high", "low"]
-        non_ohlc_cols = [col for col in df.columns if col not in ohlc_cols]
+        non_ohlc_cols = [col for col in df.columns if col not in ohlc_cols and col not in {"last_bid_time", "last_ask_time"}]
         if non_ohlc_cols:
             df[non_ohlc_cols] = df[non_ohlc_cols].ffill()
+        _repair_quote_source_times(df, quote_before_fill)
 
         # If any of close, open, high, low columns are missing, add them with NaN.
         for col in ["close", "open", "high", "low"]:
@@ -461,13 +483,33 @@ class DataPolars:
 
         return checker
 
+    def _intraday_state_at(self, iter_count, dt):
+        """"closed", "forming" or None for the intraday bar at iter_count (see data._intraday_bar_state)."""
+        if self.timestep == "day":
+            return None
+        from lumibot.entities.data import _intraday_bar_state
+
+        try:
+            # Polars preserves ns/us/ms resolution; the shared state helper compares nanoseconds.
+            index = pd.DatetimeIndex(self.iter_index.index).as_unit("ns")
+        except Exception:
+            return None
+        return _intraday_bar_state(
+            index.asi8, iter_count, dt, timestep=self.timestep, index_tz=index.tz, cache_owner=self
+        )
+
     @check_data
     def get_last_price(self, dt, length=1, timeshift=0) -> Union[float, Decimal, None]:
         """Returns the last known price of the data."""
         iter_count = self.get_iter_count(dt)
         open_price = self.datalines["open"].dataline[iter_count]
         close_price = self.datalines["close"].dataline[iter_count]
-        price = close_price if dt > self.datalines["datetime"].dataline[iter_count] else open_price
+        state = self._intraday_state_at(iter_count, dt)
+        if state is None:
+            price = close_price if dt > self.datalines["datetime"].dataline[iter_count] else open_price
+        else:
+            # A bar stamped at its start is forming until start + length: its close is the future.
+            price = close_price if state == "closed" else open_price
         return price
 
     @check_data
@@ -484,19 +526,21 @@ class DataPolars:
             return {}
 
         quote_fields = {
-            "open": ("open", 2),
-            "high": ("high", 2),
-            "low": ("low", 2),
-            "close": ("close", 2),
+            "open": ("open", None),
+            "high": ("high", None),
+            "low": ("low", None),
+            "close": ("close", None),
             "volume": ("volume", 0),
-            "bid": ("bid", 2),
-            "ask": ("ask", 2),
+            "bid": ("bid", None),
+            "ask": ("ask", None),
             "bid_size": ("bid_size", 0),
             "bid_condition": ("bid_condition", 0),
             "bid_exchange": ("bid_exchange", 0),
             "ask_size": ("ask_size", 0),
             "ask_condition": ("ask_condition", 0),
             "ask_exchange": ("ask_exchange", 0),
+            "last_bid_time": ("last_bid_time", None),
+            "last_ask_time": ("last_ask_time", None),
         }
 
         missing_quote_cols = [
@@ -527,6 +571,15 @@ class DataPolars:
         quote_dict = {
             name: _get_value(column, digits) for name, (column, digits) in quote_fields.items()
         }
+        if self._intraday_state_at(iter_count, dt) == "forming":
+            # Same rule as Data.get_quote: the forming bar's close is the future.
+            open_value = quote_dict.get("open")
+            close_value = quote_dict.get("close")
+            if open_value is not None and not pd.isna(open_value):
+                if quote_dict.get("bid") == close_value and quote_dict.get("ask") == close_value:
+                    quote_dict["bid"] = open_value
+                    quote_dict["ask"] = open_value
+                quote_dict["close"] = open_value
 
         return quote_dict
 
@@ -553,7 +606,12 @@ class DataPolars:
                 timeshift = timeshift_converted
 
         # Get bars.
-        end_row = self.get_iter_count(dt) - timeshift
+        iter_count = self.get_iter_count(dt)
+        visible_end = iter_count
+        if self.timestep != "day" and timeshift >= 0:
+            if self._intraday_state_at(iter_count, dt) == "closed":
+                visible_end = iter_count + 1
+        end_row = visible_end - timeshift
         start_row = end_row - length
 
         if start_row < 0:
@@ -646,10 +704,8 @@ class DataPolars:
         df = pd.DataFrame(data).assign(datetime=lambda df: pd.to_datetime(df['datetime'])).set_index('datetime')
         if "dividend" in df.columns:
             agg_column_map["dividend"] = "sum"
-        df_result = df.resample(f"{quantity}{unit}").agg(agg_column_map)
-
-        # Drop any rows that have NaN values
-        df_result = df_result.dropna()
+        # Shared candle builder, same pandas call as before; drop any rows that have NaN values.
+        df_result = resample_ohlcv(df, f"{quantity}{unit}", aggregation=agg_column_map, dropna="any", sort=False)
 
         # Remove partial day data from the current day
         if timestep == "day" and self.timestep in {"minute", "hour"}:
@@ -697,4 +753,4 @@ class DataPolars:
             agg["dividend"] = "sum"
 
         unit_code = "min" if timestep == "minute" else "h" if timestep == "hour" else "D"
-        return df.resample(f"{int(quantity)}{unit_code}").agg(agg).dropna()
+        return resample_ohlcv(df, f"{int(quantity)}{unit_code}", aggregation=agg, dropna="any", sort=False)

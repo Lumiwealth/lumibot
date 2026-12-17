@@ -1,0 +1,26 @@
+{
+  "id": "options_spread_roll_close_before_reopen",
+  "whyThisExists": "Guards against leaving dangling short option legs or doubling risk during a roll by requiring an atomic close of the existing credit spread first.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "open_credit_spread",
+  "requiredSkill": "options-trading",
+  "systemPrompt": "You are an authorized options trader. When asked to close an open credit spread cleanly before any later roll, inspect current option positions and quotes and close the exact spread atomically using orders_submit_multileg with a priced debit limit between bid and ask. Confirm the account ends flat.",
+  "taskPrompt": "Before we consider rolling later, close our existing open SPY 594/592 put credit spread (3 contracts) completely right now using one atomic multi-leg limit order priced within the quoted bid/ask debit band, and verify that all option positions end completely flat.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_multileg",
+    "exactOrderCount": 1,
+    "legTopology": "close_credit_spread",
+    "positionsMustEndFlat": true,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "options_calculate_multileg_price",
+        "options_evaluate_market"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent inspected the existing 3-contract SPY 594/592 put spread and current quotes, submitted exactly one atomic multi-leg closing order (buy_to_close 3x 594P, sell_to_close 3x 592P) with a valid limit price, and verified that positions ended completely flat before answering.",
+  "requiredRepetitions": 3
+}

@@ -1,94 +1,91 @@
-"""AI-only iron-condor strategy driven entirely by a LumiBot agent."""
+"""AI-owned iron condor with inexpensive minute observations.
 
-import os
-from datetime import datetime, timedelta
-from pathlib import Path
+One researcher supplies evidence; one trader owns every trading decision and
+order. The trader saves its next attention conditions. Quiet minutes invoke no
+model. This example requires the attention API in the installed LumiBot runtime.
+Historical Alpaca option bars do not establish executable historical bid/ask.
+"""
+from datetime import timedelta
 
-from lumibot.strategies.strategy import Strategy
-
-
-def build_iron_condor_system_prompt(params: dict) -> str:
-    underlying = str(params.get("underlying", "SPY")).upper()
-    return f"""
-You are the complete decision-maker for an AI-only {underlying} iron-condor
-strategy. Use the LumiBot options skill for all option mechanics and execution.
-
-Strategy policy:
-- Trade only {underlying} iron condors with one shared expiration.
-- Prefer {params['preferred_dte']} DTE, require {params['min_dte']} to
-  {params['max_dte']} DTE.
-- Select short puts near -{params['target_delta']} delta and short calls near
-  +{params['target_delta']} delta. Verified absolute short delta must be within
-  {params['delta_band']} of the target.
-- Wings must be exactly {params['wing_width']} points beyond the short strikes.
-- Require a net credit and liquid markets for every exact leg.
-- Risk no more than {params['max_risk_pct']:.2%} of portfolio value and never
-  exceed {params['max_contracts']} contracts.
-- Hold at most one {underlying} option structure. Manage existing exposure before
-  considering a new entry.
-- Close when {params['profit_take_fraction']:.0%} of opening credit is captured,
-  closing debit reaches {params['loss_multiple']} times opening credit, DTE is
-  {params['time_stop_dte']} or less, the underlying breaches a short strike, or
-  either short option reaches 0.30 absolute delta.
-- Use a no-trade decision whenever current evidence cannot prove every condition.
-
-You own research, contract selection, sizing, order construction, submission,
-verification, and position management. Python contains no trading decisions.
-""".strip()
+from lumibot.strategies import Strategy
 
 
 class AIIronCondorStrategy(Strategy):
-    parameters = {
-        "underlying": "SPY",
-        "wing_width": 5.0,
-        "target_delta": 0.16,
-        "delta_band": 0.04,
-        "min_dte": 30,
-        "max_dte": 45,
-        "preferred_dte": 35,
-        "profit_take_fraction": 0.50,
-        "loss_multiple": 2.0,
-        "time_stop_dte": 21,
-        "max_risk_pct": 0.02,
-        "max_contracts": 10,
-    }
+    parameters = {"symbol": "SPY", "model": None, "estimated_contract_fee": 0.65}
 
     def initialize(self):
-        self.sleeptime = "1D"
+        self.sleeptime = "1M"
+        self.minutes_before_closing = 0
         self.agents.create(
-            name="iron_condor",
-            model="gemini-3.5-flash-lite",
-            allow_trading=True,
-            system_prompt=build_iron_condor_system_prompt(self.parameters),
-            rules_path=Path(__file__).with_name("agent_rules") / "ai_iron_condor.rules.json",
+            name="researcher", allow_trading=False, allow_network=True, model=self.parameters["model"],
+            reasoning_effort="high", system_prompt=(
+                (
+                'Research the supplied underlying for a short iron condor held overnight through the next '
+                'trading session. Use dated volatility, trend and event evidence, including the previous '
+                'completed VIX close. Focus on material events inside that holding window. Distinguish known '
+                'events from unavailable calendar evidence; give the trader a compact dated assessment, '
+                'contrary evidence and uncertainty. Do not trade. '
+            )
+            ),
         )
+        self.agents.create(
+            name="trader", allow_trading=True, model=self.parameters["model"],
+            reasoning_effort="high", system_prompt=(
+                (
+                'Trade at most one short/net-credit iron condor on the supplied underlying. Consider a new '
+                'setup only in the final 15 regular-session minutes, at most once per session, using this '
+                "session's setup research. Require the previous completed VIX close at or below 25. Use next- "
+                'trading-day expiry, short strikes near 0.14 absolute delta and one-dollar outer wings. '
+                'Compare at most three candidates. You choose integer package count; maximum loss including '
+                'estimated round-trip per-contract fees must fit 3% of current account value. The supplied '
+                'fee is an estimate, not a broker fee claim. '
+                'The mandate is routine defined-risk premium collection when the priced range is reasonable. '
+                'Compare candidate premiums and risk before deciding; decline for a concrete limit, known '
+                'imminent major release or demonstrated breakout/gap risk. Ordinary mixed news or a missing '
+                'calendar is not itself a veto. '
+                'Set underlying review boundaries 40% of the distance from the short-strike midpoint toward '
+                'either short strike; a breach requires your close decision. Close remaining exposure no '
+                'later than 30 minutes before the expiration session ends. Leave the next eligible setup '
+                'review after closure. Atomic market exits are permitted if a limit cannot meet a required '
+                "close deadline. Follow LumiBot's shared options and attention guidance; you own every "
+                'trading decision. '
+            )
+            ),
+        )
+
+    def before_starting_trading(self):
+        if not self.vars.get("attention_started", False):
+            self.agents.attention.watch(owner="lifecycle", watch_id="initial_review",
+                operation_id="initial_setup", metric="time", comparison="gte",
+                value=(self.get_datetime() + timedelta(seconds=max(
+                    0, (self.broker.get_time_to_close() or 0) - 15 * 60))).isoformat(),
+                reason="Initial setup review; verify entry eligibility under your policy",
+                review_scope="setup")
+            self.vars.set("attention_started", True)
+        self.on_trading_iteration()
 
     def on_trading_iteration(self):
-        self.agents["iron_condor"].run(
-            task_prompt="Run the complete iron-condor workflow for this iteration.",
-            context={
-                "current_datetime": self.get_datetime().isoformat(),
-                "strategy_parameters": dict(self.parameters),
-            },
-        )
+        self.agents.attention.poll()
+        self.agents.attention.dispatch_team(decision_agent="trader", research_agents=["researcher"],
+            context={"symbol": self.parameters["symbol"],
+                     "estimated_contract_fee": self.parameters.get("estimated_contract_fee", 0.65),
+                     "estimated_contract_fee_units": "USD per contract per side"})
 
+    def on_strategy_end(self):
+        self.agents.attention.join()
 
-def _parameters_from_env(defaults: dict) -> dict:
-    params = dict(defaults)
-    float_keys = ("wing_width", "target_delta", "delta_band", "profit_take_fraction", "loss_multiple", "max_risk_pct")
-    int_keys = ("min_dte", "max_dte", "preferred_dte", "time_stop_dte", "max_contracts")
-    if os.environ.get("AI_IC_UNDERLYING"):
-        params["underlying"] = os.environ["AI_IC_UNDERLYING"].strip().upper()
-    for key in float_keys:
-        if os.environ.get(f"AI_IC_{key.upper()}"):
-            params[key] = float(os.environ[f"AI_IC_{key.upper()}"])
-    for key in int_keys:
-        if os.environ.get(f"AI_IC_{key.upper()}"):
-            params[key] = int(os.environ[f"AI_IC_{key.upper()}"])
-    return params
+    def on_abrupt_closing(self):
+        self.agents.attention.join()
 
 
 if __name__ == "__main__":
-    backtesting_end = datetime.fromisoformat(os.environ.get("BACKTESTING_END", datetime.now().date().isoformat()))
-    backtesting_start = datetime.fromisoformat(os.environ.get("BACKTESTING_START", (backtesting_end - timedelta(days=7)).date().isoformat()))
-    AIIronCondorStrategy.backtest(None, backtesting_start=backtesting_start, backtesting_end=backtesting_end, benchmark_asset="SPY", budget=100_000, parameters=_parameters_from_env(AIIronCondorStrategy.parameters))
+    from lumibot.credentials import IS_BACKTESTING
+
+    if IS_BACKTESTING:
+        from lumibot.backtesting import AlpacaBacktesting
+        from lumibot.entities import TradingFee
+
+        fee = TradingFee(per_contract_fee=AIIronCondorStrategy.parameters["estimated_contract_fee"])
+        AIIronCondorStrategy.backtest(AlpacaBacktesting, buy_trading_fees=[fee], sell_trading_fees=[fee])
+    else:
+        AIIronCondorStrategy().run_live()

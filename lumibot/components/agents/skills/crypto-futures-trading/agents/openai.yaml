@@ -1,0 +1,4 @@
+interface:
+  display_name: "Crypto Futures Trading"
+  short_description: "Trade crypto perpetuals within leverage, funding and liquidation limits"
+  default_prompt: "Use $crypto-futures-trading before opening, sizing, or closing a crypto perpetual or crypto futures position."

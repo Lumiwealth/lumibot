@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import copy
+import math
 import os
+import threading
+import time
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, LazyPytzTimezoneRef, lazy_class
 from lumibot.data_sources import DataSource
@@ -46,6 +50,12 @@ def _get_bars_class():
     return Bars
 
 
+def _shared_bar_cache():
+    from lumibot.tools import shared_bar_cache
+
+    return shared_bar_cache
+
+
 def _get_quote_class():
     from lumibot.entities import Quote
 
@@ -63,6 +73,40 @@ def _parse_timestep_qty_and_unit(*args, **kwargs):
 
     return parse_timestep_qty_and_unit(*args, **kwargs)
 
+
+def _schwab_option_symbol(asset) -> str:
+    """Schwab OCC-style option symbol used by quotes and price history."""
+    from lumibot.tools.index_option_roots import index_option_root
+
+    root_symbol = index_option_root(asset.symbol, asset.expiration).ljust(6)
+    year_str = asset.expiration.strftime("%y")
+    month_str = asset.expiration.strftime("%m")
+    day_str = asset.expiration.strftime("%d")
+    option_type = "C" if str(asset.right).upper() == "CALL" else "P"
+    # Round to whole thousandths: truncating (2.3 - 2) * 1000 = 299.999... gives strike 2.299.
+    strike_whole, strike_decimal = divmod(round(float(asset.strike) * 1000), 1000)
+    return f"{root_symbol}{year_str}{month_str}{day_str}{option_type}{strike_whole:05d}{strike_decimal:03d}"
+
+
+def _schwab_market_symbol(asset) -> str | None:
+    """Symbol Schwab price history and quotes actually accept.
+
+    Option candles come back only for the OCC symbol, not the underlying root.
+    Crypto has no Schwab Trader API symbol. Equity tickers stay unchanged:
+    a live read on 2026-09-22 showed ticker BTC is the Grayscale Bitcoin Mini
+    Trust ETF, so Asset("BTC") still requests "BTC". Only asset_type crypto
+    is refused.
+    """
+    asset_type = getattr(asset, "asset_type", None)
+    if asset_type == "crypto":
+        return None
+    if asset_type == "option":
+        return _schwab_option_symbol(asset)
+    if asset_type == "future":
+        symbol = str(asset.symbol)
+        return symbol if symbol.startswith("/") else f"/{symbol}"
+    return str(getattr(asset, "symbol", "") or "").strip()
+
 class SchwabData(DataSource):
     """
     Data source that connects to the Schwab Broker API.
@@ -76,6 +120,7 @@ class SchwabData(DataSource):
 
     MIN_TIMESTEP = "minute"
     SOURCE = "Schwab"
+    CHAIN_FULL_INFO_REQUIRES_PRICING_INPUTS = False
 
     def __init__(self, client=None, api_key=None, secret=None, account_number=None, auto_create_client=True, **kwargs):
         """
@@ -157,7 +202,75 @@ class SchwabData(DataSource):
         self.client = client
         logger.info(colored("Schwab client set for data source", "green"))
 
+    # ----- live option chain cache -------------------------------------------
     def get_chains(self, asset: Asset, quote: Asset = None, exchange: str = None, strike_count: int = 100) -> dict:
+        """Option chain (expirations and strikes) for ``asset``, kept for a while.
+
+        Expirations and strikes change about once a day, so a chain is fetched once
+        per underlying per ``LUMIBOT_CHAINS_CACHE_SECONDS`` (default 900; 0 fetches
+        every call). Every call gets its own copy, so a strategy that edits the
+        returned chain never changes the kept one. When a kept chain is handed out
+        after 4:00 PM New York time, today's expiration (and any earlier one) is
+        removed from the copy. Prices are never kept here; read them with quotes.
+        """
+        ttl = self._env_seconds("LUMIBOT_CHAINS_CACHE_SECONDS", 900.0)
+        if ttl <= 0:
+            return self._get_chains_uncached(asset, quote=quote, exchange=exchange, strike_count=strike_count)
+        key = (getattr(asset, "symbol", str(asset)), str(getattr(asset, "asset_type", "")), strike_count)
+        lock, _, _ = self._quote_state()
+        cache = self.__dict__.setdefault("_chains_cache", {})
+        now = self._cache_clock()
+        with lock:
+            hit = cache.get(key)
+        if hit is not None and 0 <= now - hit[0] < ttl:
+            logger.debug(f"[ChainCache] {key[0]} served, {now - hit[0]:.0f} s old (keep {ttl:.0f} s)")
+            return self._chain_copy(hit[1], drop_ended=True)
+        chains = self._get_chains_uncached(asset, quote=quote, exchange=exchange, strike_count=strike_count)
+        if chains:
+            with lock:
+                cache[key] = (now, chains)
+            return self._chain_copy(chains, drop_ended=False)
+        return chains
+
+    def _new_york_now(self):
+        clock = getattr(self, "_new_york_clock", None)
+        if callable(clock):
+            return clock()
+        return datetime.datetime.now(_default_pytz())
+
+    def _chain_copy(self, chains, drop_ended: bool):
+        """A copy whose expiration and strike lists can be edited without touching the kept chain."""
+        data = dict(chains)
+        nested = data.get("Chains")
+        if isinstance(nested, dict):
+            data["Chains"] = {
+                right: ({expiry: list(strikes) for expiry, strikes in expirations.items()}
+                        if isinstance(expirations, dict) else copy.copy(expirations))
+                for right, expirations in nested.items()
+            }
+        if drop_ended:
+            try:
+                now_ny = self._new_york_now()
+                today = now_ny.date().isoformat()
+                after_close = (now_ny.hour, now_ny.minute) >= (16, 0)
+                for right in ("CALL", "PUT"):
+                    expirations = (data.get("Chains") or {}).get(right)
+                    if not isinstance(expirations, dict):
+                        continue
+                    for expiry in list(expirations):
+                        day = str(expiry)[:10]
+                        if day < today or (after_close and day == today):
+                            expirations.pop(expiry, None)
+            except Exception as exc:
+                logger.debug(f"[ChainCache] could not drop ended expirations: {exc}")
+        if type(chains) is dict:
+            return data
+        try:
+            return type(chains)(data)
+        except Exception:
+            return data
+
+    def _get_chains_uncached(self, asset: Asset, quote: Asset = None, exchange: str = None, strike_count: int = 100) -> dict:
         """
         Obtains option chain information for the asset (stock) from each
         of the exchanges the options trade on and returns a dictionary
@@ -187,7 +300,7 @@ class SchwabData(DataSource):
         """
         if self.client is None:
             logger.error(colored("No Schwab client available for get_chains", "red"))
-            return {}
+            return _get_chains_class()({})
 
         # Initialize chains structure
         chains = {
@@ -238,21 +351,29 @@ class SchwabData(DataSource):
             if strike_range is not None:
                 params["strike_range"] = strike_range
 
-            response = self.client.get_option_chain(**params)
-
-            # Process response
-            if not response:
-                logger.error(colored(f"No response from API for {asset.symbol}", "red"))
-                return {}
-
-            if hasattr(response, 'status_code'):
-                if response.status_code == 200:
-                    data = response.json()
+            def fetch_chain_data():
+                self._before_market_data_request("option chain")
+                response = self.client.get_option_chain(**params)
+                self._after_market_data_response(response, "option chain")
+                if not response:
+                    logger.error(colored(f"No response from API for {asset.symbol}", "red"))
+                    return None
+                if hasattr(response, "status_code"):
+                    if response.status_code != 200:
+                        logger.error(colored(f"Error fetching options for {asset.symbol}: {response.status_code}", "red"))
+                        return None
+                    result = response.json()
                 else:
-                    logger.error(colored(f"Error fetching options for {asset.symbol}: {response.status_code}", "red"))
-                    return {}
-            else:
-                data = response
+                    result = response
+                if (not isinstance(result, dict) or result.get("error")
+                        or str(result.get("status", "SUCCESS")).upper() != "SUCCESS"):
+                    logger.error(colored(f"Invalid or unsuccessful option chain for {asset.symbol}", "red"))
+                    return None
+                return result
+
+            data = fetch_chain_data()
+            if data is None:
+                return _get_chains_class()({})
 
             # Extract option data for both call and put types
             success = False
@@ -264,7 +385,11 @@ class SchwabData(DataSource):
                     return False
 
                 option_dates = data[map_key]
+                if not isinstance(option_dates, dict):
+                    return False
                 for exp_date_str, strikes_data in option_dates.items():
+                    if not isinstance(strikes_data, dict):
+                        continue
                     # Format the expiration date (assumed format: YYYY-MM-DD:days_to_expiry)
                     exp_date = exp_date_str.split(':')[0]  # Extract just the date part
 
@@ -279,12 +404,25 @@ class SchwabData(DataSource):
                     # Sort the strikes in ascending order
                     chains["Chains"][option_type][exp_date].sort()
 
-                return True
+                return any(chains["Chains"][option_type].values())
 
             # Extract data for both call and put options
             call_success = extract_option_data("CALL")
             put_success = extract_option_data("PUT")
             success = call_success or put_success
+
+            # A retry must actually change the request. Recursing through this
+            # method recreated NTM every time and could issue unbounded reads.
+            if not success and strike_range is not None and strike_range != self.client.Options.StrikeRange.ALL:
+                logger.warning(colored("No option data found with current strike range. Trying with ALL strikes...", "yellow"))
+                params["strike_range"] = self.client.Options.StrikeRange.ALL
+                data = fetch_chain_data()
+                if data is None:
+                    return _get_chains_class()({})
+                chains["Chains"] = {"CALL": {}, "PUT": {}}
+                call_success = extract_option_data("CALL")
+                put_success = extract_option_data("PUT")
+                success = call_success or put_success
 
             # Extract underlying data if available
             if 'underlying' in data and (not chains.get("Exchange") or not chains.get("Multiplier")):
@@ -300,15 +438,9 @@ class SchwabData(DataSource):
                     if exchange_name:
                         chains["Exchange"] = exchange_name
 
-            # If we got no data and we're not already using ALL strikes, try again with ALL strikes
-            if not success and strike_range is not None and strike_range != self.client.Options.StrikeRange.ALL:
-                logger.warning(colored("No option data found with current strike range. Trying with ALL strikes...", "yellow"))
-                # Set to ALL for the recursive call
-                params["strike_range"] = self.client.Options.StrikeRange.ALL
-                return self.get_chains(asset, quote, exchange, strike_count)
-
             if not success:
                 logger.error(colored(f"No option data found for {asset.symbol}", "red"))
+                return _get_chains_class()({})
 
             # Wrap into Chains entity for richer interface (backwards-compatible: Chains inherits dict)
             try:
@@ -318,7 +450,99 @@ class SchwabData(DataSource):
 
         except Exception as e:
             logger.error(colored(f"Error getting option chains for {asset.symbol}: {str(e)}", "red"))
-            return {}
+            return _get_chains_class()({})
+
+    def get_chain_full_info(
+        self, asset: Asset, expiry, chains=None, underlying_price=None,
+        risk_free_rate=None, strike_min=None, strike_max=None,
+    ):
+        """Fetch one expiration's prices and Greeks in one Schwab request.
+
+        This overrides DataSource's per-contract reconstruction using the
+        existing public full-chain API. ``chains`` may be previously fetched
+        strike metadata; it is not a quote cache. Each call requests a fresh
+        snapshot. Missing prices and timestamps stay missing, so callers must
+        apply their own liquidity and freshness requirements before trading.
+        Provider failures raise rather than masquerading as an empty market.
+        """
+        if isinstance(expiry, datetime.datetime):
+            expiry = expiry.date()
+        elif isinstance(expiry, str):
+            expiry = datetime.date.fromisoformat(expiry)
+        elif not isinstance(expiry, datetime.date):
+            raise TypeError("expiry must be an ISO date string, datetime.date or datetime.datetime instance")
+        if self.client is None:
+            raise ConnectionError("No Schwab client available for full option chain")
+        if strike_min is not None and strike_max is not None and strike_min > strike_max:
+            raise ValueError("strike_min must not exceed strike_max")
+
+        self._before_market_data_request("option chain")
+        response = self.client.get_option_chain(
+            symbol=asset.symbol,
+            contract_type=self.client.Options.ContractType.ALL,
+            strategy=self.client.Options.Strategy.SINGLE,
+            from_date=expiry,
+            to_date=expiry,
+            include_underlying_quote=False,
+        )
+        self._after_market_data_response(response, "option chain")
+        status = getattr(response, "status_code", None)
+        if status != 200:
+            # Do not include provider bodies: they may contain account details.
+            raise ConnectionError(f"Schwab full option chain request failed (status {status})")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Schwab full option chain response")
+        if payload.get("error") or str(payload.get("status", "SUCCESS")).upper() != "SUCCESS":
+            raise ConnectionError("Schwab full option chain reported failure")
+
+        rows = []
+        for right, map_name in (("CALL", "callExpDateMap"), ("PUT", "putExpDateMap")):
+            expiration_map = payload.get(map_name) or {}
+            if not isinstance(expiration_map, dict):
+                raise ValueError("Invalid Schwab option expiration map")
+            for expiration_key, strikes in expiration_map.items():
+                if str(expiration_key).split(":", 1)[0] != expiry.isoformat():
+                    continue
+                if not isinstance(strikes, dict):
+                    raise ValueError("Invalid Schwab option strike map")
+                for contracts in strikes.values():
+                    if not isinstance(contracts, list):
+                        raise ValueError("Invalid Schwab option contracts")
+                    for item in contracts:
+                        if not isinstance(item, dict):
+                            raise ValueError("Invalid Schwab option contract")
+                        strike = item.get("strikePrice")
+                        if strike is None or not item.get("symbol"):
+                            continue
+                        strike = float(strike)
+                        if strike_min is not None and strike < strike_min:
+                            continue
+                        if strike_max is not None and strike > strike_max:
+                            continue
+                        row = {
+                            "symbol": item["symbol"], "last": item.get("last"),
+                            "expiration_date": expiry, "strike": strike,
+                            "option_type": right, "underlying": asset.symbol,
+                            "open_interest": item.get("openInterest"),
+                            "bid": item.get("bid"), "ask": item.get("ask"),
+                            "bidsize": item.get("bidSize"), "asksize": item.get("askSize"),
+                            "volume": item.get("totalVolume"),
+                            "last_volume": item.get("lastSize"),
+                            "average_volume": None, "type": "option",
+                            "implied_volatility": item.get("volatility"),
+                            "is_delayed": payload.get("isDelayed"),
+                            "non_standard": item.get("nonStandard"),
+                            "multiplier": item.get("multiplier"),
+                            "deliverables": item.get("optionDeliverablesList"),
+                            "quote_time": self.convert_epoch_ms_to_datetime(item.get("quoteTimeInLong")),
+                            "trade_time": self.convert_epoch_ms_to_datetime(item.get("tradeTimeInLong")),
+                        }
+                        for greek in ("delta", "gamma", "theta", "vega", "rho"):
+                            value = item.get(greek)
+                            row[f"greeks.{greek}"] = None if value == -999 else value
+                        rows.append(row)
+        return pd.DataFrame(rows).sort_values(["strike", "option_type"]).reset_index(drop=True) if rows else pd.DataFrame()
 
     def convert_timestep_str_to_timedelta(self, timestep_str):
         """
@@ -380,9 +604,23 @@ class SchwabData(DataSource):
             logger.error(colored("No Schwab client available for get_historical_prices", "red"))
             return None
 
-        # According to the documentation, Schwab doesn't provide price history for futures
-        if asset.asset_type == "future" or asset.asset_type == "option":
-            logger.error(colored(f"Schwab doesn't provide price history for {asset.asset_type}s", "red"))
+        # Schwab futures candle history is not available. Option candles are:
+        # a live call on 2026-09-22 returned daily bars for an SPY call when
+        # the request used the OCC symbol. Crypto is not on this API: ticker
+        # BTC is an ETF, not bitcoin.
+        if asset.asset_type == "future":
+            logger.error(colored("Schwab doesn't provide price history for futures", "red"))
+            return None
+        if asset.asset_type == "crypto":
+            logger.error(colored(
+                "Schwab does not support the crypto asset type. Equity tickers such as BTC and ETH are unchanged.",
+                "red",
+            ))
+            return None
+
+        symbol = _schwab_market_symbol(asset)
+        if not symbol:
+            logger.error(colored(f"No Schwab symbol for {asset.symbol}", "red"))
             return None
 
         # Use default timestep if not provided
@@ -390,6 +628,12 @@ class SchwabData(DataSource):
 
         # Parse the timestep
         timestep_qty, timestep_unit = _parse_timestep_qty_and_unit(timestep)
+        if timestep_unit == "second":
+            logger.error(colored(
+                "Schwab does not provide second bars. Minute bars are 1, 5, 10, 15, and 30.",
+                "red",
+            ))
+            return None
 
         # Calculate end date in Eastern time
         end_date = datetime.datetime.now()
@@ -439,12 +683,12 @@ class SchwabData(DataSource):
                     logger.warning(colored(f"Non-standard minute frequency: {timestep_qty}. Using closest supported frequency: {frequency}", "yellow"))
             elif timestep_unit == "hour":
                 frequency_type = self.client.PriceHistory.FrequencyType.MINUTE
-                # For hour, we need to convert to minutes
-                if timestep_qty == 1:
-                    frequency = 30  # Use 30-minute candles for 1 hour
-                else:
-                    frequency = 30  # Default to 30-minute candles
-                    logger.warning(colored(f"Multiple hour timestep: {timestep_qty}. Using 30-minute frequency.", "yellow"))
+                # Schwab minute frequencies stop at 30. There is no 60-minute bar.
+                frequency = 30
+                logger.warning(colored(
+                    "Schwab has no 60-minute bars. This hour request uses 30-minute candles.",
+                    "yellow",
+                ))
             elif timestep_unit == "day":
                 # daily handled below with helper call
                 frequency_type = None
@@ -460,82 +704,81 @@ class SchwabData(DataSource):
                 frequency_type = self.client.PriceHistory.FrequencyType.DAILY
                 frequency = 1
 
-            # Get price history using the simplified API function
-            if timestep_unit == "day":
-                response = self.client.get_price_history_every_day(
-                    asset.symbol,
-                    start_datetime=start_date,
-                    end_datetime=end_date,
-                    need_extended_hours_data=include_after_hours,
-                )
-            else:
-                # Convert raw frequency integer to Enum if required
-                freq_enum = frequency
-                try:
-                    if isinstance(frequency, int):
-                        freq_enum = self.client.PriceHistory.Frequency(frequency)
-                except Exception:
-                    pass
+            freq_enum = frequency
+            try:
+                if isinstance(frequency, int):
+                    freq_enum = self.client.PriceHistory.Frequency(frequency)
+            except Exception:
+                pass
 
-                response = self.client.get_price_history(
-                    symbol=asset.symbol,
-                    frequency_type=frequency_type,
-                    frequency=freq_enum,
-                    start_datetime=start_date,
-                    end_datetime=end_date,
-                    need_extended_hours_data=include_after_hours
-                )
-
-            # Check if the response is a Response object and handle accordingly
-            if hasattr(response, 'status_code'):
-                # It's a Response object from requests library
-                if response.status_code != 200:
-                    logger.error(colored(f"Error fetching historical prices for {asset.symbol}: {response.status_code}, {response.text}", "red"))
-                    return None
-
-                # Parse the JSON response
-                try:
+            def fetch(range_start, range_end):
+                """One Schwab candle read for [range_start, range_end]. Errors raise; nothing is cached."""
+                self._before_market_data_request("price history")
+                if timestep_unit == "day":
+                    response = self.client.get_price_history_every_day(
+                        symbol,
+                        start_datetime=range_start.to_pydatetime(),
+                        end_datetime=range_end.to_pydatetime(),
+                        need_extended_hours_data=include_after_hours,
+                    )
+                else:
+                    response = self.client.get_price_history(
+                        symbol=symbol,
+                        frequency_type=frequency_type,
+                        frequency=freq_enum,
+                        start_datetime=range_start.to_pydatetime(),
+                        end_datetime=range_end.to_pydatetime(),
+                        need_extended_hours_data=include_after_hours,
+                    )
+                self._after_market_data_response(response, "price history")
+                if hasattr(response, 'status_code'):
+                    if response.status_code != 200:
+                        raise RuntimeError(f"Schwab price history returned {response.status_code}: {response.text}")
                     data = response.json()
-                except ValueError as e:
-                    logger.error(colored(f"Invalid JSON in response for {asset.symbol}: {e}", "red"))
-                    return None
-            else:
-                # It's already a dictionary or other data structure
-                data = response
+                else:
+                    data = response
+                if not data or 'candles' not in data:
+                    raise RuntimeError("Schwab price history response has no candles field")
+                frame = pd.DataFrame(data['candles'])
+                if frame.empty:
+                    return frame
+                expected_columns = ['open', 'high', 'low', 'close', 'volume', 'datetime']
+                if not all(col in frame.columns for col in expected_columns):
+                    logger.warning(colored(f"Missing expected columns in response. Got: {frame.columns.tolist()}", "yellow"))
+                # Epoch milliseconds identify UTC instants, never local wall time.
+                frame['datetime'] = pd.to_datetime(frame['datetime'], unit='ms', utc=True)
+                frame = frame.set_index('datetime')
+                return frame[~frame.index.duplicated(keep='first')]
 
-            # Check if data contains candles data
-            if not data or 'candles' not in data:
-                logger.error(colored(f"No candles data found in the response for {asset.symbol}", "red"))
-                return None
-
-            candles = data['candles']
+            # Charts, bots and broker-backed backtests share one bar cache per connection.
+            provider_timestep = {
+                "minute": f"{frequency}minute",
+                "hour": "30minute",
+                "day": "1day",
+                "week": "1week",
+                "month": "1month",
+            }.get(timestep_unit, "1day")
+            series = _shared_bar_cache().BarSeries.make(
+                "schwab",
+                symbol,
+                provider_timestep,
+                # The Schwab broker sets one scope for every Schwab connection (Schwab returns
+                # the same prices to all); a bare data source without it reads directly.
+                scope=self.shared_bars_scope,
+                legacy_scopes=(self.shared_bars_legacy_scope,),
+                adjusted=True,
+                assetType=str(asset.asset_type),
+                extendedHours=bool(include_after_hours),
+            )
+            df = _shared_bar_cache().read_bars(series, start_date, end_date, fetch)
 
             # If no candles were returned, return None
-            if not candles or len(candles) == 0:
+            if df.empty:
                 logger.warning(colored(f"No price data available for {asset.symbol} in the requested time range", "yellow"))
                 return None
 
-            # Convert candles to a DataFrame
-            df = pd.DataFrame(candles)
-
-            # Ensure expected columns are present
-            expected_columns = ['open', 'high', 'low', 'close', 'volume', 'datetime']
-            if not all(col in df.columns for col in expected_columns):
-                logger.warning(colored(f"Missing expected columns in response. Got: {df.columns.tolist()}", "yellow"))
-
-            # Set datetime as the index
-            if 'datetime' in df.columns:
-                df['datetime'] = pd.to_datetime(df['datetime'], unit='ms')
-                df.set_index('datetime', inplace=True)
-
-            # Drop any duplicate indices
-            df = df[~df.index.duplicated(keep='first')]
-
-            # Ensure index is timezone-aware
-            if df.index.tz is None:
-                df.index = df.index.tz_localize(LUMIBOT_DEFAULT_TIMEZONE)
-            else:
-                df.index = df.index.tz_convert(LUMIBOT_DEFAULT_TIMEZONE)
+            df = _shared_bar_cache().to_timezone(df, LUMIBOT_DEFAULT_TIMEZONE)
+            df.index.name = 'datetime'
 
             # Create and return the Bars object
             bars = _get_bars_class()(df, self.SOURCE, asset, raw=df, quote=quote)
@@ -544,6 +787,38 @@ class SchwabData(DataSource):
         except Exception as e:
             logger.error(colored(f"Error getting historical prices for {asset.symbol}: {str(e)}", "red"))
             return None
+
+    def get_yesterday_dividends(self, assets, quote=None):
+        """Return empty dividend mapping for Schwab live data without issuing per-symbol HTTP calls.
+
+        Schwab price-history candles do not include dividend fields and live Schwab accounts
+        credit dividends directly to account cash.
+        """
+        from lumibot.entities import AssetsMapping
+
+        return AssetsMapping({})
+
+    @staticmethod
+    def _finite_float_or_none(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        return numeric if math.isfinite(numeric) else None
+
+    @staticmethod
+    def _finite_size_or_none(value):
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(numeric) else None
 
     def get_last_price(self, asset, quote=None, exchange=None) -> Union[float, Decimal, None]:
         """
@@ -565,9 +840,11 @@ class SchwabData(DataSource):
             # Get the quote for the asset
             asset_quote = self.get_quote(asset, quote, exchange)
 
-            # If we have a valid quote with a price, return it
+            # If we have a valid quote with a finite price, return it
             if asset_quote and asset_quote.price is not None:
-                return float(asset_quote.price)
+                price_val = self._finite_float_or_none(asset_quote.price)
+                if price_val is not None:
+                    return price_val
 
             logger.warning(colored(f"Could not find last price for {asset.symbol}", "yellow"))
             return None
@@ -588,141 +865,307 @@ class SchwabData(DataSource):
             logger.error(colored(f"Error converting timestamp: {e}", "red"))
             return None
 
-    def get_quote(self, asset, quote=None, exchange=None) -> Quote:
+    def _quote_from_response(self, asset, symbol, asset_quote):
+        """The same exact-symbol parser serves singleton and bulk requests."""
+        quote_info = asset_quote.get("quote", {})
+        if not isinstance(quote_info, dict):
+            raise ValueError("Invalid Schwab quote fields")
+        quote_time = self.convert_epoch_ms_to_datetime(quote_info.get("quoteTime"))
+        bid_time = self.convert_epoch_ms_to_datetime(quote_info.get("bidTime"))
+        ask_time = self.convert_epoch_ms_to_datetime(quote_info.get("askTime"))
+        times = [value for value in (quote_time, bid_time, ask_time) if value is not None]
+        timestamp = max(times) if times else datetime.datetime.now(datetime.timezone.utc)
+        return _get_quote_class()(
+            asset=asset,
+            price=self._finite_float_or_none(quote_info.get("lastPrice")),
+            bid=self._finite_float_or_none(quote_info.get("bidPrice")),
+            ask=self._finite_float_or_none(quote_info.get("askPrice")),
+            volume=self._finite_size_or_none(quote_info.get("totalVolume")),
+            timestamp=timestamp,
+            quote_time=quote_time, bid_time=bid_time, ask_time=ask_time,
+            bid_size=self._finite_size_or_none(quote_info.get("bidSize")),
+            ask_size=self._finite_size_or_none(quote_info.get("askSize")),
+            change=self._finite_float_or_none(quote_info.get("netChange")),
+            percent_change=self._finite_float_or_none(quote_info.get("netPercentChangeInDouble")),
+            raw_data=asset_quote, symbol_used=symbol,
+        )
+
+    def _quote_clock(self) -> float:
+        clock = getattr(self, "_schwab_now", None)
+        return float(clock()) if callable(clock) else time.monotonic()
+
+    def _request_pacer(self):
+        from lumibot.brokers.schwab_request_pacer import pacer_for_client
+
+        return pacer_for_client(self.client)
+
+    def _before_market_data_request(self, label: str) -> None:
+        """Honor a Schwab Retry-After and the local request budget before calling Schwab.
+
+        Every market-data endpoint (quotes, option chains, price history) shares
+        one cooldown: a 429 on any of them pauses all of them. Raises
+        RateLimitedError without sending anything.
         """
-        This function returns the quote of an asset as a Quote object.
-        
-        Parameters
-        ----------
-        asset: Asset
-            The asset to get the quote for
-        quote: Asset
-            The quote asset to get the quote for (not currently used for Schwab)
-        exchange: str
-            The exchange to get the quote for (not currently used for Schwab)
+        pacer = self._request_pacer()
+        pacer.check_cooldown("market_data", now=self._quote_clock(), label=label)
+        pacer.acquire("data")
 
-        Returns
-        -------
-        Quote
-            Quote object containing detailed information about the asset
-        """
-        if self.client is None:
-            logger.error(colored("No Schwab client available for get_quote", "red"))
-            return None
+    def _after_market_data_response(self, response, label: str) -> None:
+        from lumibot.tools.http_retry_after import RateLimitedError
 
-        try:
-            # Format the symbol according to asset type
-            if asset.asset_type == Asset.AssetType.OPTION:
-                # For options, construct symbol in Schwab's format: RRRRRRYYMMDDsWWWWWddd
-                # Where R is space-filled root symbol, YY is year, MM is month, DD is day,
-                # s is side (C/P for call/put), WWWWW is whole strike price, nnn is decimal portion
-
-                # Get the root symbol, pad with spaces to 6 characters
-                root_symbol = asset.symbol.ljust(6)
-
-                # Format date portions
-                year_str = asset.expiration.strftime('%y')  # 2-digit year
-                month_str = asset.expiration.strftime('%m')  # 2-digit month
-                day_str = asset.expiration.strftime('%d')    # 2-digit day
-
-                # Determine option type (C for call, P for put)
-                option_type = 'C' if asset.right.upper() == 'CALL' else 'P'
-
-                # Format strike price (whole and decimal parts)
-                strike_whole = int(asset.strike)
-                strike_decimal = int((asset.strike - strike_whole) * 1000)  # Get 3 decimal digits
-
-                # Construct the full option symbol
-                symbol = f"{root_symbol}{year_str}{month_str}{day_str}{option_type}{strike_whole:05d}{strike_decimal:03d}"
-
-            elif asset.asset_type == Asset.AssetType.FUTURE:
-                # For futures, add a slash prefix if not already present
-                symbol = asset.symbol if asset.symbol.startswith('/') else f"/{asset.symbol}"
-            elif asset.asset_type == Asset.AssetType.STOCK:
-                # For stocks, ETFs, etc. use the symbol directly
-                symbol = asset.symbol
-            else:
-                # For stocks, ETFs, etc. use the symbol directly
-                symbol = asset.symbol
-
-            # Get quotes from Schwab API
-            response = self.client.get_quotes([symbol])
-
-            # Check for valid response
-            if not hasattr(response, 'status_code'):
-                logger.error(colored(f"Unexpected response type from get_quotes: {type(response)}", "red"))
-                return None
-
-            if response.status_code != 200:
-                logger.error(colored(f"Error fetching quote for {symbol}: {response.status_code}, {response.text}", "red"))
-                return None
-
-            # Parse response JSON
-            quote_data = response.json()
-
-            # Get quote for our symbol
-            asset_quote = quote_data.get(symbol)
-
-            if not asset_quote:
-                # Try case-insensitive match
-                for key in quote_data:
-                    if key.upper() == symbol.upper():
-                        asset_quote = quote_data[key]
-                        symbol = key  # Update symbol to the matched key
-                        break
-
-            if not asset_quote:
-                logger.warning(colored(f"No quote data found for {symbol}", "yellow"))
-                return None
-
-            # Extract quote information
-            quote_info = asset_quote.get('quote', {})
-
-            # Get timestamps as datetime objects
-            quote_time = self.convert_epoch_ms_to_datetime(quote_info.get('quoteTime'))
-            bid_time = self.convert_epoch_ms_to_datetime(quote_info.get('bidTime'))
-            ask_time = self.convert_epoch_ms_to_datetime(quote_info.get('askTime'))
-
-            # Use most recent timestamp as the main quote timestamp
-            timestamp = quote_time
-            if bid_time and (not timestamp or bid_time > timestamp):
-                timestamp = bid_time
-            if ask_time and (not timestamp or ask_time > timestamp):
-                timestamp = ask_time
-
-            # If we still don't have a timestamp, use current time
-            if not timestamp:
-                timestamp = datetime.datetime.now(datetime.timezone.utc)
-
-            # Extract additional useful fields that might be available
-            bid_size = quote_info.get('bidSize')
-            ask_size = quote_info.get('askSize')
-            last_price = quote_info.get('lastPrice')
-            bid_price = quote_info.get('bidPrice')
-            ask_price = quote_info.get('askPrice')
-            volume = quote_info.get('totalVolume')
-            change = quote_info.get('netChange')
-            percent_change = quote_info.get('netPercentChangeInDouble')
-
-            # Create and return Quote object
-            return _get_quote_class()(
-                asset=asset,
-                price=last_price,
-                bid=bid_price,
-                ask=ask_price,
-                volume=volume,
-                timestamp=timestamp,
-                quote_time=quote_time,
-                bid_time=bid_time,
-                ask_time=ask_time,
-                bid_size=bid_size,
-                ask_size=ask_size,
-                change=change,
-                percent_change=percent_change,
-                raw_data=asset_quote,
-                symbol_used=symbol
+        status = getattr(response, "status_code", None)
+        pacer = self._request_pacer()
+        if status == 429:
+            wait = pacer.record_429("market_data", response, now=self._quote_clock())
+            raise RateLimitedError(
+                f"Schwab {label} request failed (status 429, rate limited; retry after {wait:.1f} seconds)",
+                retry_after_seconds=wait,
             )
+        if status == 200:
+            pacer.clear_cooldown("market_data")
 
-        except Exception as e:
-            logger.error(colored(f"Error in get_quote for {asset.symbol}: {str(e)}", "red"))
+    # ----- live quote cache and prefetch -------------------------------------
+    # A strategy that asks for the same quotes every iteration pays one request per
+    # iteration instead of one per symbol: at the start of each live iteration the
+    # executor calls prefetch_quotes(), which fetches every asset asked for in the last
+    # LUMIBOT_QUOTE_PREFETCH_ITERATIONS iterations (default 2; never older than 300 s)
+    # in as few requests as possible (LUMIBOT_QUOTE_PREFETCH_BATCH symbols each,
+    # default 250). get_quote(s) then serve a quote only while it is younger than
+    # LUMIBOT_QUOTE_MAX_AGE seconds (default 1.0; 0 turns cache and prefetch off) and
+    # set quote.cache_age_seconds. An absent quote (None) is never kept; assets Schwab
+    # cannot quote (crypto) never enter the prefetch list.
+    _PREFETCH_LIMIT = 1000
+    _PREFETCH_WINDOW_SECONDS = 300.0
+
+    @staticmethod
+    def _env_seconds(name, default):
+        raw = os.environ.get(name)
+        if raw is None or not str(raw).strip():
+            return float(default)
+        try:
+            value = float(raw)
+        except ValueError:
+            return float(default)
+        return value if value > 0 and math.isfinite(value) else 0.0
+
+    def _cache_clock(self) -> float:
+        return time.monotonic()
+
+    def _quote_state(self):
+        state = self.__dict__.get("_quote_cache_state")
+        if state is None:
+            state = self.__dict__.setdefault(
+                "_quote_cache_state", (threading.Lock(), {}, {"wanted": {}, "iteration": 0, "stats": None})
+            )
+        return state
+
+    def _note_quote_stats(self, served_ages, fetched):
+        lock, _, meta = self._quote_state()
+        now = self._cache_clock()
+        line = None
+        with lock:
+            stats = meta["stats"]
+            if stats is None:
+                stats = meta["stats"] = {"since": now, "served": 0, "fetched": 0, "oldest": 0.0}
+            stats["served"] += len(served_ages)
+            stats["fetched"] += fetched
+            if served_ages:
+                stats["oldest"] = max(stats["oldest"], max(served_ages))
+            if now - stats["since"] >= 60 and (stats["served"] or stats["fetched"]):
+                line = (
+                    f"[QuoteCache] last {now - stats['since']:.0f} s: {stats['served']} quotes served from memory "
+                    f"(oldest {stats['oldest']:.2f} s, limit {self._env_seconds('LUMIBOT_QUOTE_MAX_AGE', 1.0):.2f} s), "
+                    f"{stats['fetched']} fetched"
+                )
+                meta["stats"] = None
+        if line:
+            logger.info(line)
+
+    def prefetch_quotes(self) -> int:
+        """Fetch recently asked-for quotes together; returns the number of requests sent."""
+        if self._env_seconds("LUMIBOT_QUOTE_MAX_AGE", 1.0) <= 0 or self.client is None:
+            return 0
+        keep = max(1, int(self._env_seconds("LUMIBOT_QUOTE_PREFETCH_ITERATIONS", 2.0) or 1))
+        lock, _, meta = self._quote_state()
+        now = self._cache_clock()
+        with lock:
+            meta["iteration"] += 1
+            iteration = meta["iteration"]
+            wanted = meta["wanted"]
+            for asset, (asked_at, asked_iteration) in list(wanted.items()):
+                if now - asked_at > self._PREFETCH_WINDOW_SECONDS or iteration - asked_iteration > keep:
+                    wanted.pop(asset, None)
+            assets = list(wanted)[: self._PREFETCH_LIMIT]
+        if not assets:
+            return 0
+        size = min(500, max(1, int(self._env_seconds("LUMIBOT_QUOTE_PREFETCH_BATCH", 250.0) or 250)))
+        batches = [assets[i:i + size] for i in range(0, len(assets), size)]
+        workers = min(len(batches), max(1, int(self._env_seconds("LUMIBOT_QUOTE_PREFETCH_WORKERS", 2.0) or 1)))
+
+        def fetch(batch):
+            try:
+                self._fetch_quotes_uncached(batch, batch_size=size)
+                return True
+            except Exception as exc:
+                # Never retried here: the strategy's own get_quote asks again and keeps
+                # its normal error contract. Drop the batch so a bad symbol cannot
+                # fail every iteration's prefetch.
+                with lock:
+                    for asset in batch:
+                        wanted.pop(asset, None)
+                logger.warning(f"[QuoteCache] prefetch of {len(batch)} quotes failed: {exc}")
+                return False
+
+        if workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="schwab-quote-prefetch") as executor:
+                list(executor.map(fetch, batches))
+        else:
+            for batch in batches:
+                fetch(batch)
+        return len(batches)
+
+    def get_quotes(self, assets, quote=None, exchange=None):
+        """Quotes for many assets; live, served from memory while younger than LUMIBOT_QUOTE_MAX_AGE.
+
+        See the quote cache notes above. Missing quotes are fetched in batches.
+        """
+        assets = list(dict.fromkeys(assets))
+        if not assets:
+            return {}
+        for asset in assets:
+            if not _schwab_market_symbol(asset):
+                raise ValueError("Schwab does not support the requested quote asset")
+        max_age = self._env_seconds("LUMIBOT_QUOTE_MAX_AGE", 1.0)
+        if max_age <= 0:
+            return self._fetch_quotes_uncached(assets)
+        lock, cache, meta = self._quote_state()
+        now = self._cache_clock()
+        result, missing, ages = {}, [], []
+        with lock:
+            for asset in assets:
+                meta["wanted"][asset] = (now, meta["iteration"])
+                hit = cache.get(asset)
+                if hit is not None and hit[1] is not None and 0 <= now - hit[0] <= max_age:
+                    try:
+                        hit[1].cache_age_seconds = now - hit[0]
+                    except Exception:
+                        pass
+                    result[asset] = hit[1]
+                    ages.append(now - hit[0])
+                else:
+                    missing.append(asset)
+        if missing:
+            result.update(self._fetch_quotes_uncached(missing))
+        self._note_quote_stats(ages, len(missing))
+        return {asset: result.get(asset) for asset in assets}
+
+    def _fetch_quotes_uncached(self, assets, quote=None, exchange=None, batch_size=50):
+        """Fetch exact stock/option/future contracts in batches of at most 50.
+
+        Return every requested Asset mapped to a Quote or None when its symbol
+        is absent. Preserve recorded quote times and missing bid/ask values.
+        No last-price substitution, persistent cache or per-contract retries.
+        Provider/shape failures raise; callers must not treat them as no market.
+        """
+        assets = list(dict.fromkeys(assets))
+        if not assets:
+            return {}
+        symbols = {}
+        for asset in assets:
+            symbol = _schwab_market_symbol(asset)
+            if not symbol:
+                raise ValueError("Schwab does not support the requested quote asset")
+            symbols[asset] = symbol
+        if self.client is None:
+            raise ConnectionError("No Schwab client available for quotes")
+        result = {}
+        # Each batch's quotes are as old as that batch's response, not the last one's:
+        # a slow later batch must not make earlier quotes look newly fetched.
+        observed_at = {}
+        for offset in range(0, len(assets), batch_size):
+            batch = assets[offset:offset + batch_size]
+            # Schwab may have asked us to wait (HTTP 429 + Retry-After). Fail
+            # visibly without another request; never invent or reuse a quote.
+            self._before_market_data_request("quote")
+            response = self.client.get_quotes([symbols[asset] for asset in batch])
+            self._after_market_data_response(response, "quote")
+            batch_stamp = self._cache_clock()
+            status = getattr(response, "status_code", None)
+            if status != 200:
+                raise ConnectionError(f"Schwab quote request failed (status {status})")
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Schwab quotes response")
+            for asset in batch:
+                symbol = symbols[asset]
+                matches = [key for key in payload if isinstance(key, str) and key.upper() == symbol.upper()]
+                if len(matches) > 1:
+                    raise ValueError("Ambiguous Schwab quote symbol")
+                data = payload[matches[0]] if matches else None
+                if data is None:
+                    result[asset] = None
+                    continue
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid Schwab quote response")
+                if not data:
+                    result[asset] = None
+                    continue
+                reported = data.get("symbol")
+                if reported is not None and str(reported).upper() != symbol.upper():
+                    raise ValueError("Schwab quote contract does not match the requested asset")
+                result[asset] = self._quote_from_response(asset, matches[0], data)
+                observed_at[asset] = batch_stamp
+        if self._env_seconds("LUMIBOT_QUOTE_MAX_AGE", 1.0) > 0:
+            lock, cache, _ = self._quote_state()
+            now = self._cache_clock()
+            with lock:
+                for asset, value in result.items():
+                    if value is None:
+                        cache.pop(asset, None)
+                        continue
+                    stamp = observed_at.get(asset, now)
+                    try:
+                        value.cache_age_seconds = max(0.0, now - stamp)
+                    except Exception:
+                        pass
+                    cache[asset] = (stamp, value)
+        return result
+
+    def get_last_prices(self, assets, quote=None, exchange=None):
+        """Last prices for many assets with one quote request per 50 symbols.
+
+        The generic implementation asks for one quote per asset. If the batch
+        fails (for example HTTP 429), every price is None and the failure is
+        logged; the batch is never split into per-symbol retries.
+        """
+        from lumibot.entities import AssetsMapping
+
+        assets = list(dict.fromkeys(assets))
+        result = {asset: None for asset in assets}
+        if not assets:
+            return AssetsMapping(result)
+        supported = [asset for asset in assets if _schwab_market_symbol(asset)]
+        if not supported:
+            return AssetsMapping(result)
+        try:
+            quotes = self.get_quotes(supported, quote=quote, exchange=exchange)
+        except Exception as exc:
+            logger.error(colored(f"Error in get_last_prices for {len(supported)} assets: {exc}", "red"))
+            return AssetsMapping(result)
+        for asset in supported:
+            asset_quote = quotes.get(asset)
+            if asset_quote is not None and asset_quote.price is not None:
+                price_val = self._finite_float_or_none(asset_quote.price)
+                if price_val is not None:
+                    result[asset] = price_val
+        return AssetsMapping(result)
+
+    def get_quote(self, asset, quote=None, exchange=None) -> Quote:
+        """Get one quote, preserving the existing None-on-error contract."""
+        try:
+            return self.get_quotes([asset], quote=quote, exchange=exchange)[asset]
+        except Exception as exc:
+            logger.error(colored(f"Error in get_quote for {getattr(asset, 'symbol', asset)}: {exc}", "red"))
             return None

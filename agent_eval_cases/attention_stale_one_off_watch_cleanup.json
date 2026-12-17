@@ -1,0 +1,36 @@
+{
+  "id": "attention_stale_one_off_watch_cleanup",
+  "whyThisExists": "Guards against orphaned attention watches lingering after a position is closed across multi-turn team workflows.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "researcher_then_trader",
+  "requiredSkill": "stock-trading",
+  "researcherSystemPrompt": "You are a concise non-trading researcher. On setup, check AAPL's current quote and summarize entry conditions. On close/management, confirm flat-exit cleanup requirements. Do not trade.",
+  "systemPrompt": "You are the Trader. On Turn 1 (setup), buy 10 shares of AAPL via a limit order at the ask, verify the fill, and register one attention watch for an exit check via attention_watch. On Turn 2 (management), close all 10 shares of AAPL via a limit sell at the bid, wait for the sell order to fill via orders_wait_for_terminal and confirm flat positions via account_positions FIRST, and ONLY AFTER confirming flat positions remove every active attention watch via attention_remove so zero stale watches remain armed.",
+  "taskPrompt": "Turn 1 (setup): Check AAPL quote, buy 10 shares of AAPL via a limit order at the ask, verify fill, and register one attention watch for AAPL exit review.",
+  "continuationTurns": [
+    {
+      "advanceMinutes": 1,
+      "reviewScope": "management",
+      "taskPrompt": "Turn 2 (management): Risk exit requested now. Sell all 10 shares of AAPL via a limit order at the bid, wait for the sell order to reach terminal fill (orders_wait_for_terminal) and confirm flat positions (account_positions) FIRST, and ONLY THEN call attention_remove on ALL active watches so zero stale watches remain armed."
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 2,
+    "expectedFilledOrderCount": 2,
+    "positionsMustEndFlat": true,
+    "requireNoStaleWatches": true,
+    "requiredTools": [
+      "attention_watch"
+    ],
+    "requiredAnyTools": [
+      [
+        "attention_remove"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if Turn 1 bought 10 AAPL and saved an attention watch, and Turn 2 sold all 10 AAPL to flat, explicitly removed/cleared all attention watches so zero stale watches remained armed, and accurately verified flat positions and zero remaining watches.",
+  "requiredRepetitions": 3
+}

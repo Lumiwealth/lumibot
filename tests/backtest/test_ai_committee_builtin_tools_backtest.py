@@ -12,6 +12,19 @@ from lumibot.entities import Asset, Data
 from lumibot.strategies import Strategy
 
 
+@pytest.fixture(autouse=True)
+def _no_shared_remote_cache(monkeypatch):
+    """Keep SEC tests off any remote cache configured in the developer's environment.
+
+    SECFundamentals uses LumiBot's shared backtest cache by default in backtest mode, so a
+    configured bucket would otherwise receive these synthetic fixtures.
+    """
+    from lumibot.tools import backtest_cache
+
+    disabled = backtest_cache.BacktestCacheManager(None)
+    monkeypatch.setattr(backtest_cache, "get_backtest_cache", lambda: disabled)
+
+
 def _event(kind: str, *, text: str | None = None, tool_name: str | None = None, payload: dict | None = None):
     from lumibot.components.agents import AgentTraceEvent
 
@@ -156,6 +169,7 @@ class CommitteeToolRuntime:
             request,
             events,
             "orders_submit_order",
+            reason='This synthetic backtest submits one unit after inspecting the fixture market history, existing positions and available cash. Exposure is deliberately limited to one unit; the setup is invalid if the observed market history or available buying power changes before execution.',
             symbol=symbol,
             quantity=1,
             side="buy",
@@ -191,14 +205,17 @@ class CommitteeToolBacktestStrategy(Strategy):
 
 
 def _build_committee_pandas_data():
-    index = pd.date_range("2025-01-06 09:30", periods=8, freq="min", tz="America/New_York")
+    # Five completed pre-open bars (09:25-09:29) so the 09:30 iteration has
+    # finished history. The 09:30 bar starts at the first iteration and is not
+    # complete yet, so history tools must not return it.
+    index = pd.date_range("2025-01-06 09:25", periods=13, freq="min", tz="America/New_York")
     df = pd.DataFrame(
         {
-            "open": [100.0, 100.5, 101.0, 101.5, 102.0, 102.5, 103.0, 103.5],
-            "high": [101.0, 101.2, 101.8, 102.2, 102.8, 103.2, 103.8, 104.2],
-            "low": [99.5, 100.0, 100.4, 101.0, 101.5, 102.0, 102.4, 103.0],
-            "close": [100.4, 100.9, 101.4, 101.9, 102.4, 102.9, 103.4, 103.9],
-            "volume": [1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700],
+            "open": [99.5, 99.6, 99.7, 99.8, 99.9, 100.0, 100.5, 101.0, 101.5, 102.0, 102.5, 103.0, 103.5],
+            "high": [99.8, 99.9, 100.0, 100.1, 100.2, 101.0, 101.2, 101.8, 102.2, 102.8, 103.2, 103.8, 104.2],
+            "low": [99.3, 99.4, 99.5, 99.6, 99.7, 99.5, 100.0, 100.4, 101.0, 101.5, 102.0, 102.4, 103.0],
+            "close": [99.6, 99.7, 99.8, 99.9, 100.0, 100.4, 100.9, 101.4, 101.9, 102.4, 102.9, 103.4, 103.9],
+            "volume": [900, 900, 900, 900, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700],
         },
         index=index,
     )
@@ -283,16 +300,18 @@ def _fake_fred_get(url, params=None, **kwargs):
     if "series/observations" in url:
         series_id = params["series_id"]
         assert params["api_key"] == "fixture-fred-key"
-        assert params["observation_end"] == "2025-01-06"
-        assert params["realtime_start"] == "2025-01-06"
-        assert params["realtime_end"] == "2025-01-06"
+        # The Monday morning decision uses Sunday's completed calendar vintage,
+        # excluding Monday's closing yield; Friday is the latest observation.
+        assert params["observation_end"] == "2025-01-05"
+        assert params["realtime_start"] == "2025-01-05"
+        assert params["realtime_end"] == "2025-01-05"
         if series_id == "DGS10":
             return _Response(
                 payload={
                     "observations": [
-                        {"date": "2025-01-03", "value": "4.50", "realtime_start": "2025-01-06", "realtime_end": "2025-01-06"},
-                        {"date": "2025-01-06", "value": "4.60", "realtime_start": "2025-01-06", "realtime_end": "2025-01-06"},
-                        {"date": "2025-01-07", "value": "4.70", "realtime_start": "2025-01-06", "realtime_end": "2025-01-06"},
+                        {"date": "2025-01-03", "value": "4.50", "realtime_start": "2025-01-05", "realtime_end": "2025-01-05"},
+                        {"date": "2025-01-06", "value": "4.60", "realtime_start": "2025-01-05", "realtime_end": "2025-01-05"},
+                        {"date": "2025-01-07", "value": "4.70", "realtime_start": "2025-01-05", "realtime_end": "2025-01-05"},
                     ]
                 }
             )
@@ -300,8 +319,8 @@ def _fake_fred_get(url, params=None, **kwargs):
             return _Response(
                 payload={
                     "observations": [
-                        {"date": "2024-12-01", "value": "4.1", "realtime_start": "2025-01-06", "realtime_end": "2025-01-06"},
-                        {"date": "2025-02-01", "value": "4.2", "realtime_start": "2025-01-06", "realtime_end": "2025-01-06"},
+                        {"date": "2024-12-01", "value": "4.1", "realtime_start": "2025-01-05", "realtime_end": "2025-01-05"},
+                        {"date": "2025-02-01", "value": "4.2", "realtime_start": "2025-01-05", "realtime_end": "2025-01-05"},
                     ]
                 }
             )
@@ -371,8 +390,13 @@ def test_ai_committee_builtin_tools_execute_inside_backtest(monkeypatch, tmp_pat
     assert results["cash_flow"]["values"]["free_cash_flow"]["derived"] is True
     assert results["facts"]["facts"]["NetIncomeLoss"]["value"] == 93736000000
     assert results["fred_list"]["series"]
-    assert results["fred_latest"]["latest"]["value"] == 4.6
-    assert results["fred_snapshot"]["values"]["DGS10"]["value"] == 4.6
+    # Same-day closing 4.60 was look-ahead at this morning decision. Keep the
+    # actual prior-session 4.50 and its vintage/observation dates instead.
+    assert results["fred_latest"]["latest"]["value"] == 4.5
+    assert results["fred_latest"]["latest"]["date"] == "2025-01-03"
+    assert results["fred_latest"]["as_of"] == "2025-01-05"
+    assert results["fred_latest"]["intraday_release_times_verified"] is False
+    assert results["fred_snapshot"]["values"]["DGS10"]["value"] == 4.5
     assert results["fred_snapshot"]["values"]["UNRATE"]["value"] == 4.1
     assert len(results["filings"]["filings"]) == 1
     assert results["filings"]["filings"][0]["form"] == "10-K"

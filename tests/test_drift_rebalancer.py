@@ -19,7 +19,7 @@ from lumibot.traders import Trader
 from tests.fixtures import pandas_data_fixture
 from lumibot.tools import print_full_pandas_dataframes, set_pandas_float_display_precision
 from lumibot.entities import Order, Asset, TradingFee
-from lumibot.credentials import ALPACA_TEST_CONFIG, POLYGON_CONFIG
+from lumibot.credentials import ALPACA_TEST_CONFIG
 from lumibot.components.drift_rebalancer_logic import get_last_price_or_raise
 from lumibot.tools.helpers import quantize_to_num_decimals
 
@@ -1922,16 +1922,18 @@ class TestDriftRebalancer:
         assert filled_orders.iloc[1]["side"] == "buy"
         assert filled_orders.iloc[1]["symbol"] == "ETH-USD"
 
-    # @pytest.mark.skip()
-    @pytest.mark.skipif(
-        not POLYGON_CONFIG["API_KEY"],
-        reason="This test requires a Polygon.io API key"
-    )
-    @pytest.mark.skipif(
-        POLYGON_CONFIG['API_KEY'] == '<your key here>',
-        reason="This test requires a Polygon.io API key"
-    )
-    def test_crypto_50_50_with_polygon(self):
+    def test_crypto_50_50_with_polygon(self, monkeypatch):
+        import socket
+
+        network_attempts = []
+
+        def deny_network(*args, **kwargs):
+            network_attempts.append(True)
+            raise AssertionError("Synthetic Polygon backtest must not access the network")
+
+        monkeypatch.setattr(socket, "getaddrinfo", deny_network)
+        monkeypatch.setattr(socket.socket, "connect", deny_network)
+        monkeypatch.setattr(socket.socket, "connect_ex", deny_network)
         parameters = {
             "market": "24/7",
             "sleeptime": "1D",
@@ -1954,16 +1956,29 @@ class TestDriftRebalancer:
             "fractional_shares": True
         }
 
-        # Expensive polygon subscriptions required if we go back to 2019. Just use recent dates.
-        end_date = datetime.now() - timedelta(days=1)
-        start_date = end_date - timedelta(days=5)
+        # The lower-level provider is synthetic: no subscription or current
+        # clock is involved. Explicit instants span New York's repeated hour;
+        # the old naive rolling endpoint failed during the November DST fold.
+        timezone = "America/New_York"
+        start_date = pd.Timestamp("2026-10-28T05:59:10Z").tz_convert(timezone).to_pydatetime()
+        end_date = pd.Timestamp("2026-11-02T06:59:10Z").tz_convert(timezone).to_pydatetime()
+        minute_indexes = []
 
         def _fake_polygon(api_key, asset, start_datetime, end_datetime, timespan="day", quote_asset=None, **kwargs):
-            tz = start_datetime.tzinfo or pytz.timezone("America/New_York")
-            freq = {"minute": "min", "hour": "H", "day": "D"}.get(timespan, "D")
-            index = pd.date_range(start_datetime, end_datetime, freq=freq, tz=tz)
-            if index.empty:
-                index = pd.DatetimeIndex([pd.Timestamp(start_datetime, tz=tz)])
+            assert api_key == "synthetic-polygon-key"
+            assert start_datetime.tzinfo is not None and end_datetime.tzinfo is not None
+            freq = {"minute": "min", "hour": "h", "day": "D"}[timespan]
+            # Crypto trades continuously. Build its elapsed-time grid in UTC
+            # before converting to market time, retaining both repeated hours.
+            index = pd.date_range(
+                pd.Timestamp(start_datetime).tz_convert("UTC"),
+                pd.Timestamp(end_datetime).tz_convert("UTC"),
+                freq=freq,
+            ).tz_convert(timezone)
+            assert not index.empty
+            assert index.is_unique and index.is_monotonic_increasing
+            if timespan == "minute":
+                minute_indexes.append(index)
             base = pd.Series(range(len(index)), index=index).astype(float)
             data = {
                 "open": 200 + base,
@@ -1981,14 +1996,23 @@ class TestDriftRebalancer:
         ):
             results, strat_obj = DriftRebalancer.run_backtest(
                 datasource_class=PolygonDataBacktesting,
-                polygon_api_key=POLYGON_CONFIG["API_KEY"],
+                polygon_api_key="synthetic-polygon-key",
                 backtesting_start=start_date,
                 backtesting_end=end_date,
                 parameters=parameters,
                 benchmark_asset=None,
                 analyze_backtest=False,
                 show_progress_bar=False,
+                risk_free_rate=0.0,
             )
+
+        assert network_attempts == []
+        assert minute_indexes
+        for index in minute_indexes:
+            repeated_hour = index[(index.date == datetime(2026, 11, 1).date()) & (index.hour == 1)]
+            assert len(repeated_hour) == 120
+            assert repeated_hour.tz_localize(None).duplicated().sum() == 60
+            assert {stamp.utcoffset() for stamp in repeated_hour} == {timedelta(hours=-4), timedelta(hours=-5)}
 
         trades_df = strat_obj.broker._trade_event_log_df
 
@@ -2653,3 +2677,87 @@ class TestDriftRebalancerOptions:
 
         # Should create no orders since we can't afford even 1 contract
         assert len(strategy.orders) == 0
+
+
+class TestDriftHeldOptionValuation:
+    """Exercise held-position valuation before handing its result to order logic."""
+
+    def setup_method(self):
+        """Use the native backtesting broker without a market-data service."""
+        data_source = PandasDataBacktesting(datetime(2021, 7, 10), datetime(2021, 7, 13))
+        self.broker = BacktestingBroker(data_source)
+
+    def _strategy(self, mocker, asset, quantity, price, total_value, cash, drift_type=DriftType.ABSOLUTE):
+        """Fake external reads while retaining the real position, calculation and order owners."""
+        from lumibot.entities import Position
+
+        strategy = MockStrategyWithDriftCalculationLogic(broker=self.broker, drift_type=drift_type)
+        strategy._set_cash_position(cash=float(cash))
+        strategy.drift_rebalancer_logic.order_logic.acceptable_slippage = Decimal("0")
+        positions = [
+            Position(strategy.name, asset, quantity),
+            Position(strategy.name, strategy.quote_asset, cash),
+        ]
+        mocker.patch.object(strategy, "get_positions", return_value=positions)
+        mocker.patch.object(strategy, "get_portfolio_value", return_value=total_value)
+        mocker.patch.object(strategy, "get_last_price", return_value=price)
+        return strategy
+
+    @pytest.mark.parametrize("drift_type", [DriftType.ABSOLUTE, DriftType.RELATIVE])
+    @pytest.mark.parametrize("quantity", [2, -2])
+    @pytest.mark.parametrize("multiplier,notional", [(None, "1000"), ("25", "250"), ("0.1", "1")])
+    def test_on_target_option_notional_does_not_trigger_orders(
+        self, mocker, drift_type, quantity, multiplier, notional
+    ):
+        """Use explicit dollar oracles, including a fractional multiplier sensitive to float conversion."""
+        asset = Asset(
+            "TEST", "option", expiration=datetime(2027, 1, 15).date(), strike=50, right="CALL", multiplier=multiplier
+        )
+        # Two contracts at $5 represent these independently specified notionals.
+        # A short holding has three times that notional in cash, keeping NAV positive.
+        notional = Decimal(notional)
+        signed_notional = notional if quantity > 0 else -notional
+        cash = notional if quantity > 0 else notional * 3
+        target_weight = Decimal("0.5") if quantity > 0 else Decimal("-0.5")
+        strategy = self._strategy(mocker, asset, quantity, Decimal("5"), notional * 2, cash, drift_type)
+        weights = [{"base_asset": asset, "weight": target_weight}]
+
+        result = strategy.drift_rebalancer_logic.calculate(weights)
+
+        assert result["current_quantity"].tolist() == [Decimal(quantity), cash]
+        assert result["current_value"].tolist() == [signed_notional, cash]
+        assert result["current_weight"].tolist() == [target_weight, cash / (notional * 2)]
+        assert result["target_value"].tolist() == [signed_notional, Decimal("0")]
+        assert result["drift"].tolist() == [Decimal("0"), Decimal("0")]
+        strategy.get_last_price.assert_called_once_with(asset, strategy.quote_asset)
+        assert strategy.drift_rebalancer_logic.rebalance(result) is False
+        assert strategy.orders == []
+
+    @pytest.mark.parametrize("quantity,side", [(2, "buy"), (6, "sell")])
+    @pytest.mark.parametrize("order_type", [Order.OrderType.MARKET, Order.OrderType.LIMIT])
+    def test_standard_option_resize_uses_calculated_notional(self, mocker, quantity, side, order_type):
+        """A $2,000 target needs four $500 contracts, so adjust a two/six-contract holding by two."""
+        asset = Asset("TEST", "option", expiration=datetime(2027, 1, 15).date(), strike=50, right="CALL")
+        strategy = self._strategy(mocker, asset, quantity, Decimal("5"), Decimal("4000"), 4000 - quantity * 500)
+        strategy.drift_rebalancer_logic.order_logic.order_type = order_type
+
+        result = strategy.drift_rebalancer_logic.calculate([{"base_asset": asset, "weight": Decimal("0.5")}])
+
+        assert strategy.drift_rebalancer_logic.rebalance(result) is True
+        assert len(strategy.orders) == 1
+        order = strategy.orders[0]
+        assert (order.asset, order.side, order.quantity, order.order_type) == (asset, side, Decimal("2"), order_type)
+        if order_type == Order.OrderType.LIMIT:
+            assert order.limit_price == 5
+
+    def test_stock_and_quote_valuation_are_not_scaled(self, mocker):
+        """Non-option multipliers remain outside this correction; cash never needs a price read."""
+        asset = Asset("TEST", "stock", multiplier=25)
+        strategy = self._strategy(mocker, asset, 2, Decimal("5"), Decimal("20"), Decimal("10"))
+        strategy.quote_asset.multiplier = 100
+
+        result = strategy.drift_rebalancer_logic.calculate([{"base_asset": asset, "weight": Decimal("0.5")}])
+
+        assert result["current_value"].tolist() == [Decimal("10"), Decimal("10")]
+        assert result["drift"].tolist() == [Decimal("0"), Decimal("0")]
+        strategy.get_last_price.assert_called_once_with(asset, strategy.quote_asset)

@@ -132,6 +132,9 @@ QUEUE_SUBMIT_HTTP_TIMEOUT = float(os.environ.get("THETADATA_QUEUE_SUBMIT_HTTP_TI
 QUEUE_STATUS_HTTP_TIMEOUT = float(os.environ.get("THETADATA_QUEUE_STATUS_HTTP_TIMEOUT", "10"))
 QUEUE_RESULT_HTTP_TIMEOUT = float(os.environ.get("THETADATA_QUEUE_RESULT_HTTP_TIMEOUT", "120"))
 QUEUE_SUBMIT_MAX_WAIT = float(os.environ.get("THETADATA_QUEUE_SUBMIT_MAX_WAIT", "0"))  # 0 = wait forever
+# A pending request whose queue position has not moved and that has not started for this long
+# fails with a plain reason instead of waiting through attempt timeouts and resubmits. 0 disables.
+QUEUE_STALL_SECONDS = float(os.environ.get("LUMIBOT_QUEUE_STALL_SECONDS", "480"))
 QUEUE_SUBMIT_BACKOFF_BASE = float(os.environ.get("THETADATA_QUEUE_SUBMIT_BACKOFF_BASE", "0.5"))
 QUEUE_SUBMIT_BACKOFF_MAX = float(os.environ.get("THETADATA_QUEUE_SUBMIT_BACKOFF_MAX", "30"))
 QUEUE_SUBMIT_BACKOFF_JITTER_PCT = float(os.environ.get("THETADATA_QUEUE_SUBMIT_BACKOFF_JITTER_PCT", "0.1"))
@@ -196,6 +199,37 @@ class QueuedRequestInfo:
     result: Optional[Any] = None
     result_status_code: Optional[int] = None
     error: Optional[str] = None
+    error_details: Optional[dict] = None
+    next_attempt_at: Optional[float] = None
+
+
+class DownloaderQueueTimeout(TimeoutError):
+    """A queue deadline that retains provider diagnostics without changing retry policy."""
+
+    def __init__(self, message: str, *, provider_details: Optional[dict] = None):
+        super().__init__(message)
+        self.provider_details = dict(provider_details) if isinstance(provider_details, dict) else None
+
+
+class DownloaderNotConfigured(DownloaderQueueTimeout):
+    """No Data Downloader is configured and nothing answers at the default local address.
+
+    Raised at once instead of retrying for the whole submit budget: with no
+    ``DATADOWNLOADER_BASE_URL`` there is no downloader that could come back. Subclasses the
+    timeout so callers keep the same handling they had when the budget ran out.
+    """
+
+
+class DownloaderQueueRequestLost(RuntimeError):
+    """The downloader explicitly no longer has an accepted queue request."""
+
+
+class DownloaderQueueStalled(RuntimeError):
+    """A queued request never started and its queue position did not move for the stall limit.
+
+    Not a TimeoutError on purpose: retrying or resubmitting a request into a queue that is not
+    moving only repeats the wait. The message is written for the person and their agent.
+    """
 
 
 class QueueClient:
@@ -244,6 +278,7 @@ class QueueClient:
         # single Session across threads. Use thread-local sessions and a generation counter so we
         # can invalidate all sessions on recovery (network wedges, timeouts).
         self._session_local = threading.local()
+        self._request_context = threading.local()
         self._session_generation = 0
         self._session_generation_lock = threading.Lock()
         self._last_session_reset_log = 0.0
@@ -271,6 +306,40 @@ class QueueClient:
         session.mount("http://", adapter)
         session.mount("https://", adapter)
         return session
+
+    def _remaining_budget(self) -> Optional[float]:
+        deadline = getattr(self._request_context, "deadline", None)
+        if deadline is None:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DownloaderQueueTimeout("Downloader request exceeded its total queue deadline")
+        return remaining
+
+    def _http_timeout(self, read_timeout: float) -> tuple[float, float]:
+        remaining = self._remaining_budget()
+        if remaining is None:
+            return QUEUE_CONNECT_HTTP_TIMEOUT, read_timeout
+        # Both phases fit inside the remaining transaction budget.
+        return min(QUEUE_CONNECT_HTTP_TIMEOUT, remaining / 2), min(read_timeout, remaining / 2)
+
+    def _sleep_with_budget(self, delay: float) -> None:
+        remaining = self._remaining_budget()
+        time.sleep(delay if remaining is None else min(delay, remaining))
+
+    def _backoff_sleep(self, delay: float) -> None:
+        """A retry wait (backoff, queue_full, transient error); counted in the run telemetry."""
+        started = time.time()
+        try:
+            self._sleep_with_budget(delay)
+        finally:
+            try:
+                from lumibot.tools import backtest_telemetry
+
+                backtest_telemetry.record_wait("backoff", max(0.0, time.time() - started))
+                backtest_telemetry.record_retry()
+            except Exception:
+                pass
 
     def _get_session(self) -> requests.Session:
         session = getattr(self._session_local, "session", None)
@@ -420,7 +489,25 @@ class QueueClient:
             existing = self._pending_requests.get(correlation_id)
             if existing and existing.status in ("pending", "processing"):
                 # Refresh status from server
-                self._refresh_status(existing.request_id)
+                try:
+                    self._refresh_status(existing.request_id)
+                except DownloaderQueueStalled as exc:
+                    # Show the reason in the backtest status, then stop: a queue that is not moving
+                    # will not move faster for a resubmit.
+                    try:  # pragma: no cover - UI plumbing
+                        from lumibot.tools.thetadata_helper import update_download_status_queue_info
+
+                        update_download_status_queue_info(
+                            request_id=existing.request_id,
+                            correlation_id=correlation_id,
+                            last_error=str(exc),
+                        )
+                    except Exception:
+                        pass
+                    raise
+                except DownloaderQueueRequestLost:
+                    if method.upper() not in {"GET", "HEAD"}:
+                        raise
                 existing = self._pending_requests.get(correlation_id)
                 if existing and existing.status in ("pending", "processing"):
                     logger.debug(
@@ -494,15 +581,22 @@ class QueueClient:
             "correlation_id": correlation_id,
             "client_id": self.client_id,
         }
+        # Optional label a downloader can use to group or prioritize requests. Read at submit
+        # time so a process can set it after import. Nothing is sent when it is unset or blank.
+        request_class = (os.environ.get("DATADOWNLOADER_REQUEST_CLASS") or "").strip()
+        if request_class:
+            payload["request_class"] = request_class
 
         start_time = time.time()
+        submit_budget = QUEUE_SUBMIT_MAX_WAIT if QUEUE_SUBMIT_MAX_WAIT > 0 else (self.timeout or 900.0)
         attempt = 0
         last_error: Optional[BaseException] = None
 
         while True:
+            self._remaining_budget()
             attempt += 1
             elapsed = time.time() - start_time
-            if QUEUE_SUBMIT_MAX_WAIT > 0 and elapsed > QUEUE_SUBMIT_MAX_WAIT:
+            if elapsed >= submit_budget:
                 raise TimeoutError(
                     f"Timed out submitting request to downloader after {elapsed:.1f}s (attempts={attempt})"
                 ) from last_error
@@ -513,7 +607,7 @@ class QueueClient:
                     submit_url,
                     json=payload,
                     headers={self.api_key_header: self.api_key},
-                    timeout=(QUEUE_CONNECT_HTTP_TIMEOUT, QUEUE_SUBMIT_HTTP_TIMEOUT),
+                    timeout=self._http_timeout(QUEUE_SUBMIT_HTTP_TIMEOUT),
                 )
             except (
                 requests_exceptions.ReadTimeout,
@@ -521,6 +615,12 @@ class QueueClient:
                 requests_exceptions.ConnectionError,
             ) as exc:
                 last_error = exc
+                if not getattr(self, "configured", True) and isinstance(exc, requests_exceptions.ConnectionError) \
+                        and not isinstance(exc, requests_exceptions.ConnectTimeout):
+                    raise DownloaderNotConfigured(
+                        f"No Data Downloader answers at {self.base_url} and DATADOWNLOADER_BASE_URL is not set; "
+                        f"this data route needs one ({path})."
+                    ) from exc
                 self._invalidate_sessions("submit network error")
                 delay = self._compute_backoff_delay(
                     attempt=attempt,
@@ -534,7 +634,7 @@ class QueueClient:
                     attempt,
                     exc,
                 )
-                time.sleep(delay)
+                self._backoff_sleep(delay)
                 continue
 
             data: Optional[Dict[str, Any]] = None
@@ -559,7 +659,7 @@ class QueueClient:
                     delay,
                     attempt,
                 )
-                time.sleep(delay)
+                self._backoff_sleep(delay)
                 continue
 
             try:
@@ -586,7 +686,7 @@ class QueueClient:
                     delay,
                     attempt,
                 )
-                time.sleep(delay)
+                self._backoff_sleep(delay)
                 continue
 
             if not data:
@@ -639,6 +739,12 @@ class QueueClient:
             pass
         return request_id, status
 
+    def _forget_lost_request(self, request_id: str) -> None:
+        with self._lock:
+            correlation_id = self._request_id_to_correlation.pop(request_id, None)
+            if correlation_id:
+                self._pending_requests.pop(correlation_id, None)
+
     def _refresh_status(self, request_id: str) -> Optional[QueuedRequestInfo]:
         """Refresh status of a request from the server."""
         try:
@@ -646,16 +752,11 @@ class QueueClient:
             resp = self._get_session().get(
                 f"{self.base_url}/queue/status/{request_id}",
                 headers={self.api_key_header: self.api_key},
-                timeout=(QUEUE_CONNECT_HTTP_TIMEOUT, QUEUE_STATUS_HTTP_TIMEOUT),
+                timeout=self._http_timeout(QUEUE_STATUS_HTTP_TIMEOUT),
             )
             if resp.status_code == 404:
-                # Request not found, remove from tracking
-                with self._lock:
-                    correlation_id = self._request_id_to_correlation.get(request_id)
-                    if correlation_id:
-                        self._pending_requests.pop(correlation_id, None)
-                        self._request_id_to_correlation.pop(request_id, None)
-                return None
+                self._forget_lost_request(request_id)
+                raise DownloaderQueueRequestLost(f"Downloader no longer has request {request_id}")
 
             resp.raise_for_status()
             data = resp.json()
@@ -669,6 +770,8 @@ class QueueClient:
                     info.estimated_wait = data.get("estimated_wait")
                     info.attempts = data.get("attempts", info.attempts)
                     info.error = data.get("last_error")
+                    info.error_details = data.get("error_details") if isinstance(data.get("error_details"), dict) else None
+                    info.next_attempt_at = data.get("next_attempt_at")
                     info.last_checked = time.time()
                     # Best-effort: surface queue status into the progress UI.
                     try:  # pragma: no cover - UI plumbing
@@ -682,12 +785,15 @@ class QueueClient:
                             estimated_wait=info.estimated_wait,
                             attempts=info.attempts,
                             last_error=info.error,
+                            provider_wait=info.error_details,
                         )
                     except Exception:
                         pass
                     self._status_refresh_error_streak = 0
                     return info
             return None
+        except DownloaderQueueRequestLost:
+            raise
         except Exception as exc:
             self._last_status_refresh_error = str(exc)
             self._last_status_refresh_error_time = time.time()
@@ -705,8 +811,11 @@ class QueueClient:
             resp = self._get_session().get(
                 f"{self.base_url}/queue/{request_id}/result",
                 headers={self.api_key_header: self.api_key},
-                timeout=(QUEUE_CONNECT_HTTP_TIMEOUT, QUEUE_RESULT_HTTP_TIMEOUT),
+                timeout=self._http_timeout(QUEUE_RESULT_HTTP_TIMEOUT),
             )
+            if resp.status_code == 404:
+                self._forget_lost_request(request_id)
+                raise DownloaderQueueRequestLost(f"Downloader no longer has result {request_id}")
             data = resp.json()
             status_code = resp.status_code
 
@@ -718,9 +827,36 @@ class QueueClient:
                 return None, status_code, "dead"
             else:
                 return None, status_code, data.get("status", "unknown")
+        except DownloaderQueueRequestLost:
+            raise
         except Exception as exc:
             logger.warning("Failed to get result for %s: %s", request_id, exc)
             return None, 0, "error"
+
+    def _cancel_request_best_effort(self, request_id: str, *, reason: str) -> None:
+        """Mark the request dead locally and ask the downloader to cancel it server-side.
+
+        Best-effort only: short timeout, never raises, so an unreachable downloader
+        cannot mask DownloaderQueueStalled or DownloaderQueueTimeout.
+        """
+        with self._lock:
+            correlation = self._request_id_to_correlation.get(request_id)
+            if correlation and correlation in self._pending_requests:
+                self._pending_requests[correlation].status = "dead"
+        try:
+            self._get_session().post(
+                f"{self.base_url}/queue/{request_id}/cancel",
+                json={"reason": reason},
+                headers={self.api_key_header: self.api_key},
+                timeout=(min(2.0, QUEUE_CONNECT_HTTP_TIMEOUT), 2.0),
+            )
+        except Exception as exc:
+            logger.debug(
+                "[DOWNLOADER][QUEUE] Best-effort cancel failed for request_id=%s (reason=%s): %s",
+                request_id,
+                reason,
+                exc,
+            )
 
     def wait_for_result(
         self,
@@ -749,8 +885,19 @@ class QueueClient:
         last_info_time = 0.0
         missing_info_streak = 0
         terminal_result_error_streak = 0
+        # Stall watch: the queue position last seen falling, and since when it has not moved.
+        stall_position = None
+        stall_since = start_time
 
         while True:
+            try:
+                self._remaining_budget()
+            except DownloaderQueueTimeout as exc:
+                with self._lock:
+                    correlation = self._request_id_to_correlation.get(request_id)
+                    info = self._pending_requests.get(correlation) if correlation else None
+                self._cancel_request_best_effort(request_id, reason="client_deadline")
+                raise DownloaderQueueTimeout(str(exc), provider_details=info.error_details if info else None) from None
             elapsed = time.time() - start_time
 
             # Check timeout (0 = wait forever)
@@ -767,7 +914,8 @@ class QueueClient:
                     last_attempts = None
                     last_estimated_wait = None
 
-                raise TimeoutError(
+                self._cancel_request_best_effort(request_id, reason="client_timeout")
+                raise DownloaderQueueTimeout(
                     "Timed out waiting for %s after %.1fs (status=%s position=%s attempts=%s est_wait=%s error=%s)"
                     % (
                         request_id,
@@ -777,7 +925,8 @@ class QueueClient:
                         last_attempts,
                         last_estimated_wait,
                         last_error,
-                    )
+                    ),
+                    provider_details=info.error_details if info else None,
                 )
 
             # Refresh status
@@ -788,6 +937,26 @@ class QueueClient:
                 status = info.status
                 position = info.queue_position
                 last_status = status
+
+                provider_details = info.error_details if isinstance(info.error_details, dict) else {}
+                waiting_unstarted = (
+                    status == "pending"
+                    and not int(info.attempts or 0)
+                    and position is not None
+                    and provider_details.get("classification") != "rate_limited"
+                )
+                if not waiting_unstarted or stall_position is None or position < stall_position:
+                    stall_position = position if waiting_unstarted else None
+                    stall_since = time.time()
+                elif QUEUE_STALL_SECONDS > 0 and time.time() - stall_since >= QUEUE_STALL_SECONDS:
+                    minutes = int(round((time.time() - stall_since) / 60.0))
+                    self._cancel_request_best_effort(request_id, reason="client_queue_stalled")
+                    raise DownloaderQueueStalled(
+                        "The data request waited %d minutes at queue position %s and the queue did not "
+                        "move, so it was stopped instead of waiting longer (request %s, %s). The data "
+                        "provider's queue is stuck right now: try again later, use a shorter window, or "
+                        "use another data source." % (minutes, position, request_id, info.path)
+                    )
 
                 # Emit a low-rate heartbeat at INFO so "no logs for an hour" is diagnosable in prod.
                 if elapsed >= 10 and time.time() - last_info_time > 30:
@@ -822,6 +991,26 @@ class QueueClient:
                     # no-data failures to avoid multi-minute dead loops.
                     if status == "failed":
                         err_text = str(info.error or "").lower()
+                        terminal_auth_error = (
+                            ("401" in err_text or "403" in err_text)
+                            and any(
+                                marker in err_text
+                                for marker in (
+                                    "auth",
+                                    "credential",
+                                    "forbidden",
+                                    "session invalid",
+                                    "unauthorized",
+                                )
+                            )
+                        )
+                        if terminal_auth_error:
+                            with self._lock:
+                                if info.correlation_id in self._pending_requests:
+                                    self._pending_requests[info.correlation_id].status = "dead"
+                            raise RuntimeError(
+                                f"Request {request_id} terminal authentication failure: {info.error}"
+                            )
                         if (
                             "ibkr/iserver/marketdata/history" in str(info.path or "")
                             and "chart data unavailable" in err_text
@@ -903,9 +1092,35 @@ class QueueClient:
                     last_info_time = time.time()
 
             # Still pending/processing, wait before next poll
-            time.sleep(poll_interval)
+            self._sleep_with_budget(poll_interval)
 
     def execute_request(
+        self,
+        method: str,
+        path: str,
+        query_params: Dict[str, Any],
+        headers: Optional[Dict[str, str]] = None,
+        body: Optional[bytes] = None,
+        timeout: Optional[float] = None,
+        max_timeout_attempts: Optional[int] = None,
+    ) -> Tuple[Optional[Any], int]:
+        """Execute with one deadline covering slot, submission, polling and retry waits.
+
+        Normal calls allow three configured attempt windows. Best-effort calls
+        with a finite attempt cap use exactly that many windows. The deadline
+        never resets on resubmission and is isolated between calling threads.
+        """
+        attempt_timeout = timeout if timeout is not None and timeout > 0 else (self.timeout or 900.0)
+        budget = attempt_timeout * (max(1, int(max_timeout_attempts)) if max_timeout_attempts is not None else 3)
+        previous = getattr(self._request_context, "deadline", None)
+        deadline = time.monotonic() + budget
+        self._request_context.deadline = min(previous, deadline) if previous is not None else deadline
+        try:
+            return self._execute_request(method, path, query_params, headers, body, timeout, max_timeout_attempts)
+        finally:
+            self._request_context.deadline = previous
+
+    def _execute_request(
         self,
         method: str,
         path: str,
@@ -943,6 +1158,7 @@ class QueueClient:
         start_wait = time.monotonic()
         last_wait_log = 0.0
         while True:
+            self._remaining_budget()
             if self._concurrency_semaphore.acquire(timeout=1.0):
                 break
             waited = time.monotonic() - start_wait
@@ -987,6 +1203,7 @@ class QueueClient:
             correlation_override: Optional[str] = None
 
             while True:
+                self._remaining_budget()
                 request_id, status, was_pending = self.check_or_submit(
                     method=method,
                     path=path,
@@ -1000,10 +1217,28 @@ class QueueClient:
                     logger.debug("Request already in queue, waiting for existing: %s", request_id)
 
                 try:
-                    return self.wait_for_result(request_id=request_id, timeout=attempt_timeout)
+                    remaining = self._remaining_budget()
+                    return self.wait_for_result(request_id=request_id,
+                                                timeout=min(attempt_timeout, remaining) if remaining is not None else attempt_timeout)
+                except DownloaderQueueRequestLost:
+                    if method.upper() not in {"GET", "HEAD"}:
+                        raise
+                    # A replacement may lose its local queue. Reissue the same
+                    # idempotent read without spending an entire attempt timeout.
+                    # Transient failures and provider waits do not enter this path.
+                    correlation_override = None
+                    self._backoff_sleep(1.0)
                 except TimeoutError as exc:
+                    try:
+                        self._remaining_budget()
+                    except DownloaderQueueTimeout:
+                        raise exc
                     timeout_count += 1
-                    self._invalidate_sessions("wait timeout")
+                    provider_details = getattr(exc, "provider_details", None)
+                    provider_wait = (isinstance(provider_details, dict)
+                                     and provider_details.get("classification") == "rate_limited")
+                    if not provider_wait:
+                        self._invalidate_sessions("wait timeout")
 
                     # Best-effort: surface the failure into the backtest status payload so the UI
                     # can show what we're stuck on.
@@ -1027,7 +1262,7 @@ class QueueClient:
                     # First few timeouts: keep waiting on the same logical request (idempotent).
                     # After repeated timeouts, force a resubmit with a new correlation id so we can
                     # recover from a wedged downloader queue entry.
-                    if timeout_count >= 3:
+                    if timeout_count >= 3 and not provider_wait:
                         correlation_override = (
                             f"{base_correlation_id}-retry-{timeout_count}-{int(time.time())}"
                         )
@@ -1045,7 +1280,7 @@ class QueueClient:
                         max_delay=30.0,
                         jitter_pct=0.2,
                     )
-                    time.sleep(delay)
+                    self._backoff_sleep(delay)
         finally:
             # Release semaphore when done (success or failure)
             with self._in_flight_lock:
@@ -1141,6 +1376,8 @@ def get_queue_client(client_id: Optional[str] = None) -> QueueClient:
                 api_key_header=api_key_header,
                 client_id=effective_client_id,
             )
+            # Only an explicitly configured downloader is worth retrying through outages.
+            _queue_client.configured = bool(os.environ.get("DATADOWNLOADER_BASE_URL", "").strip())
             base_url_log = _redact_downloader_base_url_for_logs(base_url)
             logger.info(
                 "Queue client initialized: base_url=%s poll_interval=%.3fs timeout=%.1fs client_id=%s",
@@ -1178,6 +1415,28 @@ def is_queue_enabled() -> bool:
     This function is kept for backward compatibility but the answer is always True.
     """
     return True
+
+
+def _telemetry_scope_for_path(path: str) -> tuple[str | None, str | None]:
+    """Source and asset class for a downloader path, for the run telemetry only."""
+    parts = [part for part in str(path or "").split("/") if part]
+    if parts and parts[0] == "ibkr":
+        return "ibkr", None  # the IBKR helper sets the asset class in its scope
+    if parts and parts[0] in {"v2", "v3"}:
+        kind = parts[1] if len(parts) > 1 else None
+        return "thetadata", kind if kind in {"option", "stock", "index"} else None
+    return "downloader", None
+
+
+def _result_rows(result: Any) -> int | None:
+    if isinstance(result, list):
+        return len(result)
+    if isinstance(result, dict):
+        for name in ("data", "response"):
+            value = result.get(name)
+            if isinstance(value, list):
+                return len(value)
+    return None
 
 
 def queue_request(
@@ -1222,14 +1481,24 @@ def queue_request(
     if querystring:
         merged_query_params.update(querystring)
 
-    result, status_code = client.execute_request(
-        method="GET",
-        path=path,
-        query_params=merged_query_params,
-        headers=headers,
-        timeout=timeout,
-        max_timeout_attempts=max_timeout_attempts,
-    )
+    from lumibot.tools import backtest_telemetry
+
+    source, asset_class = _telemetry_scope_for_path(path)
+    with backtest_telemetry.provider_scope(source, asset_class):
+        started = time.time()
+        try:
+            result, status_code = client.execute_request(
+                method="GET",
+                path=path,
+                query_params=merged_query_params,
+                headers=headers,
+                timeout=timeout,
+                max_timeout_attempts=max_timeout_attempts,
+            )
+        except Exception:
+            backtest_telemetry.record_provider_request(max(0.0, time.time() - started))
+            raise
+        backtest_telemetry.record_provider_request(max(0.0, time.time() - started), rows=_result_rows(result))
 
     # Handle status codes
     if status_code == 472:

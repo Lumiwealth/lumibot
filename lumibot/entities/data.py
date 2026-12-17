@@ -3,11 +3,11 @@ from decimal import Decimal
 from typing import Optional, Union
 
 import numpy as np
-
 import pandas as pd
 
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ as DEFAULT_PYTZ
-from lumibot.tools.helpers import parse_timestep_qty_and_unit, to_datetime_aware
+from lumibot.tools.candles import resample_ohlcv
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_localize, to_datetime_aware
 from lumibot.tools.lumibot_logger import get_logger
 
 from .asset import Asset
@@ -27,20 +27,24 @@ _DATA_QUOTE_COLS = (
     "bid_exchange",
     "ask_exchange",
 )
+# Price fields keep the provider's precision (None = no rounding). They were rounded to 2 decimals,
+# so a sub-cent crypto quote (SHIB 0.0000124) became 0.0 and was then dropped as non-positive.
 _DATA_QUOTE_FIELDS = {
-    "open": ("open", 2),
-    "high": ("high", 2),
-    "low": ("low", 2),
-    "close": ("close", 2),
+    "open": ("open", None),
+    "high": ("high", None),
+    "low": ("low", None),
+    "close": ("close", None),
     "volume": ("volume", 0),
-    "bid": ("bid", 2),
-    "ask": ("ask", 2),
+    "bid": ("bid", None),
+    "ask": ("ask", None),
     "bid_size": ("bid_size", 0),
     "bid_condition": ("bid_condition", 0),
     "bid_exchange": ("bid_exchange", 0),
     "ask_size": ("ask_size", 0),
     "ask_condition": ("ask_condition", 0),
     "ask_exchange": ("ask_exchange", 0),
+    "last_bid_time": ("last_bid_time", None),
+    "last_ask_time": ("last_ask_time", None),
 }
 
 # PERF: module-level sentinel used to avoid eager-evaluating fallbacks in `getattr()` hot paths.
@@ -53,6 +57,134 @@ try:
 except (pd._config.config.OptionError, AttributeError):
     # Option not available in this pandas version, skip it
     pass
+
+
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
+    """Return "closed", "forming" or None for the intraday bar at row ``i`` at time ``dt``.
+
+    Minute and hour bars are stamped at their start (verified for IBKR and ThetaData trade bars:
+    SPY 2024-01-30 09:30 has open 490.56 and close 490.92 in both). A bar is closed once
+    ``bar_start + length <= dt``; before that its close, high, low and volume are the future.
+    The length is the larger of the nominal step (1 minute or 1 hour) and the most common spacing
+    in the series, so 5-minute bars stored as "minute" and hourly bars after a 09:30 half-hour bar
+    are never treated as closed early. None means not an intraday bar at or before ``dt``.
+    """
+    nominal_ns = 60_000_000_000 if timestep == "minute" else 3_600_000_000_000 if timestep == "hour" else None
+    if nominal_ns is None or index_ns is None:
+        return None
+    n = len(index_ns)
+    try:
+        i = int(i)
+    except Exception:
+        return None
+    if i < 0 or i >= n:
+        return None
+    try:
+        if isinstance(dt, pd.Timestamp):
+            if dt.tzinfo is None and index_tz is not None:
+                dt_ns = int(safe_tz_localize(dt, index_tz).value)
+            elif dt.tzinfo is not None and index_tz is None:
+                dt_ns = int(dt.tz_localize(None).value)
+            else:
+                dt_ns = int(dt.value)
+        elif isinstance(dt, datetime.datetime) and dt.tzinfo is not None and index_tz is not None:
+            delta = dt - _EPOCH_UTC
+            dt_ns = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
+        else:
+            ts = pd.Timestamp(dt)
+            if ts.tzinfo is None and index_tz is not None:
+                ts = safe_tz_localize(ts, index_tz)
+            elif ts.tzinfo is not None and index_tz is None:
+                ts = ts.tz_localize(None)
+            dt_ns = int(ts.value)
+    except Exception:
+        return None
+    bar_start = int(index_ns[i])
+    if bar_start > dt_ns or (i + 1 < n and int(index_ns[i + 1]) <= dt_ns):
+        return None
+    cached = getattr(cache_owner, "_closed_bar_length_cache", None)
+    if cached is None or cached[0] != n or cached[1] != timestep:
+        spacing_ns = 0
+        if n > 1:
+            diffs = np.diff(np.asarray(index_ns, dtype="int64"))
+            dates = pd.DatetimeIndex(index_ns, tz="UTC")
+            if index_tz is not None:
+                dates = dates.tz_convert(index_tz)
+            session_dates = dates.normalize().asi8
+            # Overnight/session-separated samples do not establish an intraday cadence.
+            intraday = (session_dates[1:] == session_dates[:-1]) | (diffs <= 3_600_000_000_000)
+            positive = diffs[(diffs > 0) & intraday]
+            if positive.size:
+                # Most common spacing: robust to a few odd rows inside 5-minute data and to the
+                # gaps of a sparse 1-minute series.
+                values, counts = np.unique(positive, return_counts=True)
+                spacing_ns = int(values[int(np.argmax(counts))])
+        cached = (n, timestep, max(nominal_ns, spacing_ns))
+        try:
+            cache_owner._closed_bar_length_cache = cached
+        except Exception:
+            pass
+    return "closed" if bar_start + cached[2] <= dt_ns else "forming"
+
+
+def _intraday_bar_closed_at(index_ns, i, dt, *, timestep, index_tz, cache_owner) -> bool:
+    """True when the intraday bar at row ``i`` (the last bar at or before ``dt``) has closed by ``dt``.
+
+    Intraday history hides the bar at ``dt``'s row because it may still be forming. When no later
+    bar exists yet (after a session close, overnight, across a gap) that bar may already be
+    complete: the 19:59 bar closes at 20:00, but it stayed hidden until the 04:00 bar existed
+    (release gate 2026-09-25). See `_intraday_bar_state` for the bar length rule.
+    """
+    return _intraday_bar_state(index_ns, i, dt, timestep=timestep, index_tz=index_tz, cache_owner=cache_owner) == "closed"
+
+
+def _repair_quote_source_times(frame, before_fill, segment_ids=None):
+    """Carry a timestamp only with its quote event, including an unknown-time event."""
+    for side in ("bid", "ask"):
+        column = f"last_{side}_time"
+        if column not in before_fill:
+            continue
+        if side not in before_fill:
+            frame[column] = pd.NaT
+            continue
+        observed = before_fill[side].notna()
+        event_ids = observed.cumsum()
+        groups = event_ids if segment_ids is None else [event_ids, segment_ids]
+        times = before_fill[column].where(observed).groupby(groups).ffill()
+        frame[column] = times.where(frame[side].notna())
+
+
+def _warn_off_grid_actions(owner, frame, index):
+    """Warn once about real actions omitted inside the retained alignment window."""
+    if len(index) == 0 or getattr(owner, "_off_grid_actions_warned", False):
+        return
+
+    omitted_columns = []
+    for column in ("dividend", "stock_splits"):
+        if column not in frame:
+            continue
+        events = frame[column]
+        event_index = events.index[events.notna() & events.ne(0)]
+        # Trimming the requested window and keeping the first duplicate are
+        # established policies. Only inspect surviving events inside that window.
+        event_index = event_index[(event_index >= index[0]) & (event_index <= index[-1])]
+        if len(event_index) and not event_index.isin(index).all():
+            omitted_columns.append(column)
+
+    if omitted_columns:
+        logger.warning(
+            "Corporate-action alignment for %s omitted nonzero %s events between %s and %s "
+            "because their timestamps are absent from the target index. "
+            "Check the action timestamps and alignment index.",
+            owner.asset,
+            ", ".join(omitted_columns),
+            index[0],
+            index[-1],
+        )
+        owner._off_grid_actions_warned = True
 
 
 class Data:
@@ -223,8 +355,19 @@ class Data:
                     break
 
         if timezone is not None:
-            self.df.index = self.df.index.tz_localize(timezone)
+            try:
+                self.df.index = self.df.index.tz_localize(timezone, ambiguous="infer", nonexistent="shift_forward")
+            except Exception:
+                self.df.index = self.df.index.tz_localize(timezone, ambiguous=True, nonexistent="shift_forward")
 
+        # Midnight daily indices are source-calendar labels, not intraday
+        # instants. Retain that calendar for date-range comparisons without
+        # changing the stored timestamps used by pricing and bar lookups.
+        self._day_label_timezone = None
+        if self.timestep == "day":
+            source_index = pd.to_datetime(self.df.index)
+            if (source_index == source_index.normalize()).all():
+                self._day_label_timezone = source_index.tz or DEFAULT_PYTZ
         self.df = self.set_date_format(self.df)
         self.df = self.df.sort_index()
         # PERF: many hot paths (quotes/bars) assume the underlying index is unique. Cache this once.
@@ -341,10 +484,35 @@ class Data:
         df.index.name = "datetime"
         df.index = pd.to_datetime(df.index)
         if not df.index.tzinfo:
-            df.index = pd.to_datetime(df.index).tz_localize(DEFAULT_PYTZ)
+            try:
+                df.index = pd.to_datetime(df.index).tz_localize(
+                    DEFAULT_PYTZ, ambiguous="infer", nonexistent="shift_forward"
+                )
+            except Exception:
+                df.index = pd.to_datetime(df.index).tz_localize(
+                    DEFAULT_PYTZ, ambiguous=True, nonexistent="shift_forward"
+                )
         elif df.index.tzinfo != DEFAULT_PYTZ:
             df.index = df.index.tz_convert(DEFAULT_PYTZ)
         return df
+
+    def _range_comparison_index(self, index):
+        label_timezone = getattr(self, "_day_label_timezone", None)
+        if label_timezone is None or index.tz is None:
+            return index
+        labels = index.tz_convert(label_timezone).tz_localize(None).normalize()
+        return labels.tz_localize(index.tz, ambiguous=False, nonexistent="shift_forward")
+
+    def _range_comparison_bound(self, value, index):
+        stamp = pd.Timestamp(value)
+        if getattr(self, "_day_label_timezone", None) is not None:
+            # Daily labels describe calendar dates. A caller's aware bound
+            # describes that same calendar window, rather than a UTC instant.
+            # Preserve its wall time, including half-open intraday endpoints.
+            stamp = stamp.tz_localize(None)
+        if stamp.tzinfo is None and index.tz is not None:
+            stamp = stamp.tz_localize(index.tz, ambiguous=False, nonexistent="shift_forward")
+        return stamp
 
     def set_dates(self, date_start, date_end):
         # Set the start and end dates of the data.
@@ -353,9 +521,9 @@ class Data:
                 raise TypeError(f"Start and End dates must be entries as full datetimes. {dt} " f"was entered")
 
         if not date_start:
-            date_start = self.df.index.min()
+            date_start = self._range_comparison_index(self.df.index).min()
         if not date_end:
-            date_end = self.df.index.max()
+            date_end = self._range_comparison_index(self.df.index).max()
 
         date_start = to_datetime_aware(date_start)
         date_end = to_datetime_aware(date_end)
@@ -371,7 +539,10 @@ class Data:
     def trim_data(self, df, date_start, date_end, trading_hours_start, trading_hours_end):
         # Trim the dataframe to match the desired backtesting dates.
 
-        df = df.loc[(df.index >= date_start) & (df.index <= date_end), :]
+        comparison_index = self._range_comparison_index(df.index)
+        date_start = self._range_comparison_bound(date_start, comparison_index)
+        date_end = self._range_comparison_bound(date_end, comparison_index)
+        df = df.loc[(comparison_index >= date_start) & (comparison_index <= date_end), :]
         if self.timestep in {"minute", "hour"}:
             df = df.between_time(trading_hours_start, trading_hours_end)
         if df.empty:
@@ -392,6 +563,10 @@ class Data:
     # To opt-in to the future behavior, set `pd.set_option('future.no_silent_downcasting', True)`
 
     def repair_times_and_fill(self, idx):
+        """Align rows and build datalines, keeping actions at their recorded timestamps.
+
+        Warn once if a nonzero action inside the retained window has no matching row.
+        """
         # OPTIMIZATION: Use searchsorted instead of expensive boolean indexing
         # Replace: idx[(idx >= self.datetime_start) & (idx <= self.datetime_end)]
         start_pos = idx.searchsorted(self.datetime_start, side='left')
@@ -402,8 +577,23 @@ class Data:
         if self.df.index.has_duplicates:
             self.df = self.df[~self.df.index.duplicated(keep='first')]
 
+        # Calendar alignment creates valuation rows, not new trade observations.
+        # Retain provenance across repeated repairs as well as the first repair.
+        observed = self.df.get("bar_is_observed", pd.Series(True, index=self.df.index))
+        # Provider refreshes concatenate raw rows with previously aligned rows.
+        # Missing metadata on those new observations is not calendar padding.
+        observed = observed.where(observed.notna(), True).astype(bool)
+        if self.timestep != "day":
+            source_times = pd.Series(self.df.index, index=self.df.index)
+            previous_times = self.df.get("bar_timestamp", source_times)
+            source_bar_times = previous_times.fillna(source_times.where(observed))
+        _warn_off_grid_actions(self, self.df, idx)
+
         # Reindex the DataFrame with the new index and forward-fill missing values.
         df = self.df.reindex(idx, method="ffill")
+        if self.timestep != "day":
+            df["bar_timestamp"] = source_bar_times.reindex(idx, method="ffill")
+            df["bar_is_observed"] = observed.reindex(idx, fill_value=False)
 
         # Check if we have a volume column, if not then add it and fill with 0 or NaN.
         if "volume" in df.columns:
@@ -445,6 +635,10 @@ class Data:
                         if clear_mask.any():
                             df.loc[clear_mask, col] = float("nan")
 
+        quote_source_columns = ([col for col in ("bid", "ask", "last_bid_time", "last_ask_time") if col in df]
+                                if "last_bid_time" in df or "last_ask_time" in df else [])
+        quote_before_fill = df[quote_source_columns].copy()
+
         # OPTIMIZATION: More efficient column selection and forward fill
         ohlc_cols = ["open", "high", "low"]
         # MODIFIED: Exclude bid/ask from standard ffill - handle them separately
@@ -456,17 +650,21 @@ class Data:
             if col not in ohlc_cols
             and col not in quote_cols_set
             and col not in corporate_action_cols
+            and col not in {"last_bid_time", "last_ask_time"}
         ]
         if non_ohlc_cols:
             df[non_ohlc_cols] = df[non_ohlc_cols].ffill()
 
-        # Corporate actions are point-in-time events. Forward-filling a split ratio would make
-        # every later bar look like another split and can compound positions incorrectly.
+        # The first reindex also forward-fills events onto newly inserted rows. Restore
+        # exact timestamp matches from the deduplicated input before computing returns.
+        # Zero is the existing neutral value for an absent dividend or split event.
+        # Supply it during reindexing to avoid float promotion rounding integer events.
         for col in corporate_action_cols:
             if col in df.columns:
-                df[col] = df[col].fillna(0)
+                df[col] = self.df[col].reindex(df.index, fill_value=0).fillna(0)
 
         # For quote columns, do segment-wise ffill (don't fill across session boundaries)
+        segment_ids = None
         if apply_quote_session_boundaries and quote_cols_present and isinstance(df.index, pd.DatetimeIndex):
             time_diff = df.index.to_series().diff()
             max_gap_minutes = 120
@@ -477,6 +675,8 @@ class Data:
             for col in quote_cols_present:
                 # Group by segment and forward-fill within each group only
                 df[col] = df.groupby(segment_ids)[col].ffill()
+
+        _repair_quote_source_times(df, quote_before_fill, segment_ids)
 
         # If any of close, open, high, low columns are missing, add them with NaN.
         for col in ["close", "open", "high", "low"]:
@@ -632,6 +832,7 @@ class Data:
         try:
             # Update cached column list if we added derived columns above.
             bars_cols = ["open", "high", "low", "close", "volume"]
+            bars_cols.extend(c for c in ("bar_timestamp", "bar_is_observed") if c in self.df)
             if "dividend" in self.df.columns:
                 bars_cols.append("dividend")
                 for col in ("price_change", "dividend_yield", "return"):
@@ -811,7 +1012,8 @@ class Data:
         try:
             if iter_count < 0:
                 return None
-            raw_timestamp = self.datalines["datetime"].dataline[iter_count]
+            source_column = "bar_timestamp" if "bar_timestamp" in self.datalines else "datetime"
+            raw_timestamp = self.datalines[source_column].dataline[iter_count]
         except Exception:
             return None
         try:
@@ -850,11 +1052,11 @@ class Data:
                 dt_cmp = dt_ts.tz_convert(bar_ts.tzinfo)
                 bar_cmp = bar_ts
             elif bar_ts.tzinfo is not None:
-                dt_cmp = dt_ts.tz_localize(bar_ts.tzinfo)
+                dt_cmp = safe_tz_localize(dt_ts, bar_ts.tzinfo)
                 bar_cmp = bar_ts
             elif dt_ts.tzinfo is not None:
                 dt_cmp = dt_ts
-                bar_cmp = bar_ts.tz_localize(dt_ts.tzinfo)
+                bar_cmp = safe_tz_localize(bar_ts, dt_ts.tzinfo)
             else:
                 dt_cmp = dt_ts
                 bar_cmp = bar_ts
@@ -1028,7 +1230,13 @@ class Data:
         if self.timestep == "day":
             price = close_price
         else:
-            price = close_price if dt > self.datalines["datetime"].dataline[iter_count] else open_price
+            # A bar stamped at its start is still forming until start + length: its close is the
+            # future. Use its open (the price at dt) until it has closed.
+            state = self._intraday_state_at(iter_count, dt)
+            if state is None:
+                price = close_price if dt > self.datalines["datetime"].dataline[iter_count] else open_price
+            else:
+                price = close_price if state == "closed" else open_price
 
         if price is None:
             return None
@@ -1140,9 +1348,23 @@ class Data:
                 return value
 
         quote_dict = {name: _get_value(column, digits) for name, (column, digits) in _DATA_QUOTE_FIELDS.items()}
+        if self.timestep != "day" and self._intraday_state_at(iter_count, dt) == "forming":
+            # 2026-09-25: the bar stamped at dt is still forming, so its close (the Quote price)
+            # is the price one bar later. Bid/ask synthesized from that close (IBKR and Polygon
+            # history have no quotes) leaked it too, while a market order at dt fills at the
+            # bar's open. Report the open, the price at dt. Real quote snapshots are kept.
+            open_value = quote_dict.get("open")
+            close_value = quote_dict.get("close")
+            if open_value is not None and not pd.isna(open_value):
+                if quote_dict.get("bid") == close_value and quote_dict.get("ask") == close_value:
+                    quote_dict["bid"] = open_value
+                    quote_dict["ask"] = open_value
+                quote_dict["close"] = open_value
         bar_timestamp = self._timestamp_for_iter_count(iter_count)
         quote_dict["bar_timestamp"] = bar_timestamp.to_pydatetime() if bar_timestamp is not None else None
         quote_dict["bar_timestep"] = getattr(self, "timestep", None)
+        if "bar_is_observed" in self.datalines:
+            quote_dict["bar_is_observed"] = bool(self.datalines["bar_is_observed"].dataline[iter_count])
 
         return quote_dict
 
@@ -1193,7 +1415,10 @@ class Data:
         if self.timestep == "day":
             end_row = iter_count + 1 - timeshift
         else:
-            end_row = iter_count - timeshift
+            visible_end = iter_count
+            if timeshift >= 0 and self._last_bar_closed_at(iter_count, dt):
+                visible_end = iter_count + 1
+            end_row = visible_end - timeshift
 
         data_len = len(next(iter(self.datalines.values())).dataline) if self.datalines else 0
         if end_row > data_len:
@@ -1236,15 +1461,7 @@ class Data:
         dict
         """
 
-        end_row = self.get_iter_count(end_date)
-        start_row = self.get_iter_count(start_date)
-
-        if start_row < 0:
-            start_row = 0
-
-        # Cast both start_row and end_row to int
-        start_row = int(start_row)
-        end_row = int(end_row)
+        start_row, end_row = self._date_range_row_bounds(start_date, end_date)
 
         dict = {}
         for dl_name, dl in self.datalines.items():
@@ -1269,6 +1486,25 @@ class Data:
 
         return int(timeshift or 0)
 
+    def _intraday_state_at(self, iter_count, dt):
+        index_ns = getattr(self, "_index_values_ns", None)
+        if index_ns is None:
+            try:
+                index_ns = pd.DatetimeIndex(self.df.index).asi8
+            except Exception:
+                return None
+        return _intraday_bar_state(
+            index_ns,
+            iter_count,
+            dt,
+            timestep=self.timestep,
+            index_tz=getattr(self.df.index, "tz", None),
+            cache_owner=self,
+        )
+
+    def _last_bar_closed_at(self, iter_count, dt) -> bool:
+        return self._intraday_state_at(iter_count, dt) == "closed"
+
     def _get_bars_row_bounds(self, dt, length=1, timeshift=0):
         timeshift = self._normalize_timeshift_to_rows(timeshift)
 
@@ -1282,7 +1518,10 @@ class Data:
         if self.timestep == "day":
             end_row = int(iter_count) + 1 - timeshift
         else:
-            end_row = int(iter_count) - timeshift
+            visible_end = int(iter_count)
+            if timeshift >= 0 and self._last_bar_closed_at(iter_count, dt):
+                visible_end += 1
+            end_row = visible_end - timeshift
 
         data_len = getattr(self, "_data_len", None)
         if data_len is None:
@@ -1325,15 +1564,24 @@ class Data:
             return None, start_row, end_row, normalized_timeshift
         return df, start_row, end_row, normalized_timeshift
 
+    def _date_range_row_bounds(self, start_date, end_date):
+        # Range endpoints are insertion points, not the last observation at or
+        # before an instant. Flooring the exclusive end drops the final daily
+        # bar when a benchmark ends after its last stored timestamp.
+        if getattr(self, "iter_index_dict", None) is None:
+            self.repair_times_and_fill(self.df.index)
+        index = self._range_comparison_index(self.df.index)
+
+        def bound(value, default):
+            if value is None:
+                return default
+            stamp = self._range_comparison_bound(value, index)
+            return int(index.searchsorted(stamp, side="left"))
+
+        return bound(start_date, 0), bound(end_date, len(index))
+
     def _get_frame_between_dates(self, start_date=None, end_date=None, bars_only=False):
-        end_row = self.get_iter_count(end_date)
-        start_row = self.get_iter_count(start_date)
-
-        if start_row < 0:
-            start_row = 0
-
-        start_row = int(start_row)
-        end_row = int(end_row)
+        start_row, end_row = self._date_range_row_bounds(start_date, end_date)
 
         df_source = self._get_bars_source_frame() if bars_only else self.df
         df = df_source._slice(slice(start_row, end_row))
@@ -1343,6 +1591,87 @@ class Data:
             df = df.copy(deep=False)
             df.index = df.index.rename("datetime")
         return df
+
+    # Bar sizes whose bins line up with every local midnight (time-zone offsets are whole
+    # half hours), so a bin's position does not depend on where a request window starts.
+    _WINDOW_RESAMPLE_MINUTES = frozenset({2, 3, 5, 6, 10, 15, 30})
+
+    def _resample_minute_window(self, df, start_row, end_row, quantity, aggregation):
+        """``resample_ohlcv(df, f"{quantity}min", aggregation, dropna="any", sort=False)`` for a window
+        of this Data's minute rows, reading full bins from one resample of the whole series.
+
+        Why: a strategy asking for N-minute bars every N minutes moves its window every call, so
+        the window was resampled from scratch each time (a 1-month BTC 5-minute run spent most of
+        its loop there). Bins wholly inside the window are identical to the same bins of the whole
+        series; only a first bin that starts before the window is rebuilt from the window's rows.
+        The newest bin may hold rows after the window in the whole series; callers drop every bin
+        that is not complete at the window's last row, so those rows never reach a result.
+
+        Returns None (caller uses the per-window resample) when the answer could differ: bar
+        sizes that do not divide 30 minutes, an unsorted or non-datetime index, or a column that
+        is not floating point (an empty bin would change its dtype differently per window).
+        """
+        if quantity not in self._WINDOW_RESAMPLE_MINUTES or df is None or df.empty:
+            return None
+        source = self._get_bars_source_frame()
+        index = source.index
+        if not isinstance(index, pd.DatetimeIndex) or not self._index_is_unique:
+            return None
+        if end_row > len(index) or start_row < 0 or start_row >= end_row:
+            return None
+        if any(column not in source.columns or source[column].dtype.kind != "f" for column in aggregation):
+            return None
+
+        key = (quantity, tuple(aggregation.items()), id(source), len(index))
+        cached = getattr(self, "_window_resample_cache", None)
+        if cached is None or cached[0] != key:
+            if not index.is_monotonic_increasing:
+                self._window_resample_cache = (key, None, None, None, None, None)
+                return None
+            freq_ns = quantity * 60 * 1_000_000_000
+            stamps = index.asi8
+            labels = stamps - (stamps % freq_ns)
+            whole = source[list(aggregation)].resample(f"{quantity}min", label="left", closed="left").agg(aggregation)
+            # PERF: the window's dropna ran on every call (about half of this method's time).
+            # Keep the bins without a missing value once, with their positions in ``whole``; a
+            # window that starts on a bin boundary is then a copied slice of them (same rows).
+            valid = whole[list(aggregation)].notna().all(axis=1).to_numpy()
+            clean = whole[list(aggregation)][valid]
+            cached = (key, labels, whole, whole.index.asi8, clean, np.flatnonzero(valid))
+            self._window_resample_cache = cached
+        _, labels, whole, whole_stamps, clean, clean_positions = cached
+        if labels is None:
+            return None
+
+        first_label = labels[start_row]
+        last_label = labels[end_row - 1]
+        first_pos = int(np.searchsorted(whole_stamps, first_label))
+        last_pos = int(np.searchsorted(whole_stamps, last_label))
+        if (
+            first_pos >= len(whole_stamps)
+            or whole_stamps[first_pos] != first_label
+            or last_pos >= len(whole_stamps)
+            or whole_stamps[last_pos] != last_label
+        ):
+            return None
+
+        starts_inside_bin = start_row > 0 and labels[start_row - 1] == first_label
+        if starts_inside_bin:
+            in_first = int(np.searchsorted(labels[start_row:end_row], first_label, side="right"))
+            head = df.iloc[:in_first][list(aggregation)].resample(
+                f"{quantity}min", label="left", closed="left"
+            ).agg(aggregation)
+            body = whole.iloc[first_pos + 1:last_pos + 1]
+            out = pd.concat([head, body]) if len(body) else head
+        else:
+            lo = int(np.searchsorted(clean_positions, first_pos, side="left"))
+            hi = int(np.searchsorted(clean_positions, last_pos, side="right"))
+            if hi - lo == last_pos - first_pos + 1:
+                # Nothing to drop: dropna returned a copy of the slice, index frequency kept.
+                return whole.iloc[first_pos:last_pos + 1][list(aggregation)].copy()
+            return clean.iloc[lo:hi].copy()
+        out = out[list(aggregation)]
+        return out.dropna()
 
     def get_bars(self, dt, length=1, timestep=MIN_TIMESTEP, timeshift=0):
         """Returns a dataframe of the data.
@@ -1591,7 +1920,7 @@ class Data:
             timeshift=timeshift,
             _strict_request_timestep=strict_request_timestep,
         )
-        df, _, _, _ = self._get_bars_frame_window(dt, length=length, timeshift=timeshift)
+        df, start_row, end_row, _ = self._get_bars_frame_window(dt, length=length, timeshift=timeshift)
         if df is None:
             return None
 
@@ -1599,10 +1928,13 @@ class Data:
             agg_column_map["dividend"] = "sum"
         if "stock_splits" in df.columns:
             agg_column_map["stock_splits"] = "max"
-        df_result = df.resample(f"{quantity}{unit}").agg(agg_column_map)
-
-        # Drop any rows that have NaN values (this can happen if the data is not complete, eg. weekends)
-        df_result = df_result.dropna()
+        df_result = None
+        if unit == "min" and self.timestep == "minute":
+            df_result = self._resample_minute_window(df, start_row, end_row, int(quantity), agg_column_map)
+        if df_result is None:
+            # Shared candle builder, same pandas call as before. Drop any rows that have NaN values
+            # (this can happen if the data is not complete, eg. weekends).
+            df_result = resample_ohlcv(df, f"{quantity}{unit}", aggregation=agg_column_map, dropna="any", sort=False)
 
         if timestep in {"minute", "hour"} and self.timestep in {"minute", "hour"}:
             base_delta = datetime.timedelta(minutes=1) if self.timestep == "minute" else datetime.timedelta(hours=1)
@@ -1680,5 +2012,11 @@ class Data:
             agg["stock_splits"] = "max"
 
         unit_code = "min" if timestep == "minute" else "h" if timestep == "hour" else "D"
-        df_result = df.resample(f"{int(quantity)}{unit_code}").agg(agg).dropna()
+        label_timezone = getattr(self, "_day_label_timezone", None)
+        if timestep == "day" and self.timestep == "day" and label_timezone is not None:
+            # Daily aggregation must use the same source-calendar labels as
+            # range selection. Flooring converted evening timestamps in the
+            # storage timezone would move each returned session back one day.
+            df = df.tz_convert(label_timezone)
+        df_result = resample_ohlcv(df, f"{int(quantity)}{unit_code}", aggregation=agg, dropna="any", sort=False)
         return df_result

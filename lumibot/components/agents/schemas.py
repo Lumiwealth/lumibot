@@ -37,9 +37,8 @@ class MCPServer:
                 raise ValueError("MCP token refresh requires an authenticated HTTP transport.")
             service_url = urlparse(self.url)
             refresh_url = urlparse(self.auth_token_refresh_url)
-            localhost = refresh_url.hostname in {"127.0.0.1", "localhost", "::1"}
-            if refresh_url.scheme != "https" and not (localhost and refresh_url.scheme == "http"):
-                raise ValueError("MCP token refresh URL must use HTTPS (or HTTP on localhost).")
+            # Renewal follows the user's configured transport. Same-origin
+            # validation below prevents sending its credential to another server.
             if (service_url.scheme, service_url.hostname, service_url.port) != (
                 refresh_url.scheme,
                 refresh_url.hostname,
@@ -76,6 +75,12 @@ class AgentRunResult:
     ended_at: str | None = None
     latency_ms: int | None = None
     first_event_latency_ms: int | None = None
+    # Structured output (output_schema=...). `parsed` is the model's final answer
+    # as a dict (JSON Schema) or a model instance (pydantic class). It is None
+    # when no schema was requested or when the answer did not match; then
+    # `parse_error` says why. `payload` stays run bookkeeping, never the answer.
+    parsed: Any = None
+    parse_error: str | None = None
 
     @property
     def text(self) -> str:

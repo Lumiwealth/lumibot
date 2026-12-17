@@ -1,6 +1,7 @@
 # This file contains helper functions for getting data from Polygon.io
 import os
 import time
+from bisect import bisect_left
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
@@ -10,10 +11,10 @@ from urllib.parse import urlparse, urlunparse
 
 import pandas as pd
 import pandas_market_calendars as mcal
-from polygon.exceptions import BadResponse
+from massive.exceptions import AuthError, BadResponse
 
 # noinspection PyPackageRequirements
-from polygon.rest import RESTClient
+from massive.rest import RESTClient
 from termcolor import colored
 from tqdm import tqdm
 from urllib3.exceptions import MaxRetryError
@@ -142,6 +143,8 @@ def get_price_data_from_polygon(
     missing_dates = get_missing_dates(df_all, asset, start, end)
     if not missing_dates:
         if df_all is not None:
+            if "missing" in df_all.columns:
+                df_all = df_all[~df_all["missing"].astype(bool)].copy()
             df_all = df_all.dropna(how="all")
             # Filter cached data to requested date range before returning
             if not df_all.empty:
@@ -180,26 +183,26 @@ def get_price_data_from_polygon(
     if symbol is None:
         # If no valid symbol is found, mark all trading dates as checked.
         trading_dates = get_trading_dates(asset, start, end)
-        df_all = update_cache(cache_file, df_all, trading_dates)
+        df_all = update_cache(cache_file, df_all, trading_dates, asset=asset)
         return df_all
 
     # Determine overall download range from the earliest to the latest missing date.
     poly_start = missing_dates[0]
     poly_end = missing_dates[-1]
-    total_days = (poly_end - poly_start).days + 1
-    total_queries = (total_days // MAX_POLYGON_DAYS) + 1
 
-    # Build download chunks (each of up to MAX_POLYGON_DAYS days).
+    # Keep existing request boundaries, but skip chunks whose dates are already checked.
     chunks = []
     delta = timedelta(days=MAX_POLYGON_DAYS)
     s_date = poly_start
     while s_date <= poly_end:
         e_date = min(poly_end, s_date + delta)
-        chunks.append((s_date, e_date))
+        missing_index = bisect_left(missing_dates, s_date)
+        if missing_index < len(missing_dates) and missing_dates[missing_index] <= e_date:
+            chunks.append((s_date, e_date))
         s_date = e_date + timedelta(days=1)
 
     # Download data in parallel with a progress bar.
-    pbar = tqdm(total=total_queries,
+    pbar = tqdm(total=len(chunks),
             desc=f"Downloading and caching {asset} / {quote_asset.symbol if quote_asset else ''} '{timespan}'",
             dynamic_ncols=True)
 
@@ -230,7 +233,7 @@ def get_price_data_from_polygon(
 
     # Recompute missing dates after downloads and update the cache.
     missing_dates = get_missing_dates(df_all, asset, start, end)
-    df_all = update_cache(cache_file, df_all, missing_dates)
+    df_all = update_cache(cache_file, df_all, missing_dates, asset=asset)
 
     # Reload the full cache from disk and filter out dummy rows (with missing=True).
     df_all_full = load_cache(cache_file)
@@ -498,6 +501,22 @@ def build_cache_filename(asset: Asset, timespan: str, quote_asset: Asset = None)
     return cache_file
 
 
+def _cached_trading_dates(df_all, asset=None):
+    if df_all is None or df_all.empty:
+        return set()
+    index = pd.DatetimeIndex(df_all.index)
+    if index.tz is not None and asset is not None and asset.asset_type in {
+        Asset.AssetType.STOCK, Asset.AssetType.OPTION, Asset.AssetType.INDEX,
+    }:
+        # US evening observations can fall on the following UTC date. They do
+        # not establish coverage for that next NYSE trading date. Empty-query
+        # markers keep their original requested date, including legacy caches.
+        missing = df_all.get("missing", pd.Series(False, index=index)).fillna(False).astype(bool).to_numpy()
+        observed_dates = index[~missing].tz_convert("America/New_York").date
+        return set(observed_dates) | set(index[missing].date)
+    return set(index.date)
+
+
 def get_missing_dates(
     df_all: Optional[pd.DataFrame],
     asset: Asset,
@@ -535,11 +554,8 @@ def get_missing_dates(
     if df_all is None or df_all.empty:
         return trading_dates
 
-    # Optimized: Use pandas built-in date normalization instead of iterating
-    # This is much faster than iterating through the index
-    cached_dates = pd.Index(df_all.index.date).unique()
     trading_dates_set = set(trading_dates)
-    cached_dates_set = set(cached_dates)
+    cached_dates_set = _cached_trading_dates(df_all, asset)
     missing_dates = sorted(trading_dates_set - cached_dates_set)
 
     # Ensure the missing dates fall within the requested range.
@@ -588,7 +604,9 @@ def load_cache(cache_file: Path) -> pd.DataFrame:
 def update_cache(
     cache_file: Path,
     df_all: Optional[pd.DataFrame],
-    missing_dates: Optional[List[datetime.date]] = None
+    missing_dates: Optional[List[datetime.date]] = None,
+    *,
+    asset: Optional[Asset] = None,
 ) -> pd.DataFrame:
     """
     Update the cache file by adding any missing dates as dummy rows.
@@ -606,6 +624,9 @@ def update_cache(
         The existing cached DataFrame (may be None or empty).
     missing_dates : Optional[List[datetime.date]]
         List of date objects for which data is missing.
+    asset : Optional[Asset]
+        Use the asset's existing trading-date convention when checking coverage.
+        Omitted callers retain the legacy index-date convention.
         
     Returns
     -------
@@ -626,7 +647,7 @@ def update_cache(
         df_all = df_all.sort_index()
 
     # Determine dates already present in the cache (from the index).
-    cached_dates = {d.date() for d in df_all.index} if not df_all.empty else set()
+    cached_dates = _cached_trading_dates(df_all, asset)
     dummy_rows = []
     # For every missing date not in the cache, create a dummy row.
     for d in missing_dates or []:
@@ -783,7 +804,19 @@ def get_chains_cached(
     chain_folder = Path(LUMIBOT_CACHE_FOLDER) / "polygon" / "option_chains"
     chain_folder.mkdir(parents=True, exist_ok=True)
 
-    # 4) Attempt to find a suitable recent file (reuse it if found)
+    # LUMIBOT_OPTION_CHAIN_MAX_DAYS bounds the Polygon query to expirations up to
+    # current_date + N (keeps free keys under the rate limit). A bounded chain is only
+    # complete for the day it was fetched, so it gets its own cache name and is never
+    # reused on a later day or by a run without the same bound.
+    max_days = _option_chain_max_days()
+    if max_days is not None:
+        limited_file = chain_folder / f"{asset.symbol}_{current_date.isoformat()}_max{max_days}d.parquet"
+        if limited_file.exists():
+            logger.debug(f"Reusing bounded chain file {limited_file} for {current_date}.")
+            return _read_cached_chain(limited_file)
+
+    # 4) Attempt to find a suitable recent full-chain file (reuse it if found).
+    #    Bounded files do not parse as a date here, so they are skipped.
     earliest_okay_date = current_date - timedelta(days=RECENT_FILE_TOLERANCE_DAYS)
     pattern = f"{asset.symbol}_*.parquet"
     potential_files = sorted(chain_folder.glob(pattern), reverse=True)
@@ -808,15 +841,7 @@ def get_chains_cached(
                 f"Reusing chain file {fpath} (file_date={file_date}), "
                 f"within {RECENT_FILE_TOLERANCE_DAYS} days of {current_date}."
             )
-            df_cached = pd.read_parquet(fpath, engine='pyarrow')
-
-            # Convert the data back to a dictionary of lists instead of NP arrays to match original return types
-            data = df_cached["data"][0]
-            for right in data["Chains"]:
-                for exp_date in data["Chains"][right]:
-                    data["Chains"][right][exp_date] = list(data["Chains"][right][exp_date])
-
-            return data
+            return _read_cached_chain(fpath)
 
     # 5) No suitable file => must fetch from Polygon
     logger.debug(
@@ -835,14 +860,21 @@ def get_chains_cached(
     #    to ensure we get all relevant strikes near that historical date.
     expired_list = [True, False]
 
+    expiration_lte = None
+    if max_days is not None:
+        expiration_lte = current_date + timedelta(days=max_days)
+
     polygon_contracts = []
     for expired in expired_list:
-        contracts_gen = polygon_client.list_options_contracts(
-            underlying_ticker=asset.symbol,
-            expiration_date_gte=current_date,
-            expired=expired,
-            limit=1000,
-        )
+        chain_kwargs = {
+            "underlying_ticker": asset.symbol,
+            "expiration_date_gte": current_date,
+            "expired": expired,
+            "limit": 1000,
+        }
+        if expiration_lte is not None:
+            chain_kwargs["expiration_date_lte"] = expiration_lte
+        contracts_gen = polygon_client.list_options_contracts(**chain_kwargs)
         polygon_contracts.extend(list(contracts_gen))
 
     # 7) Build the dictionary
@@ -860,7 +892,10 @@ def get_chains_cached(
         option_contracts["Chains"][right][exp_date].append(strike)
 
     # 8) Save to a new file for future reuse
-    cache_file = chain_folder / f"{asset.symbol}_{current_date.isoformat()}.parquet"
+    if max_days is not None:
+        cache_file = chain_folder / f"{asset.symbol}_{current_date.isoformat()}_max{max_days}d.parquet"
+    else:
+        cache_file = chain_folder / f"{asset.symbol}_{current_date.isoformat()}.parquet"
     df_to_cache = pd.DataFrame({"data": [option_contracts]})
     df_to_cache.to_parquet(cache_file, compression='snappy', engine='pyarrow')
     logger.debug(
@@ -871,12 +906,45 @@ def get_chains_cached(
     return option_contracts
 
 
+def _option_chain_max_days():
+    """Parse LUMIBOT_OPTION_CHAIN_MAX_DAYS. Returns a positive int, or None when unset or invalid."""
+    raw = os.environ.get("LUMIBOT_OPTION_CHAIN_MAX_DAYS", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning(f"Ignoring LUMIBOT_OPTION_CHAIN_MAX_DAYS={raw!r}: expected a whole number of days.")
+        return None
+    if value <= 0:
+        logger.warning(f"Ignoring LUMIBOT_OPTION_CHAIN_MAX_DAYS={raw!r}: expected a positive number of days.")
+        return None
+    return value
+
+
+def _read_cached_chain(fpath):
+    df_cached = pd.read_parquet(fpath, engine='pyarrow')
+    # Convert the data back to a dictionary of lists instead of NP arrays to match original return types
+    data = df_cached["data"][0]
+    for right in data["Chains"]:
+        for exp_date in data["Chains"][right]:
+            data["Chains"][right][exp_date] = list(data["Chains"][right][exp_date])
+    return data
+
+
 class PolygonClient(RESTClient):
     ''' Rate Limited RESTClient with factory method '''
 
     WAIT_SECONDS_RETRY = 60
 
     def __init__(self, *args, **kwargs):
+        # Keep Polygon credentials and origin when using the renamed upstream SDK.
+        if not args:
+            kwargs.setdefault("api_key", POLYGON_API_KEY)
+        if (args[0] if args else kwargs["api_key"]) is None:
+            raise AuthError("Must specify env var POLYGON_API_KEY or pass api_key in constructor")
+        if len(args) < 6:  # base is the SDK's sixth positional argument.
+            kwargs.setdefault("base", "https://api.polygon.io")
         super().__init__(*args, **kwargs)
 
         # Time of last "rate limit reached" log (epoch time).
@@ -915,7 +983,7 @@ class PolygonClient(RESTClient):
         >>> client = PolygonClient.create(api_key='your_api_key_here')
 
         """
-        if 'api_key' not in kwargs or kwargs.get('api_key') is None:
+        if not args and kwargs.get('api_key') is None:
             kwargs['api_key'] = POLYGON_API_KEY
 
         return cls(*args, **kwargs)
@@ -933,7 +1001,7 @@ class PolygonClient(RESTClient):
         slept = 0
         while True:
             try:
-                # Normal get from polygon-api-client
+                # Normal get from the upstream SDK
                 return super()._get(*args, **kwargs)
 
             except MaxRetryError as e:
@@ -963,6 +1031,11 @@ class PolygonClient(RESTClient):
                         "it helps support this project.\n"
                         "You can use the coupon code 'LUMI10' for 10% off."
                     )
+                    from lumibot.components.agents import botspot_hint
+
+                    _tip = botspot_hint.data_tip_line("polygon_rate_limit")
+                    if _tip:
+                        message = f"{message}\n{_tip}"
                     colored_message = colored(message, "yellow")
                     logger.warning(colored_message)
                     logger.debug(f"Error: {e}")

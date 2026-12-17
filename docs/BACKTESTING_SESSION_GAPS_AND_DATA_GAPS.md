@@ -39,6 +39,22 @@ At a minimum, a fill requires **some** actionable price source:
 
 This rule is intentionally **data-driven** and does not assume a calendar is always correct.
 
+### Daily stock market and limit orders
+
+A daily strategy cadence does not make yesterday's quote executable today.
+When matching intraday bars are already loaded, stock market and limit orders
+use that native interval for execution. A missing current observation leaves the
+order pending; it does not change historical research bars or download a finer
+resolution automatically. Source timestamps, rather than quote request times,
+determine whether a quote is current.
+
+With daily-only stock data, a limit can use the current session open while the
+session is forming. The completed high/low range becomes eligible only at the
+known calendar close, including early closes. Before the open, a daily aggregate
+cannot authorize execution. Without a known close, the full range is not assumed
+available. This is an OHLC simulation convention, not proof of an intraday touch
+or an executable live quote. Other order types retain their existing conventions.
+
 ### Rule 3 — Session gaps are modeled as “no data”
 
 For markets that truly close (futures daily maintenance, weekend gaps, holiday early closes):
@@ -47,6 +63,22 @@ For markets that truly close (futures daily maintenance, weekend gaps, holiday e
 - pending orders must wait until the next available bar/quote event
 
 If a broker accepts order submission during a closed session, the order is still “working”, but it cannot fill until the market reopens (i.e., until data resumes).
+
+### Rule 4 — A lookback of N bars is N trading bars
+
+`get_historical_prices(asset, N, "15minute")` asks for N real bars, not N x 15
+minutes of wall clock. The IBKR backtesting sources size intraday futures fetch
+windows with `ibkr_helper._futures_history_start_for_bars`, which walks back
+through the CME rule calendar (daily 17:00-18:00 ET maintenance, Friday 17:00
+to Sunday 18:00 weekend) and adds one spare session plus one per week spanned
+for exchange holidays. Coverage checks use the unpadded start, so a padded start
+that lands on a holiday does not cause repeated refetches. Equities already use
+`_equity_history_start_for_bars` (NYSE sessions, holidays included).
+
+The padding only widens the request. If the provider truly has fewer bars, the
+result stays short and is still reported as `insufficient_required_history`.
+Regression: `tests/test_ibkr_futures_session_gap_lookback.py` (recorded MNQ
+15-minute bars; the 2026-11-13 report was 63 requested, 59 returned).
 
 ---
 

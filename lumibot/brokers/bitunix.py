@@ -6,6 +6,7 @@ import time
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
 from .broker import Broker, LumibotBrokerAPIError
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 logger = LazyLogger(__name__)
 TYPE_CHECKING = False
@@ -65,6 +66,26 @@ class Bitunix(Broker):
     - All asset symbols should be the full Bitunix symbol (e.g., "BTCUSDT").
     - Leverage and margin settings are managed per-symbol as needed.
     """
+
+    # The futures order endpoint accepts only MARKET and LIMIT; protective exits ride
+    # on the entry as take-profit / stop-loss (bracket or OTO).
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE, "limit": ORDER_NATIVE,
+        "stop": (ORDER_UNSUPPORTED, "Stop orders are not supported by Bitunix: its order endpoint accepts only "
+                 "MARKET and LIMIT. Attach a stop loss to the entry instead (secondary_stop_price)."),
+        "stop_limit": (ORDER_UNSUPPORTED, "Stop-limit orders are not supported by Bitunix: its order endpoint "
+                       "accepts only MARKET and LIMIT. Attach a stop loss to the entry instead."),
+        "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported by Bitunix: the exchange API "
+                          "has no trailing field. Use a fixed secondary_stop_price instead."),
+        "bracket": ORDER_NATIVE, "oto": ORDER_NATIVE,
+        "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported by Bitunix. Use a bracket or OTO entry with "
+                "secondary_limit_price / secondary_stop_price instead."),
+        "multileg": (ORDER_UNSUPPORTED, "Multi-leg orders are not supported by Bitunix."),
+        "trailing_leg": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported by Bitunix: the exchange API "
+                         "has no trailing field. Use a fixed secondary_stop_price instead."),
+        "stop_limit_leg": ORDER_NATIVE,
+    }
+
 
     ASSET_TYPE_MAP = dict(
         stock=[],
@@ -132,7 +153,7 @@ class Bitunix(Broker):
         # Private-channel URL per BitUnix docs (used for authenticated account streams)
         self.ws_url = "wss://fapi.bitunix.com/private/"
         """Private websocket endpoint for authenticated Bitunix futures streams."""
-        self._position_mode_initialized = False
+        self._position_mode = None
 
         if not data_source:
             data_source = _get_bitunix_data_class()(config, max_workers=max_workers, chunk_size=chunk_size)
@@ -214,38 +235,64 @@ class Bitunix(Broker):
         return cash, positions_value, net_liquidation
 
     def _pull_positions(self, strategy) -> list[Position]:
-        """
-        Retrieves FUTURES positions.
-        Futures positions are fetched from the open positions endpoint.
+        """Return a complete futures snapshot or raise without publishing partial state.
+
+        A successful empty list means the account is flat. An unreadable response
+        must raise instead, because shared position sync prunes absent assets.
         """
         positions = []
+        seen_legs = {}
         Position = _position_class()
-        strategy_name = strategy.name if strategy else ""
+        strategy_name = self._strategy_name_from_input(strategy) or ""
 
         try:
             resp = self.api.get_positions()
-            if resp and resp.get("code") == 0:
-                for p in resp.get("data", []):
-                    sym = p.get("symbol", "")
-                    # qty is now under "qty"
-                    qty = Decimal(str(p.get("qty", "0")))
-                    # Position responses use LONG/SHORT; retain older BUY/SELL responses too.
-                    side = p.get("side", "").upper()
-                    if side in ("SELL", "SHORT"):
-                        qty = -abs(qty)
-                    else:
-                        qty = abs(qty)
-                    # entry price is avgOpenPrice (fallback to entryValue)
-                    entry = Decimal(str(p.get("avgOpenPrice", p.get("entryValue", "0"))))
-                    if qty != 0 and sym:
-                        asset = Asset(sym, Asset.AssetType.CRYPTO_FUTURE)
-                        pos = Position(strategy_name, asset, qty)
-                        pos.avg_fill_price = entry
-                        pos._raw = p
-                        positions.append(pos)
-        except Exception as e:
-            logger.warning("Error fetching futures positions: %s", e)
-            logger.debug(_format_exc())
+            if not isinstance(resp, dict) or resp.get("code") != 0:
+                raise LumibotBrokerAPIError("Bitunix position snapshot request failed")
+            rows = resp.get("data")
+            if not isinstance(rows, list):
+                raise LumibotBrokerAPIError("Bitunix position snapshot must contain a list")
+            for p in rows:
+                if not isinstance(p, dict):
+                    raise LumibotBrokerAPIError("Invalid Bitunix position row")
+                sym = p.get("symbol")
+                side = p.get("side")
+                if not isinstance(sym, str) or not sym.strip() or not isinstance(side, str):
+                    raise LumibotBrokerAPIError("Invalid Bitunix position identity")
+                side = side.upper()
+                if side not in ("LONG", "SHORT", "BUY", "SELL"):
+                    raise LumibotBrokerAPIError("Invalid Bitunix position side")
+                qty = Decimal(str(p["qty"]))
+                entry = Decimal(str(p.get("avgOpenPrice", p.get("entryValue", "0"))))
+                if not qty.is_finite() or not entry.is_finite():
+                    raise LumibotBrokerAPIError("Non-finite Bitunix position quantity or entry price")
+                qty = -abs(qty) if side in ("SELL", "SHORT") else abs(qty)
+                if qty != 0:
+                    asset = Asset(sym, Asset.AssetType.CRYPTO_FUTURE)
+                    # HEDGE mode can hold a long and a short leg on one symbol.
+                    # Each leg keeps its own side and exchange positionId so the
+                    # shared tracker never merges or overwrites them. A repeated
+                    # leg with no distinct positionId is still ambiguous.
+                    position_side = None if p.get("positionMode") == "ONE_WAY" else (
+                        "short" if side in ("SELL", "SHORT") else "long")
+                    raw_id = p.get("positionId")
+                    position_id = str(raw_id) if raw_id not in (None, "") else None
+                    ids = seen_legs.setdefault((asset, position_side), set())
+                    if ids and (position_id is None or position_id in ids or None in ids):
+                        raise LumibotBrokerAPIError(
+                            "Multiple active Bitunix positions for one symbol and side cannot be represented safely"
+                        )
+                    ids.add(position_id)
+                    pos = Position(
+                        strategy_name, asset, qty, position_side=position_side, position_id=position_id
+                    )
+                    pos.avg_fill_price = entry
+                    pos._raw = p
+                    positions.append(pos)
+        except LumibotBrokerAPIError:
+            raise
+        except Exception as exc:
+            raise LumibotBrokerAPIError("Unable to read complete Bitunix position snapshot") from exc
         return positions
 
     def _map_side_to_bitunix(self, side: Order.OrderSide) -> str:
@@ -258,32 +305,97 @@ class Bitunix(Broker):
             return "LIMIT"
         elif order_type == Order.OrderType.MARKET:
             return "MARKET"
-        elif order_type == Order.OrderType.STOP:
-            return "STOP"
-        elif order_type == Order.OrderType.STOP_LIMIT:
-            return "STOP_LIMIT"
-        else:
-            return "MARKET"  # Default to MARKET for unknown types
+        # The order endpoint documents only MARKET and LIMIT. Never fall back to
+        # MARKET: an unknown type sent as MARKET executes something nobody asked for.
+        raise LumibotBrokerAPIError(
+            f"{order_type} orders are not supported by Bitunix: its order endpoint accepts only "
+            "MARKET and LIMIT. Attach a stop loss to the entry instead (secondary_stop_price)."
+        )
 
-    def _ensure_position_mode_initialized(self):
-        if self._position_mode_initialized:
-            return
+    def _attached_exits(self, order: Order):
+        """Return the (take profit, stop loss, stop loss limit) this entry carries.
 
-        try:
-            response = self.api.change_position_mode("HEDGE")
-            if response and response.get("code") == 0:
-                mode = response.get("data", [{}])[0].get("positionMode")
-                self._position_mode_initialized = mode == "HEDGE"
-                logger.info("Position mode initialization returned %s", mode)
-            else:
-                logger.warning(
-                    "Failed to set default position mode to HEDGE. API response: %s", response
-                )
-        except Exception as exc:
-            logger.warning(
-                "Failed to set default position mode to HEDGE due to an exception: %s", exc
+        Bitunix holds protective exits only as tpPrice/slPrice on the entry request
+        (optional slOrderType=LIMIT with slOrderPrice). Every other shape is refused
+        here, before any request is sent, so nothing is silently changed or dropped.
+        """
+        order_type = order.order_type
+        if order_type not in (Order.OrderType.MARKET, Order.OrderType.LIMIT):
+            self._map_type_to_bitunix(order_type)  # raises the plain error
+        if order.order_class in (Order.OrderClass.OCO, Order.OrderClass.MULTILEG):
+            raise LumibotBrokerAPIError(
+                f"{order.order_class} orders are not supported by Bitunix. Use a bracket or OTO entry "
+                "with secondary_limit_price / secondary_stop_price instead."
             )
-            logger.debug(_format_exc())
+
+        tp = order.secondary_limit_price if order.secondary_limit_price is not None else getattr(order, "take_profit_price", None)
+        sl = order.secondary_stop_price if order.secondary_stop_price is not None else getattr(order, "stop_loss_price", None)
+        sl_limit = order.secondary_stop_limit_price
+        if sl_limit is None:
+            sl_limit = getattr(order, "stop_loss_limit_price", None)
+        trailing = order.secondary_trail_price is not None or order.secondary_trail_percent is not None
+
+        if order.order_class in (Order.OrderClass.BRACKET, Order.OrderClass.OTO):
+            # A caller may hand over child orders instead of secondary prices; read them
+            # so a child is never dropped.
+            for child in order.child_orders or []:
+                if child.order_type == Order.OrderType.LIMIT:
+                    tp = child.limit_price if tp is None else tp
+                elif child.order_type == Order.OrderType.STOP:
+                    sl = child.stop_price if sl is None else sl
+                elif child.order_type == Order.OrderType.STOP_LIMIT:
+                    sl = child.stop_price if sl is None else sl
+                    sl_limit = child.stop_limit_price if sl_limit is None else sl_limit
+                elif child.order_type == Order.OrderType.TRAIL:
+                    trailing = True
+                else:
+                    raise LumibotBrokerAPIError(
+                        f"A {child.order_type} child order is not supported by Bitunix."
+                    )
+        if trailing:
+            raise LumibotBrokerAPIError(
+                "Trailing stop orders are not supported by Bitunix: the exchange API has no trailing "
+                "field. Use a fixed secondary_stop_price instead."
+            )
+        if sl_limit is not None and sl is None:
+            raise LumibotBrokerAPIError("A stop-limit exit needs a stop trigger price on Bitunix.")
+        return tp, sl, sl_limit
+
+    def _read_position_mode(self):
+        """Account mode belongs to the caller; order submission only reads it."""
+        try:
+            response = self.api.get_position_mode()
+            mode = (response.get("data") or {}).get("positionMode")
+            if response.get("code") != 0 or mode not in ("HEDGE", "ONE_WAY"):
+                raise ValueError("missing or invalid position mode")
+        except Exception as exc:
+            raise LumibotBrokerAPIError("Cannot read Bitunix account position mode") from exc
+        self._position_mode = mode
+        return mode
+
+    def set_position_mode(self, hedged, asset=None, params=None):
+        """Explicitly change the account-wide mode; never called implicitly."""
+        mode = "HEDGE" if hedged else "ONE_WAY"
+        response = self.api.change_position_mode(mode)
+        if not response or response.get("code") != 0:
+            raise LumibotBrokerAPIError("Bitunix rejected the requested position mode")
+        self._position_mode = None
+        return response
+
+    def get_contract_spec(self, asset, quote=None):
+        """Bitunix quantities remain base coin; currency names come from metadata."""
+        from lumibot.entities import ContractSpec
+
+        symbol = getattr(asset, "symbol", asset)
+        response = self.api.get_trading_pairs(symbols=symbol)
+        if not response or response.get("code") != 0:
+            raise LumibotBrokerAPIError("Cannot read Bitunix contract metadata")
+        try:
+            pair = next(item for item in response["data"] if item["symbol"] == symbol)
+            return ContractSpec(pair["base"], pair["quote"], pair.get("marginCoin") or pair["quote"],
+                                quantity_unit="base")
+        except (KeyError, TypeError, StopIteration, ValueError):
+            raise LumibotBrokerAPIError("Cannot read Bitunix contract metadata") from None
 
     def _get_trading_pair_rules(self, symbol: str) -> tuple[Decimal, Decimal, Decimal]:
         """Cache validated quantity/price steps and minimum size for this broker session."""
@@ -307,7 +419,7 @@ class Bitunix(Broker):
             self._trading_pair_rules[symbol] = rules
         return self._trading_pair_rules[symbol]
 
-    def _get_close_position(self, symbol: str, position_side: str) -> dict:
+    def _get_close_position(self, symbol: str, position_side: str, position_id: str | None = None) -> dict:
         response = self.api.get_positions()
         if not response or response.get("code") != 0:
             raise LumibotBrokerAPIError(f"Cannot read Bitunix position for closing {symbol}")
@@ -316,6 +428,7 @@ class Bitunix(Broker):
             if position.get("symbol") == symbol
             and position.get("side") in (position_side, "BUY" if position_side == "LONG" else "SELL")
             and Decimal(str(position.get("qty", "0"))) > 0
+            and (position_id is None or str(position.get("positionId")) == str(position_id))
         ]
         if len(matches) != 1 or not matches[0].get("positionId"):
             raise LumibotBrokerAPIError(f"Cannot identify a unique Bitunix {position_side} position for {symbol}")
@@ -359,6 +472,9 @@ class Bitunix(Broker):
         try:
             from decimal import ROUND_DOWN
 
+            # Refuse unsupported shapes before any account or leverage request.
+            tp, sl, sl_limit = self._attached_exits(order)
+
             quantity_step, price_step, minimum = self._get_trading_pair_rules(symbol)
             quantity = abs(Decimal(str(order.quantity))).quantize(quantity_step, rounding=ROUND_DOWN)
             if not quantity.is_finite() or quantity <= 0 or quantity < minimum:
@@ -373,31 +489,38 @@ class Bitunix(Broker):
                         f"Bitunix {symbol} limit price must be positive after precision rounding"
                     )
 
-            self._ensure_position_mode_initialized()
             close_position = None
+            opening_leg = "long" if self._map_side_to_bitunix(order.side) == "BUY" else "short"
+            if not reduce_only and order.position_side is not None and order.position_side != opening_leg:
+                # An order naming the other leg trades against it: a hedge-mode close.
+                reduce_only = True
+                order.reduce_only = True
+            try:
+                mode = self._read_position_mode()
+            except LumibotBrokerAPIError:
+                if not reduce_only:
+                    raise
+                # A position snapshot can still authoritatively select the
+                # close protocol when the separate account-mode read failed.
+                position_side = "LONG" if self._map_side_to_bitunix(order.side) == "SELL" else "SHORT"
+                close_position = self._get_close_position(symbol, position_side, order.position_id)
+                mode = close_position.get("positionMode")
+                if mode not in ("HEDGE", "ONE_WAY"):
+                    raise LumibotBrokerAPIError("Cannot confirm Bitunix position mode for closing")
             if reduce_only:
                 position_side = "LONG" if self._map_side_to_bitunix(order.side) == "SELL" else "SHORT"
-                close_position = self._get_close_position(symbol, position_side)
-
-            confirmed_existing_hedge_close = bool(
-                reduce_only
-                and close_position is not None
-                and close_position.get("positionMode") == "HEDGE"
-            )
-            if not self._position_mode_initialized and not confirmed_existing_hedge_close:
-                raise LumibotBrokerAPIError(
-                    "Bitunix HEDGE position mode could not be confirmed; order was not sent. "
-                    "Check the account position mode and outstanding positions/orders before retrying."
-                )
-            if confirmed_existing_hedge_close and not self._position_mode_initialized:
-                logger.info(
-                    "Allowing reduce-only close because the live %s position confirms HEDGE mode",
-                    symbol,
-                )
-            # Ensure desired leverage is set
+                if close_position is None:
+                    close_position = self._get_close_position(symbol, position_side, order.position_id)
+                order.position_side = position_side.lower() if mode == "HEDGE" else None
+                order.position_id = str(close_position["positionId"])
+            else:
+                # Name the leg an opening order trades so its fill lands on that leg.
+                order.position_side = opening_leg if mode == "HEDGE" else None
+            # Only opening orders set leverage. Reconstructed close assets may
+            # default to 1x, which must not change an existing position's margin.
             leverage = order.asset.leverage
             try:
-                if self.current_leverage.get(symbol) != leverage:
+                if not reduce_only and self.current_leverage.get(symbol) != leverage:
                     lev_resp = self.api.change_leverage(
                         symbol=symbol, leverage=leverage, margin_coin=self.get_quote_asset().symbol
                     )  # Use quote_asset.symbol
@@ -416,20 +539,18 @@ class Bitunix(Broker):
                 "qty": format(quantity, "f"),
                 "tradeSide": "CLOSE" if reduce_only else "OPEN",
                 "clientId": client_order_id,
+                "position_mode": mode,
                 **({"reduceOnly": True} if reduce_only else {}),
             }
-            if reduce_only:
+            if reduce_only and mode == "HEDGE":
                 # Bitunix HEDGE uses the position's side, while LumiBot keeps the execution side.
                 params["positionId"] = str(close_position["positionId"])
                 params["side"] = "BUY" if position_side == "LONG" else "SELL"
             if price is not None:
                 params["price"] = format(price, "f")
 
-            # TP/SL
-            tp = getattr(order, "secondary_limit_price", None) or getattr(order, "take_profit_price", None)
-            sl = getattr(order, "secondary_stop_price", None) or getattr(order, "stop_loss_price", None)
-
-            for field, value in (("take_profit_price", tp), ("stop_loss_price", sl)):
+            # TP/SL ride on the entry request (documented tpPrice/slPrice fields).
+            for field, value in (("take_profit_price", tp), ("stop_loss_price", sl), ("slOrderPrice", sl_limit)):
                 if value is not None:
                     trigger = Decimal(str(value)).quantize(price_step, rounding=ROUND_DOWN)
                     if not trigger.is_finite() or trigger <= 0:
@@ -437,6 +558,8 @@ class Bitunix(Broker):
                             f"Bitunix {symbol} {field} must be positive after precision rounding"
                         )
                     params[field] = format(trigger, "f")
+            if sl_limit is not None:
+                params["slOrderType"] = "LIMIT"
 
             # Fill tracking must use the executable size, not the unrounded strategy request.
             order.quantity = quantity
@@ -484,7 +607,8 @@ class Bitunix(Broker):
     # ------------------------------------------------------------------
     # Position‑closing helper using Bitunix reduce‑only orders
     # ------------------------------------------------------------------
-    def close_position(self, strategy_name: str, asset: Asset, fraction: float = 1.0):
+    def close_position(self, strategy_name: str, asset: Asset, fraction: float = 1.0,
+                       position_side=None, position_id=None):
         """
         Close all or part of an existing position using a reduce‑only
         market order (tradeSide="CLOSE").
@@ -503,8 +627,16 @@ class Bitunix(Broker):
         Optional[Order]
             The submitted order, or ``None`` if no position exists.
         """
+        selectors = {key: value for key, value in (("position_side", position_side), ("position_id", position_id))
+                     if value is not None}
+        if not selectors:
+            legs = [leg for leg in self.get_tracked_positions(strategy_name) if leg.asset == asset and leg.quantity != 0]
+            if len(legs) > 1:
+                # Both hedge legs: close each one by its own exchange position.
+                return [self.close_position(strategy_name, asset, fraction, position_side=leg.position_side,
+                                            position_id=leg.position_id) for leg in legs]
         # Retrieve the current tracked position
-        position = self.get_tracked_position(strategy_name, asset)
+        position = self.get_tracked_position(strategy_name, asset, **selectors)
         if not position or position.quantity == 0:
             return None
 
@@ -524,6 +656,8 @@ class Bitunix(Broker):
 
         # Mark as reduce‑only so `_submit_order` will send tradeSide="CLOSE"
         order.reduce_only = True
+        order.position_side = getattr(position, "position_side", None)
+        order.position_id = getattr(position, "position_id", None)
 
         return self.submit_order(order)
 
@@ -601,18 +735,17 @@ class Bitunix(Broker):
             "FILLED":            Order.OrderStatus.FILLED,
             "CANCELED":          Order.OrderStatus.CANCELED,
             "REJECTED":          Order.OrderStatus.ERROR,
-            "EXPIRED":           Order.OrderStatus.CANCELED,
-            "PENDING_CANCEL":    Order.OrderStatus.CANCELED,    # mapped to CANCELED since PENDING_CANCEL isn't defined
+            "EXPIRED":           Order.OrderStatus.EXPIRED,
+            "PENDING_CANCEL":    Order.OrderStatus.CANCELLING,
         }
         mapped_status = status_map.get(status_str)
 
         if mapped_status is None:
             logger.warning(
                 f"Unmapped Bitunix order status received: '{broker_status}' "
-                f"(processed as '{status_str}'). Defaulting to ERROR."
+                f"(processed as '{status_str}'). Preserving UNKNOWN."
             )
-            # Return ERROR status for unrecognized states
-            return Order.OrderStatus.ERROR
+            return Order.OrderStatus.UNKNOWN
         return mapped_status
 
     def _parse_broker_order(
@@ -652,10 +785,15 @@ class Bitunix(Broker):
 
             # Map order side
             side = Order.OrderSide.BUY if side_raw.upper() == "BUY" else Order.OrderSide.SELL
-            is_close = response.get("tradeSide") == "CLOSE"
-            if is_close:
-                # HEDGE responses name the position side, not the execution side.
+            is_close = response.get("tradeSide") == "CLOSE" or bool(response.get("reduceOnly"))
+            # HEDGE responses name the position side for a CLOSE and the opening
+            # direction for an OPEN, so the wire side identifies the leg either way.
+            mode = response.get("positionMode") or getattr(self, "_position_mode", None)
+            hedged = mode == "HEDGE" or (mode is None and response.get("tradeSide") in ("OPEN", "CLOSE"))
+            position_side = ("long" if side == Order.OrderSide.BUY else "short") if hedged else None
+            if is_close and hedged:
                 side = Order.OrderSide.SELL if side == Order.OrderSide.BUY else Order.OrderSide.BUY
+            raw_position_id = response.get("positionId")
 
             # Map order type
             if order_type.upper() == "LIMIT":
@@ -682,11 +820,14 @@ class Bitunix(Broker):
                 limit_price=price_limit,
                 status=order_status,
                 identifier=order_id,
-                quote=quote
+                quote=quote,
+                position_side=position_side,
+                position_id=str(raw_position_id) if raw_position_id not in (None, "") else None,
             )
 
             # Set filled info
             order.reduce_only = is_close or bool(response.get("reduceOnly", False))
+            order.broker_status = status
             order.filled_quantity = qty_executed
             order.avg_fill_price = price_avg
 
@@ -720,73 +861,63 @@ class Bitunix(Broker):
             order = self._parse_broker_order(order_row, strategy_name=self._strategy_name)
             if not order:
                 continue
-            # Process all orders
-            if order.identifier not in stored_orders:
-                if self._first_iteration:
-                    if order.status == Order.OrderStatus.FILLED:
-                        self._process_trade_event(
-                            order, self.FILLED_ORDER, price=order.avg_fill_price, filled_quantity=order.quantity
-                        )
-                    elif order.status == Order.OrderStatus.CANCELED:
-                        self._process_trade_event(order, self.CANCELED_ORDER)
-                    elif order.status == Order.OrderStatus.PARTIALLY_FILLED:
-                        self._process_trade_event(
-                            order,
-                            self.PARTIALLY_FILLED_ORDER,
-                            price=order.avg_fill_price,
-                            filled_quantity=order.quantity,
-                        )
-                    elif order.status == Order.OrderStatus.SUBMITTED:
-                        self._process_trade_event(order, self.NEW_ORDER)
-                    elif order.status == Order.OrderStatus.ERROR:
-                        self._process_trade_event(order, self.ERROR_ORDER, error=order.error_message)
-                else:
-                    self._process_trade_event(order, self.NEW_ORDER)
-            else:
-                stored_order = stored_orders[order.identifier]
-                stored_order.quantity = order.quantity
-                stored_order.broker_create_date = order.broker_create_date
-                stored_order.broker_update_date = order.broker_update_date
-                if order.avg_fill_price:
-                    stored_order.avg_fill_price = order.avg_fill_price
-                # Status has changed since last time we saw it, dispatch the new status.
-                if not order.equivalent_status(stored_order):
-                    if order.status == Order.OrderStatus.SUBMITTED:
-                        self._safe_stream_dispatch(self.NEW_ORDER, order=stored_order)
-                    elif order.status == Order.OrderStatus.PARTIALLY_FILLED:
-                        self._safe_stream_dispatch(
-                            self.PARTIALLY_FILLED_ORDER,
-                            order=stored_order,
-                            price=order.avg_fill_price,
-                            filled_quantity=order.quantity,
-                        )
-                    elif order.status == Order.OrderStatus.FILLED:
-                        self._safe_stream_dispatch(
-                            self.FILLED_ORDER,
-                            order=stored_order,
-                            price=order.avg_fill_price,
-                            filled_quantity=order.quantity,
-                        )
-                    elif order.status == Order.OrderStatus.CANCELED:
-                        self._safe_stream_dispatch(self.CANCELED_ORDER, order=stored_order)
-                    elif order.status == Order.OrderStatus.ERROR:
-                        msg = order_row.get(
-                            "msg", f"{self.name} encountered an error with order {order.identifier} | {order}"
-                        )
-                        self._safe_stream_dispatch(self.ERROR_ORDER, order=stored_order, error_msg=msg)
-                else:
-                    stored_order.status = order.status
-
-        # See if there are any tracked (active) orders that are no longer in the broker's list, dispatch as cancelled
-        tracked_orders = {x.identifier: x for x in self.get_tracked_orders()}
-        broker_ids = [o.get("orderId") for o in raw_orders if "orderId" in o]
-        for order_id, order in tracked_orders.items():
-            if order_id not in broker_ids:
-                logger.debug(
-                    f"Poll Update: {self.name} no longer has order {order}, but Lumibot does. Dispatching as cancelled."
+            # Cumulative executions can advance without a status change.
+            # Reduce them synchronously through the same owner as Alpaca polling;
+            # subscriber callbacks run after the broker tracker lock is released.
+            if order.status in (Order.OrderStatus.PARTIALLY_FILLED, Order.OrderStatus.FILLED):
+                terminal = order.status == Order.OrderStatus.FILLED
+                tracked = stored_orders.get(order.identifier)
+                if tracked is None:
+                    tracked = self._process_new_order(order)
+                self._reconcile_cumulative_execution(
+                    tracked, order.filled_quantity, order.avg_fill_price, terminal=terminal, raw=order_row,
                 )
-                if order.is_active():
-                    self._safe_stream_dispatch(self.CANCELED_ORDER, order=order)
+                continue
+            # Preserve fills when cancellation wins after partial execution.
+            if order.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.ERROR, Order.OrderStatus.EXPIRED):
+                tracked = stored_orders.get(order.identifier)
+                if tracked is not None and order.filled_quantity:
+                    self._reconcile_cumulative_execution(tracked, order.filled_quantity, order.avg_fill_price, raw=order_row)
+            tracked = stored_orders.get(order.identifier)
+            if tracked is None:
+                self._process_broker_synced_order(order)
+            else:
+                tracked.quantity = order.quantity
+                tracked.broker_create_date = order.broker_create_date
+                tracked.broker_update_date = order.broker_update_date
+                tracked.broker_status = order.broker_status
+                if order.avg_fill_price is not None:
+                    tracked.avg_fill_price = order.avg_fill_price
+                if not order.equivalent_status(tracked):
+                    if order.status == Order.OrderStatus.SUBMITTED:
+                        self._safe_stream_dispatch(self.NEW_ORDER, order=tracked)
+                    elif order.status == Order.OrderStatus.CANCELED:
+                        self._safe_stream_dispatch(self.CANCELED_ORDER, order=tracked)
+                    elif order.status == Order.OrderStatus.ERROR:
+                        self._safe_stream_dispatch(self.ERROR_ORDER, order=tracked,
+                            error_msg=order_row.get("msg", f"{self.name} rejected order {order.identifier}"))
+                    else:
+                        # Retain pending cancellation, expiration and unfamiliar
+                        # native states instead of converting them to a cancel.
+                        tracked.status = order.status
+
+        # A broad-list miss is not cancellation evidence. Use the existing
+        # direct-lookup owner and retain working state on missing/failed reads.
+        broker_ids = {str(row.get("orderId")) for row in raw_orders if row.get("orderId") is not None}
+        for order in self.get_tracked_orders():
+            if str(order.identifier) not in broker_ids and order.is_active():
+                self._refresh_missing_active_order_from_broker(
+                    order, self._strategy_name, broker_order_count=len(raw_orders),
+                )
+
+    def _apply_direct_order_observation(self, order_lumi, matched_order):
+        changed = False
+        if getattr(matched_order, "filled_quantity", 0):
+            changed = self._reconcile_cumulative_execution(
+                order_lumi, matched_order.filled_quantity, matched_order.avg_fill_price,
+                terminal=matched_order.status == Order.OrderStatus.FILLED, raw=matched_order._raw,
+            )
+        return super()._apply_direct_order_observation(order_lumi, matched_order) or changed
 
     def _get_stream_object(self):
         """Returns the polling stream object."""
@@ -848,10 +979,16 @@ class Bitunix(Broker):
 
     # ...existing code...
 
-    def _modify_order(self, order: Order, price: float = None, quantity: float = None):
+    def _modify_order(self, order: Order, price=None, quantity=None, *, limit_price=None, stop_price=None):
         """
         Modifies an existing order (if supported by BitUnix).
         """
+        if stop_price is not None:
+            raise LumibotBrokerAPIError("Bitunix does not support stop price replacement")
+        if limit_price is not None:
+            if price is not None and price != limit_price:
+                raise ValueError("Conflicting Bitunix replacement prices")
+            price = limit_price
         if not order.identifier:
             raise LumibotBrokerAPIError("Cannot modify order without order ID")
 
@@ -894,16 +1031,20 @@ class Bitunix(Broker):
         except Exception as e:
             raise LumibotBrokerAPIError(f"Error modifying order: {str(e)}") from e
 
-    def _pull_position(self, strategy, asset: Asset) -> Position | None:
+    def _pull_position(self, strategy, asset: Asset, position_side=None, position_id=None) -> Position | None:
         """
-        Fetch a single position by asset.
+        Fetch a single position by asset, selecting a hedge leg when both exist.
         """
         # Reuse the multi-position pull and filter by asset
-        positions = self._pull_positions(strategy)
-        for pos in positions:
-            if pos.asset == asset:
-                return pos
-        return None
+        matches = [
+            pos for pos in self._pull_positions(strategy)
+            if pos.asset == asset
+            and (position_side is None or pos.position_side == str(position_side).lower())
+            and (position_id is None or pos.position_id == str(position_id))
+        ]
+        if len(matches) > 1:
+            raise ValueError(f"Multiple positions for {asset.symbol}; specify position_side or position_id")
+        return matches[0] if matches else None
 
     def get_historical_account_value(self, start_date=None, end_date=None, frequency=None) -> dict:
         """
@@ -940,9 +1081,17 @@ class Bitunix(Broker):
         Delegates to the data source's implementation.
         """
         if hasattr(self.data_source, '_parse_source_timestep'):
-            return self.data_source._parse_source_timestep(timestep)
+            try:
+                parsed = self.data_source._parse_source_timestep(timestep)
+            except ValueError:
+                # The data source refuses unknown timesteps for history; the
+                # broker keeps its long-standing interval mapping below.
+                parsed = None
+            if isinstance(parsed, str):
+                return parsed
 
-        # Fallback implementation if data source doesn't have the method
+        # Fall back when the data source does not implement the parser or
+        # returns an invalid value.
         normalized = timestep.lower().strip()
 
         timestep_map = {

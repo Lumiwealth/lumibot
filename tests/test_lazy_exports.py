@@ -53,6 +53,44 @@ def _clean_subprocess_env() -> dict[str, str]:
     return env
 
 
+def test_numeric_report_helpers_do_not_load_plotting_or_provider_clients():
+    # Cloud profiles showed numeric stats importing unused plotting/provider
+    # libraries before the first callback. Keep calculations independent of them.
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import pandas as pd
+from lumibot.tools.indicators import cumulative_to_period_flows, stats_summary
+assert cumulative_to_period_flows(pd.Series([100, 125, 120])).tolist() == [100, 25, -5]
+frame = pd.DataFrame({'return': [0.0, 0.01, -0.005]}, index=pd.date_range('2024-01-02', periods=3))
+assert abs(stats_summary(frame, 0)['total_return'] - 0.00495) < 1e-9
+for name in ('plotly', 'quantstats_lumi', 'lumibot.tools.yahoo_helper'):
+    assert name not in sys.modules, name
+"""],
+        env=_clean_subprocess_env(), capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_routed_backtesting_import_defers_polygon_client():
+    # Every routed backtest imported the Polygon client package (about 100 ms on a laptop,
+    # several times that on a cold cloud task) before the first bar, even when no route
+    # uses Polygon. It now loads only when a Polygon route is actually read.
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+from lumibot.backtesting.routed_backtesting import RoutedBacktestingPandas
+import lumibot.backtesting.routed_backtesting as routed
+for name in ('massive', 'lumibot.tools.polygon_helper'):
+    assert name not in sys.modules, name
+assert callable(routed.polygon_helper.get_price_data_from_polygon)
+assert 'lumibot.tools.polygon_helper' in sys.modules
+"""],
+        env=_clean_subprocess_env(), capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_lazy_package_all_exports_resolve():
     modules = [
         "lumibot",
@@ -150,7 +188,7 @@ def test_startup_class_exports_defer_heavy_dependencies():
                 "'lumibot.trading_builtins.custom_stream', "
                 "'logging', 'lumiwealth_tradier', 'matplotlib', 'numpy', 'pandas', "
                 "'pandas_market_calendars', 'polars', 'requests', 'schwab', 'scipy', "
-                "'random', 'subprocess', 'tempfile', 'termcolor', 'traceback', 'typing', 'yfinance'); "
+                "'random', 'subprocess', 'tempfile', 'termcolor', 'traceback', 'typing', 'uuid', 'yfinance'); "
                 "loaded = sorted(name for name in heavy "
                 "if name in sys.modules or any(module.startswith(name + '.') for module in sys.modules)); "
                 "print(','.join(loaded))"
@@ -234,7 +272,7 @@ def test_scheduled_legacy_broker_alias_resolves_cached_default_without_workers()
                 "print('broker=' + broker.name); "
                 "print('lower_is_upper=' + str(broker is credentials.BROKER)); "
                 "print('lower_is_getter=' + str(broker is credentials.get_default_broker())); "
-                "print('stream_exists=' + str(hasattr(broker, 'stream'))); "
+                "print('stream_none=' + str(broker.stream is None)); "
                 "print('threads=' + ','.join(sorted(thread.name for thread in threading.enumerate())))"
             ),
         ],
@@ -247,7 +285,8 @@ def test_scheduled_legacy_broker_alias_resolves_cached_default_without_workers()
     assert "broker=alpaca" in result.stdout
     assert "lower_is_upper=True" in result.stdout
     assert "lower_is_getter=True" in result.stdout
-    assert "stream_exists=False" in result.stdout
+    # None records the disconnected state without starting a stream worker.
+    assert "stream_none=True" in result.stdout
     assert "alpaca_orders_thread" not in result.stdout
 
 
@@ -255,12 +294,22 @@ def test_scheduled_legacy_data_source_alias_uses_same_lazy_getter(monkeypatch):
     import lumibot.credentials as credentials
 
     expected = object()
-    monkeypatch.setattr(credentials, "get_default_data_source", lambda: expected)
-    for name in ("data_source", "DATA_SOURCE"):
-        monkeypatch.delitem(credentials.__dict__, name, raising=False)
+    missing = object()
+    aliases = ("data_source", "DATA_SOURCE")
+    original = {name: credentials.__dict__.get(name, missing) for name in aliases}
+    with monkeypatch.context() as isolated:
+        isolated.setattr(credentials, "get_default_data_source", lambda: expected)
+        for name in aliases:
+            # The lazy getter writes these aliases. Register even an absent
+            # original so undo removes values created by the getter itself.
+            isolated.setitem(credentials.__dict__, name, None)
+            isolated.delitem(credentials.__dict__, name, raising=False)
 
-    assert credentials.data_source is expected
-    assert credentials.DATA_SOURCE is expected
+        assert credentials.data_source is expected
+        assert credentials.DATA_SOURCE is expected
+
+    for name in aliases:
+        assert credentials.__dict__.get(name, missing) is original[name]
 
 
 def test_scheduled_strategy_import_defers_default_broker_resolution():

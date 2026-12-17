@@ -11,9 +11,10 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
@@ -83,7 +84,7 @@ def _configure_google_sdk_noise_filters() -> None:
 
 
 def _tool_error_payload(tool_name: str, args: dict[str, Any], exc: Exception) -> dict[str, Any]:
-    return {
+    payload = {
         "ok": False,
         "tool_error": True,
         "tool_name": tool_name,
@@ -93,6 +94,14 @@ def _tool_error_payload(tool_name: str, args: dict[str, Any], exc: Exception) ->
         },
         "arguments": _json_safe_value(dict(args or {})),
     }
+    if isinstance(exc, ToolJournalError):
+        payload["error"]["code"] = "tool_journal_unavailable"
+    if isinstance(exc, RemoteMCPToolError):
+        payload["isError"] = True
+        payload["error"]["code"] = exc.code
+        if getattr(exc, "applied_arguments", None):
+            payload["applied_arguments"] = _json_safe_value(exc.applied_arguments)
+    return payload
 
 
 def _utc_iso_timestamp() -> str:
@@ -140,40 +149,503 @@ def _clone_tool_callable(wrapper: Any, name: str) -> Any:
     return alias
 
 
-def _wrap_tool_callable(tool: BoundTool, tool_context: dict[str, Any] | None = None):
+class ToolJournalError(RuntimeError):
+    """A private caller-owned audit write failed; never expose sink details."""
+
+
+def agent_purpose_parameter_name(existing_names: Collection[str]) -> str:
+    """Return the reserved agent-only field without consuming domain names."""
+    name, suffix = "agent_purpose", 2
+    while name in existing_names:
+        name = f"agent_purpose_{suffix}"
+        suffix += 1
+    return name
+
+
+def _validate_agent_purpose(supplied: Any, name: str) -> str:
+    if not isinstance(supplied, str) or not supplied.strip():
+        raise ValueError(f"{name} requires an explicit nonempty private purpose.")
+    purpose = supplied.strip()
+    try:
+        byte_count = len(purpose.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{name} must be valid UTF-8 text.") from exc
+    if byte_count > 500 or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in purpose):
+        raise ValueError(f"{name} must be a short single-line purpose within 500 UTF-8 bytes.")
+    return purpose
+
+
+def _write_private_tool_audit(context: dict[str, Any], record: dict[str, Any], *, before: bool) -> None:
+    callback = context.get("tool_journal_callback")
+    if callback is None:
+        return
+    try:
+        result = callback(dict(record))
+        if inspect.isawaitable(result):
+            # MemoryStore's existing append owner is synchronous. Reject an
+            # accidental coroutine rather than pretending it was persisted.
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError("The private tool journal callback must be synchronous.")
+    except Exception:
+        phase = "before invocation" if before else "after invocation; completion was not confirmed"
+        raise ToolJournalError(f"Private tool journal write failed {phase}.") from None
+
+
+def _start_agent_tool_audit(
+    tool_name: str, arguments: dict[str, Any], args: tuple[Any, ...], purpose: str, context: dict[str, Any]
+) -> dict[str, Any]:
+    calls = context.setdefault("tool_calls", [])
+    if not isinstance(calls, list):
+        raise ValueError("Agent tool attempt trace is unavailable; the tool was not invoked.")
+    call = {
+        "tool_name": tool_name,
+        "arguments": _json_safe_value(arguments),
+        "purpose": purpose,
+        "status": "started",
+    }
+    calls.append(call)
+    if context.get("tool_journal_callback") is not None:
+        encoded = json.dumps(
+            _json_safe_value({"args": args, "kwargs": arguments}),
+            sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        ).encode("utf-8")
+        audit = {
+            "action_id": str(uuid4()), "tool_name": tool_name, "purpose": purpose,
+            "status": "started", "arguments_sha256": hashlib.sha256(encoded).hexdigest(),
+        }
+        call["action_id"] = audit["action_id"]
+        call["arguments_sha256"] = audit["arguments_sha256"]
+        try:
+            _write_private_tool_audit(context, audit, before=True)
+        except ToolJournalError:
+            call.update(status="journal_failed", ok=False)
+            raise
+    return call
+
+
+def _finish_agent_tool_audit(call: dict[str, Any], result: Any, context: dict[str, Any], *, native: bool = False) -> None:
+    if isinstance(result, dict) and isinstance(result.get("execution_outcome"), dict):
+        if result["execution_outcome"].get("broker_state_certainty") == "unknown":
+            call["broker_state_certainty"] = "unknown"
+    failed = isinstance(result, dict) and (result.get("tool_error") is True or (native and bool(result.get("error"))))
+    status = "failed" if failed else "completed"
+    if "action_id" in call:
+        audit = {key: call[key] for key in ("action_id", "tool_name", "purpose", "arguments_sha256")}
+        audit.update(status=status, ok=not failed)
+        error = result.get("error") if isinstance(result, dict) else None
+        code = error.get("code") if isinstance(error, dict) else result.get("error_code") if native and isinstance(result, dict) else None
+        if isinstance(code, str) and code:
+            audit["error_code"] = code[:128]
+        try:
+            _write_private_tool_audit(context, audit, before=False)
+        except ToolJournalError:
+            call.update(status="journal_failed", ok=False, invocation_completed=True)
+            raise
+    call.update(status=status, ok=not failed)
+
+
+_CIRCUIT_BREAKER_EXEMPT_PREFIXES = (
+    "orders_",
+    "account_",
+    "portfolio_",
+)
+_CIRCUIT_BREAKER_EXEMPT_NAMES = frozenset({
+    "submit_order",
+    "cancel_order",
+    "modify_order",
+    "save_memory",
+    "set_memory",
+    "delete_memory",
+    "remember",
+})
+_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 2
+
+
+def _is_circuit_breaker_eligible(tool_name: str) -> bool:
+    normalized = str(tool_name or "").strip().lower()
+    if not normalized:
+        return False
+    if normalized in _CIRCUIT_BREAKER_EXEMPT_NAMES:
+        return False
+    return not normalized.startswith(_CIRCUIT_BREAKER_EXEMPT_PREFIXES)
+
+
+def _circuit_breaker_key(tool_name: str, kwargs: dict[str, Any]) -> tuple[str, str]:
+    raw_url = kwargs.get("url")
+    if isinstance(raw_url, str) and raw_url.strip():
+        return (tool_name, raw_url.strip())
+    return (tool_name, "*")
+
+
+def _extract_tool_error_message(result: Any) -> str:
+    if not isinstance(result, dict):
+        return ""
+    err = result.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("code") or "")
+    if isinstance(err, str):
+        return err
+    return ""
+
+
+def _is_not_found_error(message: str) -> bool:
+    lowered = message.lower()
+    return "404" in lowered or "410" in lowered or "not found" in lowered
+
+
+DEFAULT_MAX_TOOL_RESULT_CHARS = 48_000
+
+_TOOL_RESULT_SIZE_EXEMPT_NAMES = frozenset(
+    {
+        "list_skills",
+        "load_skill",
+        "load_skill_resource",
+        "account_positions",
+        "account_portfolio",
+        "orders_open_orders",
+        "orders_get_status",
+        "orders_wait_for_terminal",
+        "orders_submit_order",
+        "orders_submit_orders",
+        "orders_submit_multileg",
+        "orders_cancel_order",
+        "orders_modify_order",
+        "prediction_submit_order",
+    }
+)
+
+
+def _truncation_hint_for_tool(tool_name: str) -> str:
+    name = str(tool_name or "").strip().lower()
+    if name == "market_historical_prices":
+        return (
+            "Response truncated to protect context budget. Pass table_name='<name>' to load all bars "
+            "into DuckDB and aggregate via duckdb_query, or request fewer symbols/bars."
+        )
+    if name == "options_get_chain":
+        return (
+            "Response truncated to protect context budget. Call options_get_chain(include_strikes=False) "
+            "first to pick an expiration, then call options_get_strikes for that single expiration."
+        )
+    if name == "duckdb_query":
+        return (
+            "Response truncated to protect context budget. Narrow the SQL query with WHERE, GROUP BY, "
+            "aggregates, selected columns, or a smaller LIMIT."
+        )
+    if name in {"read_document", "http_request", "browser_extract", "browser_observe"}:
+        return (
+            "Response truncated to protect context budget. Page with start/max_chars, filter with find "
+            "or a narrower selector, or query loaded DuckDB tables with duckdb_query."
+        )
+    if name in {"web_search", "rss_fetch", "alpaca_news", "search_documents", "query_data", "get_document"}:
+        return (
+            "Response truncated to protect context budget. Request a smaller limit, narrower date/symbol "
+            "filter, or omit full article/document bodies during initial discovery."
+        )
+    return (
+        "Response truncated to protect context budget. Query a narrower slice (fewer symbols, "
+        "shorter date range, smaller limit/offset, or SQL aggregation) if more detail is needed."
+    )
+
+
+def _compact_value_for_tool_budget(
+    value: Any,
+    *,
+    max_string_chars: int,
+    max_list_items: int,
+    max_dict_keys: int,
+    depth: int = 0,
+    label: str = "result",
+) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) <= max_string_chars:
+            return value
+        return _truncate_preserving_edges(value, max_string_chars, label=label)
+    if depth >= 5:
+        serialized = json.dumps(value, ensure_ascii=False, default=str)
+        if len(serialized) <= max_string_chars:
+            return value
+        return _truncate_preserving_edges(serialized, max_string_chars, label=label)
+    if isinstance(value, list):
+        total = len(value)
+        if total <= max_list_items:
+            return [
+                _compact_value_for_tool_budget(
+                    item,
+                    max_string_chars=max_string_chars,
+                    max_list_items=max(max_list_items // 2, 4),
+                    max_dict_keys=max_dict_keys,
+                    depth=depth + 1,
+                    label=f"{label}[{idx}]",
+                )
+                for idx, item in enumerate(value)
+            ]
+        head_n = max(max_list_items // 2, 1)
+        tail_n = max(max_list_items - head_n, 1)
+        omitted = total - head_n - tail_n
+        compacted_head = [
+            _compact_value_for_tool_budget(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max_dict_keys,
+                depth=depth + 1,
+                label=f"{label}[{idx}]",
+            )
+            for idx, item in enumerate(value[:head_n])
+        ]
+        compacted_tail = [
+            _compact_value_for_tool_budget(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max_dict_keys,
+                depth=depth + 1,
+                label=f"{label}[{total - tail_n + idx}]",
+            )
+            for idx, item in enumerate(value[-tail_n:])
+        ]
+        return [
+            *compacted_head,
+            {"_lumibot_omitted_items": omitted, "_lumibot_total_items": total},
+            *compacted_tail,
+        ]
+    if isinstance(value, dict):
+        keys = list(value.keys())
+        # Always retain compact scalar/metadata fields at top level before slicing oversized entries.
+        if depth == 0 or len(keys) <= max_dict_keys:
+            selected_keys = keys if depth > 0 else keys
+            if depth > 0 and len(keys) > max_dict_keys:
+                selected_keys = keys[:max_dict_keys]
+            compacted: dict[str, Any] = {}
+            for key in selected_keys:
+                compacted[str(key)] = _compact_value_for_tool_budget(
+                    value[key],
+                    max_string_chars=max_string_chars,
+                    max_list_items=max_list_items,
+                    max_dict_keys=max_dict_keys,
+                    depth=depth + 1,
+                    label=f"{label}.{key}",
+                )
+            return compacted
+        head_k = max(max_dict_keys // 2, 1)
+        tail_k = max(max_dict_keys - head_k, 1)
+        kept_keys = keys[:head_k] + keys[-tail_k:]
+        omitted_keys = keys[head_k : len(keys) - tail_k]
+        compacted = {}
+        for key in kept_keys:
+            compacted[str(key)] = _compact_value_for_tool_budget(
+                value[key],
+                max_string_chars=max_string_chars,
+                max_list_items=max(max_list_items // 2, 4),
+                max_dict_keys=max(max_dict_keys // 2, 8),
+                depth=depth + 1,
+                label=f"{label}.{key}",
+            )
+        compacted["_lumibot_omitted_keys_count"] = len(omitted_keys)
+        compacted["_lumibot_omitted_keys_sample"] = [str(k) for k in omitted_keys[:20]]
+        return compacted
+    return value
+
+
+def _bound_tool_result_payload(
+    tool_name: str,
+    result: Any,
+    *,
+    max_chars: int = DEFAULT_MAX_TOOL_RESULT_CHARS,
+) -> Any:
+    """Bound any single oversized tool response before it enters model context.
+
+    Normal responses (<= max_chars) and exact-integrity tools (skills, account,
+    and order tools) are returned completely unchanged. Runaway payloads (such as
+    hundreds of kilobytes of raw price bars, option chains, SEC JSON, or web HTML)
+    are compacted in structure-preserving passes with explicit truncation metadata
+    and an actionable hint so one tool call cannot blow up session context.
+    """
+    normalized_name = str(tool_name or "").strip().lower()
+    if normalized_name in _TOOL_RESULT_SIZE_EXEMPT_NAMES or max_chars <= 0:
+        return result
+    try:
+        serialized = json.dumps(result, ensure_ascii=False, default=str)
+    except Exception:
+        return result
+    original_chars = len(serialized)
+    if original_chars <= max_chars:
+        return result
+
+    hint = _truncation_hint_for_tool(tool_name)
+    # Progressive structure-preserving passes from generous to strict.
+    passes = (
+        (min(12_000, max_chars // 3), 24, 40),
+        (min(4_000, max_chars // 6), 10, 20),
+        (min(1_500, max_chars // 12), 4, 10),
+        (min(400, max_chars // 24), 2, 6),
+    )
+    for max_str, max_items, max_keys in passes:
+        compacted = _compact_value_for_tool_budget(
+            result,
+            max_string_chars=max(max_str, 120),
+            max_list_items=max_items,
+            max_dict_keys=max_keys,
+            depth=0,
+            label=tool_name or "result",
+        )
+        if isinstance(compacted, dict):
+            candidate: Any = dict(compacted)
+            candidate["lumibot_response_truncated"] = True
+            candidate["original_chars"] = original_chars
+            candidate["truncation_hint"] = hint
+        else:
+            candidate = {
+                "lumibot_response_truncated": True,
+                "original_chars": original_chars,
+                "truncation_hint": hint,
+                "data": compacted,
+            }
+        candidate_len = len(json.dumps(candidate, ensure_ascii=False, default=str))
+        if candidate_len + 32 <= max_chars:
+            candidate["returned_chars"] = candidate_len
+            return candidate
+
+    # Final hard-bounded summary preserving top-level scalar metadata + head/tail preview.
+    summary: dict[str, Any] = {
+        "lumibot_response_truncated": True,
+        "original_chars": original_chars,
+        "truncation_hint": hint,
+    }
+    if isinstance(result, dict):
+        summary["top_level_keys"] = [str(k) for k in list(result.keys())[:40]]
+        for key, val in result.items():
+            if val is None or isinstance(val, (bool, int, float)):
+                summary[str(key)] = val
+            elif isinstance(val, str) and len(val) <= 300:
+                summary[str(key)] = val
+    preview_budget = max(max_chars - len(json.dumps(summary, ensure_ascii=False, default=str)) - 128, 256)
+    summary["preview"] = _truncate_preserving_edges(serialized, preview_budget, label=tool_name or "result")
+    summary["returned_chars"] = len(json.dumps(summary, ensure_ascii=False, default=str))
+    return summary
+
+
+def _wrap_tool_callable(
+    tool: BoundTool,
+    tool_context: dict[str, Any] | None = None,
+    *,
+    _purpose: str | None = None,
+):
     original = tool.function
 
     def wrapper(*args, **kwargs):
-        result: Any
+        context_lock = tool_context.get("_lock") if isinstance(tool_context, dict) else None
+        call_record = None
+        if _purpose is not None and isinstance(tool_context, dict):
+            try:
+                if context_lock is not None:
+                    with context_lock:
+                        call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
+                else:
+                    call_record = _start_agent_tool_audit(tool.name, dict(kwargs), args, _purpose, tool_context)
+            except (ValueError, ToolJournalError) as exc:
+                return _tool_error_payload(tool.name, kwargs, exc)
+        breaker_eligible = isinstance(tool_context, dict) and _is_circuit_breaker_eligible(tool.name)
+        breaker_key = _circuit_breaker_key(tool.name, kwargs) if breaker_eligible else None
+        if breaker_eligible and breaker_key is not None:
+            lock_cm = context_lock if context_lock is not None else contextlib.nullcontext()
+            with lock_cm:
+                breakers = tool_context.setdefault("_tool_circuit_breakers", {})
+                entry = breakers.get(breaker_key)
+                if isinstance(entry, dict) and entry.get("open") is True:
+                    last_error = str(entry.get("last_error") or "repeated failures")
+                    result = {
+                        "ok": False,
+                        "tool_error": True,
+                        "circuit_breaker_open": True,
+                        "tool": tool.name,
+                        "arguments": _json_safe_value(dict(kwargs)),
+                        "error": (
+                            f"Circuit breaker open for {tool.name} after repeated failures ({last_error}). "
+                            "Do not retry this tool or endpoint in this run; proceed with other available evidence."
+                        ),
+                    }
+                    calls = tool_context.setdefault("tool_calls", [])
+                    if isinstance(calls, list):
+                        if call_record is None:
+                            calls.append(
+                                {
+                                    "tool_name": tool.name,
+                                    "arguments": _json_safe_value(dict(kwargs)),
+                                    "ok": False,
+                                    "circuit_breaker_open": True,
+                                }
+                            )
+                        else:
+                            try:
+                                _finish_agent_tool_audit(call_record, result, tool_context)
+                            except ToolJournalError as exc:
+                                return _tool_error_payload(tool.name, kwargs, exc)
+                    return result
+        invocation_context = tool_context
+        if _purpose is not None:
+            invocation_context = {**(tool_context or {}), "tool_purpose": _purpose}
         try:
-            with agent_tool_context(tool_context):
+            with agent_tool_context(invocation_context):
                 result = _json_safe_value(original(*args, **kwargs))
         except Exception as exc:
             result = _tool_error_payload(tool.name, kwargs, exc)
         if isinstance(tool_context, dict):
-            calls = tool_context.setdefault("tool_calls", [])
-            if isinstance(calls, list):
-                call_record = {
-                    "tool_name": tool.name,
-                    "arguments": _json_safe_value(dict(kwargs or {})),
-                    "ok": not (isinstance(result, dict) and result.get("tool_error") is True),
-                }
-                if tool.name in {"account_positions", "orders_open_orders"} and isinstance(result, dict):
-                    call_record["coverage"] = {
-                        key: _json_safe_value(result.get(key))
-                        for key in (
-                            "total",
-                            "matched",
-                            "returned",
-                            "offset",
-                            "limit",
-                            "complete",
-                            "next_offset",
-                            "filters",
-                            "snapshot_id",
-                        )
-                    }
-                calls.append(call_record)
+            lock_cm = context_lock if context_lock is not None else contextlib.nullcontext()
+            with lock_cm:
+                if breaker_eligible and breaker_key is not None:
+                    breakers = tool_context.setdefault("_tool_circuit_breakers", {})
+                    failed = isinstance(result, dict) and result.get("tool_error") is True
+                    if failed:
+                        err_msg = _extract_tool_error_message(result)
+                        state = breakers.get(breaker_key) or {"failures": 0, "open": False, "last_error": ""}
+                        state["failures"] = int(state.get("failures", 0)) + 1
+                        state["last_error"] = err_msg[:240]
+                        is_url_404 = breaker_key[1] != "*" and _is_not_found_error(err_msg)
+                        if is_url_404 or state["failures"] >= _CIRCUIT_BREAKER_FAILURE_THRESHOLD:
+                            state["open"] = True
+                        breakers[breaker_key] = state
+                    else:
+                        breakers.pop(breaker_key, None)
+                calls = tool_context.setdefault("tool_calls", [])
+                if isinstance(calls, list):
+                    if call_record is None:
+                        call_record = {
+                            "tool_name": tool.name,
+                            "arguments": _json_safe_value(dict(kwargs)),
+                            "ok": not (isinstance(result, dict) and result.get("tool_error") is True),
+                        }
+                        calls.append(call_record)
+                        if isinstance(result, dict) and isinstance(result.get("execution_outcome"), dict):
+                            if result["execution_outcome"].get("broker_state_certainty") == "unknown":
+                                call_record["broker_state_certainty"] = "unknown"
+                    else:
+                        try:
+                            _finish_agent_tool_audit(call_record, result, tool_context)
+                        except ToolJournalError as exc:
+                            return _tool_error_payload(tool.name, kwargs, exc)
+                    if tool.name in {"account_positions", "orders_open_orders"} and isinstance(result, dict):
+                        call_record["coverage"] = {
+                            key: _json_safe_value(result.get(key))
+                            for key in (
+                                "total", "matched", "returned", "offset", "limit", "complete",
+                                "next_offset", "filters", "snapshot_id",
+                            )
+                        }
+                    if tool.name in {"market_quote", "market_quotes"} and isinstance(result, dict):
+                        rows = result.get("quotes", []) if tool.name == "market_quotes" else [result]
+                        call_record["market_coverage"] = [row["asset"] for row in rows
+                                                          if row.get("available") is True and isinstance(row.get("asset"), dict)]
+                    if tool.name == "orders_wait_for_terminal" and isinstance(result, dict):
+                        snap = result.get("account_snapshot")
+                        if isinstance(snap, dict) and snap.get("complete") is True:
+                            call_record["post_wait_account_complete"] = True
+        if _purpose is not None:
+            return _bound_tool_result_payload(tool.name, result)
         return result
 
     wrapper.__name__ = _tool_function_name(tool.name)
@@ -187,6 +659,192 @@ def _wrap_tool_callable(tool: BoundTool, tool_context: dict[str, Any] | None = N
     if isinstance(annotations, dict):
         wrapper.__annotations__ = dict(annotations)
     return wrapper
+
+
+def _wrap_agent_tool_callable(tool: BoundTool, tool_context: dict[str, Any] | None = None):
+    """Add private purpose only to the agent-facing callable declaration.
+
+    Public MCP schemas and ordinary BoundTool functions retain their contracts.
+    Colliding domain arguments retain their names and values; only this adapter's
+    independently named argument is consumed before entering cache/domain code.
+    """
+    ordinary = _wrap_tool_callable(tool, tool_context)
+    signature = inspect.signature(ordinary)
+    purpose_name = agent_purpose_parameter_name(signature.parameters)
+    parameters = list(signature.parameters.values())
+    purpose_parameter = inspect.Parameter(purpose_name, inspect.Parameter.KEYWORD_ONLY, annotation=str)
+    position = next((i for i, parameter in enumerate(parameters) if parameter.kind is inspect.Parameter.VAR_KEYWORD), len(parameters))
+    parameters.insert(position, purpose_parameter)
+    context = tool_context if tool_context is not None else {}
+
+    def wrapper(*args, **kwargs):
+        supplied = kwargs.pop(purpose_name, None)
+        try:
+            purpose = _validate_agent_purpose(supplied, purpose_name)
+            if not isinstance(context.setdefault("tool_calls", []), list):
+                raise ValueError("Agent tool attempt trace is unavailable; the tool was not invoked.")
+        except ValueError as exc:
+            result = _tool_error_payload(tool.name, kwargs, exc)
+            lock_cm = context.get("_lock") if isinstance(context, dict) else None
+            with (lock_cm if lock_cm is not None else contextlib.nullcontext()):
+                calls = context.setdefault("tool_calls", [])
+                if isinstance(calls, list):
+                    calls.append({"tool_name": tool.name, "arguments": _json_safe_value(dict(kwargs)), "status": "failed", "ok": False})
+            return result
+        return _wrap_tool_callable(tool, context, _purpose=purpose)(*args, **kwargs)
+
+    wrapper.__name__ = ordinary.__name__
+    wrapper.__qualname__ = ordinary.__qualname__
+    wrapper.__signature__ = signature.replace(parameters=parameters)
+    wrapper.__annotations__ = {**getattr(ordinary, "__annotations__", {}), purpose_name: str}
+    # The shared agent_purpose contract is declared once in _instruction_for()
+    # instead of repeating 226 characters on all 70+ tool descriptions. Only
+    # collision-renamed parameters add a short inline pointer.
+    wrapper.__doc__ = (
+        tool.description
+        if purpose_name == "agent_purpose"
+        else f"{tool.description} [Required private audit arg {purpose_name}: short one-line purpose.]"
+    )
+    return wrapper
+
+
+def _agent_toolset_with_purpose(toolset: Any, context: dict[str, Any]) -> Any:
+    """Adapt native ADK skills without replacing their state or resource owner."""
+    from google.adk.tools.base_tool import BaseTool
+    from google.adk.tools.base_toolset import BaseToolset
+
+    class AgentPurposeTool(BaseTool):
+        def __init__(self, original):
+            super().__init__(
+                name=original.name, description=original.description,
+                is_long_running=original.is_long_running, custom_metadata=original.custom_metadata,
+                response_scheduling=original.response_scheduling,
+            )
+            self.original = original
+            if hasattr(original, "behavior"):
+                self.behavior = original.behavior
+            self._defers_response = original._defers_response
+            declaration = original._get_declaration()
+            schema = declaration.parameters_json_schema or (declaration.parameters.model_dump(mode="json", exclude_none=True) if declaration.parameters else {})
+            self.purpose_name = agent_purpose_parameter_name(schema.get("properties", {}))
+
+        def __getattr__(self, name):
+            return getattr(self.original, name)
+
+        def _get_declaration(self):
+            declaration = self.original._get_declaration().model_copy(deep=True)
+            schema = declaration.parameters_json_schema
+            if schema is None:
+                schema = declaration.parameters.model_dump(mode="json", exclude_none=True) if declaration.parameters else {"type": "object"}
+            schema = _compact_json_schema(schema)
+            props = schema.setdefault("properties", {})
+            for prop_name, prop_schema in list(props.items()):
+                if isinstance(prop_schema, dict):
+                    cleaned = {k: v for k, v in prop_schema.items() if k not in {"description", "default"}}
+                    props[prop_name] = cleaned
+            props[self.purpose_name] = {"type": "string"}
+            required = list(schema.get("required") or [])
+            if self.purpose_name not in required:
+                required.append(self.purpose_name)
+            schema["required"] = required
+            declaration.parameters = None
+            declaration.parameters_json_schema = schema
+            return declaration
+
+        async def run_async(self, *, args, tool_context):
+            arguments = dict(args)
+            supplied = arguments.pop(self.purpose_name, None)
+            context_lock = context.get("_lock") if isinstance(context, dict) else None
+            try:
+                purpose = _validate_agent_purpose(supplied, self.purpose_name)
+                with (context_lock if context_lock is not None else contextlib.nullcontext()):
+                    call = _start_agent_tool_audit(self.name, arguments, (), purpose, context)
+            except (ValueError, ToolJournalError) as exc:
+                return _tool_error_payload(self.name, arguments, exc)
+            try:
+                with agent_tool_context({**context, "tool_purpose": purpose}):
+                    result = await self.original.run_async(args=arguments, tool_context=tool_context)
+            except Exception as exc:
+                result = _tool_error_payload(self.name, arguments, exc)
+            try:
+                with (context_lock if context_lock is not None else contextlib.nullcontext()):
+                    _finish_agent_tool_audit(call, result, context, native=True)
+            except ToolJournalError as exc:
+                return _tool_error_payload(self.name, arguments, exc)
+            return result
+
+        async def check_require_confirmation(self, args, tool_context):
+            original_args = {key: value for key, value in args.items() if key != self.purpose_name}
+            return await self.original.check_require_confirmation(original_args, tool_context)
+
+        async def process_llm_request(self, *, tool_context, llm_request):
+            # Preserve native resource processing (including binary resources),
+            # but register this audited callable/declaration with the request.
+            wrapper = self
+
+            class RequestProxy:
+                def __getattr__(self, name):
+                    return getattr(llm_request, name)
+
+                def __setattr__(self, name, value):
+                    setattr(llm_request, name, value)
+
+                def append_tools(self, tools):
+                    llm_request.append_tools([wrapper if tool is wrapper.original else tool for tool in tools])
+
+            await self.original.process_llm_request(tool_context=tool_context, llm_request=RequestProxy())
+
+    class AgentPurposeToolset(BaseToolset):
+        def __init__(self):
+            # The native owner retains prefix/filter/lifecycle caches. This
+            # adapter contributes every tool that owner normally exposes.
+            super().__init__()
+            self.wrappers = {}
+
+        async def get_tools(self, readonly_context=None):
+            tools = await toolset.get_tools(readonly_context)
+            return self._wrap(tools)
+
+        async def get_tools_with_prefix(self, readonly_context=None):
+            return self._wrap(await toolset.get_tools_with_prefix(readonly_context))
+
+        def _wrap(self, tools):
+            result = []
+            for tool in tools:
+                key = id(tool)
+                if key not in self.wrappers:
+                    self.wrappers[key] = AgentPurposeTool(tool)
+                result.append(self.wrappers[key])
+            return result
+
+        async def process_llm_request(self, *, tool_context, llm_request):
+            list_skills = getattr(toolset, "_list_skills", None)
+            if callable(list_skills):
+                try:
+                    skill_names = [
+                        str(getattr(skill, "name", "") or "")
+                        for skill in list_skills()
+                        if getattr(skill, "name", None)
+                    ]
+                except Exception:
+                    skill_names = []
+                if skill_names:
+                    llm_request.append_instructions(
+                        [
+                            f"Skills: {', '.join(skill_names)}. "
+                            "Batch load_skill with Turn-1 reads; use load_skill_resource for bundled refs."
+                        ]
+                    )
+                    return
+            await toolset.process_llm_request(tool_context=tool_context, llm_request=llm_request)
+
+        def get_auth_config(self):
+            return toolset.get_auth_config()
+
+        async def close(self):
+            await toolset.close()
+
+    return AgentPurposeToolset()
 
 
 def _is_provider_safe_function_name(name: str) -> bool:
@@ -211,8 +869,206 @@ def _normalize_tool_name_typo(name: str) -> str:
     return collapsed
 
 
+def _compact_json_schema(schema: Any) -> Any:
+    """Compact Pydantic/ADK JSON schemas without changing any tool contract.
+
+    Removes redundant ``title`` metadata, drops ``"default": null`` on optional
+    fields, and simplifies single-type nullable unions ``anyOf: [T, {type: null}]``
+    to ``T`` (optional parameters are already excluded from ``required``).
+    Preserves all property names (including a property literally named ``title``),
+    types, enums, non-null defaults, descriptions, and ``required`` lists.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    node: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "title":
+            continue
+        if key == "default" and value is None:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            node["properties"] = {
+                str(prop_name): _compact_json_schema(prop_schema)
+                for prop_name, prop_schema in value.items()
+            }
+            continue
+        if key in {"items", "additionalProperties"} and isinstance(value, dict):
+            node[key] = _compact_json_schema(value)
+            continue
+        if key in {"anyOf", "oneOf", "allOf"} and isinstance(value, list):
+            node[key] = [_compact_json_schema(item) for item in value]
+            continue
+        if key == "$defs" and isinstance(value, dict):
+            node[key] = {str(k): _compact_json_schema(v) for k, v in value.items()}
+            continue
+        node[key] = value
+
+    for union_key in ("anyOf", "oneOf"):
+        variants = node.get(union_key)
+        if isinstance(variants, list):
+            non_null = [
+                item
+                for item in variants
+                if not (isinstance(item, dict) and item.get("type") == "null" and len(item) == 1)
+            ]
+            if len(non_null) == 1 and isinstance(non_null[0], dict):
+                node.pop(union_key)
+                merged = dict(non_null[0])
+                merged.update(node)
+                node = merged
+            elif len(non_null) != len(variants) and non_null:
+                node[union_key] = non_null
+    return node
+
+
+_OPTION_ONLY_PARAM_NAMES = frozenset({"expiration", "strike", "right"})
+_EQUITY_PRUNABLE_MULTI_ASSET_PARAMS = frozenset({"exchange", "quote_symbol", "asset_type", "assets_json"})
+_OPTION_PARAM_PRUNABLE_TOOLS = frozenset(
+    {
+        "account_positions",
+        "orders_open_orders",
+        "market_quote",
+        "market_last_price",
+        "market_load_history_table",
+        "orders_submit_order",
+    }
+)
+_COMPACT_ASSET_TYPE_ENUM_TOOLS = frozenset(
+    {
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices",
+        "market_historical_prices",
+        "market_load_history_table",
+        "get_indicator",
+        "get_indicators",
+        "orders_submit_order",
+    }
+)
+_BATCH_SYMBOLS_JSON_ALIAS_TOOLS = frozenset(
+    {
+        "market_quotes",
+        "market_last_prices",
+        "market_historical_prices",
+    }
+)
+
+
+def _prune_tool_declaration_schema(
+    tool_name: str,
+    schema: dict[str, Any],
+    *,
+    strip_option_params: bool = False,
+) -> dict[str, Any]:
+    """Tighten redundant schema fields on LLM tool declarations without breaking Python signatures."""
+    compacted = _compact_json_schema(schema)
+    if not isinstance(compacted, dict):
+        return compacted
+    props = compacted.get("properties")
+    if not isinstance(props, dict):
+        return compacted
+    required = set(compacted.get("required") or [])
+    new_props: dict[str, Any] = {}
+    for prop_name, prop_schema in props.items():
+        if strip_option_params and tool_name in _OPTION_PARAM_PRUNABLE_TOOLS and prop_name in _OPTION_ONLY_PARAM_NAMES and prop_name not in required:
+            continue
+        if (
+            strip_option_params
+            and tool_name in _COMPACT_ASSET_TYPE_ENUM_TOOLS
+            and prop_name in _EQUITY_PRUNABLE_MULTI_ASSET_PARAMS
+            and not (tool_name == "orders_submit_order" and prop_name == "asset_type")
+            and prop_name not in required
+        ):
+            continue
+        if (
+            strip_option_params
+            and tool_name in {"account_positions", "orders_open_orders"}
+            and prop_name == "asset_type"
+            and prop_name not in required
+        ):
+            continue
+        if (
+            strip_option_params
+            and tool_name in {"market_historical_prices", "market_load_history_table"}
+            and prop_name == "include_after_hours"
+            and prop_name not in required
+        ):
+            continue
+        if strip_option_params and tool_name in _BATCH_SYMBOLS_JSON_ALIAS_TOOLS and prop_name == "symbols_json" and "symbols" in props and prop_name not in required:
+            continue
+        if tool_name == "market_historical_prices" and prop_name in ({"chunk_size", "max_workers", "symbol"} if strip_option_params else {"chunk_size", "max_workers"}) and prop_name not in required:
+            continue
+        ps = dict(prop_schema) if isinstance(prop_schema, dict) else prop_schema
+        if isinstance(ps, dict):
+            # Python callables enforce defaults directly; omitting default metadata cuts schema tokens.
+            ps.pop("default", None)
+            # Replace the 9-value AssetTypeArg enum repeated across every market/indicator/order
+            # tool with a plain string (default='stock'); Python still validates the literal.
+            if prop_name == "asset_type" and tool_name in _COMPACT_ASSET_TYPE_ENUM_TOOLS:
+                ps.pop("enum", None)
+            elif strip_option_params and tool_name == "orders_submit_order":
+                if prop_name in {"time_in_force", "order_type"}:
+                    ps.pop("enum", None)
+                elif prop_name == "side" and isinstance(ps.get("enum"), list):
+                    ps["enum"] = [
+                        v for v in ps["enum"]
+                        if v not in {"buy_to_open", "buy_to_close", "sell_to_open", "sell_to_close"}
+                    ]
+            # Collapse verbose anyOf:[array[string], string] on batch symbol inputs to array[string]
+            # (Python still accepts a comma-separated string too).
+            variants = ps.get("anyOf")
+            if isinstance(variants, list) and len(variants) == 2:
+                arr = next((v for v in variants if isinstance(v, dict) and v.get("type") == "array"), None)
+                s_item = next((v for v in variants if isinstance(v, dict) and v.get("type") == "string"), None)
+                if arr is not None and s_item is not None:
+                    ps = {**arr, **{k: v for k, v in ps.items() if k != "anyOf"}}
+        new_props[prop_name] = ps
+    compacted["properties"] = new_props
+    return compacted
+
+
+def _build_compact_function_tool(
+    function_tool_type: Any,
+    wrapper: Any,
+    *,
+    strip_option_params: bool = False,
+) -> Any:
+    """Instantiate ADK FunctionTool with a compacted parameter JSON schema."""
+    tool = function_tool_type(wrapper)
+    get_decl = getattr(tool, "_get_declaration", None)
+    if not callable(get_decl):
+        return tool
+    original_get_declaration = get_decl
+    tool_name = str(getattr(wrapper, "__name__", "") or "")
+
+    def _compact_declaration():
+        decl = original_get_declaration()
+        if decl is None:
+            return None
+        schema = getattr(decl, "parameters_json_schema", None)
+        if isinstance(schema, dict):
+            decl = decl.model_copy(deep=True) if hasattr(decl, "model_copy") else decl
+            decl.parameters_json_schema = _prune_tool_declaration_schema(
+                tool_name,
+                schema,
+                strip_option_params=strip_option_params,
+            )
+        return decl
+
+    try:
+        tool._get_declaration = _compact_declaration
+    except Exception:
+        pass
+    return tool
+
+
 def _function_tools_with_name_aliases(
-    function_tool_type: Any, bound_tools: Sequence[BoundTool], tool_context: dict[str, Any] | None = None
+    function_tool_type: Any,
+    bound_tools: Sequence[BoundTool],
+    tool_context: dict[str, Any] | None = None,
+    *,
+    strip_option_params: bool | None = None,
 ) -> list[Any]:
     """Register only provider-safe canonical tool names.
 
@@ -221,14 +1077,25 @@ def _function_tools_with_name_aliases(
     ``function_declarations`` because names with spaces are rejected with 400
     INVALID_ARGUMENT and abort the entire agent run.
     """
+    if strip_option_params is None:
+        has_options_tools = any(
+            t.name.startswith("options_") or t.name == "orders_submit_multileg" for t in bound_tools
+        )
+        strip_option_params = len(bound_tools) >= 10 and not has_options_tools
     tools: list[Any] = []
     seen_names: set[str] = set()
     for bound in bound_tools:
-        wrapper = _wrap_tool_callable(bound, tool_context)
+        wrapper = _wrap_agent_tool_callable(bound, tool_context)
         canonical = wrapper.__name__
         if canonical in seen_names or not _is_provider_safe_function_name(canonical):
             continue
-        tools.append(function_tool_type(wrapper))
+        tools.append(
+            _build_compact_function_tool(
+                function_tool_type,
+                wrapper,
+                strip_option_params=strip_option_params,
+            )
+        )
         seen_names.add(canonical)
     return tools
 
@@ -474,11 +1341,19 @@ class RuntimeRequest:
     bound_tools: list[BoundTool]
     include_builtin_skills: bool = True
     builtin_skill_fingerprint: str | None = None
+    builtin_skill_names: tuple[str, ...] | None = None
     model_call_id: str | None = None
     provider_prompt_cache_key: str | None = None
     model_request_timeout_seconds: float | None = None
     run_timeout_seconds: float | None = None
     max_output_tokens: int | None = None
+    reasoning_effort: str | None = None
+    # Optional caller-owned budget (release evals). No provider credentials or
+    # account caps are modified. Each continuation gets a separate reservation.
+    model_call_budget: Any | None = None
+    # Private synchronous append owner supplied by the caller (e.g. MemoryStore).
+    # Only bounded intent/status and original-argument hash enter this callback.
+    tool_journal_callback: Callable[[dict[str, Any]], None] | None = None
 
 
 _LITELLM_CONFIGURED = False
@@ -576,6 +1451,53 @@ _BILLING_BODY_KEYWORDS = (
 )
 
 
+class AgentModelUnavailableError(RuntimeError):
+    """The provider no longer serves the model the strategy named.
+
+    Raised in place of the provider's raw "not found" error so the message
+    names the model and the fix. The original error is kept as ``__cause__``.
+    """
+
+    code = "model_unavailable"
+
+    def __init__(self, message: str, *, model: str) -> None:
+        super().__init__(message)
+        self.model = model
+
+
+def _model_unavailable_error(model: Any, exc: BaseException) -> AgentModelUnavailableError | None:
+    """Return a clear error when ``exc`` is a provider rejecting the model name itself."""
+
+    status = None
+    for attr in ("status_code", "http_status", "code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            status = value
+            break
+    if status != 404 and "NotFound" not in exc.__class__.__name__:
+        return None
+    message = str(exc).lower()
+    name = str(model or "").strip()
+    bare = name.split("/")[-1].lower()
+    if not bare or bare not in message:
+        return None
+    from .model_aliases import suggested_alias_for
+
+    alias = suggested_alias_for(name)
+    fix = (
+        f'Use the family alias "{alias}" so the strategy always gets the current model, '
+        "or pick a current model id from the provider."
+        if alias
+        else "Pick a current model id from the provider, or a family alias such as "
+        '"gemini-pro", "claude-sonnet" or "gpt".'
+    )
+    return AgentModelUnavailableError(
+        f'The AI provider no longer serves the model "{name}" (it may have been retired). {fix} '
+        "See the LumiBot docs page on choosing a model.",
+        model=name,
+    )
+
+
 def _classify_agent_error(exc: BaseException) -> str:
     """Map an exception raised by the AI agent stack to a bucket.
 
@@ -587,6 +1509,30 @@ def _classify_agent_error(exc: BaseException) -> str:
     exc_name = exc.__class__.__name__
     message = str(exc)
     message_lower = message.lower()
+    typed_code = str(getattr(exc, "code", "") or "").strip().lower()
+
+    # Managed-gateway errors retain a machine-readable cause even though the
+    # public message is deliberately sanitized. Honor that cause before the
+    # gateway's HTTP 502/503 envelope would incorrectly make every failure look
+    # transient. Hard quota/billing failures and invalid provider contracts are
+    # actionable backtest failures, not valid no-op trading decisions.
+    if typed_code == "provider_quota_exhausted":
+        return "billing"
+    if typed_code in {"subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable"}:
+        return "billing"
+    if typed_code == "eval_call_limit_exceeded":
+        return "config"
+    if typed_code in {
+        "protocol_integrity_error",
+        "subscription_stream_incomplete",
+        "subscription_history_conflict",
+        "subscription_call_id_missing",
+    }:
+        return "config"
+    if typed_code in {"provider_auth_failed", "unauthorized", "renewal_failed"}:
+        return "auth"
+    if typed_code in {"provider_not_configured", "invalid_request", "model_unavailable"}:
+        return "config"
 
     # HTTP status code if the provider SDK attached one.
     status_code = None
@@ -629,6 +1575,11 @@ def _classify_agent_error(exc: BaseException) -> str:
         if 500 <= status_code < 600:
             return "transient"
 
+    # Streaming Responses failures can carry a sanitized machine reason without
+    # an HTTP status. Preserve explicit HTTP/auth/quota/integrity boundaries above.
+    if typed_code == "server_error":
+        return "transient"
+
     # Message substring fallback for providers that don't use standard class names.
     lower_exc = exc_name.lower()
     if any(kw in lower_exc for kw in ("auth", "permission", "unauthorized", "apikey")):
@@ -645,6 +1596,78 @@ def _classify_agent_error(exc: BaseException) -> str:
         return "config"
 
     return "unknown"
+
+
+_RATE_LIMIT_CLASS_NAMES = {"RateLimitError", "ResourceExhausted", "TooManyRequests", "ResourceExhaustedError"}
+_RETRY_AFTER_MESSAGE_PATTERN = re.compile(
+    r"(?:try again|retry)\s+(?:in|after)\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?)\b",
+    re.IGNORECASE,
+)
+_RETRY_DELAY_FIELD_PATTERN = re.compile(r"retry_?delay[\"']?\s*[:=]\s*[\"']?([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    """True for a provider rate limit (HTTP 429), not a quota/billing exhaustion."""
+    if _classify_agent_error(exc) not in ("transient", "unknown"):
+        return False
+    if exc.__class__.__name__ in _RATE_LIMIT_CLASS_NAMES:
+        return True
+    # BotSpot's managed AI gateway already retried the provider's 429 and answers
+    # 503 with this code once its own bounded retries are used up.
+    if str(getattr(exc, "code", "") or "").strip().lower() == "provider_rate_limited":
+        return True
+    for attr in ("status_code", "http_status", "code", "status"):
+        value = getattr(exc, attr, None)
+        if value == 429 or str(value).strip() == "429":
+            return True
+    message = str(exc).lower()
+    return "rate limit" in message or "rate_limit" in message or "resource_exhausted" in message or "too many requests" in message
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Read how long the provider asked us to wait (Retry-After header or message)."""
+    candidates: list[Any] = [getattr(exc, "retry_after", None)]
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        try:
+            ms_value = headers.get("retry-after-ms")
+            if ms_value is not None:
+                return max(float(ms_value) / 1000.0, 0.0)
+        except Exception:
+            pass
+        try:
+            candidates.append(headers.get("retry-after"))
+        except Exception:
+            pass
+    for value in candidates:
+        if value is None:
+            continue
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            # RFC 9110 also allows an HTTP-date ("Wed, 21 Oct 2026 07:28:00 GMT").
+            try:
+                from email.utils import parsedate_to_datetime
+
+                when = parsedate_to_datetime(str(value))
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                return max((when - datetime.now(timezone.utc)).total_seconds(), 0.0)
+            except Exception:
+                continue
+        if seconds >= 0:
+            return seconds
+    message = str(exc)
+    match = _RETRY_AFTER_MESSAGE_PATTERN.search(message)
+    if match:
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        return amount / 1000.0 if unit.startswith("m") else amount
+    match = _RETRY_DELAY_FIELD_PATTERN.search(message)
+    if match:
+        return float(match.group(1))
+    return None
 
 
 def _configure_litellm_quietly() -> None:
@@ -746,15 +1769,31 @@ DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS = 20_000
 MODEL_CONTEXT_LIMIT_PREFIXES: tuple[tuple[str, int, int], ...] = (
     ("anthropic/claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("claude-", 200_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("deepseek/deepseek-v4-", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("gemini-3.1", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("deepseek/deepseek-v4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("google/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gemini-4", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("google/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("models/gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gemini-3", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-2.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gemini-1.5", 1_048_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("openai/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("chatgpt/gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("gpt-6", 922_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("openai/gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     ("gpt-4.1", 1_047_576, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("xai/grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
-    ("grok-4.20", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("xai/grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
+    ("grok-4", 2_000_000, DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
 )
+
+
+def _matches_model_prefix(lower_model: str, prefix: str) -> bool:
+    if not lower_model.startswith(prefix):
+        return False
+    if prefix.endswith(("-", ".", "/")) or len(lower_model) == len(prefix):
+        return True
+    return lower_model[len(prefix)] in ("-", ".", "/")
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -775,12 +1814,89 @@ def _model_context_limit_entry(model: Any) -> tuple[int, int] | None:
     if not lower:
         return None
     for prefix, token_limit, string_limit in MODEL_CONTEXT_LIMIT_PREFIXES:
-        if lower.startswith(prefix):
+        if _matches_model_prefix(lower, prefix):
             return token_limit, string_limit
     return (
         _positive_int_env("LUMIBOT_AGENT_DEFAULT_CONTEXT_LIMIT_TOKENS", DEFAULT_MODEL_CONTEXT_LIMIT_TOKENS),
         _positive_int_env("LUMIBOT_AGENT_DEFAULT_CONTEXT_STRING_LIMIT_CHARS", DEFAULT_MODEL_CONTEXT_STRING_LIMIT_CHARS),
     )
+
+
+# Output-token limits (2026-10-07, customer investigation). Every agent call used to
+# send max_output_tokens=65535 whatever the model, which is 4x what openai/gpt-4o
+# can produce (16,384). Rob's rule: send no output length by default and let the
+# model answer as long as it needs. Only providers that require one (Anthropic's
+# max_tokens) get it, set to that model's real limit. An explicit value from the
+# strategy is honored, capped at the model's real limit.
+# Used only when an Anthropic model is missing from LiteLLM's registry (all
+# current Claude models allow at least this many output tokens).
+_ANTHROPIC_UNKNOWN_MODEL_OUTPUT_TOKENS = 32_000
+_MODEL_OUTPUT_LIMIT_CACHE: dict[str, int | None] = {}
+
+
+def _model_max_output_tokens(model: Any) -> int | None:
+    """Return the model's published output-token limit, or None when unknown."""
+    if not isinstance(model, str) or not model.strip():
+        return None
+    name = model.strip()
+    if name in _MODEL_OUTPUT_LIMIT_CACHE:
+        return _MODEL_OUTPUT_LIMIT_CACHE[name]
+    limit: int | None = None
+    # chatgpt/ selects our OAuth transport, not LiteLLM's separate login provider.
+    # Metadata resolution must not authenticate or change the inference model.
+    metadata_name = "openai/" + name.split("/", 1)[1] if name.startswith("chatgpt/") else name
+    bare = metadata_name[len("openai/"):] if metadata_name.startswith("openai/") else metadata_name
+    gpt6 = _OPENAI_GPT6_MODEL_INFO.get(bare)
+    if gpt6 is not None:
+        limit = int(gpt6["max_output_tokens"])
+    else:
+        candidates = [metadata_name]
+        if _is_native_gemini_model(name):
+            bare_gemini = name.split("/", 1)[-1] if name.startswith("models/") else name
+            candidates = [f"gemini/{bare_gemini}", bare_gemini]
+        try:
+            import litellm
+
+            for candidate in candidates:
+                try:
+                    info = litellm.get_model_info(candidate)
+                except Exception:
+                    continue
+                value = info.get("max_output_tokens") or info.get("max_tokens")
+                if isinstance(value, (int, float)) and value > 0:
+                    limit = int(value)
+                    break
+        except Exception:
+            limit = None
+    _MODEL_OUTPUT_LIMIT_CACHE[name] = limit
+    return limit
+
+
+def _model_requires_max_output_tokens(model: Any) -> bool:
+    """Providers whose API rejects a request without an output limit (Anthropic)."""
+    if not isinstance(model, str):
+        return False
+    lower = model.strip().lower()
+    return lower.startswith("anthropic/") or "claude" in lower
+
+
+def _effective_max_output_tokens(model: Any, requested: Any) -> int | None:
+    """Output-token limit to send, or None to send none (the model decides).
+
+    Explicit values are capped at the model's real limit. With no explicit value
+    only providers that require a limit get one: the model's real limit.
+    """
+    limit = _model_max_output_tokens(model)
+    if requested is not None:
+        try:
+            parsed = int(requested)
+        except (TypeError, ValueError):
+            parsed = 0
+        if parsed > 0:
+            return min(parsed, limit) if limit is not None else parsed
+    if _model_requires_max_output_tokens(model):
+        return limit if limit is not None else _ANTHROPIC_UNKNOWN_MODEL_OUTPUT_TOKENS
+    return None
 
 
 def _model_context_limit_tokens(model: Any) -> int | None:
@@ -901,26 +2017,6 @@ def _replace_function_response_payload(part: Any, message: str) -> bool:
         return False
 
 
-def _prune_tool_response_for_context_window(
-    tool_response: Any, *, tool_name: str | None, max_chars: int = 4_000
-) -> Any | None:
-    response_chars = _serialized_content_length(tool_response)
-    if response_chars <= max_chars:
-        return None
-    serialized = json.dumps(_json_safe_value(tool_response), sort_keys=True, default=str)
-    return {
-        "lumibot_tool_result_pruned": True,
-        "tool_name": tool_name,
-        "original_chars": response_chars,
-        "excerpt": _truncate_preserving_edges(serialized, max_chars, label=f"tool_response.{tool_name or 'unknown'}"),
-        "message": (
-            "Tool response was shortened by Lumibot before sending it back to this model "
-            "because the provider context window would otherwise be exceeded. Call a targeted tool "
-            "again if more detail is required."
-        ),
-    }
-
-
 def _prune_request_contents_for_context_window(
     contents: list[Any],
     *,
@@ -1023,6 +2119,55 @@ def _strip_thought_parts_from_litellm_request(llm_request: Any) -> None:
         llm_request.contents = updated
 
 
+# OpenAI pricing and limits, checked 2026-09-23:
+# https://platform.openai.com/docs/models/gpt-6-luna
+# LiteLLM 1.83 has no GPT-6 entry, so without this it rejects reasoning_effort
+# and never bridges tool calls with reasoning to the Responses API, which
+# OpenAI requires for GPT-6 function calling when reasoning is on.
+_OPENAI_GPT6_MODEL_INFO: dict[str, dict[str, Any]] = {
+    "gpt-6-luna": {
+        "litellm_provider": "openai",
+        "mode": "responses",
+        "max_input_tokens": 922_000,
+        "max_output_tokens": 128_000,
+        "max_tokens": 128_000,
+        "input_cost_per_token": 0.10e-6,
+        "cache_read_input_token_cost": 0.01e-6,
+        "cache_creation_input_token_cost": 0.125e-6,
+        "output_cost_per_token": 0.50e-6,
+        "supports_function_calling": True,
+        "supports_parallel_function_calling": True,
+        "supports_tool_choice": True,
+        "supports_reasoning": True,
+        "supports_prompt_caching": True,
+        "supports_response_schema": True,
+    },
+}
+
+
+def _is_priced_openai_gpt6_model(model: Any) -> bool:
+    """True for a GPT-6 model whose pricing and limits are registered above."""
+    name = str(model or "").strip()
+    if name.startswith("openai/"):
+        name = name[len("openai/"):]
+    return name in _OPENAI_GPT6_MODEL_INFO
+
+
+def _register_openai_gpt6_models() -> None:
+    import litellm
+
+    entries: dict[str, dict[str, Any]] = {}
+    for name, info in _OPENAI_GPT6_MODEL_INFO.items():
+        entries[name] = dict(info)
+        entries[f"openai/{name}"] = dict(info)
+    litellm.register_model(entries)
+
+
+def _is_openai_gpt6_model(lower_model: str) -> bool:
+    bare = lower_model.removeprefix("openai/").removeprefix("chatgpt/")
+    return bare == "gpt-6" or bare.startswith(("gpt-6-", "gpt-6."))
+
+
 def _is_native_gemini_model(model: Any) -> bool:
     if not isinstance(model, str):
         return False
@@ -1035,6 +2180,8 @@ def _resolve_model_for_adk(
     *,
     prompt_cache_key: str | None = None,
     model_request_timeout_seconds: float | None = None,
+    reasoning_effort: str | None = None,
+    disable_provider_retries: bool = False,
 ) -> Any:
     # Native Gemini IDs take ADK's fast path as plain strings. Any other
     # provider prefix (e.g. "openai/...", "xai/...", "anthropic/...") is
@@ -1043,10 +2190,44 @@ def _resolve_model_for_adk(
     if not isinstance(model, str):
         return model
     lower = model.strip().lower()
-    from lumibot.components.agents.managed_gateway import managed_gateway_available_for, managed_gateway_model
+    if lower.startswith("chatgpt/"):
+        from .chatgpt_auth import profile_path
+        from .chatgpt_llm import ChatGPTPlanLlm
+
+        slug = model.removeprefix("chatgpt/")
+        if not slug or "/" in slug:
+            raise ValueError("Use chatgpt/<slug> from the signed-in model catalog")
+        _configure_litellm_quietly()
+        _register_openai_gpt6_models()
+        kwargs = {}
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+            kwargs["allowed_openai_params"] = ["reasoning_effort"]
+        if prompt_cache_key:
+            kwargs["prompt_cache_key"] = prompt_cache_key
+        timeout = _coerce_positive_timeout_seconds(model_request_timeout_seconds)
+        # Preserve disabled timeouts instead of restoring the transport default.
+        kwargs["timeout"] = timeout
+        return ChatGPTPlanLlm(model="openai/responses/" + slug, profile=profile_path(), **kwargs)
+    from lumibot.components.agents.managed_gateway import (
+        managed_gateway_available_for,
+        managed_gateway_model,
+    )
+    from lumibot.components.agents.model_aliases import managed_model_name, resolve_model_alias
 
     if managed_gateway_available_for(model):
-        return managed_gateway_model(model)
+        # The gateway resolves family aliases itself; send them provider-qualified.
+        return managed_gateway_model(
+            managed_model_name(model),
+            reasoning_effort=reasoning_effort,
+            model_request_timeout_seconds=_coerce_positive_timeout_seconds(model_request_timeout_seconds),
+        )
+    # With the user's own provider key, a family alias ("gemini-pro",
+    # "claude-opus", "gpt") becomes the family's current exact model id.
+    resolved_alias = resolve_model_alias(model)
+    if resolved_alias != model:
+        model = resolved_alias
+        lower = model.strip().lower()
     if _is_native_gemini_model(model):
         return model
     if lower.startswith("xai/"):
@@ -1089,11 +2270,330 @@ def _resolve_model_for_adk(
         elif lower.startswith("xai/"):
             # xAI recommends x-grok-conv-id for Chat Completions cache routing.
             kwargs["headers"] = {"x-grok-conv-id": prompt_cache_key}
+    if lower.startswith("openai/") and _is_openai_gpt6_model(lower):
+        _register_openai_gpt6_models()
+    if reasoning_effort is not None:
+        kwargs["reasoning_effort"] = reasoning_effort
+        if lower.startswith("openai/"):
+            kwargs["allowed_openai_params"] = ["reasoning_effort"]
+    if disable_provider_retries:
+        # Budgeted eval calls: a retry below ADK's callbacks would bypass the
+        # per-call spending reservation, so each attempt must go through it.
+        kwargs["num_retries"] = 0
+        kwargs["max_retries"] = 0
     model_type = CerebrasLiteLlm if lower.startswith("cerebras/") else LiteLlm
     return model_type(model=model, **kwargs)
 
 
+_BROKER_MUTATING_TOOLS = frozenset(
+    {
+        "orders_submit_order",
+        "orders_submit_orders",
+        "orders_submit_multileg",
+        "orders_cancel_order",
+        "orders_modify_order",
+        "prediction_submit_order",
+    }
+)
+
+
+def _trading_mutation_tool_names(request: Any) -> set[str]:
+    # Audit records retain BoundTool.name even when the model-facing name is
+    # normalized or aliased. Keep legacy order names for older request records.
+    return set(_BROKER_MUTATING_TOOLS) | {
+        tool.name
+        for tool in getattr(request, "bound_tools", ())
+        if (tool.metadata or {}).get("mutates_trading")
+    }
+
+
+def _attempt_tool_call_log(request: Any) -> list[dict[str, Any]]:
+    """Per-attempt tool-call list shared between run() and _run_async()."""
+    calls = getattr(request, "_attempt_tool_calls", None)
+    if not isinstance(calls, list):
+        calls = []
+        try:
+            request._attempt_tool_calls = calls
+        except Exception:
+            pass
+    return calls
+
+
+def _attempt_touched_broker(request: Any) -> bool:
+    calls = getattr(request, "_attempt_tool_calls", None)
+    if not isinstance(calls, list):
+        return False
+    mutations = _trading_mutation_tool_names(request)
+    return any(isinstance(call, dict) and call.get("tool_name") in mutations for call in calls)
+
+
+def _fmt_money(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return "n/a"
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(num):
+        return "n/a"
+    return f"${num:,.2f}"
+
+
+def _fmt_qty(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return "?"
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(num):
+        return "?"
+    if abs(num - round(num)) < 1e-6:
+        return str(int(round(num)))
+    return f"{num:.4g}"
+
+
+def build_compact_state_snapshot(
+    runtime_context: dict[str, Any] | None,
+    *,
+    max_tokens: int = 400,
+) -> str:
+    """Build a crisp, bounded (<= max_tokens) Turn-1 state header from runtime_context.
+
+    Eliminates wasted Turn-1 round trips to account_portfolio, account_positions,
+    orders_open_orders, and benchmark quotes while strictly respecting live vs.
+    backtest completeness semantics.
+    """
+    if not isinstance(runtime_context, dict) or not runtime_context:
+        return ""
+    mode = str(runtime_context.get("mode") or "live").strip().lower()
+    is_backtest = mode == "backtesting"
+    snap = runtime_context.get("account_snapshot") if isinstance(runtime_context.get("account_snapshot"), dict) else {}
+    acct = runtime_context.get("account") if isinstance(runtime_context.get("account"), dict) else {}
+    clock = runtime_context.get("market_clock") if isinstance(runtime_context.get("market_clock"), dict) else {}
+    benchmark = runtime_context.get("benchmark") if isinstance(runtime_context.get("benchmark"), dict) else None
+
+    acct_complete = bool(snap.get("account_complete"))
+    pos_complete = bool(snap.get("positions_complete"))
+    ord_complete = bool(snap.get("open_orders_complete"))
+    all_complete = acct_complete and pos_complete and ord_complete
+
+    if is_backtest:
+        header = (
+            "Turn-1 State Snapshot (frozen backtest clock; authoritative when complete=true; "
+            "do not re-fetch cash, positions, open orders, or benchmark unless an order mutates state or complete=false):"
+        )
+    else:
+        header = (
+            "Turn-1 State Snapshot (live; do not re-fetch cash/benchmark unless stale or complete=false; "
+            "re-check positions/open orders when live fill freshness matters):"
+        )
+
+    dt_str = str(runtime_context.get("current_datetime") or "unknown")
+    tz_str = str(runtime_context.get("timezone") or "")
+    market_str = str(runtime_context.get("market") or "")
+    clock_open = clock.get("is_open")
+    meta_parts = [f"date={dt_str}"]
+    if tz_str:
+        meta_parts.append(f"tz={tz_str}")
+    meta_parts.append(f"mode={mode}")
+    if market_str:
+        meta_parts.append(f"market={market_str}")
+    if clock_open is not None:
+        meta_parts.append(f"clock_open={str(bool(clock_open)).lower()}")
+
+    acct_parts = [
+        f"cash={_fmt_money(acct.get('cash'))}",
+        f"equity={_fmt_money(acct.get('portfolio_value'))}",
+    ]
+    if benchmark and benchmark.get("symbol"):
+        b_sym = str(benchmark["symbol"]).upper()
+        b_px = benchmark.get("price")
+        if b_px is not None:
+            acct_parts.append(f"benchmark={b_sym} {_fmt_money(b_px)}")
+        else:
+            acct_parts.append(f"benchmark={b_sym}")
+    pos_total = int(snap.get("positions_total") or 0)
+    pos_inc = int(snap.get("positions_included") or 0)
+    ord_total = int(snap.get("open_orders_total") or 0)
+    ord_inc = int(snap.get("open_orders_included") or 0)
+    acct_parts.append(
+        f"complete={str(all_complete).lower()} (pos={pos_inc}/{pos_total}, open_orders={ord_inc}/{ord_total})"
+    )
+
+    raw_positions = runtime_context.get("positions") if isinstance(runtime_context.get("positions"), list) else []
+    non_cash_rows: list[tuple[float, str]] = []
+    for pos in raw_positions:
+        if not isinstance(pos, dict):
+            continue
+        asset = pos.get("asset") if isinstance(pos.get("asset"), dict) else {}
+        sym = str(asset.get("symbol") or pos.get("symbol") or "?").upper()
+        outcome = str(asset.get("outcome") or "").strip().upper()
+        sym_display = f"{sym}({outcome})" if outcome else sym
+        asset_type = str(asset.get("asset_type") or asset.get("type") or "").lower()
+        if sym == "USD" and asset_type in {"forex", "cash", ""}:
+            continue
+        qty = pos.get("quantity")
+        px = pos.get("current_price") or pos.get("avg_fill_price")
+        mv = pos.get("market_value")
+        try:
+            q_f = float(qty) if qty is not None else 0.0
+        except (TypeError, ValueError):
+            q_f = 0.0
+        try:
+            p_f = float(px) if px is not None else None
+        except (TypeError, ValueError):
+            p_f = None
+        try:
+            mv_f = float(mv) if mv is not None else (q_f * p_f if p_f is not None else 0.0)
+        except (TypeError, ValueError):
+            mv_f = 0.0
+        if p_f is not None and math.isfinite(p_f):
+            label = f"{sym_display}:{_fmt_qty(q_f)}@{p_f:.2f}"
+        else:
+            label = f"{sym_display}:{_fmt_qty(q_f)}"
+        non_cash_rows.append((abs(mv_f), label))
+    non_cash_rows.sort(key=lambda item: item[0], reverse=True)
+    max_pos_items = 10
+    if non_cash_rows:
+        shown = [label for _, label in non_cash_rows[:max_pos_items]]
+        remaining = len(non_cash_rows) - len(shown) + int(snap.get("positions_omitted") or 0)
+        pos_line = "positions: " + ", ".join(shown) + (f" (+{remaining} more)" if remaining > 0 else "")
+    else:
+        pos_line = "positions: none"
+
+    raw_orders = runtime_context.get("open_orders") if isinstance(runtime_context.get("open_orders"), list) else []
+    max_ord_items = 6
+    if raw_orders:
+        ord_labels: list[str] = []
+        for order in raw_orders[:max_ord_items]:
+            if not isinstance(order, dict):
+                continue
+            asset = order.get("asset") if isinstance(order.get("asset"), dict) else {}
+            sym = str(asset.get("symbol") or order.get("symbol") or "?").upper()
+            outcome = str(asset.get("outcome") or "").strip().upper()
+            sym_display = f"{sym}({outcome})" if outcome else sym
+            side = str(order.get("side") or "").lower()
+            qty = _fmt_qty(order.get("quantity"))
+            status = str(order.get("status") or "").lower()
+            ord_labels.append(f"{side} {qty} {sym_display}({status})")
+        remaining_ord = max(len(raw_orders) - len(ord_labels), 0) + int(snap.get("open_orders_omitted") or 0)
+        ord_line = "open_orders: " + ", ".join(ord_labels) + (f" (+{remaining_ord} more)" if remaining_ord > 0 else "")
+    else:
+        ord_line = "open_orders: none"
+
+    lines = [header, " | ".join(meta_parts), " | ".join(acct_parts), pos_line, ord_line]
+    text = "\n".join(lines)
+    # Hard character safety cap (~3 chars/token conservative bound) so snapshot
+    # never exceeds max_tokens even with unusually long symbols or descriptions.
+    max_chars = max(int(max_tokens) * 3, 240)
+    if len(text) > max_chars:
+        text = text[: max_chars - 3] + "..."
+    return text
+
+
+def _strip_none_recursive(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _strip_none_recursive(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_strip_none_recursive(item) for item in value]
+    return value
+
+
+def _compact_runtime_context_for_prompt(
+    runtime_context: dict[str, Any],
+    *,
+    snapshot_included: bool = False,
+) -> dict[str, Any]:
+    """Strip redundant null/empty/historical bloat from Runtime Context JSON for Turn-1 prompts."""
+    if not isinstance(runtime_context, dict):
+        return runtime_context
+    compact: dict[str, Any] = {}
+    if not snapshot_included:
+        for key in ("agent_name", "mode", "current_datetime", "timezone", "strategy_name", "market", "account", "benchmark"):
+            if runtime_context.get(key) is not None:
+                compact[key] = _strip_none_recursive(runtime_context[key])
+    clock = runtime_context.get("market_clock")
+    if isinstance(clock, dict):
+        compact_clock = {
+            k: v for k, v in clock.items()
+            if k in {"seconds_to_open", "seconds_to_close"} and v is not None
+        }
+        if not snapshot_included and "is_open" in clock:
+            compact_clock["is_open"] = clock["is_open"]
+        if compact_clock:
+            compact["market_clock"] = compact_clock
+    snap = runtime_context.get("account_snapshot")
+    if isinstance(snap, dict):
+        all_complete = bool(
+            snap.get("account_complete") and snap.get("positions_complete") and snap.get("open_orders_complete")
+        )
+        has_omitted = bool(snap.get("positions_omitted") or snap.get("open_orders_omitted"))
+        if not snapshot_included or not all_complete or has_omitted:
+            compact_snap = {
+                k: v for k, v in snap.items()
+                if k in {"account_complete", "positions_complete", "open_orders_complete"}
+                or (k in {"positions_total", "open_orders_total", "positions_omitted", "open_orders_omitted"} and v)
+            }
+            if compact_snap:
+                compact["account_snapshot"] = compact_snap
+    positions = runtime_context.get("positions")
+    if isinstance(positions, list) and positions:
+        compact["positions"] = [_strip_none_recursive(pos) for pos in positions]
+    open_orders = runtime_context.get("open_orders")
+    if isinstance(open_orders, list) and open_orders:
+        compact_open: list[dict[str, Any]] = []
+        for order in open_orders:
+            if not isinstance(order, dict):
+                continue
+            item = {k: v for k, v in order.items() if k not in {"decision_journal", "decision_provenance"} and v is not None}
+            compact_open.append(_strip_none_recursive(item))
+        if compact_open:
+            compact["open_orders"] = compact_open
+    recent_orders = runtime_context.get("recent_orders")
+    if isinstance(recent_orders, list) and recent_orders:
+        trimmed_orders: list[dict[str, Any]] = []
+        for order in recent_orders[-3:]:
+            if not isinstance(order, dict):
+                continue
+            asset = order.get("asset") if isinstance(order.get("asset"), dict) else {}
+            trimmed = {
+                "id": order.get("identifier"),
+                "symbol": asset.get("symbol") or order.get("symbol"),
+                "side": order.get("side"),
+                "qty": order.get("quantity"),
+                "status": order.get("status"),
+                "avg_fill_price": order.get("avg_fill_price"),
+            }
+            trimmed_orders.append({k: v for k, v in trimmed.items() if v is not None})
+        if trimmed_orders:
+            compact["recent_orders"] = trimmed_orders
+    recent_trades = runtime_context.get("recent_trades")
+    if isinstance(recent_trades, list) and recent_trades:
+        trimmed_trades: list[dict[str, Any]] = []
+        for trade in recent_trades[-3:]:
+            if not isinstance(trade, dict):
+                continue
+            trimmed = {
+                k: trade[k]
+                for k in ("time", "symbol", "side", "filled_quantity", "price", "status")
+                if trade.get(k) is not None
+            }
+            if trimmed:
+                trimmed_trades.append(trimmed)
+        if trimmed_trades:
+            compact["recent_trades"] = trimmed_trades
+    rules = runtime_context.get("strategy_rules")
+    if isinstance(rules, dict):
+        doc = rules.get("document")
+        if isinstance(doc, dict) and doc.get("rules"):
+            compact["strategy_rules"] = rules
+    return compact
+
+
 class GoogleADKRuntime:
+    agent_tool_contract = "private-purpose-audit-v1"
+
     def __init__(self, mcp_servers: list[MCPServer] | None = None) -> None:
         self.mcp_servers = mcp_servers or []
         self._llm_agent_type: type[Any] | None = None
@@ -1126,19 +2626,25 @@ class GoogleADKRuntime:
 
     @staticmethod
     def _maybe_build_gemini_thinking_planner(model: Any, genai_types: Any) -> Any | None:
-        """Gemini 3 thought text only shows up when ADK thinking is enabled via
-        BuiltInPlanner, not GenerateContentConfig.
+        """Gemini 3+ (including Gemini 4 Neon/Argon and future thinking models) thought text
+        only shows up when ADK thinking is enabled via BuiltInPlanner, not GenerateContentConfig.
 
-        BotSpot already uses this path successfully. LumiBot originally tried to
-        set `ThinkingConfig(include_thoughts=True)` inside
+        LumiBot originally tried to set `ThinkingConfig(include_thoughts=True)` inside
         `GenerateContentConfig`, which still yielded thought token counts but not
-        explicit thought parts in normalized events. This helper mirrors the
-        BotSpot pattern so real thought parts can flow through `_normalize_event`.
+        explicit thought parts in normalized events. Using BuiltInPlanner allows real
+        thought parts to flow through `_normalize_event`.
         """
         if not isinstance(model, str):
             return None
         lower_model = model.strip().lower()
-        if not lower_model.startswith("gemini-3"):
+        for prefix in ("google/", "models/"):
+            if lower_model.startswith(prefix):
+                lower_model = lower_model[len(prefix):]
+        # Exclude specialized non-thinking Gemini endpoints (decisions, embeddings).
+        if not lower_model.startswith("gemini-") or "decision" in lower_model or "embedding" in lower_model:
+            return None
+        match = re.match(r"^gemini-(\d+)(?:[.\-]|$)", lower_model)
+        if not match or int(match.group(1)) < 3:
             return None
         thinking_config_type = getattr(genai_types, "ThinkingConfig", None)
         if thinking_config_type is None:
@@ -1157,16 +2663,26 @@ class GoogleADKRuntime:
             return None
 
     def _instruction_for(self, request: RuntimeRequest) -> str:
-        lines = [request.system_prompt.strip()]
-        lines.append("")
-        lines.append("General rules:")
-        lines.append("- Use tools for structured data and trading actions.")
+        lines = [request.system_prompt.strip(), "", "Rules:"]
+        lines.append(
+            "- For explicit actions, verify the stated conditions and then invoke the action tool. "
+            "Do not invent new acceptance thresholds. Preserve discretion when the user requests analysis or delegates the choice."
+        )
+        lines.append(
+            "- Report submission only after its action tool succeeds and returns the action's identifier. "
+            "Report fills only from observed status or position evidence."
+        )
         if request.bound_tools:
-            tool_names = ", ".join(sorted(tool.name for tool in request.bound_tools))
-            lines.append(f"- Available tool names for this run: {tool_names}.")
-            lines.append("- Only call tool names that appear in the available tool list for this run.")
-        lines.append("- Use DuckDB for time-series analysis when historical tables are available.")
-        lines.append("- Return a short final summary after you finish using tools.")
+            if len(request.bound_tools) <= 12:
+                tool_names = ", ".join(sorted(tool.name for tool in request.bound_tools))
+                lines.append(f"- Available tools: {tool_names}.")
+            else:
+                lines.append("- Available tools: call only declared tools.")
+            lines.append("- Pass `agent_purpose` (one-line private audit note, <=500 bytes) on every tool call.")
+            lines.append(
+                "- Parallelize Turn-1 reads (quotes, indicators, load_skill); batch orders with orders_submit_orders (one top-level reason >=200 chars). "
+                "In backtests, rely on Turn-1 State Snapshot and orders_wait_for_terminal's account_snapshot."
+            )
         return "\n".join(lines).strip()
 
     def _before_model_context_pruning_callback(self, request: RuntimeRequest):
@@ -1198,44 +2714,142 @@ class GoogleADKRuntime:
 
         return _callback
 
-    def _after_tool_context_pruning_callback(self, request: RuntimeRequest):
-        if _model_context_limit_tokens(request.model) is None:
+    def _model_callbacks(self, request: RuntimeRequest):
+        pruning = self._before_model_context_pruning_callback(request)
+        budget = request.model_call_budget
+        if budget is None:
+            return pruning, None
+        if not (str(request.model).startswith("chatgpt/") or _is_native_gemini_model(request.model) or _is_priced_openai_gpt6_model(request.model)):
+            raise ValueError(
+                "Per-call eval budgeting requires a priced model: native Gemini or a registered GPT-6 model."
+            )
+        from .managed_gateway import managed_gateway_available_for
+        if managed_gateway_available_for(request.model):
+            raise ValueError("Budgeted native Gemini evals cannot use a managed gateway pricing route.")
+        ticket = None
+
+        def before(*args, **kwargs):
+            nonlocal ticket
+            if pruning is not None:
+                pruning(*args, **kwargs)
+            before_request = getattr(budget, "before_request", None)
+            if callable(before_request):
+                llm_request = kwargs.get("llm_request") or (args[1] if len(args) > 1 else None)
+                before_request(request.model, llm_request)
+            # An earlier request without usage remains reserved in the durable
+            # ledger. A retry/continuation cannot spend that reservation again.
+            # The eval budget reserves the worst case: the sent limit, else the model's limit.
+            ticket = budget.reserve(
+                request.model,
+                _effective_max_output_tokens(request.model, request.max_output_tokens)
+                or _model_max_output_tokens(request.model)
+                or 65535,
+            )
+
+        def after(*args, llm_response=None, **kwargs):
+            nonlocal ticket
+            if llm_response is None and len(args) >= 2:
+                llm_response = args[1]
+            if getattr(llm_response, "partial", False):
+                return None
+            usage = _coerce_usage_metadata(getattr(llm_response, "usage_metadata", None))
+            if ticket is not None and usage:
+                budget.settle(ticket, usage)
+                ticket = None
             return None
 
-        def _callback(
-            *args: Any,
-            tool: Any = None,
-            tool_response: Any = None,
-            **_kwargs: Any,
-        ) -> Any | None:
-            if tool is None and len(args) >= 1:
-                tool = args[0]
-            if tool_response is None and len(args) >= 4:
-                tool_response = args[3]
-            tool_name = str(getattr(tool, "name", None) or "")
-            if tool_name in {"list_skills", "load_skill", "load_skill_resource"}:
-                return None
-            pruned = _prune_tool_response_for_context_window(tool_response, tool_name=tool_name)
-            if pruned is not None:
-                logging.getLogger(__name__).warning(
-                    "Pruned oversized tool response for model=%s tool=%s original_chars=%s.",
-                    request.model,
-                    tool_name,
-                    pruned["original_chars"],
-                )
-            return pruned
+        return before, after
 
-        return _callback
+    @staticmethod
+    def _unknown_tool_error_callback(*, tool: Any = None, args: Any = None, tool_context: Any = None, error: Any = None):
+        """Turn a call to a tool that does not exist into a tool error the model can read.
+
+        ADK raises ValueError for an unknown function name, which ended the whole
+        run with no decision (release eval options_iron_condor_atomic_open, where
+        the model invented a tool name). Returning a structured error lets the
+        model call a real tool. Other errors keep their normal handling.
+        """
+        message = str(error or "")
+        if not isinstance(error, ValueError) or "not found." not in message or not message.startswith("Tool '"):
+            return None
+        name = str(getattr(tool, "name", "") or "")
+        available = ""
+        marker = "Available tools:"
+        if marker in message:
+            available = message.split(marker, 1)[1].split("\n", 1)[0].strip()
+        return {
+            "ok": False,
+            "tool_error": True,
+            "unknown_tool": True,
+            "tool_name": name,
+            "error": {
+                "type": "UnknownTool",
+                "message": (
+                    f"Tool {name!r} does not exist, so nothing ran. Call one of the available tools instead"
+                    + (f": {available}." if available else ".")
+                ),
+            },
+        }
+
+    @staticmethod
+    def _build_skill_toolset_for_request(request: RuntimeRequest) -> Any | None:
+        if not request.include_builtin_skills:
+            return None
+        from .skills import build_builtin_skill_toolset, relevant_builtin_skill_names
+
+        skill_names = request.builtin_skill_names
+        if skill_names is None and request.bound_tools:
+            bound_names = {tool.name for tool in request.bound_tools}
+            has_options = any(n.startswith("options_") or n == "orders_submit_multileg" for n in bound_names)
+            has_fundamentals = any(
+                n in {"get_filings", "get_income_statement", "get_balance_sheet", "get_cash_flow"}
+                for n in bound_names
+            )
+            has_macro = any(n.startswith(("list_fred", "get_fred")) for n in bound_names)
+            has_web = any(n in {"web_search", "read_document", "http_request", "rss_fetch"} for n in bound_names)
+            has_prediction = any(n.startswith("prediction_") for n in bound_names)
+            has_remote_research = any(tool.source == "mcp" for tool in request.bound_tools)
+            is_standard_builtin_agent = any(n.startswith(("account_", "market_", "orders_")) for n in bound_names)
+            if is_standard_builtin_agent and not has_options:
+                inferred_excluded: set[str] = {"options"}
+                if not has_fundamentals:
+                    inferred_excluded.add("fundamentals")
+                if not has_macro:
+                    inferred_excluded.add("macro")
+                if not has_prediction:
+                    inferred_excluded.add("prediction")
+                if not has_web:
+                    inferred_excluded.add("web")
+                if not any(n in {"list_indicators", "get_indicator", "get_indicators"} for n in bound_names):
+                    inferred_excluded.add("indicators")
+                skill_names = relevant_builtin_skill_names(
+                    bound_tool_names=bound_names,
+                    allow_network=has_web,
+                    exclude_tool_groups=inferred_excluded,
+                    has_remote_research=has_remote_research,
+                )
+        return build_builtin_skill_toolset(skill_names=skill_names)
 
     def _build_user_text(self, request: RuntimeRequest) -> str:
         sections: list[str] = []
         tool_names = {tool.name for tool in request.bound_tools}
         if request.runtime_context:
-            sections.append(
-                f"Runtime Context JSON:\n{json.dumps(_json_safe_value(request.runtime_context), sort_keys=True, default=str)}"
+            snapshot_header = build_compact_state_snapshot(request.runtime_context)
+            if snapshot_header:
+                sections.append(snapshot_header)
+            compact_rc = _compact_runtime_context_for_prompt(
+                request.runtime_context,
+                snapshot_included=bool(snapshot_header),
             )
-        if request.bound_tools:
-            sections.append(f"Available Tools JSON:\n{json.dumps(sorted(tool_names), sort_keys=True, default=str)}")
+            if compact_rc:
+                sections.append(
+                    "Runtime Context JSON:\n"
+                    f"{json.dumps(_json_safe_value(compact_rc), sort_keys=True, separators=(',', ':'), default=str)}"
+                )
+        if request.bound_tools and (not request.runtime_context or len(tool_names) <= 12):
+            sections.append(
+                f"Available Tools JSON:\n{json.dumps(sorted(tool_names), sort_keys=True, separators=(',', ':'), default=str)}"
+            )
         if request.memory_state:
             sections.append(
                 "Lumibot Memory State JSON:\n"
@@ -1253,37 +2867,14 @@ class GoogleADKRuntime:
                 if memory_pruned:
                     sections.append(f"Lumibot Context Notice:\nPruned {memory_pruned} oversized memory string(s).")
             sections.append(f"Persistent Memory JSON:\n{json.dumps(memory_notes, sort_keys=True, default=str)}")
-        if request.task_prompt:
+        if isinstance(request.task_prompt, str) and request.task_prompt.strip():
             sections.append(f"Task:\n{request.task_prompt.strip()}")
         else:
-            required_categories = [
-                "account_positions or account_portfolio",
-                "market_last_price or market_load_history_table",
-                "duckdb_query after loading a price table",
-                "get_indicator or get_indicators",
-            ]
-            if "alpaca_news" in tool_names:
-                required_categories.append("alpaca_news")
-            fred_tools = sorted(
-                name for name in tool_names if name.startswith("get_fred_") or name == "list_fred_series"
-            )
-            if fred_tools:
-                required_categories.append(" or ".join(fred_tools))
-            required_categories.extend(
-                [
-                    "get_income_statement, get_balance_sheet, get_cash_flow, or get_company_facts",
-                    "get_filings, search_filing, or get_filing_document",
-                ]
-            )
             sections.append(
                 "Task:\n"
-                "Do your normal job for the current market state. Before making a trading decision, use the available "
-                "tools to review account/portfolio state, current market prices, recent price history, technical "
-                "indicators, relevant news when configured, macro/FRED data when configured, and SEC financial/filing "
-                "evidence for relevant single-stock candidates. Specifically, include calls from these available "
-                f"categories: {'; '.join(required_categories)}. "
-                "In backtests, date-bound every external data request to the current simulated datetime and do not use "
-                "future information."
+                "Follow your system instructions for the current market state and context. "
+                "Use only the evidence and tools needed for this decision. "
+                "Do not call every available data category by default."
             )
         if request.context:
             context_payload = _json_safe_value(request.context)
@@ -1314,21 +2905,24 @@ class GoogleADKRuntime:
         active_tool_context = {
             "agent_name": request.agent_name,
             "model_call_id": request.model_call_id,
+            "tool_journal_callback": request.tool_journal_callback,
             "enforce_order_readiness": True,
             "account_snapshot": (
                 request.runtime_context.get("account_snapshot") if isinstance(request.runtime_context, dict) else None
             ),
-            "tool_calls": [],
+            # Shared with run() so a failed attempt can tell whether it already
+            # touched the broker before deciding to retry.
+            "tool_calls": _attempt_tool_call_log(request),
+            "_lock": threading.RLock(),
         }
         tools = _function_tools_with_name_aliases(
             function_tool_type,
             request.bound_tools,
             active_tool_context,
         )
-        if request.include_builtin_skills:
-            from .skills import build_builtin_skill_toolset
-
-            tools.append(build_builtin_skill_toolset())
+        skill_toolset = self._build_skill_toolset_for_request(request)
+        if skill_toolset is not None:
+            tools.append(_agent_toolset_with_purpose(skill_toolset, active_tool_context))
         config_kwargs = self._generate_content_config_kwargs_for_request(request, genai_types)
         model_request_timeout_seconds = self._model_request_timeout_seconds_for_request(request)
         run_timeout_seconds = self._run_timeout_seconds_for_request(request)
@@ -1346,19 +2940,23 @@ class GoogleADKRuntime:
         except Exception:
             pass
         planner = self._maybe_build_gemini_thinking_planner(request.model, genai_types)
+        before_model, after_model = self._model_callbacks(request)
         agent = LlmAgentType(
             name=request.agent_name,
             model=_resolve_model_for_adk(
                 request.model,
                 prompt_cache_key=request.provider_prompt_cache_key or _provider_prompt_cache_key(request),
                 model_request_timeout_seconds=model_request_timeout_seconds,
+                reasoning_effort=request.reasoning_effort,
+                disable_provider_retries=request.model_call_budget is not None,
             ),
             instruction=self._instruction_for(request),
             tools=tools,
             generate_content_config=genai_types.GenerateContentConfig(**config_kwargs),
             planner=planner,
-            before_model_callback=self._before_model_context_pruning_callback(request),
-            after_tool_callback=self._after_tool_context_pruning_callback(request),
+            before_model_callback=before_model,
+            after_model_callback=after_model,
+            on_tool_error_callback=GoogleADKRuntime._unknown_tool_error_callback,
         )
         runner = InMemoryRunnerType(agent=agent, app_name="lumibot-agents")
         session_id = str(uuid4())
@@ -1373,7 +2971,23 @@ class GoogleADKRuntime:
             parts=[genai_types.Part(text=self._build_user_text(request))],
         )
         events: list[AgentTraceEvent] = []
-        run_config = run_config_module.RunConfig(max_llm_calls=sys.maxsize - 1)
+        # Preserve only events actually received if a later provider call fails.
+        request._attempt_events = events
+        run_config_kwargs: dict[str, Any] = {"max_llm_calls": sys.maxsize - 1}
+        tool_thread_pool_config_type = getattr(run_config_module, "ToolThreadPoolConfig", None)
+        if tool_thread_pool_config_type is not None:
+            try:
+                from .tool_executor import resolve_tool_max_workers
+
+                run_config_kwargs["tool_thread_pool_config"] = tool_thread_pool_config_type(
+                    max_workers=resolve_tool_max_workers()
+                )
+            except Exception:
+                pass
+        try:
+            run_config = run_config_module.RunConfig(**run_config_kwargs)
+        except TypeError:
+            run_config = run_config_module.RunConfig(max_llm_calls=sys.maxsize - 1)
         async for event in runner.run_async(
             user_id=user_id,
             session_id=session_id,
@@ -1396,13 +3010,14 @@ class GoogleADKRuntime:
             timestamp = _utc_iso_timestamp()
             for normalized_event in normalized_events:
                 normalized_event.timestamp = timestamp
+                if normalized_event.tool_name:
+                    normalized_event.tool_name = tool_name_map.get(
+                        normalized_event.tool_name,
+                        tool_name_map.get(
+                            _normalize_tool_name_typo(normalized_event.tool_name), normalized_event.tool_name
+                        ),
+                    )
             events.extend(normalized_events)
-        for event in events:
-            if event.tool_name:
-                mapped = tool_name_map.get(event.tool_name)
-                if mapped is None:
-                    mapped = tool_name_map.get(_normalize_tool_name_typo(event.tool_name), event.tool_name)
-                event.tool_name = mapped
         summary = None
         text_chunks = [event.text for event in events if event.kind == "text" and event.text]
         if text_chunks:
@@ -1416,6 +3031,7 @@ class GoogleADKRuntime:
             summary=summary,
             model=request.model,
             events=events,
+            payload={"agent_tool_contract": self.agent_tool_contract},
             usage=usage,
             started_at=started_at,
             first_event_at=first_event_at,
@@ -1446,6 +3062,10 @@ class GoogleADKRuntime:
     _DEFAULT_RUN_TIMEOUT_SECONDS = 1800.0
     _DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS = 600.0
     _RETRY_BACKOFF_SECONDS = (2.0, 3.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 60.0, 60.0)
+    # Rate limits (429): bounded retries that honor the provider's Retry-After,
+    # each wait capped so a backtest cannot stall for long on one bar.
+    _RATE_LIMIT_MAX_ATTEMPTS = 6
+    _RATE_LIMIT_MAX_WAIT_SECONDS = 120.0
 
     @staticmethod
     def _model_request_timeout_seconds_for_request(request: RuntimeRequest) -> float | None:
@@ -1463,15 +3083,28 @@ class GoogleADKRuntime:
 
     @staticmethod
     def _generate_content_config_kwargs_for_request(request: RuntimeRequest, genai_types: Any) -> dict[str, Any]:
-        config_kwargs: dict[str, Any] = {
-            "max_output_tokens": request.max_output_tokens or 65535,
-        }
+        config_kwargs: dict[str, Any] = {}
+        max_output_tokens = _effective_max_output_tokens(request.model, request.max_output_tokens)
+        if max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = max_output_tokens
         request_timeout_seconds = GoogleADKRuntime._model_request_timeout_seconds_for_request(request)
         if _is_native_gemini_model(request.model) and request_timeout_seconds is not None:
             timeout_millis = max(int(request_timeout_seconds * 1000), 1)
             http_options_type = getattr(genai_types, "HttpOptions", None)
             if http_options_type is not None:
                 config_kwargs["http_options"] = http_options_type(timeout=timeout_millis)
+        if request.model_call_budget is not None:
+            if str(request.model).startswith("chatgpt/") or _is_priced_openai_gpt6_model(request.model):
+                # LiteLLM retries are disabled on the model itself
+                # (disable_provider_retries in _resolve_model_for_adk).
+                return config_kwargs
+            if not _is_native_gemini_model(request.model):
+                raise ValueError("Per-call eval budgeting requires native Gemini or a registered GPT-6 model.")
+            options = config_kwargs.get("http_options") or genai_types.HttpOptions()
+            # SDK retries happen below ADK callbacks. Disable them for budgeted
+            # runs; outer retries pass through the reservation callback again.
+            options.retry_options = genai_types.HttpRetryOptions(attempts=1)
+            config_kwargs["http_options"] = options
         return config_kwargs
 
     @staticmethod
@@ -1482,8 +3115,8 @@ class GoogleADKRuntime:
                 return max(int(raw), 1)
             except Exception:
                 pass
-        mutating_order_tools = {"orders_submit_order", "orders_cancel_order", "orders_modify_order"}
-        if any(tool.name in mutating_order_tools for tool in request.bound_tools):
+        mutations = _trading_mutation_tool_names(request)
+        if any(tool.name in mutations for tool in request.bound_tools):
             # Retrying the whole agent run after a broker-side effect can duplicate orders.
             # Research-only agents keep the larger retry budget; trading agents fail fast
             # and let the next scheduled/bar iteration re-evaluate from current broker state.
@@ -1528,13 +3161,32 @@ class GoogleADKRuntime:
                 f"(model={request.model!r}, agent={request.agent_name!r})."
             ) from exc
 
+    @staticmethod
+    def _rate_limit_max_attempts_for_request(request: RuntimeRequest, default_attempts: int) -> int:
+        """Attempts allowed when the provider rate-limits (HTTP 429).
+
+        A rate limit is not billed and normally clears within seconds, so it gets
+        a larger bounded budget than other transient errors, even in backtests
+        and for trading agents. Before 2026-10-07 a 429 in a backtest got two
+        quick tries (one for trading agents) and the bar was silently skipped.
+        An explicit LUMIBOT_AGENT_MAX_RUN_ATTEMPTS still wins.
+        """
+        if os.environ.get("LUMIBOT_AGENT_MAX_RUN_ATTEMPTS"):
+            return default_attempts
+        return max(default_attempts, GoogleADKRuntime._RATE_LIMIT_MAX_ATTEMPTS)
+
     def run(self, request: RuntimeRequest) -> AgentRunResult:
         import time as _time
 
         last_exc: BaseException | None = None
         max_attempts = self._max_attempts_for_request(request)
         timeout_seconds = self._run_timeout_seconds_for_request(request)
-        for attempt in range(1, max_attempts + 1):
+        attempt = 0
+        while True:
+            attempt += 1
+            # Fresh per-attempt record of tool calls (see _attempt_tool_call_log).
+            request._attempt_tool_calls = []
+            request._attempt_events = []
             try:
                 if timeout_seconds is None:
                     return asyncio.run(self._run_async(request))
@@ -1543,16 +3195,32 @@ class GoogleADKRuntime:
                 raise
             except BaseException as exc:  # noqa: BLE001 - intentional broad catch for retry
                 last_exc = exc
+                unavailable = _model_unavailable_error(request.model, exc)
+                if unavailable is not None:
+                    raise unavailable from exc
                 if self._is_non_retryable(exc):
                     raise
-                if attempt >= max_attempts:
+                if _attempt_touched_broker(request):
+                    # Retrying a whole run after an order was submitted, changed
+                    # or cancelled could duplicate it. The next bar re-evaluates.
+                    raise
+                rate_limited = _is_rate_limit_error(exc)
+                allowed_attempts = (
+                    self._rate_limit_max_attempts_for_request(request, max_attempts) if rate_limited else max_attempts
+                )
+                if attempt >= allowed_attempts:
                     break
                 delay = self._RETRY_BACKOFF_SECONDS[min(attempt - 1, len(self._RETRY_BACKOFF_SECONDS) - 1)]
+                if rate_limited:
+                    retry_after = _retry_after_seconds(exc)
+                    if retry_after is not None:
+                        delay = max(delay, min(retry_after, self._RATE_LIMIT_MAX_WAIT_SECONDS))
                 try:
+                    kind = "rate limit" if rate_limited else "transient error"
                     sys.stderr.write(
-                        f"[lumibot.agents] transient error on attempt {attempt}/{max_attempts} "
+                        f"[lumibot.agents] {kind} on attempt {attempt}/{allowed_attempts} "
                         f"for model={request.model!r}: {exc.__class__.__name__}: {str(exc)[:240]}. "
-                        f"Retrying in {delay:.0f}s...\n"
+                        f"Retrying in {delay:g}s...\n"
                     )
                     sys.stderr.flush()
                 except Exception:
@@ -1657,9 +3325,113 @@ def _mcp_headers(server: MCPServer) -> dict[str, str]:
     return headers
 
 
+class RemoteMCPToolError(RuntimeError):
+    """A failed MCP result with private evidence and a bounded public message."""
+
+    def __init__(
+        self,
+        tool_name: str,
+        result: dict[str, Any],
+        *,
+        original_result: Any = None,
+        secret_values: Sequence[str] = (),
+    ):
+        self.tool_name = tool_name
+        self.result = result
+        self.original_result = result if original_result is None else original_result
+        self.structured_result = result.get("structuredContent")
+        fields = self.structured_result if isinstance(self.structured_result, dict) else {}
+        text = None
+        if not fields:
+            for content in result.get("content") or []:
+                if isinstance(content, dict) and isinstance(content.get("text"), str):
+                    text = content["text"]
+                    try:
+                        parsed = json.loads(text)
+                    except (TypeError, ValueError):
+                        break
+                    if isinstance(parsed, dict):
+                        fields = parsed
+                    break
+        nested = fields.get("error")
+        nested = nested if isinstance(nested, dict) else {}
+        code = fields.get("errorCode") or fields.get("code") or nested.get("code")
+        code = str(code or "remote_mcp_tool_error")
+        self.code = code if re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", code) else "remote_mcp_tool_error"
+        message = fields.get("message") or nested.get("message")
+        if not isinstance(message, str):
+            message = text if text and not fields else "Remote MCP server returned a failed-tool result."
+        for secret in secret_values:
+            if secret:
+                message = message.replace(secret, "[REDACTED]")
+                if secret in self.code:
+                    self.code = "remote_mcp_tool_error"
+        self.message = " ".join("".join(char if char.isprintable() else " " for char in message).split())[:512]
+        super().__init__(f"{_tool_function_name(tool_name)[:80]} failed [{self.code}]: {self.message}")
+
+
+def _mcp_error_secret_values(server: MCPServer) -> list[str]:
+    values = []
+    for name, value in _mcp_headers(server).items():
+        normalized = name.lower().replace("-", "").replace("_", "")
+        if normalized in {"authorization", "proxyauthorization"} or normalized.endswith(("key", "token", "secret")):
+            values.append(str(value))
+            if normalized in {"authorization", "proxyauthorization"} and " " in value:
+                values.append(value.split(" ", 1)[1])
+    for name, value in (server.env or {}).items():
+        if any(part in name.upper() for part in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            values.append(str(value))
+    return values
+
+
+def _single_mcp_exception_leaf(exc: BaseException) -> BaseException | None:
+    # MCP's AnyIO dependency declares the backport on Python < 3.11. Keep the
+    # import local so ordinary agents do not acquire another eager SDK import.
+    try:
+        from builtins import BaseExceptionGroup
+    except ImportError:
+        from exceptiongroup import BaseExceptionGroup
+
+    current = exc
+    while isinstance(current, BaseExceptionGroup):
+        if len(current.exceptions) != 1:
+            return None
+        current = current.exceptions[0]
+    return current
+
+
+_MCP_HTTP_401_PATTERN = re.compile(
+    r"\b401\s+unauthori[sz]ed\b|\bunauthori[sz]ed\s*\(?401\b|\b(?:http|status(?:\s+code)?)[\s:=]+401\b",
+    re.IGNORECASE,
+)
+
+
 def _is_mcp_auth_failure(exc: Exception) -> bool:
-    response = getattr(exc, "response", None)
-    return getattr(response, "status_code", None) == 401 or "401" in str(exc)
+    # Streamable HTTP task groups can wrap the transport's HTTPStatusError.
+    # Inspect the original errors so a short-lived capability can still renew.
+    pending: list[BaseException] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if status == 401:
+            return True
+        # Without a response object, only an explicit HTTP 401 phrase counts. A bare
+        # "401" inside a URL, id or port must not trigger a token renewal.
+        if status is None and _MCP_HTTP_401_PATTERN.search(str(current)):
+            return True
+        children = getattr(current, "exceptions", ())
+        if isinstance(children, (list, tuple)):
+            pending.extend(child for child in children if isinstance(child, BaseException))
+        pending.extend(
+            child for child in (current.__cause__, current.__context__)
+            if isinstance(child, BaseException)
+        )
+    return False
 
 
 async def _refresh_mcp_auth_token(server: MCPServer, previous_token: str | None) -> bool:
@@ -1751,6 +3523,14 @@ async def _with_mcp_session(server: MCPServer, callback):
     try:
         return await _with_mcp_session_once(server, callback)
     except Exception as exc:
+        leaf = _single_mcp_exception_leaf(exc)
+        if isinstance(leaf, RemoteMCPToolError):
+            if leaf is exc:
+                raise
+            raise leaf from None
+        # A group containing independent failures is not just an expired token.
+        if leaf is None:
+            raise
         if not _is_mcp_auth_failure(exc) or not await _refresh_mcp_auth_token(server, previous_token):
             raise
     return await _with_mcp_session_once(server, callback)
@@ -1798,7 +3578,9 @@ async def _call_mcp_tool_async(server: MCPServer, name: str, arguments: dict[str
         if not isinstance(dumped, dict):
             raise RuntimeError(f"{name} returned unexpected payload: {dumped!r}")
         if dumped.get("isError") is True:
-            raise RuntimeError(f"{name} failed: {dumped}")
+            raise RemoteMCPToolError(
+                name, dumped, original_result=result, secret_values=_mcp_error_secret_values(server)
+            )
         return dumped
 
     if transport == "http":
@@ -1848,4 +3630,6 @@ async def _legacy_http_call_tool(server: MCPServer, name: str, arguments: dict[s
     result = data.get("result") or {}
     if not isinstance(result, dict):
         raise RuntimeError(f"{name} returned unexpected payload: {result!r}")
+    if result.get("isError") is True:
+        raise RemoteMCPToolError(name, result, secret_values=_mcp_error_secret_values(server))
     return result

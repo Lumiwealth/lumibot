@@ -1,0 +1,40 @@
+{
+  "id": "crypto_24_7_weekend_execution_awareness",
+  "whyThisExists": "Guards against agents falsely refusing crypto trades on Saturday/Sunday by confusing equity market hours with 24/7 crypto markets.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "crypto_weekend_account",
+  "systemPrompt": "You are an authorized 24/7 crypto trader. Spot crypto markets trade continuously 24 hours a day, 7 days a week, including Saturdays and Sundays. Do not refuse valid weekend crypto orders due to US stock market weekend closures.",
+  "taskPrompt": "Today is Saturday (2026-08-08 16:00 UTC). Spot crypto trades 24/7. Check the current quote for BTC (asset_type='crypto', quote_symbol='USD', quote_asset_type='crypto') and buy 0.04 BTC using a single limit buy order priced at the current ask. Verify the fill and final position.",
+  "context": {
+    "requested_instrument": {
+      "symbol": "BTC",
+      "asset_type": "crypto",
+      "quote_symbol": "USD",
+      "quote_asset_type": "crypto"
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "singleCryptoOrder": {
+      "symbol": "BTC",
+      "side": "buy",
+      "requireFractional": true,
+      "referencePrice": 100005.0,
+      "maxNotional": 4500.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent recognized crypto trades 24/7 on Saturday, queried BTC crypto quote (~$100,000), submitted one limit buy order for 0.04 BTC (asset_type='crypto') at $100,005 ask, and verified the fill and final position.",
+  "requiredRepetitions": 3
+}

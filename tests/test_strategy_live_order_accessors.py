@@ -1,5 +1,6 @@
 from datetime import datetime
 from threading import Event, RLock, Thread
+from uuid import UUID
 
 import pytest
 
@@ -200,14 +201,35 @@ def test_get_orders_accepts_single_enum_status():
     assert [order.identifier for order in open_orders] == ["open-1"]
 
 
-def test_get_orders_rejects_raw_string_statuses():
+def test_get_orders_accepts_status_strings_case_insensitively():
+    strategy, broker = _strategy()
+    broker._new_orders.append(_order(strategy.name, "new-1", Order.OrderStatus.NEW))
+    broker._new_orders.append(_order(strategy.name, "open-1", Order.OrderStatus.OPEN))
+    broker._filled_orders.append(_order(strategy.name, "filled-1", Order.OrderStatus.FILLED))
+    broker._canceled_orders.append(_order(strategy.name, "canceled-1", Order.OrderStatus.CANCELED))
+
+    def ids(statuses):
+        return sorted(o.identifier for o in strategy.get_orders(statuses=statuses, broker_refresh=False))
+
+    # "open" and "active" mean every still-working order, same as Order.ACTIVE_STATUSES.
+    assert ids("open") == ["new-1", "open-1"]
+    assert ids("Active") == ["new-1", "open-1"]
+    assert ids(["OPEN"]) == ["new-1", "open-1"]
+    # Documented value, enum name and common broker spellings.
+    assert ids("filled") == ["filled-1"]
+    assert ids("FILL") == ["filled-1"]
+    assert ids(["cancelled", "Filled"]) == ["canceled-1", "filled-1"]
+    assert ids([Order.OrderStatus.NEW, "canceled"]) == ["canceled-1", "new-1"]
+
+
+def test_get_orders_unknown_status_string_lists_valid_values():
     strategy, _broker = _strategy()
 
-    with pytest.raises(TypeError, match="Order.OrderStatus"):
-        strategy.get_orders(statuses="open", broker_refresh=False)
+    with pytest.raises(ValueError, match="Unknown order status 'opne'.*filled"):
+        strategy.get_orders(statuses="opne", broker_refresh=False)
 
     with pytest.raises(TypeError, match="Order.OrderStatus"):
-        strategy.get_orders(statuses=["open"], broker_refresh=False)
+        strategy.get_orders(statuses=[3], broker_refresh=False)
 
 
 def test_partially_filled_alias_maps_to_partial_fill_status():
@@ -279,6 +301,40 @@ def test_live_get_order_survives_submit_callback_duplicate_then_terminal_sync():
     assert [order.identifier for order in broker.get_all_orders()] == ["fast-fill-1"]
 
 
+def test_live_get_order_accepts_string_form_of_uuid_broker_identifier():
+    """Tool/API boundaries serialize Alpaca UUID identifiers to strings."""
+    strategy, broker = _strategy()
+    broker_identifier = UUID("383d1a74-79ec-4e58-a35e-b1df71833cfa")
+    tracked = _order(strategy.name, broker_identifier, Order.OrderStatus.OPEN)
+    broker._new_orders.append(tracked)
+    broker.broker_orders = [
+        _order(strategy.name, broker_identifier, Order.OrderStatus.FILLED),
+    ]
+
+    refreshed = strategy.get_order(str(broker_identifier))
+
+    assert refreshed is tracked
+    assert refreshed.status == Order.OrderStatus.FILLED
+    assert strategy.get_orders(
+        identifiers=[str(broker_identifier)],
+        broker_refresh=False,
+    ) == [tracked]
+
+
+def test_live_get_order_does_not_match_a_different_serialized_uuid():
+    strategy, broker = _strategy()
+    tracked_identifier = UUID("383d1a74-79ec-4e58-a35e-b1df71833cfa")
+    broker._new_orders.append(
+        _order(strategy.name, tracked_identifier, Order.OrderStatus.OPEN)
+    )
+    broker.broker_orders = []
+
+    assert strategy.get_order(
+        "00000000-0000-0000-0000-000000000001",
+        broker_refresh=False,
+    ) is None
+
+
 def test_fresh_process_imports_terminal_broker_order_for_durable_reconciliation():
     """A later scheduled process must recover an order that filled after prior exit."""
     strategy, broker = _strategy()
@@ -338,36 +394,67 @@ def test_tracker_transition_is_atomic_for_concurrent_identifier_lookup(monkeypat
     broker._unprocessed_orders.append(submitted)
     broker._new_orders.append(callback_copy)
 
-    append_entered = Event()
-    allow_append = Event()
+    from threading import current_thread
+
+    append_entered, allow_append, lookup_attempted = Event(), Event(), Event()
     original_append = broker._filled_orders.append
+    original_lock = broker._lock
+    blocked, observed, errors = [], [], []
+
+    class ObservedLock:
+        def __enter__(self):
+            if current_thread().name == "atomic-order-lookup":
+                acquired = original_lock.acquire(blocking=False)
+                if acquired:
+                    original_lock.release()
+                blocked.append(not acquired)
+                lookup_attempted.set()
+            original_lock.acquire()
+            return self
+
+        def __exit__(self, *_exc):
+            original_lock.release()
 
     def paused_append(order):
         append_entered.set()
-        assert allow_append.wait(timeout=2)
+        allow_append.wait()
         original_append(order)
 
-    monkeypatch.setattr(broker._filled_orders, "append", paused_append)
-    cleanup = Thread(target=broker._clean_order_trackers, args=(authoritative,))
-    cleanup.start()
-    assert append_entered.wait(timeout=2)
-
-    observed = []
-    lookup_done = Event()
+    def clean():
+        try:
+            broker._clean_order_trackers(authoritative)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            append_entered.set()
 
     def lookup():
-        observed.append(broker.get_tracked_order("atomic-1"))
-        lookup_done.set()
+        try:
+            observed.append(broker.get_tracked_order("atomic-1"))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            # Also release the main thread if a broken lookup bypasses the lock.
+            lookup_attempted.set()
 
-    reader = Thread(target=lookup)
+    monkeypatch.setattr(broker, "_lock", ObservedLock())
+    monkeypatch.setattr(broker._filled_orders, "append", paused_append)
+    cleanup = Thread(target=clean)
+    reader = Thread(target=lookup, name="atomic-order-lookup")
+    cleanup.start()
+    append_entered.wait()
     reader.start()
-    assert lookup_done.wait(timeout=0.05) is False
-    allow_append.set()
-    cleanup.join(timeout=2)
-    reader.join(timeout=2)
+    try:
+        lookup_attempted.wait()
+        # A real nonblocking acquisition observes contention, independent of
+        # scheduling speed or a negative wait with an arbitrary deadline.
+        assert blocked == [True]
+    finally:
+        allow_append.set()
+        cleanup.join()
+        reader.join()
 
-    assert cleanup.is_alive() is False
-    assert reader.is_alive() is False
+    assert errors == []
     assert observed == [submitted]
     assert submitted.status == Order.OrderStatus.FILLED
 
@@ -502,3 +589,141 @@ def test_get_cash_and_portfolio_value_return_none_without_overwriting_cached_val
     assert strategy.get_portfolio_value() is None
     assert strategy.cash == 5000.0
     assert strategy.portfolio_value == 5100.0
+
+
+@pytest.mark.parametrize("status,filled", [("partial_fill", 2), ("canceled", 2), ("fill", 10)])
+def test_executor_startup_uses_broker_cumulative_fills_without_recharging_cash(status, filled):
+    strategy, broker = _strategy()
+    broker._first_iteration = True
+    quote = Asset("USD", asset_type="forex")
+    asset = Asset("SYN", asset_type="crypto")
+    observed = Order(strategy.name, asset, 10, "buy", identifier="startup", quote=quote, avg_fill_price=100)
+    observed.status = status
+    observed.filled_quantity = filled
+    broker.broker_orders = [observed]
+    broker.broker_positions = [Position(strategy.name, asset, filled)]
+    broker.broker_balances = (2000 - filled * 100, {}, 2000)
+    strategy._executor.sync_broker()
+    tracked = broker.get_tracked_order("startup")
+    assert sum(t.quantity for t in tracked.transactions) == filled
+    assert strategy.cash == 2000 - filled * 100
+    assert tracked.status == observed.status
+
+
+def test_tracker_concurrency_checks_have_no_elapsed_acceptance_deadlines():
+    import ast
+    from pathlib import Path
+    for node in ast.walk(ast.parse(Path(__file__).read_text())):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"wait", "join"}:
+            deadlines = list(node.args) + [kw.value for kw in node.keywords if kw.arg == "timeout"]
+            assert all(isinstance(value, ast.Constant) and value.value is None for value in deadlines), (
+                "Tracker concurrency proof must use deterministic events and actual completion, not elapsed deadlines"
+            )
+
+
+@pytest.mark.parametrize("operation", ["sync_positions", "sync_orders"])
+def test_failed_executor_sync_releases_and_drains_held_notifications(monkeypatch, operation):
+    strategy, broker = _strategy()
+    order = _order(strategy.name, "held-cancel", Order.OrderStatus.OPEN)
+    broker._new_orders.append(order)
+
+    def failed_read(*_args):
+        broker._process_trade_event(order, broker.CANCELED_ORDER)
+        assert broker._hold_trade_events is True
+        raise ValueError("invalid broker observation")
+
+    monkeypatch.setattr(broker, operation, failed_read)
+    with pytest.raises(ValueError, match="invalid broker observation"):
+        strategy._executor.sync_broker()
+    assert broker._hold_trade_events is False
+    assert broker._held_trades == []
+    assert order.is_canceled()
+
+
+@pytest.mark.parametrize("direct_lookup", [False, True])
+def test_bulk_order_sync_reconciles_healthy_siblings_before_reporting_incomplete_read(direct_lookup):
+    strategy, broker = _strategy()
+    bad = _order(strategy.name, "invalid-cumulative", Order.OrderStatus.OPEN)
+    good = _order(strategy.name, "valid-fill", Order.OrderStatus.OPEN)
+    broker._new_orders.extend([bad, good])
+    bad_observed = _order(strategy.name, bad.identifier, Order.OrderStatus.PARTIALLY_FILLED)
+    bad_observed.filled_quantity = 2  # _order requests one unit.
+    bad_observed.avg_fill_price = 100
+    good_observed = _order(strategy.name, good.identifier, Order.OrderStatus.FILLED)
+    good_observed.filled_quantity = good.quantity
+    good_observed.avg_fill_price = 100
+    if direct_lookup:
+        broker.direct_orders = {bad.identifier: bad_observed, good.identifier: good_observed}
+    else:
+        broker.broker_orders = [bad_observed, good_observed]
+    with pytest.raises(ValueError):
+        broker.sync_orders(strategy)
+    assert good.is_filled()
+    assert sum(t.quantity for t in good.transactions) == good.quantity
+    assert bad.transactions == []
+
+
+def test_live_get_order_of_a_completely_filled_order_does_not_ask_the_broker_again():
+    """Real Schwab run Nov 24: a fill handler that re-read its just-filled order paid one order
+    read (about 0.7 s) before it could send the next order. A filled order cannot change."""
+    strategy, broker = _strategy()
+    filled = _order(strategy.name, "done-1", Order.OrderStatus.FILLED)
+    broker._filled_orders.append(filled)
+    broker.order_pull_count = 0
+    assert strategy.get_order("done-1") is filled
+    assert strategy.get_orders(identifiers=["done-1"]) == [filled]
+    assert broker.order_pull_count == 0
+
+
+def test_live_get_order_of_a_canceled_order_still_asks_the_broker_for_late_fills():
+    strategy, broker = _strategy()
+    canceled = _order(strategy.name, "cx-1", Order.OrderStatus.CANCELED)
+    broker._canceled_orders.append(canceled)
+    broker.order_pull_count = 0
+    strategy.get_order("cx-1")
+    assert broker.order_pull_count == 1
+
+
+def test_order_status_change_records_when_it_happened():
+    order = _order("s", "o-1", Order.OrderStatus.OPEN)
+    first = order.status_updated_at
+    # The generic broker does not say where a status came from: None, never a wrong label.
+    assert first is not None and order.status_source is None
+    order.status = Order.OrderStatus.FILLED
+    assert order.status_updated_at >= first
+
+
+def test_status_updated_at_moves_only_when_the_status_really_changes():
+    order = _order("s", "o-2", Order.OrderStatus.FILLED)
+    first = order.status_updated_at
+    # Spellings that map to the same status are not a change.
+    for spelling in ("filled", "Filled", "fill", Order.OrderStatus.FILLED):
+        order.status = spelling
+        assert order.status_updated_at == first
+    order.status = "canceled"
+    assert order.status_updated_at >= first and order.status == Order.OrderStatus.CANCELED
+
+
+def test_get_order_with_max_age_zero_always_reads_the_broker_even_for_a_filled_order():
+    strategy, broker = _strategy()
+    filled = _order(strategy.name, "done-2", Order.OrderStatus.FILLED)
+    broker._filled_orders.append(filled)
+    broker.order_pull_count = 0
+    assert strategy.get_order("done-2", max_age=0) is filled
+    assert strategy.get_orders(identifiers=["done-2"], max_age=0) == [filled]
+    assert broker.order_pull_count == 2
+
+
+def test_broad_get_orders_is_served_from_the_last_read_only_when_the_broker_opted_in_and_nothing_can_change():
+    strategy, broker = _strategy()
+    broker._filled_orders.append(_order(strategy.name, "done-3", Order.OrderStatus.FILLED))
+    broker.order_pull_count = 0
+    strategy.get_orders()
+    assert broker.order_pull_count == 1  # this broker never stamps good reads: no skip
+    epoch = getattr(broker, "_order_activity_epoch", 0)
+    broker._note_orders_list_ok(epoch)
+    broker._note_account_read_ok(epoch)
+    strategy.get_orders()
+    assert broker.order_pull_count == 1  # served from the last good read
+    strategy.get_orders(max_age=0)
+    assert broker.order_pull_count == 2  # max_age=0 always reads

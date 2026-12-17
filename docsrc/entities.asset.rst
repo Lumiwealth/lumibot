@@ -1,6 +1,9 @@
 Asset
 -----------------------------
 
+.. meta::
+   :description: An asset object represents securities such as stocks or options in Lumibot. Attributes that are tracked for assets are:.
+
 An asset object represents securities such as stocks or options in Lumibot. Attributes that are tracked for assets are:
 
 * symbol(str): Ticker symbol representing the stock or underlying for options. So for example if trading IBM calls the symbol would just be IBM.
@@ -12,7 +15,12 @@ An asset object represents securities such as stocks or options in Lumibot. Attr
 * expiration (str): Expiration of the options contract. Format is datetime.date().
 * strike(float): Contract strike price.
 * right(str): May enter call or put.
-* multiplier(float): Contract multiplier to the underlying. (default: 1)
+* multiplier(float): Contract price multiplier. Defaults to 100 for options;
+  an explicit value is preserved, including adjusted contracts and mini options.
+  Other asset types default to 1. Obtain nonstandard contract terms from the
+  provider; do not infer them from the underlying symbol.
+  Numeric strings returned by brokers are normalized to numbers for valuation.
+  Explicit terms must be positive and finite; invalid values raise ``ValueError``.
 
 **Futures Only**
 
@@ -27,6 +35,28 @@ The ``leverage`` constructor argument is preserved for both ``future`` and
 ``Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE, leverage=10)`` retains 10.
 Other asset types use leverage 1. This value expresses requested leverage;
 the broker determines whether it can apply it.
+
+**Perpetual contract terms**
+
+``crypto_future`` assets can carry ``contract_spec=ContractSpec(...)``. The
+terms identify base, quote and settlement currencies, contract size, inverse
+versus linear P&L, and whether native order quantities are contracts or base
+coin. CCXT's ``broker.get_asset(symbol)`` obtains these terms from provider
+metadata. They survive ``Asset.to_dict()`` / ``Asset.from_dict()`` without
+changing the asset's existing identity or silently reinterpreting quantities.
+
+.. code-block:: python
+
+   from lumibot.entities import Asset, ContractSpec
+
+   spec = ContractSpec("BTC", "USDC", "USDC", contract_size="0.001")
+   asset = Asset("BTC/USDC:USDC", "crypto_future", contract_spec=spec)
+   quantity = spec.quantity_for_notional("1000", "50000")  # 20 contracts
+
+Position mode and margin mode belong to the account/order configuration rather
+than these instrument terms. ``ContractSpec.pnl()`` computes signed linear or
+inverse P&L before fees/funding, in ``spec.pnl_currency``. Accounting converts
+that amount to the settlement/reporting currency where necessary.
 
 **Forex Only**
 

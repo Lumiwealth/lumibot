@@ -7,6 +7,7 @@ import time
 import warnings
 
 from lumibot._lazy_imports import LazyModule, lazy_class, lazy_typing
+from lumibot.data_sources.exceptions import UnsupportedAsset
 
 from ._strategy import IS_BACKTESTING, _Strategy
 
@@ -103,9 +104,13 @@ def round_to_tick(*args, **kwargs):
 
 
 def _logging_warning(*args, **kwargs):
-    import logging
+    # Through the LumiBot logger, never the bare ``logging.warning``: on an unconfigured
+    # root logger that calls ``logging.basicConfig()``, which adds a second console handler
+    # and prints every later LumiBot record twice.
+    from lumibot.tools.lumibot_logger import get_logger as _get_logger
 
-    return logging.warning(*args, **kwargs)
+    kwargs.setdefault("stacklevel", 2)
+    return _get_logger(__name__).warning(*args, **kwargs)
 
 
 def _colored(*args, **kwargs):
@@ -124,6 +129,30 @@ def _inspect_module():
     import inspect
 
     return inspect
+
+
+def _data_source_serves_timestep_natively(data_source, timestep, *, include_after_hours=True) -> bool:
+    """Ask a live data source whether it can download ``timestep`` bars directly.
+
+    Data sources opt in by defining ``supports_native_timestep(timestep)``. They may
+    also accept ``include_after_hours`` when their native bars only match the
+    requested session for some settings. Sources without the method keep the
+    base-unit download and local aggregation.
+    """
+    check = getattr(data_source, "supports_native_timestep", None)
+    if not callable(check):
+        return False
+    inspect_module = _inspect_module()
+    try:
+        params = inspect_module.signature(check).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts_session = "include_after_hours" in params or any(
+        param.kind == inspect_module.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    if accepts_session:
+        return bool(check(timestep, include_after_hours=include_after_hours))
+    return bool(check(timestep))
 
 
 def _uuid4_hex():
@@ -170,7 +199,28 @@ def __getattr__(name):
     return value
 
 
+def _order_is_final(order) -> bool:
+    """A completely filled order with no working child orders cannot change any more.
+
+    Canceled or rejected orders are not final here: some brokers report a late
+    fill on a canceled order, so those keep their normal broker refresh.
+    """
+    try:
+        if not order.is_filled():
+            return False
+        return not any(child.is_active() for child in (getattr(order, "child_orders", None) or []))
+    except Exception:
+        return False
+
+
 class Strategy(_Strategy):
+    # Live, opt-in: after a fill, run the next trading iteration at once instead of
+    # waiting out the sleeptime (a running iteration is never interrupted). Off by
+    # default: a daily or DCA strategy that places its order in on_trading_iteration
+    # would place it again. Partial fills wake only with wake_iteration_on_partial_fill.
+    wake_iteration_on_fill = False
+    wake_iteration_on_partial_fill = False
+
     @property
     def name(self):
         """Returns the name of the strategy.
@@ -200,6 +250,18 @@ class Strategy(_Strategy):
         >>> self.log_message(f'Strategy initial budget: {self.initial_budget}')
         """
         return self._initial_budget
+
+    @property
+    def budget_conversion(self):
+        """Caller-supplied backtest capital conversion and its provenance, or None.
+
+        Returned data is a copy. Rates are not fetched or independently verified;
+        missing, approximate and known later dates remain visible in the receipt.
+        Live balances and legacy quote-unit backtest budgets are unchanged.
+        """
+        from copy import deepcopy
+
+        return deepcopy(getattr(self, "_budget_conversion", None))
 
     @property
     def quote_asset(self):
@@ -330,11 +392,17 @@ class Strategy(_Strategy):
         the duration numbers first, followed by the time units: 'M' for minutes, 'S' for seconds
         eg: '300S' is 300 seconds, '10M' is 10 minutes.
 
+        Units can also be spelled out the way bar sizes are, singular or plural, with or without a
+        space: '30 seconds', '15 minutes' (or '15 mins', '15min'), '1 minute', '1 hour', '2 hours'
+        (or '2 hrs'), '1 day', '3 days'. Short forms: 'S', 'M' (or 'T'), 'H', 'D'. A value that
+        cannot be read raises a ValueError listing valid examples.
+
         Returns
         -------
         sleeptime : int or str
-            Sleep time in minutes or a string with the duration numbers first, followed by the time
-            units: `S` for seconds, `M` for minutes, `H` for hours' or `D` for days.
+            Sleep time in minutes or a string with a whole number followed by the time unit:
+            `S` for seconds, `M` for minutes, `H` for hours or `D` for days, or the spelled-out
+            forms above.
 
         Example
         -------
@@ -487,9 +555,39 @@ class Strategy(_Strategy):
         if self._risk_free_rate is not None:
             return self._risk_free_rate
         else:
-            # Use the yahoo data to get the risk free rate, or 0 if None is returned
+            # Use the yahoo data to get the risk free rate, or 0 if None is returned.
+            # PERF: ^IRX is daily midnight data in LUMIBOT_DEFAULT_PYTZ. YahooHelper.get_risk_free_rate
+            # breaks exact ties toward the earlier midnight (<= midpoint -> earlier day, > midpoint ->
+            # later day). On DST days the midpoint shifts to 11:30 (fall back) or 12:30 (spring forward).
+            # Compute the exact midpoint once per calendar day and cache both sides cleanly.
             now = self.get_datetime()
-            return get_risk_free_rate(now) or 0.0
+            if self.is_backtesting and isinstance(now, datetime.datetime):
+                default_pytz = _default_pytz()
+                now_local = now.astimezone(default_pytz) if now.tzinfo is not None else now
+                day_key = (now_local.year, now_local.month, now_local.day)
+                cached_mid = self.__dict__.get("_rfr_day_midpoint")
+                if cached_mid is None or cached_mid[0] != day_key:
+                    d0_naive = datetime.datetime(day_key[0], day_key[1], day_key[2])
+                    d1_naive = d0_naive + datetime.timedelta(days=1)
+                    if now.tzinfo is not None:
+                        d0 = default_pytz.localize(d0_naive)
+                        d1 = default_pytz.localize(d1_naive)
+                        midpoint = d0 + (d1 - d0) / 2
+                    else:
+                        midpoint = d0_naive + datetime.timedelta(hours=12)
+                    cached_mid = (day_key, midpoint)
+                    self.__dict__["_rfr_day_midpoint"] = cached_mid
+                midpoint = cached_mid[1]
+                # Exact tie (now == midpoint) stays False (earlier date); strictly after moves to True.
+                cache_key = (day_key, now > midpoint)
+            else:
+                cache_key = now
+            cached = self.__dict__.get("_risk_free_rate_at")
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
+            rate = get_risk_free_rate(now) or 0.0
+            self.__dict__["_risk_free_rate_at"] = (cache_key, rate)
+            return rate
 
     # ======= Helper Methods =======================
 
@@ -558,7 +656,7 @@ class Strategy(_Strategy):
         secondary_stop_limit_price: float = None,
         secondary_trail_price: float = None,
         secondary_trail_percent: float = None,
-        time_in_force: str = "gtc",
+        time_in_force: str = None,
         good_till_date: datetime.datetime = None,
         take_profit_price: float = None,  # Deprecated, use 'secondary_limit_price' instead
         stop_loss_price: float = None,  # Deprecated, use 'secondary_stop_price' instead
@@ -572,6 +670,9 @@ class Strategy(_Strategy):
         type: Union[Order.OrderType, None] = None,  # Deprecated, use 'order_type' instead
         smart_limit: SmartLimitConfig = None,
         custom_params: dict = None,
+        position_side: str = None,
+        position_id: str = None,
+        reduce_only: bool = False,
     ):
         # noinspection PyShadowingNames,PyUnresolvedReferences
         """Creates a new order for this specific strategy. Once created, an order must still be submitted.
@@ -654,7 +755,13 @@ class Strategy(_Strategy):
                 - ``'day'`` Orders valid for the remainder of the day.
                 - ``'gtc'`` Good until cancelled.
                 - ``'gtd'`` Good until date.
-            (Default: 'day')
+            (Default: 'gtc'). Pass ``time_in_force='day'`` explicitly for an
+            intraday order. Constructing ``Order`` directly defaults to 'day';
+            this Strategy API defaults to 'gtc'. Exception: on Schwab, a stock
+            short sale that does not pass ``time_in_force`` is sent as 'day',
+            because Schwab refuses good-till-canceled short sales on
+            hard-to-borrow stocks. Pass ``time_in_force='gtc'`` to keep a
+            short sale resting overnight.
         good_till_date : datetime.datetime
             This is the time order is valid for Good Though Date orders.
         take_profit_price : float
@@ -889,6 +996,12 @@ class Strategy(_Strategy):
             setattr(self.broker, "_backtest_order_seq", seq)
             identifier = f"bt_{seq}"
 
+        # Remember whether the caller chose a time in force, so a broker can apply
+        # its own safer default (for example Schwab short sales) only when none was asked for.
+        time_in_force_defaulted = time_in_force is None
+        if time_in_force_defaulted:
+            time_in_force = "gtc"
+
         order = Order(
             self.name,
             asset,
@@ -919,8 +1032,13 @@ class Strategy(_Strategy):
             order_class=order_class,
             smart_limit=smart_limit,
             custom_params=custom_params,
+            position_side=position_side,
+            position_id=position_id,
+            reduce_only=reduce_only,
             identifier=identifier,
         )
+
+        order.time_in_force_defaulted = time_in_force_defaulted
 
         # Add debug logging for custom_params
         if custom_params:
@@ -979,6 +1097,7 @@ class Strategy(_Strategy):
                     broker.process_pending_orders(strategy=self)
                 except TypeError:
                     broker.process_pending_orders(self)
+            self._apply_pending_backtest_trade_events()
             return None
 
         time.sleep(sleeptime)
@@ -1270,6 +1389,10 @@ class Strategy(_Strategy):
         asset: Union[str, Asset],
         broker_refresh: bool = True,
         broker_refresh_ttl_seconds: float = 0.0,
+        position_side: str = None,
+        position_id: str = None,
+        *,
+        max_age: float | None = None,
     ):
         """Get a tracked position given an asset for the current
         strategy.
@@ -1282,6 +1405,10 @@ class Strategy(_Strategy):
         ----------
         asset : Asset or str
             Asset object who's traded positions is sought.
+        max_age : float, optional
+            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``;
+            a positive value accepts a read that many seconds old. The default
+            (``broker_refresh_ttl_seconds=0``) is already a fresh read.
 
         Returns
         -------
@@ -1312,12 +1439,15 @@ class Strategy(_Strategy):
         self._refresh_live_positions(
             broker_refresh=broker_refresh,
             broker_refresh_ttl_seconds=broker_refresh_ttl_seconds,
+            max_age=max_age,
         )
         asset = self._sanitize_user_asset(asset)
         
         # For non-continuous futures, use existing exact matching
         if asset.asset_type != Asset.AssetType.CONT_FUTURE:
-            return self.broker.get_tracked_position(self.name, asset)
+            selectors = {key: value for key, value in (("position_side", position_side), ("position_id", position_id))
+                         if value is not None}
+            return self.broker.get_tracked_position(self.name, asset, **selectors)
         
         # For continuous futures, implement smart matching
         return self._get_continuous_future_position(asset)
@@ -1560,6 +1690,8 @@ class Strategy(_Strategy):
         include_cash_positions: bool = False,
         broker_refresh: bool = True,
         broker_refresh_ttl_seconds: float = 0.0,
+        *,
+        max_age: float | None = None,
     ):
         """Get all positions for the account.
 
@@ -1567,6 +1699,10 @@ class Strategy(_Strategy):
         ----------
         include_cash_positions : bool
             If True, include cash positions in the returned list. If False, exclude cash positions.
+        max_age : float, optional
+            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``;
+            a positive value accepts a read that many seconds old. The default
+            (``broker_refresh_ttl_seconds=0``) is already a fresh read.
 
         Returns
         -------
@@ -1589,6 +1725,7 @@ class Strategy(_Strategy):
         self._refresh_live_positions(
             broker_refresh=broker_refresh,
             broker_refresh_ttl_seconds=broker_refresh_ttl_seconds,
+            max_age=max_age,
         )
         include_cash = include_cash_positions or self.include_cash_positions
         filled_positions = getattr(self.broker, "_filled_positions", None)
@@ -1662,6 +1799,34 @@ class Strategy(_Strategy):
         self.log_message("Warning: get_tracked_order() is deprecated, please use get_order() instead.")
         return self.get_order(identifier)
 
+    def _refresh_account_before_order_action(self):
+        """Live: read positions and cash again when the last account read was skipped as idle.
+
+        A position can change without any order activity this process sees (a sale by
+        hand, an assignment, a dividend) while the account stream is down; an order
+        decision must not rest on the skipped read.
+        """
+        # No broker yet (a strategy object not attached to a run): nothing to refresh,
+        # and the order call reports its own input errors as before.
+        broker = getattr(self, "broker", None)
+        if (
+            broker is None
+            or getattr(broker, "IS_BACKTESTING_BROKER", False)
+            or not getattr(broker, "_account_skipped_since_read", False)
+        ):
+            return
+        try:
+            broker._account_skipped_since_read = False
+            drop = getattr(broker, "_drop_account_snapshot", None)
+            if callable(drop):
+                drop()  # a truly fresh account read, not a reused one
+            broker.sync_positions(self)
+            self.update_broker_balances(force_update=True)
+            if hasattr(self, "_positions_cache"):
+                self._positions_cache.clear()
+        except Exception as exc:
+            self.logger.warning(f"Account read before an order action failed: {exc}")
+
     def _refresh_live_orders(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0):
         if not broker_refresh or self.broker.IS_BACKTESTING_BROKER:
             return
@@ -1669,14 +1834,45 @@ class Strategy(_Strategy):
         if refresh_orders is not None:
             refresh_orders(self, ttl_seconds=broker_refresh_ttl_seconds)
 
-    def _refresh_live_positions(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0):
+    def _refresh_live_positions(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0,
+                                max_age: float | None = None):
         if not broker_refresh or self.broker.IS_BACKTESTING_BROKER:
             return
+        if max_age is not None:
+            # max_age=0: always read the broker; a positive value accepts a read that old.
+            broker_refresh_ttl_seconds = max(0.0, float(max_age))
+            if broker_refresh_ttl_seconds <= 0:
+                drop = getattr(self.broker, "_drop_account_snapshot", None)
+                if callable(drop):
+                    drop()  # never answer max_age=0 from a reused account read
         refresh_positions = getattr(self.broker, "refresh_positions", None)
         if refresh_positions is not None:
             refresh_positions(self, ttl_seconds=broker_refresh_ttl_seconds)
             if hasattr(self, "_positions_cache"):
                 self._positions_cache.clear()
+
+    # Plain-word status filters that mean "every order still working at the broker".
+    _ACTIVE_STATUS_WORDS = frozenset({"open", "active", "working"})
+
+    @staticmethod
+    def _resolve_status_string(text: str):
+        """Map a documented status string (case-insensitive) to OrderStatus values."""
+        from lumibot.entities.order import STATUS_ALIAS_MAP
+
+        key = text.strip().lower()
+        if key in Strategy._ACTIVE_STATUS_WORDS:
+            return set(Order.ACTIVE_STATUSES)
+        key = STATUS_ALIAS_MAP.get(key, key)
+        for status in Order.OrderStatus:
+            if key == status.value or key == status.name.lower():
+                return {status}
+        valid = sorted(
+            set(Strategy._ACTIVE_STATUS_WORDS)
+            | {s.value for s in Order.OrderStatus}
+            | {s.name.lower() for s in Order.OrderStatus}
+            | set(STATUS_ALIAS_MAP)
+        )
+        raise ValueError(f"Unknown order status '{text}'. Valid status strings: {', '.join(valid)}")
 
     @staticmethod
     def _normalize_order_statuses(statuses):
@@ -1687,16 +1883,25 @@ class Strategy(_Strategy):
             return {statuses}
 
         if isinstance(statuses, str):
-            raise TypeError("statuses must use Order.OrderStatus enum values, not raw strings")
+            return Strategy._resolve_status_string(statuses)
 
         try:
-            normalized_statuses = set(statuses)
+            items = list(statuses)
         except TypeError as exc:
-            raise TypeError("statuses must be an Order.OrderStatus or an iterable of Order.OrderStatus values") from exc
+            raise TypeError(
+                "statuses must be an Order.OrderStatus, a status string, or an iterable of those"
+            ) from exc
 
-        for status in normalized_statuses:
-            if not isinstance(status, Order.OrderStatus):
-                raise TypeError("statuses must use Order.OrderStatus enum values, not raw strings")
+        normalized_statuses = set()
+        for status in items:
+            if isinstance(status, Order.OrderStatus):
+                normalized_statuses.add(status)
+            elif isinstance(status, str):
+                normalized_statuses |= Strategy._resolve_status_string(status)
+            else:
+                raise TypeError(
+                    f"statuses must be Order.OrderStatus values or status strings, got {type(status).__name__}"
+                )
 
         return normalized_statuses
 
@@ -1708,13 +1913,28 @@ class Strategy(_Strategy):
             return False
         return order_status in statuses
 
-    def get_order(self, identifier: str, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0):
+    def get_order(
+        self,
+        identifier: str,
+        broker_refresh: bool = True,
+        broker_refresh_ttl_seconds: float = 0.0,
+        *,
+        max_age: float | None = None,
+    ):
         """Get a tracked order given an identifier. Check the details of the order including status, etc.
 
-        In live trading this refreshes broker order state before returning by default. Use this
-        direct lookup after submitting an order if you need to verify that same order immediately.
-        Some brokers can expose a just-submitted order through direct order lookup before it appears
-        in broad account order-list endpoints.
+        In live trading this refreshes broker order state before returning by default.
+        Refresh normally reads the broker order list; a tracked active order absent from
+        that list may also receive a direct lookup. This is not an unconditional
+        single-order HTTP request. Set broker_refresh=False to read only tracked state.
+        An order this strategy already knows is completely filled is final, so it is
+        returned without asking the broker again. ``max_age=0`` always asks the broker
+        (no shortcut); a positive ``max_age`` accepts a broker read up to that many seconds
+        old; a small ``max_age`` means more broker reads. ``order.status_updated_at``,
+        ``order.status_checked_at`` and
+        ``order.status_source`` say when the status last changed, when a broker read last
+        confirmed it, and where it came from (Schwab sets the source; other brokers leave
+        it ``None``).
 
         Returns
         -------
@@ -1728,6 +1948,15 @@ class Strategy(_Strategy):
         >>> # Show the status of the order
         >>> self.log_message(order.status)
         """
+        forced = max_age is not None and float(max_age) <= 0
+        if max_age is not None and not forced:
+            # A positive max_age is the oldest read the caller accepts; it replaces
+            # broker_refresh_ttl_seconds, as in get_positions/get_position.
+            broker_refresh_ttl_seconds = float(max_age)
+        if broker_refresh and not forced and not self.broker.IS_BACKTESTING_BROKER:
+            local = self.broker.get_tracked_order(identifier)
+            if local is not None and local.strategy == self.name and _order_is_final(local):
+                return local
         self._refresh_live_orders(broker_refresh=broker_refresh, broker_refresh_ttl_seconds=broker_refresh_ttl_seconds)
         order = self.broker.get_tracked_order(identifier)
         if order is not None and order.strategy == self.name:
@@ -1746,12 +1975,18 @@ class Strategy(_Strategy):
         statuses=None,
         broker_refresh: bool = True,
         broker_refresh_ttl_seconds: float = 0.0,
+        *,
+        max_age: float | None = None,
     ):
         """Get tracked orders, optionally filtered by identifiers and OrderStatus values.
 
         In live trading this refreshes broker order state before returning by default. For
-        currently active/open orders, use `statuses=Order.ACTIVE_STATUSES`; raw string status
-        filters are rejected to avoid typos and broker-specific wording.
+        currently active/open orders, use `statuses=Order.ACTIVE_STATUSES` or the string "open".
+        Status strings are accepted case-insensitively: "open", "active" and "working" mean every
+        still-working order (same as Order.ACTIVE_STATUSES); any OrderStatus value or name
+        ("filled", "fill", "canceled", "partial_fill", "error") and common broker spellings
+        ("cancelled", "partially_filled", "rejected") match that status. Unknown strings raise
+        ValueError listing the valid ones.
 
         If you need to verify the exact order immediately after `submit_order(order)`, prefer
         `self.get_order(order.identifier)`. Broad broker order-list endpoints used by
@@ -1762,8 +1997,15 @@ class Strategy(_Strategy):
         ----------
         identifiers : list of str
             A list of order identifiers to filter the orders by. If None, returns all tracked orders for the strategy.
-        statuses : Order.OrderStatus or iterable of Order.OrderStatus
-            Optional enum status filter. Use Order.ACTIVE_STATUSES for currently active/open orders.
+        statuses : Order.OrderStatus, str, or iterable of those
+            Optional status filter. Use Order.ACTIVE_STATUSES or "open" for currently active orders.
+        max_age : float, optional
+            ``0`` always reads the broker (no shortcut). A positive value accepts a broker
+            read up to that many seconds old. With ``None`` (default) a live broker that
+            supports it (Schwab) may answer from its last good order-list read when this
+            strategy has no open, unknown or recently ended order and no order activity
+            since that read; that read is never older than ``LUMIBOT_IDLE_SYNC_MAX_AGE``
+            seconds (default 30). A small ``max_age`` means more broker reads.
 
         Returns
         -------
@@ -1785,11 +2027,34 @@ class Strategy(_Strategy):
 
         """
         normalized_statuses = self._normalize_order_statuses(statuses)
-        self._refresh_live_orders(broker_refresh=broker_refresh, broker_refresh_ttl_seconds=broker_refresh_ttl_seconds)
+        forced = max_age is not None and float(max_age) <= 0
+        if max_age is not None and not forced:
+            # A positive max_age is the oldest read the caller accepts; it replaces
+            # broker_refresh_ttl_seconds, as in get_positions/get_position.
+            broker_refresh_ttl_seconds = float(max_age)
+        skip_refresh = False
+        if broker_refresh and not identifiers and not forced and not self.broker.IS_BACKTESTING_BROKER:
+            # Nothing can have changed at the broker since the last good read (no open,
+            # unknown or recently ended order, no order activity, read under 30 s old).
+            idle = getattr(self.broker, "idle_read_skip_age", None)
+            skip_refresh = callable(idle) and idle(self.name) is not None
+        if broker_refresh and identifiers and not forced and not self.broker.IS_BACKTESTING_BROKER:
+            # Every asked-for order is already completely filled: nothing left to refresh.
+            known = [
+                order
+                for order in self.broker.get_tracked_orders(self.name)
+                if any(self.broker.identifiers_equal(order.identifier, identifier) for identifier in identifiers)
+            ]
+            skip_refresh = len(known) >= len(identifiers) and all(_order_is_final(order) for order in known)
+        if not skip_refresh:
+            self._refresh_live_orders(broker_refresh=broker_refresh, broker_refresh_ttl_seconds=broker_refresh_ttl_seconds)
         all_orders = self.broker.get_tracked_orders(self.name)
         if identifiers:
-            identifier_set = set(identifiers)
-            all_orders = [order for order in all_orders if order.identifier in identifier_set]
+            all_orders = [
+                order
+                for order in all_orders
+                if any(self.broker.identifiers_equal(order.identifier, identifier) for identifier in identifiers)
+            ]
         if normalized_statuses is not None:
             all_orders = [order for order in all_orders if self._order_matches_statuses(order, normalized_statuses)]
         return all_orders
@@ -1849,7 +2114,118 @@ class Strategy(_Strategy):
         asset = self._sanitize_user_asset(asset)
         return self.broker.get_asset_potential_total(self.name, asset)
 
-    def submit_order(self, order: Order|list[Order], **kwargs):
+    def _journal_order_action(self, orders, *, operation, reason, evidence=None, changes=None):
+        from lumibot.components.agents.tool_context import current_agent_tool_context
+        from lumibot.components.memory.store import validate_order_reason
+
+        context = current_agent_tool_context()
+        reason = validate_order_reason(reason, required=bool(context.get("agent_name") or context.get("model_call_id")))
+        if reason is None:
+            return None
+        orders = orders if isinstance(orders, list) else [orders]
+        snapshots = [
+            {"identifier": o.identifier, "symbol": o.symbol, "side": str(o.side),
+             "quantity": str(o.quantity), "order_type": str(o.order_type),
+             "limit_price": o.limit_price, "stop_price": o.stop_price, "changes": changes or {},
+             "previous_reference": getattr(o, "decision_journal", None) if operation != "submit" else None}
+            for o in orders
+        ]
+        reference = self.memory.record_order_action(
+            operation=operation, reason=reason, orders=snapshots, evidence=evidence,
+            previous=getattr(orders[0], "decision_journal", None) if operation != "submit" and len(orders) == 1 else None,
+            agent_name=context.get("agent_name"), model_call_id=context.get("model_call_id"),
+        )
+        for order, snapshot in zip(orders, snapshots):
+            linked = dict(reference)
+            previous = snapshot["previous_reference"]
+            if previous:
+                linked["previous_action_id"] = previous.get("action_id")
+                linked["decision_id"] = previous.get("decision_id") or reference["decision_id"]
+            self._attach_order_journal(order, linked)
+        return reference
+
+    @staticmethod
+    def _attach_order_journal(order, reference, *, preserve_existing=False):
+        if order is None:
+            return
+        if isinstance(order, list):
+            for item in order:
+                Strategy._attach_order_journal(item, reference, preserve_existing=preserve_existing)
+            return
+        if preserve_existing and getattr(order, "decision_journal", {}).get("action_id") == reference["action_id"]:
+            return
+        order.decision_journal = dict(reference)
+        if reference.get("operation") in {"submit", "modify"}:
+            order.trade_decision_journal = dict(reference)
+        order.decision_provenance = {key: reference.get(key) for key in ("deployment_id", "run_id", "decision_id", "model_call_id")}
+        for child in getattr(order, "child_orders", None) or []:
+            Strategy._attach_order_journal(child, reference)
+
+    def _perform_journaled_order_action(self, reference, operation):
+        try:
+            result = operation()
+        except Exception as exc:
+            if reference:
+                self._record_order_action_outcome(reference, certainty="unknown", error_type=type(exc).__name__)
+            raise
+        if reference:
+            self._attach_order_journal(result, reference, preserve_existing=True) if isinstance(result, (Order, list)) else None
+            self._record_order_action_outcome(reference, certainty="returned")
+        return result
+
+    def _record_order_action_outcome(self, reference, **kwargs):
+        # An acknowledged broker call must never appear to fail and invite a retry
+        # because an observability write failed after execution.
+        try:
+            self.memory.record_order_action_outcome(reference, **kwargs)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Unable to persist order action outcome for %s", reference["action_id"])
+
+    def submit_order(self, order: Order|list[Order], *, reason: str | None = None, evidence: dict | None = None, **kwargs):
+        """Submit with an optional private explanation; agent actions require one.
+
+        ``reason`` is committed before the broker call. ``evidence`` is an
+        optional JSON object of sources, timestamps, sizing and risks. Full
+        explanations remain in the private memory journal; orders carry compact
+        references. An unknown broker outcome must be reconciled before retrying.
+        Live: if the last per-iteration account read was skipped (nothing seemed to
+        change), positions and cash are read again first.
+        """
+        self._refresh_account_before_order_action()
+        reference = self._journal_order_action(order, operation="submit", reason=reason, evidence=evidence)
+
+        def _execute_submit():
+            from lumibot.strategies.order_approval import (
+                apply_order_approval_decision,
+                resolve_order_approval_handler,
+            )
+
+            approval_handler = resolve_order_approval_handler(self)
+            if approval_handler is not None:
+                is_multileg = bool(
+                    kwargs.get(
+                        "is_multileg",
+                        isinstance(order, list)
+                        and len(order) > 0
+                        and all(getattr(getattr(o, "asset", None), "asset_type", None) == "option" for o in order),
+                    )
+                )
+                decision = approval_handler(
+                    order,
+                    reason=reason,
+                    is_multileg=is_multileg,
+                    strategy=self,
+                    kwargs=kwargs,
+                )
+                should_submit, resolved_order = apply_order_approval_decision(self, order, decision)
+                if not should_submit:
+                    return resolved_order
+            return self._submit_order_impl(order, **kwargs)
+
+        return self._perform_journaled_order_action(reference, _execute_submit)
+
+    def _submit_order_impl(self, order: Order|list[Order], **kwargs):
         """Submit an order or a list of orders for assets
 
         Submits an order or a list of orders for processing by the active broker.
@@ -1859,13 +2235,34 @@ class Strategy(_Strategy):
         order : Order or list[Order]
             Order object or a list of order objects containing the asset and instructions for executing the order.
         is_multileg : bool
-            Tradier only.
-            A boolean value to indicate if the orders are part of one multileg order.
-            Currently, this is only available for Tradier.
+            Submit a list of option orders as ONE multi-leg order (a spread, iron
+            condor, straddle, strangle...). Defaults to True when every order in the
+            list is an option. Supported by brokers with native multi-leg orders and
+            by backtesting.
+
+            In backtests a multi-leg order fills as a package: every leg fills on the
+            same bar, or none of them does. Option fill prices always belong to the
+            fill bar: a real quote, else a real trade, else a Black-Scholes estimate
+            that is used as computed and marked ``price_source=estimated``. If a leg's
+            time in force ends first, the whole package is canceled.
+
+            Orders submitted one at a time are independent: each leg fills whenever
+            its own contract next trades, which on illiquid options can be minutes or
+            days apart and leaves naked legs open in between. Submit option spreads as
+            one multi-leg order::
+
+                legs = [
+                    self.create_order(long_put, 1, "buy"),
+                    self.create_order(short_put, 1, "sell"),
+                    self.create_order(short_call, 1, "sell"),
+                    self.create_order(long_call, 1, "buy"),
+                ]
+                self.submit_order(legs, is_multileg=True)
         order_type : str
-            Tradier only.
             The order type for the multileg order. Possible values are:
             ('market', 'debit', 'credit', 'even'). Default is 'market'.
+            'credit', 'debit' and 'even' use ``price`` as the net package limit;
+            in backtests the limit is checked against the net of the leg prices.
         duration : str
             Tradier only.
             The duration for the multileg order. Possible values are:
@@ -2009,7 +2406,7 @@ class Strategy(_Strategy):
                 # Multiple independent SMART_LIMIT orders.
                 submitted_orders = []
                 for o in order:
-                    submitted_orders.append(self.submit_order(o))
+                    submitted_orders.append(self._submit_order_impl(o))
                 return submitted_orders
 
             # Broker-agnostic multi-leg LIMIT UX:
@@ -2081,9 +2478,19 @@ class Strategy(_Strategy):
                 if order.order_class == Order.OrderClass.MULTILEG and order.child_orders:
                     return self._submit_multileg_smart_limit(order)
 
+                from lumibot.tools.smart_limit_utils import extended_session, usable_extended_quote
+                is_extended_hours = extended_session(order)
                 try:
                     quote = self.get_quote(order.asset, quote=order.quote, exchange=order.exchange)
                 except Exception as exc:
+                    if is_extended_hours:
+                        self.log_message(
+                            f"[SMART_LIMIT] Quote fetch failed for {order.asset} during extended hours ({exc}); "
+                            "refusing forbidden extended-hours market downgrade.",
+                            color="red",
+                        )
+                        order.set_error(f"SMART_LIMIT extended-hours quote fetch failed: {exc}")
+                        return order
                     self.log_message(
                         f"[SMART_LIMIT] Quote fetch failed for {order.asset} ({exc}); downgrading to market.",
                         color="yellow",
@@ -2093,6 +2500,13 @@ class Strategy(_Strategy):
                     return self.broker.submit_order(order)
                 bid = getattr(quote, "bid", None)
                 ask = getattr(quote, "ask", None)
+                if is_extended_hours:
+                    if not usable_extended_quote(quote, last_only=True):
+                        order.set_error("SMART_LIMIT extended-hours quote is stale or invalid")
+                        return order
+                    if bid is None or ask is None:
+                        # Match the regular limit path, seeded at the recent last trade.
+                        bid = ask = float(quote.price)
                 if bid is None or ask is None or bid < 0 or ask <= 0:
                     self.log_message(
                         f"[SMART_LIMIT] Missing bid/ask for {order.asset}; downgrading to market.",
@@ -2139,6 +2553,11 @@ class Strategy(_Strategy):
         - For sell legs: best=-ask, fastest=-bid (negative contribution)
         """
 
+        from lumibot.tools.helpers import get_multileg_quantity_units
+
+        if not child_orders:
+            return None
+        _, ratios = get_multileg_quantity_units(leg.quantity for leg in child_orders)
         quote_data: list[tuple[Order, float | None, float | None]] = []
         for leg in child_orders:
             try:
@@ -2155,13 +2574,13 @@ class Strategy(_Strategy):
 
         net_best = 0.0
         net_fastest = 0.0
-        for leg, bid, ask in quote_data:
+        for (leg, bid, ask), ratio in zip(quote_data, ratios):
             if leg.is_buy_order():
-                net_best += float(bid)
-                net_fastest += float(ask)
+                net_best += ratio * float(bid)
+                net_fastest += ratio * float(ask)
             else:
-                net_best -= float(ask)
-                net_fastest -= float(bid)
+                net_best -= ratio * float(ask)
+                net_fastest -= ratio * float(bid)
 
         return net_best, net_fastest
 
@@ -2227,6 +2646,8 @@ class Strategy(_Strategy):
         submit_price = 0.0 if initial_price is None else float(initial_price)
         submit_price_or_none = None if (initial_type == "even" and broker_name == "tradier") else submit_price
 
+        from ..brokers.broker import OrderSubmissionUncertain
+
         try:
             submitted = self.broker.submit_orders(
                 child_orders,
@@ -2235,6 +2656,8 @@ class Strategy(_Strategy):
                 duration=duration,
                 price=submit_price_or_none,
             )
+        except OrderSubmissionUncertain:
+            raise
         except Exception as exc:
             self.log_message(
                 f"[SMART_LIMIT] Multi-leg submit failed for type={initial_type} ({exc}); retrying as limit.",
@@ -2269,11 +2692,9 @@ class Strategy(_Strategy):
         orders : list of orders
             A list of order objects containing the asset and instructions for the orders.
         is_multileg : bool
-            Tradier only.
-            A boolean value to indicate if the orders are part of one multileg order.
-            Currently, this is only available for Tradier.
+            Submit the orders as ONE multi-leg order that fills together or not at
+            all (see ``submit_order``). Use this for option spreads and condors.
         order_type : str
-            Tradier only.
             The order type for the multileg order. Possible values are:
             ('market', 'debit', 'credit', 'even'). Default is 'market'.
         duration : str
@@ -2361,6 +2782,11 @@ class Strategy(_Strategy):
     def wait_for_order_execution(self, order: Order):
         """Wait for one specific order to be executed or canceled by the broker
 
+        In a backtest this returns at once: simulated time cannot move while the
+        iteration waits, so the order fills when the backtest processes orders
+        after the iteration. Read its status on the next iteration or in
+        ``on_filled_order``. A cancel is confirmed immediately in a backtest.
+
         Parameters
         ----------
         order : Order object
@@ -2425,7 +2851,7 @@ class Strategy(_Strategy):
         """
         return self.broker.wait_for_orders_execution(orders)
 
-    def cancel_order(self, order: Order):
+    def cancel_order(self, order: Order, *, reason: str | None = None, evidence: dict | None = None):
         """Cancel an order.
 
         Cancels a single open order provided.
@@ -2446,13 +2872,29 @@ class Strategy(_Strategy):
         >>> self.cancel_order(order)
 
         """
-        # Set the status to CANCELLING
+        if (order.is_filled() or order.is_canceled()
+                or Order.is_equivalent_status(order.status, Order.OrderStatus.ERROR)
+                or order.status in (Order.OrderStatus.EXPIRED, Order.OrderStatus.CANCELLING)):
+            # Once the entry fills, protection is independently executable.
+            # Package legs are terms of one order, never separate exits.
+            if order.is_filled() and order.order_class in (Order.OrderClass.BRACKET, Order.OrderClass.OTO):
+                for child in order.child_orders:
+                    if child.is_active():
+                        self.cancel_order(child, reason=reason, evidence=evidence)
+            return None
+        reference = self._journal_order_action(order, operation="cancel", reason=reason, evidence=evidence)
+        previous = order.status
         order.status = Order.OrderStatus.CANCELLING
+        try:
+            return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))
+        except Exception as exc:
+            # A synchronous refusal must not strand a working order. Preserve a
+            # concurrent execution or a provider's still-uncertain cancellation.
+            if order.status == Order.OrderStatus.CANCELLING and not getattr(exc, "write_outcome_unknown", False):
+                order.status = previous
+            raise
 
-        # Cancel the order
-        return self.broker.cancel_order(order)
-
-    def cancel_orders(self, orders: List[Order]):
+    def cancel_orders(self, orders: List[Order], *, reason: str | None = None, evidence: dict | None = None):
         """Cancel orders in all strategies.
 
         Cancels all open orders provided in any of the running
@@ -2476,9 +2918,12 @@ class Strategy(_Strategy):
         >>> # Cancel all orders
         >>> self.cancel_orders([order1, order2])
         """
-        return self.broker.cancel_orders(orders)
+        if not orders:
+            return []
+        reference = self._journal_order_action(orders, operation="cancel", reason=reason, evidence=evidence)
+        return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_orders(orders))
 
-    def cancel_open_orders(self, orders: list[Order] | None = None):
+    def cancel_open_orders(self, orders: list[Order] | None = None, *, reason: str | None = None, evidence: dict | None = None):
         """Cancel all the strategy open orders.
 
         Cancels all orders that are open and awaiting execution within
@@ -2525,9 +2970,10 @@ class Strategy(_Strategy):
         if not active_orders:
             return []
 
-        return self.broker.cancel_open_orders(self.name, active_orders)
+        reference = self._journal_order_action(active_orders, operation="cancel", reason=reason, evidence=evidence)
+        return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_open_orders(self.name, active_orders))
 
-    def modify_order(self, order: Order, limit_price: Union[float, None] = None, stop_price: Union[float, None] = None):
+    def modify_order(self, order: Order, limit_price: Union[float, None] = None, stop_price: Union[float, None] = None, *, quantity=None, reason: str | None = None, evidence: dict | None = None):
         """Modify an order.
 
         Modifies a single open order provided.
@@ -2540,6 +2986,9 @@ class Strategy(_Strategy):
             New limit price for a limit order. Default is None.
         stop_price : float
             New stop price for a stop order. Default is None.
+        quantity : number, optional
+            New total quantity, including fills already received. Availability
+            depends on the broker. Omit to leave quantity unchanged.
 
         Returns
         -------
@@ -2559,11 +3008,19 @@ class Strategy(_Strategy):
         if not order.identifier:
             raise ValueError("Order identifier is not set, unable to modify order. Did you remember to submit it?")
 
-        result = self.broker.modify_order(order, limit_price=limit_price, stop_price=stop_price)
+        self._refresh_account_before_order_action()
+        changes = {"limit_price": limit_price, "stop_price": stop_price}
+        if quantity is not None:
+            changes["quantity"] = quantity
+        reference = self._journal_order_action(order, operation="modify", reason=reason, evidence=evidence,
+                                               changes=changes)
+        result = self._perform_journaled_order_action(reference, lambda: self.broker.modify_order(order, **changes))
         if limit_price is not None:
             order.limit_price = limit_price
         if stop_price is not None:
             order.stop_price = stop_price
+        if quantity is not None:
+            order.quantity = quantity
         return result
 
     def sell_all(self, cancel_open_orders: bool = True, is_multileg: bool = False):
@@ -2594,7 +3051,7 @@ class Strategy(_Strategy):
         """
         self.broker.sell_all(self.name, cancel_open_orders=cancel_open_orders, strategy=self, is_multileg=is_multileg)
 
-    def close_position(self, asset, fraction: float = 1.0):
+    def close_position(self, asset, fraction: float = 1.0, position_side=None, position_id=None):
         """
         Close a single position for the specified asset.
 
@@ -2613,14 +3070,21 @@ class Strategy(_Strategy):
         """
         asset_obj = self._sanitize_user_asset(asset)
 
+        position = None
         try:
-            position = self.get_position(asset_obj)
+            selectors = {key: value for key, value in (("position_side", position_side), ("position_id", position_id))
+                         if value is not None}
+            position = self.get_position(asset_obj, **selectors)
             qty = getattr(position, "quantity", 0) if position else 0
             self.log_message(
                 f"close_position -> asset={asset_obj.symbol if hasattr(asset_obj, 'symbol') else asset_obj}, "
                 f"fraction={fraction}, current_qty={qty}",
                 color="yellow",
             )
+        except ValueError as exc:
+            # An unselected hedge position may have multiple legs; the broker
+            # closes all of them below without requiring a single-position view.
+            self.logger.debug("Position lookup before close_position: %s", exc)
         except Exception as exc:  # pragma: no cover - defensive logging
             self.logger.exception("Unable to inspect position prior to close_position: %s", exc)
 
@@ -2634,7 +3098,9 @@ class Strategy(_Strategy):
                 )
             except Exception:  # pragma: no cover - best effort logging
                 pass
-        result = self.broker.close_position(self.name, target_asset, fraction)
+        selectors = {key: value for key, value in (("position_side", position_side), ("position_id", position_id))
+                     if value is not None}
+        result = self.broker.close_position(self.name, target_asset, fraction, **selectors)
         if result is None:
             self.log_message("close_position -> broker returned None (no order submitted)", color="yellow")
         else:
@@ -2666,6 +3132,14 @@ class Strategy(_Strategy):
         for asset in assets:
             results.append(self.close_position(asset))
         return results
+
+    def get_contract_exposure(self, asset, quantity, price):
+        """Return base/quote derivative exposure using the selected broker's native units."""
+        return self.broker.get_contract_exposure(asset, quantity, price, quote=self.quote_asset)
+
+    def get_quantity_for_notional(self, asset, notional, price=None):
+        """Native derivative quantity for a notional in the instrument's quote currency."""
+        return self.broker.get_quantity_for_notional(asset, notional, price=price, quote=self.quote_asset)
 
     def get_last_price(self, asset: Union[Asset, str], quote=None, exchange=None) -> Union[float, Decimal, None]:
         """Takes an asset and returns the last known price
@@ -2748,6 +3222,19 @@ class Strategy(_Strategy):
             or getattr(self, "is_backtesting", False)
             or getattr(getattr(self, "broker", None), "IS_BACKTESTING_BROKER", False)
         )
+
+        def observed_result(value, unavailable_reason=None):
+            if is_backtesting_run:
+                try:
+                    from lumibot.backtesting.market_input_evidence import record_last_price_input
+
+                    record_last_price_input(source=self.broker.data_source, asset=asset,
+                        quote=quote_asset, exchange=exchange, when=self.broker.datetime,
+                        value=value, unavailable_reason=unavailable_reason)
+                except Exception:
+                    pass  # Diagnostic capture never changes the public API's result.
+            return value
+
         if is_backtesting_run:
             current_datetime = getattr(getattr(self, "broker", None), "datetime", None)
             cache = getattr(self, "_last_price_request_cache", None)
@@ -2760,8 +3247,10 @@ class Strategy(_Strategy):
                 self._last_price_request_cache_datetime = current_datetime
             cache_key = (asset, quote_asset, exchange)
             if cache_key in cache:
-                return cache[cache_key]
+                return observed_result(cache[cache_key])
 
+        if is_backtesting_run:
+            self._record_backtest_runtime_milestone("first_price_lookup_at")
         try:
             # For daily-cadence backtests, prefer day bars for sources where minute-level
             # fetches are expensive (ThetaData/IBKR/routed backtesting). Keep Yahoo/Polygon
@@ -2802,7 +3291,8 @@ class Strategy(_Strategy):
                     if bars is not None and getattr(bars, "df", None) is not None and not bars.df.empty:
                         result = float(bars.df["close"].iloc[-1])
                         cache[cache_key] = result
-                        return result
+                        self._record_usable_backtest_price(result, asset)
+                        return observed_result(result)
 
                     # Forward-fill retry (v4.5.1): when the length=1 slice comes
                     # back empty (observed on 24/7-market midnight iterations —
@@ -2843,7 +3333,8 @@ class Strategy(_Strategy):
                                 if not pre_sim.empty:
                                     result = float(pre_sim["close"].iloc[-1])
                                     cache[cache_key] = result
-                                    return result
+                                    self._record_usable_backtest_price(result, asset)
+                                    return observed_result(result)
                             except Exception:
                                 pass
                 except Exception:
@@ -2857,11 +3348,108 @@ class Strategy(_Strategy):
             )
             if is_backtesting_run:
                 cache[cache_key] = result
-            return result
+                self._record_usable_backtest_price(result, asset)
+            return observed_result(result)
+        except UnsupportedAsset:
+            raise
         except Exception as e:
             self.log_message(f"Could not get last price for {asset}", color="red")
             self.log_message(f"{e}")
-            return None
+            if is_backtesting_run:
+                self._note_backtest_data(asset, False)
+            return observed_result(None, "lookup_error")
+
+    def _note_backtest_data(self, asset, found):
+        """Remember, per asset, whether any price or bar request in this backtest returned data.
+
+        At the end of the run, an asset that was asked for and never returned anything is
+        reported in ``data_health.required_failures`` (see ``_report_assets_without_data``).
+        Option contracts are skipped: strike searches probe contracts that never traded.
+        """
+        try:
+            base = asset[0] if isinstance(asset, tuple) else asset
+            if getattr(base, "asset_type", None) == Asset.AssetType.OPTION:
+                return
+            seen = self.__dict__.setdefault("_backtest_data_seen", {})
+            entry = seen.get(base)
+            if entry is None:
+                entry = seen[base] = {"found": False, "requests": 0, "first": None}
+            if entry["found"]:
+                return
+            entry["requests"] += 1
+            if entry["first"] is None:
+                entry["first"] = self.get_datetime()
+            if found:
+                entry["found"] = True
+        except Exception:
+            pass
+
+    def _report_assets_without_data(self):
+        """Add a required failure for each asset that returned no data for the whole backtest."""
+        seen = self.__dict__.get("_backtest_data_seen") or {}
+        missing = [(asset, entry) for asset, entry in seen.items() if not entry["found"] and entry["requests"]]
+        if not missing:
+            return
+        from lumibot.tools.ibkr_history_health import (
+            mark_asset_has_data, record_required_data_issue, record_skipped_asset,
+        )
+
+        # When other assets returned data, an asset that never did (unknown symbol, not listed
+        # in the window, delisted) is skipped and reported, not a failure of the whole run.
+        # The run still fails when no asset returned any data.
+        found_any = False
+        for asset, entry in seen.items():
+            if entry.get("found"):
+                found_any = True
+                mark_asset_has_data(asset)
+
+        source = getattr(self.broker, "data_source", None)
+        provider = getattr(source, "SOURCE", None) or type(source).__name__
+        knows = getattr(source, "symbol_not_found", None)
+        for asset, entry in missing:
+            reason = "no_data_for_backtest"
+            try:
+                if callable(knows) and knows(asset):
+                    reason = "symbol_not_found"
+            except Exception:
+                pass
+            when = entry["first"] or self.get_datetime()
+            try:
+                named = getattr(source, "provider_for", None)
+                asset_provider = named(asset) if callable(named) else provider
+            except Exception:
+                asset_provider = provider
+            if found_any:
+                record_skipped_asset(asset=asset, timestep="backtest", when=when, reason=reason,
+                                     provider=str(asset_provider), occurrences=entry["requests"])
+                continue
+            record_required_data_issue(asset=asset, timestep="backtest", when=when, reason=reason,
+                                       recovery_cause="history_unavailable", retryable=False,
+                                       requested_bars=entry["requests"], returned_bars=0,
+                                       provider=str(asset_provider), occurrences=entry["requests"])
+        self._backtest_data_seen = {}
+
+    def _record_backtest_runtime_milestone(self, name):
+        try:
+            source = self.broker.data_source
+            recorder = getattr(source, "record_runtime_milestone", None)
+            if callable(recorder):
+                recorder(name)
+        except Exception:
+            pass
+
+    def _record_usable_backtest_price(self, price, asset=None):
+        usable = False
+        try:
+            import math
+
+            if price is not None and math.isfinite(float(price)):
+                usable = True
+                self._record_backtest_runtime_milestone("first_usable_price_at")
+        except (TypeError, ValueError, OverflowError):
+            pass
+        if asset is not None:
+            self._note_backtest_data(asset, usable)
 
     def _supports_daily_last_price_optimization(self) -> bool:
         data_source = getattr(getattr(self, "broker", None), "data_source", None)
@@ -2952,6 +3540,13 @@ class Strategy(_Strategy):
         -------
         Quote
             A Quote object with the quote information, eg. bid, ask, etc.
+
+        Notes
+        -----
+        Live Schwab: quotes asked for in the last two iterations are fetched together in
+        one request at the start of each iteration, and a quote younger than
+        ``LUMIBOT_QUOTE_MAX_AGE`` seconds (default 1; 0 turns this off) is served from
+        memory with ``quote.cache_age_seconds`` set. Other brokers ask every time.
         """
 
         asset = self._sanitize_user_asset(asset)
@@ -2959,11 +3554,81 @@ class Strategy(_Strategy):
         try:
             if self.broker.option_source and asset.asset_type == "option":
                 return self.broker.option_source.get_quote(asset, quote=quote, exchange=exchange)
+            elif getattr(self.broker, "IS_BACKTESTING_BROKER", False) and asset.asset_type == "option":
+                return self.broker.get_quote(asset, quote=quote, exchange=exchange)
             else:
                 return self.broker.data_source.get_quote(asset, quote=quote, exchange=exchange)
+        except UnsupportedAsset:
+            raise
         except Exception as e:
             self.log_message(f"Error getting quote from data source: {e}", color="red")
             return _quote_class()(asset=asset)
+
+    def get_quotes(self, assets: List[Asset], quote: Asset = None, exchange: str = None):
+        """Return exact Assets mapped to Quote objects (or None when absent).
+
+        Schwab batches up to 50 symbols per request, including selected option
+        contracts; Alpaca batches up to 100 option contracts per request. Other
+        providers retain their existing get_quote behavior; no batching speed is
+        promised without a native adapter. Option assets
+        honor the configured option_source just like get_quote. A native batch
+        failure raises instead of silently triggering serial retries. Snapshot
+        freshness and trading decisions remain the strategy's responsibility.
+        """
+        assets = list(dict.fromkeys(self._sanitize_user_asset(asset) for asset in assets))
+        groups = {}
+        for asset in assets:
+            source = self.broker.option_source if self.broker.option_source and asset.asset_type == "option" else self.broker.data_source
+            groups.setdefault(id(source), (source, []))[1].append(asset)
+        result = {}
+        for source, selected in groups.values():
+            native = getattr(source, "get_quotes", None)
+            if callable(native):
+                quotes = native(selected, quote=quote, exchange=exchange)
+                if not isinstance(quotes, dict) or any(asset not in quotes for asset in selected):
+                    raise ValueError("Bulk quote adapter omitted requested asset results")
+                if any(value is not None and getattr(value, "asset", None) != asset for asset, value in quotes.items() if asset in selected):
+                    raise ValueError("Bulk quote adapter returned another asset's quote")
+                result.update({asset: quotes[asset] for asset in selected})
+            else:
+                if getattr(self.broker, "IS_BACKTESTING_BROKER", False):
+                    prefetch = getattr(source, "prefetch_option_bars", None)
+                    if callable(prefetch):
+                        other_source_for = getattr(source, "_other_source_for", None)
+                        option_groups = {}
+                        for asset in selected:
+                            if getattr(asset, "asset_type", None) != Asset.AssetType.OPTION:
+                                continue
+                            if callable(other_source_for) and other_source_for(asset) is not None:
+                                continue
+                            option_groups.setdefault(getattr(asset, "expiration", None), []).append(asset)
+                        until = None
+                        if any(len(group) >= 2 for group in option_groups.values()):
+                            try:
+                                until = self.get_datetime()
+                            except Exception:
+                                until = None
+                        for option_selected in option_groups.values():
+                            if len(option_selected) < 2:
+                                continue
+                            try:
+                                if until is not None:
+                                    prefetch(option_selected, quote=quote, until=until, speculative=True)
+                                else:
+                                    prefetch(option_selected, quote=quote, speculative=True)
+                            except TypeError:
+                                try:
+                                    if until is not None:
+                                        prefetch(option_selected, quote=quote, until=until)
+                                    else:
+                                        prefetch(option_selected, quote=quote)
+                                except TypeError:
+                                    if until is not None:
+                                        prefetch(option_selected, until=until)
+                                    else:
+                                        prefetch(option_selected)
+                result.update({asset: self.get_quote(asset, quote=quote, exchange=exchange) for asset in selected})
+        return {asset: result[asset] for asset in assets}
 
     def get_tick(self, asset: Union[Asset, str]):
         """Takes an Asset and returns the last known price"""
@@ -3084,6 +3749,11 @@ class Strategy(_Strategy):
         >>> # Will return the option chains for SPY
         >>> asset = "SPY"
         >>> chains = self.get_chains(asset)
+
+        Live Schwab keeps a chain (expirations and strikes, no prices) for
+        ``LUMIBOT_CHAINS_CACHE_SECONDS`` (default 900; 0 fetches every call) and hands
+        out a copy each time; after 4:00 PM New York time today's expiration is dropped
+        from a cached chain. Other brokers fetch every call.
         """
         asset = self._sanitize_user_asset(asset)
         return self.broker.get_chains(asset)
@@ -3216,14 +3886,16 @@ class Strategy(_Strategy):
         >>> print(f"Strike: {df.iloc[0]['strike']}, Delta: {df.iloc[0]['greeks.delta']}")
         """
         asset = self._sanitize_user_asset(asset)
-        risk_free_rate = risk_free_rate if risk_free_rate is not None else self.risk_free_rate
-        if underlying_price is None:
-            underlying_asset = Asset(symbol=asset.symbol, asset_type="stock")
-            und_price = self.get_last_price(underlying_asset)
-        else:
-            und_price = underlying_price
+        # Native chain snapshots already contain provider Greeks. Do not fetch
+        # interest rates or underlying prices that those adapters never use.
+        needs_pricing = getattr(self.broker.data_source, "CHAIN_FULL_INFO_REQUIRES_PRICING_INPUTS", True)
+        if needs_pricing:
+            risk_free_rate = risk_free_rate if risk_free_rate is not None else self.risk_free_rate
+            if underlying_price is None:
+                underlying_asset = Asset(symbol=asset.symbol, asset_type="stock")
+                underlying_price = self.get_last_price(underlying_asset)
 
-        return self.broker.get_chain_full_info(asset, expiry, chains=chains, underlying_price=und_price,
+        return self.broker.get_chain_full_info(asset, expiry, chains=chains, underlying_price=underlying_price,
                                                risk_free_rate=risk_free_rate, strike_min=strike_min,
                                                strike_max=strike_max)
 
@@ -3756,6 +4428,9 @@ class Strategy(_Strategy):
     def localize_datetime(self, dt: datetime.datetime):
         """Returns a datetime localized to the data source's timezone.
 
+        A naive time in the repeated hour when daylight saving time ends maps to the
+        earlier of the two instants; one in the skipped spring hour moves forward.
+
         Parameters
         ----------
         dt : datetime.datetime
@@ -3806,7 +4481,7 @@ class Strategy(_Strategy):
         expiration: datetime.datetime = None,
         strike: float = None,
         right: str = None,
-        multiplier: int = 1,
+        multiplier: float | None = None,
     ):
         """Creates an asset object. This is used to create an asset object.
 
@@ -3827,8 +4502,9 @@ class Strategy(_Strategy):
         right : str
             The right of the option (optional, only required for options).
 
-        multiplier : int
-            The multiplier of the asset (optional, only required for options and futures).
+        multiplier : float
+            Contract price multiplier. When omitted, defaults to 100 for options
+            and 1 for other asset types. Explicit provider contract terms are preserved.
 
         Returns
         -------
@@ -4423,6 +5099,9 @@ class Strategy(_Strategy):
             "backtesting_data_sources": backtesting_data_sources,
             "backtest_time_seconds": backtest_time_seconds,
         }
+        conversion = getattr(self, "budget_conversion", None)
+        if conversion is not None:
+            settings["budget_conversion"] = conversion
         profiling_enabled = bool(getattr(self, "_backtest_profiling_enabled", False))
         if profiling_enabled:
             settings["profiling_enabled"] = True
@@ -4467,14 +5146,60 @@ class Strategy(_Strategy):
         try:
             from lumibot.tools.ibkr_history_health import ibkr_history_health_snapshot
 
-            settings["data_health"] = ibkr_history_health_snapshot()
+            try:
+                self._report_assets_without_data()
+            except Exception:
+                pass
+            history_health = ibkr_history_health_snapshot()
+            sources = (datasource, getattr(self.broker, "option_source", None))
+            uses_ibkr = any(
+                getattr(source, "SOURCE", None) in ("InteractiveBrokersREST", "InteractiveBrokers")
+                for source in sources
+            )
+            if uses_ibkr or any(history_health.get(key) for key in ("series", "required_failures", "skipped_assets", "warnings")):
+                settings["data_health"] = history_health
+        except Exception:
+            pass
+        try:
+            settings["runtime_timings"] = self.broker.data_source.get_runtime_timings()
+        except Exception:
+            pass
+        # AI agent health (2026-10-07): bars where an agent call failed (for example a
+        # provider rate limit that outlasted its retries) and the strategy continued
+        # without an AI decision. Only written when the strategy actually used agents;
+        # the lazy agents component is never loaded just to report on it.
+        try:
+            agents = self.__dict__.get("agents")
+            manager = None
+            if agents is not None:
+                try:
+                    manager = object.__getattribute__(agents, "_instance")
+                except AttributeError:
+                    manager = agents
+            health_snapshot = getattr(manager, "health_snapshot", None) if manager is not None else None
+            if callable(health_snapshot):
+                settings["agent_health"] = health_snapshot()
         except Exception:
             pass
         os.makedirs(os.path.dirname(settings_file), exist_ok=True)
         with open(settings_file, "w") as outfile:
             import jsonpickle
+            from jsonpickle.pickler import Pickler
+            from lumibot.brokers.broker import Broker as RuntimeBroker
+            from lumibot.data_sources.data_source import DataSource as RuntimeDataSource
 
-            json = jsonpickle.encode(settings)
+            class SettingsPickler(Pickler):
+                def _flatten_obj_instance(self, obj):
+                    # Report connections without traversing their authenticated
+                    # clients. Keep normal parameter types and graph references
+                    # through this export's own encoder, never global handlers.
+                    if isinstance(obj, RuntimeDataSource):
+                        return {"object_type": type(obj).__name__, "data_source": obj.SOURCE}
+                    if isinstance(obj, RuntimeBroker):
+                        return {"object_type": type(obj).__name__}
+                    return super()._flatten_obj_instance(obj)
+
+            json = jsonpickle.encode(settings, context=SettingsPickler())
             outfile.write(json)
 
     def _parse_timestep(self, timestep: str) -> tuple:
@@ -4507,6 +5232,14 @@ class Strategy(_Strategy):
             return (multiplier * 30, "day")
         return (multiplier, unit)
 
+    def _prefetch_indicator_history(self, *args, **kwargs):
+        """Populate optional indicator history through normal asset/timeframe handling.
+
+        The indicator records its actual causal input separately. A cache fill
+        ceiling is not a demand for that many decision-input rows.
+        """
+        return self.get_historical_prices(*args, _history_requirement="prefetch", **kwargs)
+
     def get_historical_prices(
         self,
         asset: Union[Asset, str],
@@ -4533,6 +5266,12 @@ class Strategy(_Strategy):
             object. Cryptocurrencies must also specify the quote currency.
         length : int
             The number of rows (number of timesteps)
+        minimum_bars : int, optional
+            Minimum completed bars required by this backtest decision, between
+            1 and ``length``. Defaults to ``length`` to preserve strict existing
+            requirements. Set this when requesting a generous history window
+            but consuming only its most recent smaller lookback. This changes
+            validation only; returned prices and the download window are unchanged.
         timestep : str
             Time interval for each bar. Supports multiple formats:
 
@@ -4637,6 +5376,10 @@ class Strategy(_Strategy):
                 raise TypeError("get_historical_prices() got multiple values for keyword argument 'return_polars'")
             kwargs["return_polars"] = args[0]
 
+        history_requirement = kwargs.pop("_history_requirement", "required")
+        minimum_bars = kwargs.pop("minimum_bars", None)
+        if history_requirement not in {"required", "prefetch"}:
+            raise ValueError("Unknown internal history requirement mode")
         return_polars_provided = "return_polars" in kwargs
         return_polars = kwargs.pop("return_polars", False)
         if return_polars_provided:
@@ -4660,6 +5403,12 @@ class Strategy(_Strategy):
                     f"which is a type {type(length)}."
                 )
 
+        if minimum_bars is not None and (
+            isinstance(minimum_bars, bool) or not isinstance(minimum_bars, int)
+            or minimum_bars < 1 or minimum_bars > length
+        ):
+            raise ValueError("minimum_bars must be an integer between 1 and length")
+
         if quote is None:
             quote = self.quote_asset
 
@@ -4678,12 +5427,15 @@ class Strategy(_Strategy):
             # results internally.
             multiplier, base_unit = parsed
             live_data_source = getattr(getattr(self, "broker", None), "data_source", None)
-            supports_native_timestep = getattr(live_data_source, "supports_native_timestep", None)
             if getattr(self, "is_backtesting", False) or getattr(getattr(self, "broker", None), "IS_BACKTESTING_BROKER", False):
                 actual_timestep = original_timestep
                 actual_length = length
                 needs_resampling = False
-            elif callable(supports_native_timestep) and supports_native_timestep(original_timestep):
+            elif _data_source_serves_timestep_natively(
+                live_data_source, original_timestep, include_after_hours=include_after_hours
+            ):
+                # Download the requested interval directly. Converting it to the base
+                # unit would fetch `multiplier` times as many rows (60x for hourly).
                 actual_timestep = original_timestep
                 actual_length = length
                 needs_resampling = False
@@ -4692,9 +5444,24 @@ class Strategy(_Strategy):
                 actual_length = length * multiplier
                 needs_resampling = True
         elif parsed:
-            # Standard format (1 minute or 1 day)
+            # Standard format (1 minute or 1 day). Preserve exact "1M" when a live
+            # data source explicitly serves monthly candles natively under that alias.
             multiplier, base_unit = parsed
-            actual_timestep = base_unit
+            live_data_source = getattr(getattr(self, "broker", None), "data_source", None)
+            if (
+                not (
+                    getattr(self, "is_backtesting", False)
+                    or getattr(getattr(self, "broker", None), "IS_BACKTESTING_BROKER", False)
+                )
+                and isinstance(original_timestep, str)
+                and original_timestep.strip() == "1M"
+                and _data_source_serves_timestep_natively(
+                    live_data_source, original_timestep, include_after_hours=include_after_hours
+                )
+            ):
+                actual_timestep = original_timestep
+            else:
+                actual_timestep = base_unit
             actual_length = length
             needs_resampling = False
         else:
@@ -4818,13 +5585,13 @@ class Strategy(_Strategy):
                     else:
                         return bars
 
-                    resampled_df = df.resample(resample_rule, label='left', closed='left').agg({
-                        'open': 'first',
-                        'high': 'max',
-                        'low': 'min',
-                        'close': 'last',
-                        'volume': 'sum'
-                    }).dropna()
+                    from lumibot.tools.candles import OHLCV_AGGREGATION, resample_ohlcv
+
+                    # Explicit OHLCV map: a frame without volume still fails here and
+                    # the original bars are returned, as before.
+                    resampled_df = resample_ohlcv(
+                        df, resample_rule, aggregation=dict(OHLCV_AGGREGATION), dropna="any", sort=False
+                    )
 
                     if len(resampled_df) > length:
                         resampled_df = resampled_df.iloc[-length:]
@@ -4834,6 +5601,20 @@ class Strategy(_Strategy):
                     # If resampling fails, log warning and return original data
                     self.logger.warning(f"Failed to resample data from {actual_timestep} to {original_timestep}: {e}")
 
+        if self.is_backtesting:
+            self._note_backtest_data(asset, bars is not None and getattr(bars, "df", None) is not None
+                                     and not bars.df.empty)
+        if self.is_backtesting and history_requirement == "required":
+            from lumibot.backtesting.market_input_evidence import record_market_input
+
+            record_market_input(source=ds, asset=asset, quote=quote,
+                timestep=original_timestep or actual_timestep, when=self.get_datetime(),
+                frame=bars.pandas_df if bars is not None else None, purpose="history")
+            record_requirement = getattr(ds, "record_history_requirement", None)
+            if callable(record_requirement):
+                record_requirement(asset=asset, timestep=original_timestep or actual_timestep,
+                                   requested_bars=length if minimum_bars is None else minimum_bars,
+                                   bars=bars, timeshift=timeshift)
         return bars
 
     def get_symbol_bars(
@@ -4874,6 +5655,7 @@ class Strategy(_Strategy):
         exchange: str = None,
         include_after_hours: bool = True,
         sleep_time: float | None = None,
+        quote: Asset = None,
     ):
         """Get historical pricing data for the list of assets.
 
@@ -4910,6 +5692,10 @@ class Strategy(_Strategy):
             When omitted (``None``), LumiBot defaults to:
             - ``0`` for backtesting data sources
             - ``0.1`` seconds for live data sources
+        quote : Asset, optional
+            Quote asset for every asset in the list (for example USD for forex or
+            crypto), the same as ``get_historical_prices(quote=...)``. ``None`` uses
+            the data source default.
 
         Returns
         -------
@@ -4950,17 +5736,29 @@ class Strategy(_Strategy):
         if effective_sleep_time is None:
             data_source = getattr(getattr(self, "broker", None), "data_source", None)
             effective_sleep_time = 0.0 if getattr(data_source, "IS_BACKTESTING_DATA_SOURCE", False) else 0.1
-        return self.broker.data_source.get_bars(
+        results = self.broker.data_source.get_bars(
             assets,
             length,
             timestep=timestep,
             timeshift=timeshift,
             chunk_size=chunk_size,
             max_workers=max_workers,
+            quote=quote,
             exchange=exchange,
             include_after_hours=include_after_hours,
             sleep_time=effective_sleep_time
         )
+        if self.is_backtesting:
+            from lumibot.backtesting.market_input_evidence import market_input_batch, record_market_input
+
+            # One commit for the whole scan instead of one per asset (same records, same order).
+            with market_input_batch(self.broker.data_source):
+                for asset in assets:
+                    bars = results.get(asset) if isinstance(results, dict) else None
+                    record_market_input(source=self.broker.data_source, asset=asset,
+                        quote=quote or self.quote_asset, timestep=timestep, when=self.get_datetime(),
+                        frame=bars.pandas_df if bars is not None else None, purpose="history-batch")
+        return results
 
     def get_bars(
         self,
@@ -5774,6 +6572,7 @@ class Strategy(_Strategy):
         quiet_logs: bool = True,
         trader_class: Type[Trader] | None = None,
         save_stats_file: bool = True,
+        budget_conversion: dict | None = None,
         **kwargs,
     ):
         """Backtest a strategy.
@@ -5808,6 +6607,10 @@ class Strategy(_Strategy):
             The name of the strategy.
         budget : float
             The initial budget to use for the backtest.
+        budget_conversion : dict, optional
+            Caller-supplied starting-capital conversion; see run_backtest. With this
+            record, budget is in its budget_currency and quote_per_budget converts it
+            into quote_asset units. Without it, budget retains its existing quote units.
         benchmark_asset : str or Asset
             The benchmark asset to use for the backtest to compare to. If it is a string then it will be converted
             to a stock Asset object.
@@ -6000,6 +6803,7 @@ class Strategy(_Strategy):
             quiet_logs=quiet_logs,
             trader_class=trader_class,
             save_stats_file=save_stats_file,
+            **({"budget_conversion": budget_conversion} if budget_conversion is not None else {}),
             **kwargs,
         )
         return results

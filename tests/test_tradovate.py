@@ -231,10 +231,61 @@ class TestTradovateBroker:
             assert broker.account_spec is None
             assert broker.account_id is None
             assert broker.user_id is None
-            assert not hasattr(broker, "stream")
+            # Disabled streaming is explicitly None while lazy REST setup stays deferred.
+            assert broker.stream is None
             mock_get_tokens.assert_not_called()
             mock_get_account_info.assert_not_called()
             mock_get_user_info.assert_not_called()
+
+    @staticmethod
+    def _token_reply(body):
+        # Tradovate answers /auth/accesstokenrequest with HTTP 200 and puts a
+        # refused login or a login throttle in the JSON body (recorded shape).
+        reply = MagicMock()
+        reply.status_code = 200
+        reply.raise_for_status.return_value = None
+        reply.json.return_value = body
+        reply.text = str(body)
+        return reply
+
+    def _broker_for_token_tests(self):
+        from lumibot.brokers import Tradovate
+
+        config = {
+            "USERNAME": "test_user",
+            "DEDICATED_PASSWORD": "wrong_pass",
+            "CID": "test_cid",
+            "SECRET": "test_secret",
+            "IS_PAPER": True,
+        }
+        return Tradovate(config=config)
+
+    def test_refused_login_reports_unauthorized_status(self):
+        """A refused login carries HTTP 401 so callers can tell a bad credential from a crash."""
+        from lumibot.brokers.tradovate import Tradovate, TradovateAPIError
+
+        broker = self._broker_for_token_tests()
+        reply = self._token_reply({
+            "errorText": "Incorrect username or password. Please try again, noting that passwords are case-sensitive."
+        })
+        with patch.object(Tradovate, "_request", return_value=reply):
+            with pytest.raises(TradovateAPIError) as raised:
+                broker._get_tokens()
+        assert raised.value.status_code == 401
+        assert "Incorrect username or password" in str(raised.value)
+        assert raised.value.response_text == reply.text
+
+    def test_login_throttle_reports_rate_limit_status(self):
+        """A login throttle (captcha) carries HTTP 429, a wait, not a refused credential."""
+        from lumibot.brokers.tradovate import Tradovate, TradovateAPIError
+
+        broker = self._broker_for_token_tests()
+        reply = self._token_reply({"p-captcha": True, "p-time": 15, "p-ticket": "ticket"})
+        with patch.object(Tradovate, "_request", return_value=reply):
+            with pytest.raises(TradovateAPIError) as raised:
+                broker._get_tokens()
+        assert raised.value.status_code == 429
+        assert "rate limiting login attempts" in str(raised.value)
 
     def test_broker_connect_on_init_preserves_eager_connection(self):
         """Test explicit eager connection path for callers that require fail-fast auth."""
@@ -753,6 +804,12 @@ class TestTradovateLifecycle:
             broker = Tradovate(config=base_config)
         return broker
 
+    def test_expired_order_remains_distinct_from_canceled(self):
+        from lumibot.entities import Order
+        broker = self._make_broker()
+        order = broker._parse_broker_order({"id": 42, "orderQty": 10, "action": "Buy", "orderType": "Market", "ordStatus": "Expired"}, "synthetic")
+        assert order.status == Order.OrderStatus.EXPIRED
+
     def test_submit_order_emits_new_event(self):
         from lumibot.entities import Asset, Order
 
@@ -803,12 +860,16 @@ class TestTradovateLifecycle:
         events = broker._dispatched
         assert any(event == broker.FILLED_ORDER for event, _ in events)
 
-    def test_cancel_order_dispatches_cancel_event(self):
+    @pytest.mark.parametrize("with_stream", [True, False])
+    def test_cancel_order_dispatches_cancel_event(self, with_stream):
         from lumibot.entities import Asset, Order
 
         broker = self._make_broker()
         dispatched = []
-        broker.stream = SimpleNamespace(dispatch=lambda event, **payload: dispatched.append((event, payload)))
+        broker.stream = (
+            SimpleNamespace(dispatch=lambda event, **payload: dispatched.append((event, payload)))
+            if with_stream else None
+        )
 
         order = Order(
             strategy="Strategy",
@@ -823,22 +884,27 @@ class TestTradovateLifecycle:
         mock_response.status_code = 200
         mock_response.json.return_value = {}
 
-        with patch.object(broker, "_request", return_value=mock_response):
+        with patch.object(broker, "_request", return_value=mock_response) as request:
             broker.cancel_order(order)
 
-        assert any(event == broker.CANCELED_ORDER for event, _ in dispatched)
+        request.assert_called_once()
+        assert any(event == broker.CANCELED_ORDER for event, _ in dispatched) is with_stream
 
     def test_pull_all_orders_skips_first_iteration(self):
+        # Updated: _pull_all_orders must not drop open/recent orders on startup or reconnect
+        # when _first_iteration is True (otherwise single-shot readers and restarted bots lose working orders).
         broker = self._make_broker()
         broker._first_iteration = True
-        result = broker._pull_all_orders("Strategy", None)
-        assert result == []
-
-        broker._first_iteration = False
         with patch("lumibot.brokers.broker.Broker._pull_all_orders", return_value=["order"]) as mock_super:
             result = broker._pull_all_orders("Strategy", None)
             mock_super.assert_called_once()
         assert result == ["order"]
+        assert broker._first_iteration is False
+
+        with patch("lumibot.brokers.broker.Broker._pull_all_orders", return_value=["order-2"]) as mock_super:
+            result = broker._pull_all_orders("Strategy", None)
+            mock_super.assert_called_once()
+        assert result == ["order-2"]
 
     def test_do_polling_dispatches_new_for_active_order(self):
         from lumibot.entities import Asset, Order
@@ -1340,3 +1406,114 @@ class TestTradovateTokenRenewal:
 if __name__ == "__main__":
     # Run all tests when file is executed directly
     pytest.main([__file__, "-v"])
+
+
+class TestTradovateOrderShapes:
+    """Placed as asked, or refused with a plain error; never silently changed.
+
+    Request shape from Tradovate's documented order fields: "a Limit or Stop order
+    must use the price parameter, but a Stop-Limit will require a price and a
+    stopPrice" (partner.tradovate.com, orders/place-oco and placeorder).
+    """
+
+    def _broker(self):
+        from lumibot.brokers import Tradovate
+
+        broker = Tradovate.__new__(Tradovate)
+        broker.account_spec = "TEST"
+        broker.account_id = 123
+        broker.trading_token = "token"
+        broker.trading_api_url = "https://example.invalid/v1"
+        broker._ensure_connected = MagicMock()
+        broker._get_headers = MagicMock(return_value={})
+        broker._process_trade_event = MagicMock()
+        response = MagicMock()
+        response.json.return_value = {"orderId": 77}
+        response.raise_for_status.return_value = None
+        broker._request = MagicMock(return_value=response)
+        return broker
+
+    def _order(self, **kwargs):
+        from lumibot.entities import Asset, Order
+
+        return Order("Strategy", Asset("MESZ5", asset_type=Asset.AssetType.FUTURE), 1, side="sell", **kwargs)
+
+    def test_stop_limit_sends_limit_as_price(self):
+        broker = self._broker()
+        broker._submit_order(self._order(stop_price=5000.25, stop_limit_price=4999.75))
+        payload = broker._request.call_args.kwargs["json"]
+        assert payload["orderType"] == "StopLimit"
+        assert payload["stopPrice"] == 5000.25
+        assert payload["price"] == 4999.75
+
+    @pytest.mark.parametrize("kwargs", [{"trail_percent": 1.5}, {"trail_price": 4.0}])
+    def test_trailing_stop_is_refused_not_sent_as_market(self, kwargs):
+        broker = self._broker()
+        order = broker._submit_order(self._order(**kwargs))
+        broker._request.assert_not_called()
+        assert order.status == "error"
+        assert "not supported by tradovate" in order.error_message.lower()
+
+    @pytest.mark.parametrize("order_class", ["bracket", "oto"])
+    def test_bracket_and_oto_are_refused_not_sent_without_exits(self, order_class):
+        broker = self._broker()
+        order = self._order(order_class=order_class, secondary_stop_price=4990.0)
+        order.side = "buy"
+        order = broker._submit_order(order)
+        broker._request.assert_not_called()
+        assert order.status == "error"
+        assert "not supported by tradovate" in order.error_message.lower()
+
+
+@pytest.mark.parametrize("final_view", ["full_list", "new_only", "missing_order", "snapshot_then_list", "limit", "no_qty", "late_qty", "snapshot_then_new_only", "terminal_repeat", "snapshot_then_missing"])
+def test_polling_fill_list_reconciles_cumulative_totals(monkeypatch, final_view):
+    from tests.broker_conformance.adapters.tradovate import TradovateConformanceAdapter
+    from tests.broker_conformance.contract import drain_broker_stream
+
+    adapter = TradovateConformanceAdapter()
+    ctx = adapter.create_context(monkeypatch)
+    try:
+        intent = adapter.make_order("limit", quantity=3, limit_price=110) if final_view == "limit" else (
+            adapter.make_order("market", quantity=3)
+        )
+        order = ctx.broker.submit_order(intent)
+        drain_broker_stream(ctx.broker)
+        oid = int(order.identifier)
+        row = ctx.transport.orders[oid]
+        first = {"id": 101, "orderId": oid, "qty": 1, "price": 100}
+        second = {"id": 102, "orderId": str(oid), "qty": 2, "price": 106}
+        row.update(ordStatus="PartialFill", filledQuantity=1)
+        if final_view == "no_qty":
+            row.pop("filledQuantity")
+            row["avgFillPrice"] = 100
+        if final_view.startswith("snapshot_then_"):
+            row["avgFillPrice"] = 100
+        ctx.transport.fills = [first, dict(first), dict(first, orderId=oid + 1)]
+        for _ in range(2):
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+        assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100)]
+        if final_view in ("missing_order", "snapshot_then_missing"):
+            del ctx.transport.orders[oid]
+        else:
+            row.pop("avgFillPrice", None)
+            row.update(ordStatus="Filled", filledQuantity=3)
+        ctx.transport.fills = ([first] if final_view not in ("new_only", "snapshot_then_new_only", "snapshot_then_missing") else []) + [second, dict(second)]
+        if final_view == "late_qty":
+            ctx.transport.fills = [first]
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+            assert not order.is_filled()
+            ctx.transport.fills = [second]
+        for _ in range(2):
+            ctx.broker.do_polling()
+            drain_broker_stream(ctx.broker)
+        if final_view == "terminal_repeat":
+            with patch.object(ctx.broker, "_fetch_recent_fill_details", wraps=ctx.broker._fetch_recent_fill_details) as lookup:
+                ctx.broker.do_polling()
+                drain_broker_stream(ctx.broker)
+                lookup.assert_not_called()
+        assert order.is_filled()
+        assert [(t.quantity, t.price) for t in order.transactions] == [(1, 100), (2, 106)]
+    finally:
+        adapter.cleanup(ctx)

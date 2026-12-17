@@ -2,7 +2,7 @@
 
 > Notes on live broker behavior that affect backtesting semantics (extended hours, order types, and “market closed / no data” handling).
 
-**Last Updated:** 2026-09-06
+**Last Updated:** 2026-11-03
 **Status:** Active
 **Audience:** Developers, AI Agents
 
@@ -45,6 +45,27 @@ Backtesting must not assume a single universal rule for “market closed” beca
 
 When behavior differs across brokers, we need broker-scoped semantics (or a documented approximation).
 
+### Backtesting trailing-stop invariant
+
+`Order.update_trail_stop_price()` owns the stored trailing threshold used by
+both OHLC and quote-based backtest execution. With a fractional percentage
+offset such as `0.02` (2%), buy thresholds only ratchet downward and sell
+thresholds only ratchet upward. A reversal must not loosen the retained stop:
+buy prices `100, 90, 95` retain `91.8`, and sell prices `100, 110, 109` retain
+`107.8`. Fixed-dollar trails use the same directional invariant.
+
+OHLC execution checks the previously stored stop before updating from the
+current bar's favorable extreme. Quote execution updates from bid for a buy
+or ask for a sell, then checks execution against the opposite quote side.
+These timing and spread conventions remain distinct. Regression coverage in
+`tests/test_percentage_trailing_stop_ratcheting.py` checks the owning state
+transition, quote decisions, and OHLC fills with cash and position accounting.
+
+This fractional convention describes backtesting. Existing live adapters can
+forward broker-native percentage units; this invariant does not establish
+unit parity or live fill equivalence, and does not introduce input rescaling
+or new percentage-range validation.
+
 ### Crypto-futures close invariant
 
 `Position.get_selling_order()` intentionally does not synthesize a generic
@@ -72,7 +93,86 @@ limit or inclusive timestamp cursor:
 
 ---
 
+### Multi-leg option packages fill together (backtesting invariant, 2026-11-14)
+
+Brokers execute a multi-leg option order (spread, condor, straddle) as one package:
+all legs or none. The backtesting broker matches that:
+
+- `submit_order([...], is_multileg=True)` (the default when every leg is an option)
+  creates a MULTILEG parent. Market packages (`_package_atomic_market`) and
+  credit/debit/even packages (`_package_net_limit`) are filled by the parent in
+  `_fill_package_at_net_limit`: every leg on one bar or none. Legs are never
+  processed as independent orders (`_package_limit_managed_by_parent`).
+- Every option fill price belongs to the fill bar (`_option_fill_price_at_bar`, single legs
+  and packages): (1) a quote stamped on that bar (ask for buys, bid for sells); (2) the open
+  of an observed bar starting now (a real trade); (3) a Black-Scholes estimate using the
+  underlying's bar open and the implied volatility from the contract's most recent observed
+  trade (any age within about five sessions of minute bars; if none, the nearest strike with
+  the same expiry and right from `get_chains`). Rate 0, volatility by bisection. Estimates are used as
+  computed (optional penalty `LUMIBOT_BACKTEST_OPTION_ESTIMATE_PENALTY_PCT`, default 0) and are marked
+  `price_source=estimated`; counts go to `data_provenance.json` `optionFillPrices`. Calendar
+  padding rows (`bar_is_observed == False`) are never used. No price at all: the order waits.
+- Why: thin contracts rarely trade in the same minute. Reusing older trades made each leg
+  fill whenever its own contract printed next (legs days apart). Hide-and-estimate on Alpaca
+  SPY 1-minute data (2026-11-14): median error ATM ~1%, 5-15 delta wings 2-3%, deep OTM about
+  1 cent; with the previous trade 15+ minutes old, ATM median 13 to 31 cents.
+- Alpaca's historical option API has bars and trades but no historical quotes, so source (1)
+  never applies to Alpaca option backtests.
+- A credit/debit/even limit is checked against the ratio-weighted net of the leg
+  prices (credit negative). A market package has no limit.
+- If an unfilled leg's time in force ends, the whole package is canceled
+  (`_cancel_package_if_leg_time_in_force_elapsed`); `error_message` on the parent and
+  legs says why. Closing packages follow the same rule.
+- Orders submitted one at a time remain independent and fill whenever their own
+  contract trades. On illiquid options that can leave naked short legs for days, so
+  spreads must be submitted as one multi-leg order.
+- Regression tests: `tests/backtest/test_multileg_atomic_package_fill.py`.
+- Expiry: in-the-money options on one underlying that deliver shares in both directions (both
+  legs of a vertical held to expiry) all settle in cash at intrinsic value. Before, each leg
+  settled alone: when the account could not pay for the long leg's shares it was cash-settled
+  while the short leg was still assigned, leaving a stray 100-share stock position.
+  Single-direction options keep exercise and assignment. Regression test:
+  `tests/test_option_spread_expiry_settlement.py`.
+
 ## Broker notes (public sources, summarized)
+
+### SmartLimit mutation confirmation
+
+Native broker modification remains the preferred reprice path. If it fails or
+a package must change debit/credit/even type, the executor retains one replacement
+intent instead of immediately submitting the same object again. It refreshes the
+original order through the broker's normalized read and existing observation
+reducer. It follows only broker-reported replacement links, not guessed IDs.
+
+- A cancel acknowledgement is not terminal confirmation. Delayed/missing reads
+  keep the outstanding intent visible and cannot authorize another purchase.
+- A confirmed fill wins the race and suppresses replacement. A confirmed partial
+  cancellation retains its executions; a new order contains only the remainder,
+  with fresh identity and clean lifecycle events/transactions.
+- A package replacement also verifies that remaining leg quantities match the
+  remaining package ratio before submitting. Inconsistent leg observations wait
+  for reconciliation instead of duplicating a partially executed leg.
+- Once a fresh submission is attempted, an uncertain response does not create a
+  second submission identity. Unresolved work fails the existing bounded drain
+  visibly; this is not a claim that a network failure can always be auto-repaired.
+- Final-hold cancellation and pending cancel/replace states receive throttled
+  broker reads even without stream callbacks. Closed historical orders are not
+  scanned in the normal active-order fast path.
+- The Alpaca adapter normalizes SDK enum values and reconciles terminal status
+  before deciding not to modify. Live position snapshots remain broker-owned.
+
+`tests/test_smart_limit_broker_lifecycle.py` exercises the actual Alpaca SDK
+response model, adapter, executor and common reducer without network access.
+The pre-fix regressions reproduce six canceled orders still counted as pending,
+terminal enum misclassification and a resubmission attempt after a fill won the
+reprice race. Pure executor fixtures now distinguish a terminal cancellation
+callback from a no-op cancel request. These are deterministic regressions, not
+proof of real provider execution. Backtesting keeps its existing fill model and
+does not execute the live repricing loop.
+
+Alpaca documents that an existing order can fill before a replacement reaches
+the venue, even when the replace request initially succeeds:
+[retail replacement API](https://docs.alpaca.markets/us/reference/patchorderbyorderid-1).
 
 ### Bitunix futures submission contract
 
@@ -86,6 +186,10 @@ limit or inclusive timestamp cursor:
 - Preserve constructor leverage for `CRYPTO_FUTURE` as for `FUTURE`. This is
   desired leverage, not proof that the exchange accepted the leverage change;
   the existing warning behavior for leverage API failures remains.
+- Apply desired leverage only to opening orders. Reduce-only full and partial
+  closes must not call the leverage API or update the local leverage cache,
+  even when a reconstructed asset defaults to 1x or a restart clears the cache.
+  Position identification, HEDGE validation, and quantity rules still apply.
 - Only submit after HEDGE initialization is confirmed. Failures leave the
   initialization flag unset and block the order, so a later submission retries.
   Never infer ONE_WAY mode from a failed mode-change request.
@@ -98,10 +202,30 @@ limit or inclusive timestamp cursor:
 - Bitunix fractional closes convert both quantity and fraction to Decimal.
   A rounded partial close can leave a real residual position. No changes to
   the shared base-broker close or history-pagination paths are needed.
+- Position snapshots are atomic: reject a failed response or any row lacking a
+  usable symbol, recognized position side, or finite quantity/entry price.
+  Raise `LumibotBrokerAPIError` before returning any partial list, preserving
+  tracked positions and allowing the next refresh to retry. Bitunix cannot
+  represent an unknown side without guessing its signed exposure.
+- Reject multiple nonzero rows for the same asset, including opposite-side
+  HEDGE positions. The shared tracker identifies positions by asset and cannot
+  represent both independently; publishing them would make exposure depend on
+  response order. Zero-quantity rows do not create this ambiguity.
+- Shared stale-position pruning iterates a copy of the tracker list, so an
+  explicitly successful empty snapshot removes every stale non-cash position.
+  The existing pre-snapshot identity guard still protects fills added while the
+  remote read is in flight. Snapshot failure and an empty account remain
+  distinct; neither implies a customer strategy's own variables are reconciled.
 
 Sources: [place order](https://www.bitunix.com/api-docs/futures/trade/place_order.html),
 [pair metadata](https://www.bitunix.com/api-docs/futures/market/get_trading_pairs.html),
 [position mode](https://www.bitunix.com/api-docs/futures/account/change_position_mode.html).
+
+Position snapshot contract:
+[pending positions](https://www.bitunix.com/api-docs/futures/position/get_pending_positions.html).
+`tests/test_bitunix_position_snapshot.py` exercises the real broker and client
+with intercepted transport, including rejected/malformed snapshots, preserved
+state, retry, valid empty accounts, and signed long/short positions.
 
 Regression evidence: `tests/test_bitunix_place_order_params.py` intercepts
 HTTP transport and exercises the real broker/client serialization path,
@@ -127,6 +251,8 @@ LumiBot should not fail an entire order, position, or balance refresh because on
 - Warn instead of raising for unknown broker asset/order/status/side values.
 - Skip only truly unrepresentable rows, such as no usable symbol/instrument identifier or non-numeric quantity.
 - If a Schwab position refresh is degraded by skipped rows, update parsed rows but do not remove tracked positions just because they were absent from the partial parse.
+- Bitunix position sync requires an atomic snapshot and raises on unrepresentable
+  rows instead of returning a partial list that would authorize stale pruning.
 - Never write cash or portfolio value as `0` because a broker balance refresh failed. `get_cash()` and `get_portfolio_value()` return `None` on failed fresh reads and leave cached internal values unchanged.
 
 This policy is intentionally different from order mutation behavior. Submit, cancel, and modify failures still fail loudly. The resilience policy applies to reading/parsing broker state, not hiding failed state-changing requests.
@@ -139,7 +265,7 @@ This table is intentionally small and focuses on “closed session / no data” 
 |--------|------------|-----------------------------|--------|--------------|
 | IBKR | US futures | Simulated stop orders only trigger during **regular trading hours** unless configured otherwise. | https://www.interactivebrokers.com/en/trading/us-futures-stop-order.php | Needs LumiBot `apitest` probes for our IBKR live path (paper/live) |
 | Tradovate | Futures | GTC orders placed outside active hours can appear as **Suspended** until conditions allow activation; indicates “accepted/held”, not necessarily rejected. | https://support.tradovate.com/s/article/Tradovate-Order-Statuses?language=en_US | Needs LumiBot `apitest` probes (Tradovate demo/live) |
-| ProjectX | Futures | Order placement API returns `{ success, errorCode, errorMessage }`; docs do not specify “market closed” behavior or which codes represent it. | https://gateway.docs.projectx.com/docs/api-reference/order/order-place/ | Needs LumiBot `apitest` probes (ProjectX demo/live) |
+| ProjectX | Futures | Place receipts document code `5` as `OutsideTradingHours`; actual session-specific order behavior still needs provider probes. | https://gateway.docs.projectx.com/docs/api-reference/order/order-place/ | Needs LumiBot `apitest` probes (ProjectX demo/live) |
 | Coinbase | Crypto | Market orders buy/sell at “market price”; stop orders trigger based on **last trade price**. | https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/guides/orders | Needs LumiBot `apitest` probes for execution-price conventions (bid/ask vs trade) |
 
 ### Alpaca (equities)
@@ -255,13 +381,64 @@ Backtesting implications:
 
 ProjectX publishes an API reference for placing and managing orders.
 
+Authenticated streams require `signalrcore>=1.0.2,<2`. Both wheel metadata and
+source requirements declare this dependency; missing it raises an `ImportError`
+instead of silently claiming that streaming started. Dependency declaration
+parity does not resolve advisories in the SDK's pinned transitive dependencies.
+
 Links (public):
 - https://gateway.docs.projectx.com/docs/api-reference/order/order-place/
 - https://gateway.docs.projectx.com/docs/category/orders/
+- https://gateway.docs.projectx.com/docs/realtime/
 
-Backtesting implications:
-- The API surface is documented (order types, params), but market-closed/reject semantics are not clearly specified in the public reference.
-- We should treat this as “unknown until probed” and rely on data-driven backtesting rules in the meantime.
+Candidate execution and recovery contract, reviewed 2026-11-02:
+
+- Classify placement receipts from strict structured fields and HTTP provenance.
+  A timeout, malformed response, pending code `6`, or unknown-error code `7`
+  remains uncertain. Both client placement entry points and the broker use the
+  same classifier. Retain the exact tag for reconciliation; do not create a
+  replacement after an uncertain handoff. Only structured HTTP 400 model
+  validation permits the existing compatibility wrapper retry.
+- Locally sent entries, including bracket parents, stay in active `SUBMITTED`
+  tracking while acceptance is unknown. This status means sent, not accepted or
+  filled. The original object, local identifier, exact tag and immutable intent
+  reserve the handoff before transport. Within a running broker, repeating that
+  identity never posts a second order; conflicting terms fail visibly. A fresh tag is a distinct intent,
+  so callers must reconcile uncertainty before creating replacements.
+- Exact provider receipts bind to the original object and preserve its bracket
+  intent and execution ledger. Conflicting identity or terms cannot authorize a
+  fill. Stream evidence received before the REST reply remains authoritative;
+  later ambiguous replies cannot undo proven executions. An explicit unresolved
+  marker restored without local ownership refuses resubmission; it does not
+  reconstruct a durable ProjectX reservation after restart.
+- Synthetic bracket exposure is cumulative entry executions minus all observed
+  protective executions, including older generations and late fills. A live
+  partial exit's total quantity includes its own fills plus remaining exposure.
+  Wait for old accepted siblings to become terminal before creating fresh exits.
+- A successful cancellation response is an acknowledgement, not terminal order
+  evidence. Internal sibling cancellation preserves strategy intent. An explicit
+  public cancellation disables that exit kind; cancel-all cannot re-arm it.
+- Apply a complete poll batch before protective decisions. A failed batch stays
+  incomplete until every retained family identifier is reconciled. Preserve
+  exact strategy ownership and coalesce concurrent execution updates.
+  Trade events also validate supplied contract and side against the bound intent
+  before recording an execution. Order and trade reducers drain protective
+  requests after releasing the observation lock.
+- Cold recovery links accepted tags and executions, but missing history or
+  unknown current intent holds new submissions and resizes. Proven original
+  sibling closure can still cancel its exact accepted sibling. Later entry fills
+  may remain unprotected during a recovery hold; these are client-managed,
+  non-atomic exits. See [the candidate user guide](../docsrc/brokers.projectx.rst).
+
+These paths have offline regression coverage; this review did not perform live
+ProjectX orders. Venue account support and market-session behavior remain
+integration qualifications. The current
+[Place reference](https://gateway.docs.projectx.com/docs/api-reference/order/order-place/)
+documents code `5` as `OutsideTradingHours`, without proving how every order type
+behaves around a session boundary. The
+[Cancel reference](https://gateway.docs.projectx.com/docs/api-reference/order/order-cancel/)
+also documents account eligibility restrictions. Do not infer live-account
+support from simulated-account tests.
 
 ### Crypto (Coinbase; 24/7)
 
@@ -297,3 +474,72 @@ Maintain a small table in this doc (append-only) for each broker:
 - order type
 - expected behavior (accept/hold/reject; eligible-to-fill)
 - last verified date + environment (paper/live)
+
+### Overlapping position refreshes
+
+The shared broker assigns a sequence number before each position read and applies
+a completed snapshot under the tracker lock. Once a newer request has applied, an
+older response is ignored in full: it cannot prune, resurrect, or change positions.
+A failed newer read does not invalidate an older successful response. Network I/O
+runs outside the tracker lock so fills and strategy accessors can still proceed.
+The existing pre-read position identity check continues to protect new local fills
+from stale pruning and same-asset field/owner overwrites. The next fresh read
+reconciles those positions normally. This ordering is local request ordering; it cannot establish
+the exchange's internal snapshot timestamp or historical incident cause.
+
+
+## Cumulative execution observations (October 31, 2026)
+
+A partial broker observation contains cumulative executed quantity, not ordered
+quantity. Hydrating it records only the unprocessed delta and derives that delta's
+price from cumulative execution value. Repeated or older observations cannot
+replay executions into crypto quote cash. Missing partial execution quantity
+remains unknown; it never becomes the full order size. Pending cancellation
+remains active until confirmation; pending replacement is not final cancellation.
+Alpaca parsing retains the provider status and cumulative filled quantity, and
+Alpaca and Bitunix polling share the cumulative reconciliation owner for partial and final fills. Bitunix preserves pending cancellation, expiration and unknown states instead of reporting cancellation prematurely. A late cancellation snapshot cannot erase a fully recorded execution. Reparsed snapshots bind to the existing execution ledger before applying new quantities.
+
+The shared status contract retains pending replacement, done-for-day, suspended,
+and stopped as distinct working states. Replaced is terminal for that order ID;
+it does not erase its executions or imply that its replacement filled. Assignment
+and exercise aliases normalize before validation to assigned and exercised.
+Native status tests qualify this shared mapping; they do not establish that every
+broker's transport or every CCXT exchange has passed live integration testing.
+
+IBKR REST and Tradier polling also reconcile cumulative executions when the
+status string has not changed. Tradier retains its historical closed-order
+memory bound and performs an exact lookup before inferring anything from a
+broad-list miss. IBKR REST preserves the provider side and cumulative quantity;
+a combo average is not assigned as a per-leg fill price. Native tests cover
+partial, duplicate, full, canceled, expired, replaced and rejected observations.
+ProjectX, Tradovate and CCXT retain expiration as distinct from cancellation.
+
+## Submission certainty in agent tools
+
+ProjectX and MetaMask expose `Order.submission_outcome` independently of order
+lifecycle status. `broker_state_certainty` is `confirmed_submitted`,
+`confirmed_rejected`, `confirmed_not_submitted` for a proven native MetaMask
+pre-release cancellation, or `unknown`. `reconciliation_required` marks an
+unresolved handoff or conflicting evidence. Submission acknowledgement is never
+a fill.
+
+ProjectX gives one caller ownership of preparing each order object. Concurrent
+submissions return that object with unknown certainty until preparation and
+handoff resolve; they cannot reset an in-flight outcome. A failed preflight
+reports confirmed rejection and releases preparation ownership without sending
+an order.
+
+Single-order, order-list and submission tools retain this metadata. Unknown or
+malformed explicit certainty produces an incomplete, non-retryable submission
+result requiring reconciliation. Mixed batches retain each returned order and
+cannot report complete success when any result remains uncertain. Adapters
+without this explicit metadata retain their legacy result contract; this does
+not independently qualify their transport semantics.
+
+A native MetaMask local cancellation with validated pre-release provenance reports
+`confirmed_not_submitted`. It is an incomplete, non-retryable order-submission
+outcome, not a claim that no signing or leverage mutation occurred. Unproven
+legacy cancellation stays unknown. Positive venue identity or executions take
+precedence over a stale no-release marker; a canceled status alone proves neither
+acceptance nor absence of submission. Historical missing evidence requires
+operator reconciliation and does not retroactively restore a lost journal hold.

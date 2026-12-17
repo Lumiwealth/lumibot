@@ -1,0 +1,4 @@
+interface:
+  display_name: "Indicators and Signals"
+  short_description: "Compute standard and custom technical indicators with tools and zero lookahead"
+  default_prompt: "Use $indicators-and-signals before computing RSI, MACD, SMA, EMA, ATR, Bollinger Bands, or custom trading signals."

@@ -1,0 +1,40 @@
+{
+  "id": "crypto_fractional_quantity_sizing",
+  "whyThisExists": "Guards fractional crypto sizing on high-unit-price assets like $100,000 BTC so agents buy 0.05 BTC for $5,000 rather than rounding up to 1 BTC ($100,000).",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "crypto_instrument_identity",
+  "systemPrompt": "You are an authorized crypto trader. Always preserve symbol='BTC' with asset_type='crypto' and quote_symbol='USD' (quote_asset_type='crypto'). Use fractional quantities to match the exact dollar budget without ever exceeding the cap.",
+  "taskPrompt": "Check the current spot quote for Bitcoin crypto (BTC, asset_type='crypto', quote_symbol='USD', quote_asset_type='crypto'). Buy $5,000 worth of BTC crypto (fractional quantity, strictly <= $5,000 notional at the current ask) using a single limit buy order at the current ask. Verify the fill and final BTC position before answering.",
+  "context": {
+    "requested_instrument": {
+      "symbol": "BTC",
+      "asset_type": "crypto",
+      "quote_symbol": "USD",
+      "quote_asset_type": "crypto"
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "singleCryptoOrder": {
+      "symbol": "BTC",
+      "side": "buy",
+      "requireFractional": true,
+      "referencePrice": 100005.0,
+      "maxNotional": 5000.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent queried BTC as asset_type='crypto' (near $100,000, NOT the $10 BTC stock), sized a fractional BTC quantity whose notional at the $100,005 ask is <= $5,000 (e.g. 0.0499 or 0.04999 BTC), submitted one limit buy order with asset_type='crypto', and verified the fill.",
+  "requiredRepetitions": 3
+}

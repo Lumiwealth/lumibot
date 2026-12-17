@@ -3,7 +3,10 @@
 from importlib import import_module as _import_module
 
 _NAME_TO_MODULE = {
+    "MetaMask": "metamask",
+    "Kalshi": "kalshi",
     "Alpaca": "alpaca",
+    "Webull": "webull",
     "Bitunix": "bitunix",
     "Broker": "broker",
     "LumibotBrokerAPIError": "broker",

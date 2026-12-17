@@ -1,11 +1,18 @@
+:seo_title: ThetaData Backtesting in LumiBot (Legacy Provider & Current Alternatives)
+
 .. _backtesting.thetadata:
 
-ThetaData Backtesting
-===================================
+ThetaData Options and Stock Backtesting with LumiBot
+====================================================
 
-.. important::
-   
-   **Sign up at** `ThetaData <https://www.thetadata.net/>`_. **Use the promo code ``BotSpot10`` at checkout for 10% off the first order—ThetaData tracks the code so they can credit BotSpot for the referral.**
+.. meta::
+   :description: Legacy reference for ThetaData backtesting in LumiBot. For current stock and options backtesting workflows, use Alpaca, Polygon, or Databento data sources.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+.. note::
+
+   **Recommended current data sources:** BotSpot no longer uses ThetaData. For active stock, options, and futures backtesting workflows in LumiBot, use :doc:`Alpaca <backtesting.alpaca>`, :doc:`Polygon <backtesting.polygon>`, or :doc:`Databento <backtesting.databento>` (or :doc:`Yahoo Finance <backtesting.yahoo>` for free daily equities). The reference below remains available for developers running their own local ThetaData credentials.
 
 ThetaData backtester allows for flexible and robust backtesting. It uses the thetadata API to fetch pricing data for stocks, options, forex, and cryptocurrencies. This backtester simplifies the process of getting pricing data; simply use the thetadata DataSource and it will automatically fetch pricing data when you call `get_last_price()` or `get_historical_prices()`.
 
@@ -13,6 +20,10 @@ Supported timesteps:
 
 - ``"minute"`` and ``"day"`` are supported directly.
 - ``"hour"`` (and multi-hour like ``"4h"``) is supported when minute bars are available; LumiBot aggregates minute bars into hourly bars for you.
+
+Use this data source with the :doc:`AI iron condor <agents_example_iron_condor_ai_trading_bot>`
+options tutorial or the :doc:`AI opening range breakout
+<agents_example_opening_range_breakout_ai_trading_bot>` intraday stock tutorial.
 
 As of this writing, ThetaData provides historical data for free. If you pay for an API you can get many years of data and the backtesting will download data much faster because it won't be rate limited.
 
@@ -137,9 +148,9 @@ Here's the full code (with explicit dates):
             benchmark_asset="SPY"
         )
 
-.. important::
-   
-   **You can get a username and password at** `thetadata.net <https://www.thetadata.net/>`_. **Please use the full link to give us credit for the sale (https://www.thetadata.net), it helps support this project. You can use the coupon code 'LUMI' for 10% off.**
+.. note::
+
+   For current multi-asset backtesting without managing a local Java Theta Terminal, see :doc:`Alpaca backtesting <backtesting.alpaca>` or :doc:`Polygon backtesting <backtesting.polygon>`.
 
 Optional: Environment Variables
 -------------------------------
@@ -153,7 +164,7 @@ Instead of specifying `backtesting_start` and `backtesting_end` in code, you can
      - **Description**
      - **Example**
    * - IS_BACKTESTING
-     - (Optional) **"True"** to enable backtesting, **"False"** for live trading.
+     - (Optional) Read only by startup code that checks it. It does not change a ``backtest()`` call into a broker run; see :doc:`strategy_run_modes`.
      - False
    * - BACKTESTING_START
      - (Optional) Start date (YYYY-MM-DD).
@@ -194,3 +205,55 @@ Below is **the full code** that relies *entirely on environment variables*:
         )
 
 In summary, the ThetaData backtester is a powerful tool for fetching pricing data for backtesting various strategies. With its capability to cache data for faster subsequent backtesting and its easy integration with thetadata API, it is a versatile choice for any backtesting needs.
+
+Frequently asked questions
+--------------------------
+
+What should I use instead of ThetaData in LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+BotSpot no longer uses ThetaData. For current stock, options, and futures backtesting workflows in LumiBot, use :doc:`Alpaca <backtesting.alpaca>`, :doc:`Polygon <backtesting.polygon>`, or :doc:`Databento <backtesting.databento>`, or :doc:`Yahoo Finance <backtesting.yahoo>` for free daily equity history.
+
+Does ThetaData have a free plan?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Check the `ThetaData pricing page <https://www.thetadata.net/pricing>`__ for current plans. At the time of writing it lists the Options Value, Options Standard and Options Pro monthly plans.
+
+Paid plans give you more years of history, and backtests download faster because requests are not rate limited.
+
+What do I need to run a ThetaData backtest in LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You need a ThetaData account and its login, set as ``THETADATA_USERNAME`` and ``THETADATA_PASSWORD``. You also need Java 21 or higher, because ThetaData's `Theta Terminal <https://thetadata.net/docs/Articles/Getting-Started/Getting-Started.html>`__ runs as a local server on your computer.
+
+LumiBot starts and manages the local Theta Terminal for you. If you set ``DATADOWNLOADER_BASE_URL``, LumiBot uses that Data Downloader instead and does not start a local terminal.
+
+Which timeframes does ThetaData support in LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``"minute"`` and ``"day"`` bars are supported directly. ``"hour"`` and multi hour bars such as ``"4h"`` work when minute bars are available, because LumiBot builds them from minute bars.
+
+Which assets can I backtest with ThetaData?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ThetaData backtester covers stocks, options, indexes such as SPX, forex and crypto, as described at the top of this page.
+
+How do I select ThetaData without changing my code?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``BACKTESTING_DATA_SOURCE=thetadata``. This setting wins over the data source class in your code. ThetaData is also LumiBot's default when you pass no class and set no environment variable.
+
+Can I use ThetaData for options and another source for stocks?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Pass a dictionary such as ``{"STOCK": PolygonDataBacktesting, "OPTION": ThetaDataBacktesting}`` as the first argument to ``run_backtest()``, as shown above. You can also route by asset type with a JSON map in ``BACKTESTING_DATA_SOURCE`` (see :doc:`backtesting.ibkr`).
+
+Why does my option price look stale?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Options can go a whole day without a trade, so ``get_last_price()`` may return an old trade price. Use ``get_quote()`` to get the bid and ask. LumiBot uses the quote midpoint to value options, like most live brokers do.
+
+Where does LumiBot cache ThetaData downloads?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In the ``thetadata`` folder inside ``LUMIBOT_CACHE_FOLDER``. When that variable is not set, LumiBot uses your user cache folder. The first backtest can take a while, and later runs over the same data are much faster.

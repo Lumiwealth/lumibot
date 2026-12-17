@@ -33,6 +33,14 @@ class BacktestCacheSettings:
     secret_access_key: Optional[str] = None
     session_token: Optional[str] = None
     version: str = "v1"
+    # Optional read-only fallback location (same S3 account and credentials). A read that misses
+    # the primary location is retried here. Nothing is ever written to it.
+    fallback_bucket: Optional[str] = None
+    fallback_prefix: str = ""
+    fallback_version: Optional[str] = None  # None means "same version as the primary location"
+    # fallback_mode "prefer_larger": when both locations hold the same key, read the fallback copy
+    # if it is larger (a fuller copy of the same series). The fallback is still never written.
+    fallback_prefer_larger: bool = False
 
     @staticmethod
     def from_env(env: Dict[str, Optional[str]]) -> Optional["BacktestCacheSettings"]:
@@ -69,6 +77,19 @@ class BacktestCacheSettings:
         if not version:
             version = "v1"
 
+        fallback_bucket = None
+        fallback_prefix = ""
+        fallback_version = None
+        fallback_mode = (env.get("fallback_mode") or "readonly").strip().lower()
+        candidate = (env.get("fallback_s3_bucket") or "").strip()
+        if candidate and fallback_mode not in ("off", "disabled", "false", "0"):
+            fb_prefix = (env.get("fallback_s3_prefix") or "").strip().strip("/")
+            fb_version = (env.get("fallback_s3_version") or "").strip().strip("/") or None
+            if not (candidate == bucket and fb_prefix == prefix and fb_version in (None, version)):
+                fallback_bucket = candidate
+                fallback_prefix = fb_prefix
+                fallback_version = fb_version
+
         return BacktestCacheSettings(
             backend=backend,
             mode=mode,
@@ -79,11 +100,282 @@ class BacktestCacheSettings:
             secret_access_key=secret_access_key,
             session_token=session_token,
             version=version,
+            fallback_bucket=fallback_bucket,
+            fallback_prefix=fallback_prefix,
+            fallback_version=fallback_version,
+            fallback_prefer_larger=bool(fallback_bucket) and fallback_mode in ("prefer_larger", "prefer-larger"),
         )
 
 
 class _StubbedS3ErrorCodes:
     NOT_FOUND = {"404", "400", "NoSuchKey", "NotFound"}
+
+
+def _telemetry_cache(event: str, payload: dict | None, *, nbytes: float = 0, seconds: float = 0.0) -> None:
+    """Mirror a cache event into the run telemetry, attributed to the payload's provider."""
+    try:
+        from lumibot.tools import backtest_telemetry
+
+        provider = payload.get("provider") if isinstance(payload, dict) else None
+        asset_class = None
+        if isinstance(payload, dict):
+            asset_class = payload.get("asset_type") or payload.get("asset_class")
+        backtest_telemetry.record_cache(event, layer="backtest_cache", source=str(provider) if provider else None,
+                                        asset_class=str(asset_class) if asset_class else None,
+                                        nbytes=int(nbytes or 0), seconds=float(seconds or 0.0))
+    except Exception:
+        pass
+
+
+class _PreferFallback(Exception):
+    """Internal signal: read this key from the fallback first."""
+
+
+class _FallbackReadClient:
+    """Wraps the primary S3 client so reads that miss fall back to a second, read-only location.
+
+    Only ``get_object`` and ``download_file`` can reach the fallback location. Every other call
+    (uploads, conditional puts) passes straight to the primary client and its own bucket, so the
+    fallback is never written, overwritten or deleted through this path.
+    """
+
+    def __init__(self, primary, settings: BacktestCacheSettings, manager: "BacktestCacheManager") -> None:
+        self._primary = primary
+        self._settings = settings
+        self._manager = manager
+        self._unusable = False
+        self._missing: set[str] = set()
+        self._larger: dict[str, bool] = {}
+        self._lock = threading.Lock()
+
+    def __getattr__(self, name):
+        return getattr(self._primary, name)
+
+    def _fallback_key(self, bucket: str, key: str) -> Optional[str]:
+        settings = self._settings
+        if self._unusable or bucket != settings.bucket:
+            return None
+        primary_root = "/".join(c.strip("/") for c in (settings.prefix, settings.version) if c) + "/"
+        if not key.startswith(primary_root):
+            return None
+        fallback_root = "/".join(
+            c.strip("/") for c in (settings.fallback_prefix, settings.fallback_version or settings.version) if c
+        ) + "/"
+        return fallback_root + key[len(primary_root):]
+
+    def _try_fallback(self, key: str, read):
+        """Run ``read(bucket, fallback_key)``; None when the fallback cannot serve the key."""
+        with self._lock:
+            if key in self._missing:
+                return None
+        started = time.perf_counter()
+        try:
+            result = read(self._settings.fallback_bucket, key)
+        except Exception as exc:
+            if BacktestCacheManager._is_not_found_error(exc):
+                with self._lock:
+                    self._missing.add(key)
+            else:
+                # Cannot read the fallback at all (for example no permission): stop trying and
+                # behave as if there were no fallback, so the run still falls through to the provider.
+                with self._lock:
+                    already = self._unusable
+                    self._unusable = True
+                if not already:
+                    logger.warning(
+                        "[REMOTE_CACHE][FALLBACK_DISABLED] fallback cache not readable (%s); "
+                        "continuing without it", BacktestCacheManager._describe_error(exc),
+                    )
+            return None
+        return result, time.perf_counter() - started
+
+    def _fallback_head_executor(self):
+        executor = getattr(self, "_head_executor", None)
+        if executor is None:
+            with self._lock:
+                executor = getattr(self, "_head_executor", None)
+                if executor is None:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="s3-fallback-head")
+                    self._head_executor = executor
+        return executor
+
+    def _head_size(self, bucket: str, key: str) -> int:
+        try:
+            return int(self._primary.head_object(Bucket=bucket, Key=key).get("ContentLength") or 0)
+        except Exception:
+            return 0
+
+    def _fallback_is_larger(self, bucket, key) -> bool:
+        """True when the fallback holds the same key with more bytes than the primary copy.
+
+        Size is the test because both copies are the same series under the same name, so the
+        fuller one is the larger file. Any doubt (no size, no permission, missing copy) keeps the
+        normal order: primary first, fallback only on a miss.
+        """
+        if not self._settings.fallback_prefer_larger or not isinstance(key, str):
+            return False
+        with self._lock:
+            if self._unusable:
+                return False
+            known = self._larger.get(key)
+        if known is not None:
+            return known
+        fallback_key = self._fallback_key(bucket, key)
+        larger = False
+        if fallback_key is not None:
+            try:
+                pool = self._fallback_head_executor()
+                fb_future = pool.submit(self._head_size, self._settings.fallback_bucket, fallback_key)
+                primary_size = self._head_size(bucket, key)
+                fallback_size = fb_future.result()
+                larger = fallback_size > primary_size > 0
+            except Exception:
+                larger = False
+        with self._lock:
+            self._larger[key] = larger
+        return larger
+
+    def get_object(self, *args, **kwargs):
+        bucket = kwargs.get("Bucket")
+        key = kwargs.get("Key")
+        # Fast path: when fallback_prefer_larger is enabled and the key has not been checked yet,
+        # overlap the primary get_object with the fallback head_object so the common case
+        # (primary >= fallback) completes in 1 RTT instead of 3 sequential S3 round-trips.
+        if (
+            self._settings.fallback_prefer_larger
+            and isinstance(key, str)
+            and isinstance(bucket, str)
+        ):
+            with self._lock:
+                unusable = self._unusable
+                known = self._larger.get(key)
+            if not unusable and known is None:
+                fallback_key = self._fallback_key(bucket, key)
+                if fallback_key is not None:
+                    pool = self._fallback_head_executor()
+                    fb_size_future = pool.submit(
+                        self._head_size, self._settings.fallback_bucket, fallback_key
+                    )
+                    try:
+                        primary_resp = self._primary.get_object(*args, **kwargs)
+                    except Exception as exc:
+                        fb_size_future.cancel()
+                        if not BacktestCacheManager._is_not_found_error(exc):
+                            raise
+                        served = self._try_fallback(
+                            fallback_key,
+                            lambda fb_bucket, fb_key: self._primary.get_object(
+                                **{**kwargs, "Bucket": fb_bucket, "Key": fb_key}
+                            ),
+                        )
+                        if served is None:
+                            raise exc
+                        response, elapsed = served
+                        nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+                        self._manager._record_fallback_hit(key, nbytes, elapsed)
+                        return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
+                    primary_size = int(primary_resp.get("ContentLength") or 0) if isinstance(primary_resp, dict) else 0
+                    fallback_size = fb_size_future.result()
+                    larger = fallback_size > primary_size > 0
+                    with self._lock:
+                        self._larger[key] = larger
+                    if not larger:
+                        return primary_resp
+                    # Fallback is larger: close primary stream cleanly and serve fallback copy.
+                    body = primary_resp.get("Body") if isinstance(primary_resp, dict) else None
+                    if body is not None and hasattr(body, "close"):
+                        try:
+                            body.close()
+                        except Exception:
+                            pass
+                    served = self._try_fallback(
+                        fallback_key,
+                        lambda fb_bucket, fb_key: self._primary.get_object(
+                            **{**kwargs, "Bucket": fb_bucket, "Key": fb_key}
+                        ),
+                    )
+                    if served is None:
+                        return self._primary.get_object(*args, **kwargs)
+                    response, elapsed = served
+                    nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+                    self._manager._record_fallback_hit(key, nbytes, elapsed)
+                    return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
+        try:
+            if self._fallback_is_larger(bucket, key):
+                raise _PreferFallback()
+            return self._primary.get_object(*args, **kwargs)
+        except Exception as exc:
+            preferred = isinstance(exc, _PreferFallback)
+            if preferred:
+                served = self._try_fallback(
+                    self._fallback_key(bucket, key),
+                    lambda fb_bucket, fb_key: self._primary.get_object(**{**kwargs, "Bucket": fb_bucket, "Key": fb_key}),
+                )
+                if served is None:
+                    return self._primary.get_object(*args, **kwargs)
+                response, elapsed = served
+                nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+                self._manager._record_fallback_hit(key, nbytes, elapsed)
+                return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
+            if not BacktestCacheManager._is_not_found_error(exc) or not isinstance(key, str):
+                raise
+            fallback_key = self._fallback_key(bucket, key)
+            if fallback_key is None:
+                raise
+            served = self._try_fallback(
+                fallback_key,
+                lambda fb_bucket, fb_key: self._primary.get_object(**{**kwargs, "Bucket": fb_bucket, "Key": fb_key}),
+            )
+            if served is None:
+                raise exc
+            response, elapsed = served
+            nbytes = int(response.get("ContentLength") or 0) if isinstance(response, dict) else 0
+            self._manager._record_fallback_hit(key, nbytes, elapsed)
+            # The fallback's version tag must never become a condition on a write to the primary.
+            return {k: v for k, v in dict(response).items() if k not in ("ETag", "VersionId")}
+
+    def download_file(self, bucket, key, filename, *args, **kwargs):
+        try:
+            if self._fallback_is_larger(bucket, key):
+                raise _PreferFallback()
+            return self._primary.download_file(bucket, key, filename, *args, **kwargs)
+        except Exception as exc:
+            if isinstance(exc, _PreferFallback):
+                def read_preferred(fb_bucket, fb_key):
+                    self._primary.download_file(fb_bucket, fb_key, filename, *args, **kwargs)
+                    return None
+
+                served = self._try_fallback(self._fallback_key(bucket, key), read_preferred)
+                if served is None:
+                    return self._primary.download_file(bucket, key, filename, *args, **kwargs)
+                try:
+                    nbytes = Path(filename).stat().st_size
+                except Exception:
+                    nbytes = 0
+                self._manager._record_fallback_hit(key, nbytes, served[1])
+                return None
+            if not BacktestCacheManager._is_not_found_error(exc) or not isinstance(key, str):
+                raise
+            fallback_key = self._fallback_key(bucket, key)
+            if fallback_key is None:
+                raise
+
+            def read(fb_bucket, fb_key):
+                self._primary.download_file(fb_bucket, fb_key, filename, *args, **kwargs)
+                return None
+
+            served = self._try_fallback(fallback_key, read)
+            if served is None:
+                raise exc
+            _, elapsed = served
+            try:
+                nbytes = Path(filename).stat().st_size
+            except Exception:
+                nbytes = 0
+            self._manager._record_fallback_hit(key, nbytes, elapsed)
+            return None
 
 
 class BacktestCacheManager:
@@ -125,7 +417,23 @@ class BacktestCacheManager:
             "uploads": 0.0,
             "upload_bytes": 0.0,
             "upload_s": 0.0,
+            "fallback_hits": 0.0,
+            "fallback_bytes": 0.0,
         }
+
+    def _record_fallback_hit(self, key: str, nbytes: int, seconds: float) -> None:
+        with self._stats_lock:
+            self._stats["fallback_hits"] += 1.0
+            self._stats["fallback_bytes"] += float(nbytes or 0)
+        try:
+            from lumibot.tools import backtest_telemetry
+
+            backtest_telemetry.record_cache(
+                "hit", layer="fallback_cache", source=None, asset_class=None,
+                nbytes=int(nbytes or 0), seconds=float(seconds or 0.0),
+            )
+        except Exception:
+            pass
 
     @property
     def enabled(self) -> bool:
@@ -142,6 +450,7 @@ class BacktestCacheManager:
         local_path: Path,
         payload: Optional[Dict[str, object]] = None,
         force_download: bool = False,
+        remote_relative: Optional[str] = None,
     ) -> bool:
         if not self.enabled:
             return False
@@ -149,7 +458,7 @@ class BacktestCacheManager:
         if not isinstance(local_path, Path):
             local_path = Path(local_path)
 
-        remote_key = self.remote_key_for(local_path, payload)
+        remote_key = self.remote_key_for(local_path, payload, remote_relative=remote_relative)
         if remote_key is None:
             return False
 
@@ -168,6 +477,7 @@ class BacktestCacheManager:
                 if marker_value == remote_key:
                     with self._stats_lock:
                         self._stats["local_reuse"] += 1.0
+                    _telemetry_cache("hit", payload)
                     with self._downloaded_remote_keys_lock:
                         self._downloaded_remote_keys.add(remote_key)
                     return False
@@ -188,6 +498,7 @@ class BacktestCacheManager:
             if local_path.exists() and already_downloaded and not force_download:
                 with self._stats_lock:
                     self._stats["inprocess_reuse"] += 1.0
+                _telemetry_cache("hit", payload)
                 return False
 
             if local_path.exists():
@@ -265,6 +576,7 @@ class BacktestCacheManager:
                 self._stats["downloads"] += 1.0
                 self._stats["download_s"] += float(elapsed)
                 self._stats["download_bytes"] += float(downloaded_bytes)
+            _telemetry_cache("hit", payload, nbytes=downloaded_bytes, seconds=elapsed)
             return True
         except Exception as exc:  # pragma: no cover - narrow in helper
             if tmp_path.exists():
@@ -289,6 +601,7 @@ class BacktestCacheManager:
                     pass
                 with self._stats_lock:
                     self._stats["misses"] += 1.0
+                _telemetry_cache("miss", payload)
                 return False
             raise
 
@@ -296,6 +609,7 @@ class BacktestCacheManager:
         self,
         local_path: Path,
         payload: Optional[Dict[str, object]] = None,
+        remote_relative: Optional[str] = None,
     ) -> bool:
         if not self.enabled or self.mode != CacheMode.S3_READWRITE:
             return False
@@ -309,23 +623,24 @@ class BacktestCacheManager:
             )
             return False
 
-        remote_key = self.remote_key_for(local_path, payload)
+        remote_key = self.remote_key_for(local_path, payload, remote_relative=remote_relative)
         if remote_key is None:
             return False
 
         client = self._get_client()
         started = time.perf_counter()
-        is_ibkr_parquet = bool(
+        is_mergeable_parquet = bool(
             isinstance(payload, dict)
-            and payload.get("provider") == "ibkr"
+            and (payload.get("provider") == "ibkr"
+                 or (payload.get("provider") == "ccxt" and payload.get("kind") == "funding"))
             and local_path.suffix.lower() == ".parquet"
         )
         if (
-            is_ibkr_parquet
+            is_mergeable_parquet
             and hasattr(client, "get_object")
             and hasattr(client, "put_object")
         ):
-            self._conditional_upload_ibkr_parquet(
+            self._conditional_upload_parquet(
                 client=client,
                 local_path=local_path,
                 remote_key=remote_key,
@@ -355,16 +670,17 @@ class BacktestCacheManager:
             self._stats["uploads"] += 1.0
             self._stats["upload_s"] += float(elapsed)
             self._stats["upload_bytes"] += float(uploaded_bytes)
+        _telemetry_cache("upload", payload, nbytes=uploaded_bytes, seconds=elapsed)
         return True
 
-    def _conditional_upload_ibkr_parquet(
+    def _conditional_upload_parquet(
         self,
         *,
         client: object,
         local_path: Path,
         remote_key: str,
     ) -> None:
-        """Upload one IBKR parquet without allowing a stale writer to erase newer rows."""
+        """Upload shared parquet without allowing a stale writer to erase newer rows."""
         local_bytes = local_path.read_bytes()
         with self._remote_etags_lock:
             etag = self._remote_etags.get(remote_key)
@@ -405,7 +721,7 @@ class BacktestCacheManager:
                 local_path.write_bytes(local_bytes)
 
         raise RuntimeError(
-            f"IBKR remote cache changed repeatedly while updating key={remote_key!r}"
+            f"Remote parquet cache changed repeatedly while updating key={remote_key!r}"
         )
 
     def _download_object_bytes(self, client: object, remote_key: str) -> tuple[bytes, Optional[str]]:
@@ -456,7 +772,7 @@ class BacktestCacheManager:
         logger.info(
             "[REMOTE_CACHE][SUMMARY] mode=%s bucket=%s prefix=%s version=%s "
             "downloads=%d misses=%d local_reuse=%d inprocess_reuse=%d download_bytes=%d download_s=%.3f "
-            "uploads=%d upload_bytes=%d upload_s=%.3f",
+            "uploads=%d upload_bytes=%d upload_s=%.3f fallback_hits=%d fallback_bytes=%d",
             settings.mode,
             settings.bucket,
             settings.prefix,
@@ -470,31 +786,69 @@ class BacktestCacheManager:
             int(snap.get("uploads", 0.0)),
             int(snap.get("upload_bytes", 0.0)),
             float(snap.get("upload_s", 0.0)),
+            int(snap.get("fallback_hits", 0.0)),
+            int(snap.get("fallback_bytes", 0.0)),
         )
 
     def remote_key_for(
         self,
         local_path: Path,
         payload: Optional[Dict[str, object]] = None,
+        remote_relative: Optional[str] = None,
     ) -> Optional[str]:
+        """Remote key for a local cache file.
+
+        By default the key mirrors the file's path under the LumiBot cache root. A caller whose
+        files live elsewhere (for example a provider with its own cache folder) passes
+        ``remote_relative``: a provider-style key such as ``sec/companyfacts/CIK0000320193.json``.
+        It must describe the data only, never a user, account or strategy.
+        """
         if not self.enabled:
             return None
 
         if not isinstance(local_path, Path):
             local_path = Path(local_path)
 
-        try:
-            relative_path = local_path.resolve().relative_to(Path(LUMIBOT_CACHE_FOLDER).resolve())
-        except ValueError:
-            logger.debug(
-                "[REMOTE_CACHE][SKIP] %s is outside the cache root.", local_path.as_posix()
-            )
-            return None
+        if remote_relative:
+            relative = str(remote_relative).strip("/")
+            if not relative or ".." in relative.split("/"):
+                return None
+        else:
+            raw_root = str(LUMIBOT_CACHE_FOLDER)
+            cached_root = getattr(self, "_resolved_cache_root_entry", None)
+            if cached_root is None or cached_root[0] != raw_root:
+                norm_raw_root = os.path.normpath(os.path.abspath(raw_root))
+                resolved_root_path = Path(raw_root).resolve()
+                resolved_root_str = str(resolved_root_path)
+                cached_root = (raw_root, norm_raw_root, resolved_root_str, resolved_root_path)
+                self._resolved_cache_root_entry = cached_root
+            _, norm_raw_root, resolved_root_str, resolved_root_path = cached_root
+            # Fast path avoids repeated PosixPath.resolve() realpath syscalls (measured 8.3s / 349 calls on Fargate)
+            # whenever local_path is already lexically inside the cache root without '..' traversal.
+            raw_local = os.path.normpath(os.path.abspath(str(local_path)))
+            rel_posix = None
+            for root_prefix in (resolved_root_str, norm_raw_root):
+                prefix_with_sep = root_prefix if root_prefix.endswith(os.sep) else root_prefix + os.sep
+                if raw_local.startswith(prefix_with_sep):
+                    rel_part = raw_local[len(prefix_with_sep):]
+                    if rel_part and not os.path.islink(local_path):
+                        rel_posix = rel_part.replace(os.sep, "/")
+                        break
+            if rel_posix is not None:
+                relative = rel_posix
+            else:
+                try:
+                    relative = local_path.resolve().relative_to(resolved_root_path).as_posix()
+                except ValueError:
+                    logger.debug(
+                        "[REMOTE_CACHE][SKIP] %s is outside the cache root.", local_path.as_posix()
+                    )
+                    return None
 
         components = [
             self._settings.prefix if self._settings and self._settings.prefix else None,
             self._settings.version if self._settings else None,
-            relative_path.as_posix(),
+            relative,
         ]
         sanitized = [c.strip("/") for c in components if c]
         remote_key = "/".join(sanitized)
@@ -508,9 +862,12 @@ class BacktestCacheManager:
             with self._client_lock:
                 if self._client is None:
                     if self._client_factory:
-                        self._client = self._client_factory(self._settings)
+                        client = self._client_factory(self._settings)
                     else:
-                        self._client = self._create_s3_client()
+                        client = self._create_s3_client()
+                    if self._settings and self._settings.fallback_bucket:
+                        client = _FallbackReadClient(client, self._settings, self)
+                    self._client = client
         return self._client
 
     def _create_s3_client(self):

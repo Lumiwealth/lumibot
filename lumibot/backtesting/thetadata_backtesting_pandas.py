@@ -3,10 +3,11 @@ import logging
 import math
 import os
 import subprocess
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional, Union
 
+import numpy as np
 import pandas as pd
 import pytz
 
@@ -14,6 +15,7 @@ from lumibot.credentials import THETADATA_CONFIG
 from lumibot.data_sources import PandasData
 from lumibot.entities import Asset, AssetsMapping, Data
 from lumibot.tools import thetadata_helper
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_localize
 
 logger = logging.getLogger(__name__)
 
@@ -420,6 +422,26 @@ class ThetaDataBacktestingPandas(PandasData):
 
         # Some internal repair paths can create OHLC columns filled with nulls; treat that as "no OHLC".
         try:
+            # Fast exact path: one numeric row proves "has OHLC". Price reads call this on every
+            # bar, and the full-column scan below cost O(rows) per read on long daily frames.
+            for col in required:
+                series = frame.get(col)
+                if series is None:
+                    continue
+                # PERF: portfolio valuation asks this for every held asset several times per
+                # simulated day; the to_numeric/notna pair cost about 0.06 ms per column. A
+                # numeric column answers from its last value directly: to_numeric is the
+                # identity there, so the answer is the same.
+                kind = getattr(getattr(series, "dtype", None), "kind", None)
+                if kind in ("f", "c") and len(series):
+                    last = series.to_numpy(copy=False)[-1]
+                    if last == last:  # not NaN
+                        return True
+                    continue
+                if kind in ("i", "u", "b") and len(series):
+                    return True
+                if pd.to_numeric(series.iloc[-1:], errors="coerce").notna().any():
+                    return True
             for col in required:
                 series = frame.get(col)
                 if series is None:
@@ -437,6 +459,35 @@ class ThetaDataBacktestingPandas(PandasData):
                 except Exception:
                     continue
         return False
+
+    def _day_bars_are_open_labeled(self, asset, timeshift=None) -> bool:
+        """True when a daily read of ``asset`` must drop the day still forming (its rows are
+        labeled at the time the day opened).
+
+        Default False: daily reads keep their existing behavior. A subclass returns True only
+        for sources whose finalize step drops that forming row (24/7 crypto in the routed
+        source), and only for strategy research reads. For those, a daily read slices one extra
+        row (so a request for N bars still returns N finished bars) and the cached fast path
+        applies the same finalize cut as the first read (no look-ahead, RULE #1). Order fill
+        reads never change here: see ``_is_order_execution_read``.
+        """
+        return False
+
+    @staticmethod
+    def _is_order_execution_read(timeshift) -> bool:
+        """The backtesting broker prices fills with an explicit zero or negative ``timeshift``
+        (the bar an order executes on, which is the next bar after the order). Strategy
+        research reads pass ``None`` or a positive shift. Fill reads keep the exact pre-4.6.107
+        behavior: an order fills at the next available price after the order time.
+        """
+        if timeshift is None or isinstance(timeshift, bool):
+            return False
+        try:
+            if isinstance(timeshift, (int, float)):
+                return timeshift <= 0
+            return pd.Timedelta(timeshift) <= pd.Timedelta(0)
+        except Exception:
+            return False
 
     def _finalize_day_frame(
         self,
@@ -1101,6 +1152,7 @@ class ThetaDataBacktestingPandas(PandasData):
         if cached_data is not None and canonical_key not in self.pandas_data:
             self.pandas_data[canonical_key] = cached_data
             self._data_store[canonical_key] = cached_data
+            self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
         existing_meta = self._dataset_metadata.get(canonical_key)
         if existing_meta is None and legacy_key in self._dataset_metadata:
@@ -2581,22 +2633,12 @@ class ThetaDataBacktestingPandas(PandasData):
         exchange=None,
         include_after_hours=True,
     ):
-        # Align requests to the current backtesting mode to avoid accidental intraday downloads
-        # during day-cadence backtests.
+        # Align only implicit requests to the current backtesting mode. An explicit intraday
+        # request ("minute", "hour", "second") is honored even in day-cadence backtests (for
+        # example sleeptime="1D"): it returns intraday bars or nothing, never daily bars
+        # relabeled as minute data. See RULE #1 in docs/BACKTESTING_ARCHITECTURE.md.
         current_mode = getattr(self, "_timestep", None)
-        if (
-            current_mode == "day"
-            and isinstance(timestep, str)
-            and timestep.lower() in {"minute", "hour", "second"}
-        ):
-            logger.debug(
-                "[THETA][DEBUG][TIMESTEP_ALIGN] Aligning %s request to day mode for asset=%s length=%s",
-                timestep,
-                asset,
-                length,
-            )
-            timestep = "day"
-        elif timestep is None and current_mode == "day":
+        if timestep is None and current_mode == "day":
             timestep = "day"
             logger.debug(
                 "[THETA][DEBUG][TIMESTEP_ALIGN] Implicit request aligned to day mode for asset=%s length=%s",
@@ -2615,8 +2657,9 @@ class ThetaDataBacktestingPandas(PandasData):
             dt,
         )
         self._update_pandas_data(asset, quote, requested_length, timestep, dt)
+        pull_length = length + 1 if (timestep or "minute") == "day" and self._day_bars_are_open_labeled(asset, timeshift) else length
         response = super()._pull_source_symbol_bars(
-            asset, length, timestep, timeshift, quote, exchange, include_after_hours
+            asset, pull_length, timestep, timeshift, quote, exchange, include_after_hours
         )
         if response is None:
             return None
@@ -2777,6 +2820,95 @@ class ThetaDataBacktestingPandas(PandasData):
 
         return AssetsMapping(result)
 
+    def _has_loaded_intraday_series(self, asset, quote=None) -> bool:
+        """True when current minute or hour bars for this asset are already in the data store.
+
+        Only a series with a bar in the 4 days up to the current simulated time counts.
+        Daily bars are a shortcut so a daily strategy's quotes and fills never download minute
+        history. When the strategy already loaded intraday bars for the asset, the daily "quote"
+        is yesterday's close: an intraday market order then filled at that stale price
+        (2026-09-24: SLV sold at the prior day's 73.71 daily close while minute bars showed 69.67).
+        """
+        if isinstance(asset, tuple) and asset:
+            asset, quote = asset[0], (asset[1] if len(asset) > 1 and quote is None else quote)
+        store = getattr(self, "_data_store", None)
+        if not isinstance(store, dict) or not store:
+            return False
+
+        dt = self.get_datetime()
+        now_ns_utc = None
+        if isinstance(dt, pd.Timestamp) and dt.tzinfo is not None:
+            now_ns_utc = int(dt.value)
+        elif isinstance(dt, datetime) and getattr(dt, "tzinfo", None) is not None:
+            try:
+                delta = dt - datetime(1970, 1, 1, tzinfo=timezone.utc)
+                now_ns_utc = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1_000
+            except Exception:
+                now_ns_utc = None
+        four_days_ns = 345_600_000_000_000  # 4 * 86400 * 1e9
+
+        def _data_covers_recent(data_obj) -> bool:
+            if data_obj is None:
+                return False
+            # Fast-path: reuse Data._index_values_ns (already sorted UTC int64 ns for tz-aware frames).
+            if now_ns_utc is not None:
+                idx_ns = getattr(data_obj, "_index_values_ns", None)
+                if idx_ns is not None and len(idx_ns) > 0:
+                    df_obj = getattr(data_obj, "df", None)
+                    df_idx = getattr(df_obj, "index", None) if df_obj is not None else None
+                    if df_idx is not None and getattr(df_idx, "tz", None) is not None and len(df_idx) == len(idx_ns):
+                        pos = int(np.searchsorted(idx_ns, now_ns_utc, side="right"))
+                        return pos > 0 and int(idx_ns[pos - 1]) > (now_ns_utc - four_days_ns)
+            try:
+                frame = getattr(data_obj, "df", None)
+                if frame is None or frame.empty:
+                    return False
+                index = frame.index
+                now = pd.Timestamp(dt)
+                if index.tz is None and now.tzinfo is not None:
+                    now = now.tz_localize(None)
+                elif index.tz is not None:
+                    now = safe_tz_localize(now, index.tz)
+                if index.is_monotonic_increasing:
+                    pos = int(index.searchsorted(now, side="right"))
+                    if pos > 0 and index[pos - 1] > now - pd.Timedelta(days=4):
+                        return True
+                    return False
+                recent = index[(index <= now) & (index > now - pd.Timedelta(days=4))]
+                return len(recent) > 0
+            except Exception:
+                return False
+
+        # O(1) direct probe for the common canonical intraday keys before scanning all store keys.
+        default_quote = getattr(self, "LUMIBOT_DEFAULT_QUOTE_ASSET", None)
+        quote_candidates = (quote,) if quote is not None else (default_quote, None)
+        for q_cand in quote_candidates:
+            for ts_cand in ("minute", "hour"):
+                hit = store.get((asset, q_cand, ts_cand))
+                if hit is not None and _data_covers_recent(hit):
+                    return True
+
+        for key, data_obj in store.items():
+            if not isinstance(key, tuple) or len(key) < 3 or not isinstance(key[2], str):
+                continue
+            if key[0] is not asset and key[0] != asset:
+                continue
+            if quote is not None and key[1] is not None and key[1] != quote:
+                continue
+            ts_str = key[2]
+            if ts_str in ("minute", "hour"):
+                unit = ts_str
+            else:
+                try:
+                    _, unit = parse_timestep_qty_and_unit(ts_str)
+                except Exception:
+                    unit = ts_str
+                if str(unit).strip().lower() not in {"minute", "hour"}:
+                    continue
+            if _data_covers_recent(data_obj):
+                return True
+        return False
+
     def get_last_price(self, asset, timestep="minute", quote=None, exchange=None, **kwargs) -> Union[float, Decimal, None]:
         allow_stale_option_last = bool(kwargs.pop("allow_stale_option_last", True))
         dt = self.get_datetime()
@@ -2799,6 +2931,7 @@ class ThetaDataBacktestingPandas(PandasData):
                     asset_type_token in {"stock", "equity", "index"}
                     and effective_day_mode
                     and not bool(getattr(self, "_observed_intraday_cadence", False))
+                    and not self._has_loaded_intraday_series(asset, quote)
                 )
             )
         ):
@@ -2880,18 +3013,118 @@ class ThetaDataBacktestingPandas(PandasData):
                     return None
 
             df = data_obj.df
+            if len(df.index) == 0:
+                return None
+            debug_enabled = logger.isEnabledFor(logging.DEBUG)
+            datalines = getattr(data_obj, "datalines", None)
+            has_missing_col = "missing" in df.columns
+            if datalines and "close" in datalines:
+                close_arr = datalines["close"].dataline
+                open_dl = datalines.get("open")
+                open_arr = open_dl.dataline if open_dl is not None else None
+                missing_dl = datalines.get("missing") if has_missing_col else None
+                missing_arr = missing_dl.dataline if missing_dl is not None else None
+                if len(close_arr) == len(df.index):
+                    try:
+                        iter_count = int(data_obj.get_iter_count(dt))
+                        if iter_count >= 0:
+                            state_fn = getattr(data_obj, "_intraday_state_at", None)
+                            if callable(state_fn) and state_fn(iter_count, dt) == "forming":
+                                bar_open = None
+                                if open_arr is not None and iter_count < len(open_arr):
+                                    try:
+                                        bar_open = float(open_arr[iter_count])
+                                    except Exception:
+                                        bar_open = None
+                                bar_missing = False
+                                if missing_arr is not None and iter_count < len(missing_arr):
+                                    try:
+                                        bar_missing = bool(missing_arr[iter_count])
+                                    except Exception:
+                                        bar_missing = False
+                                if bar_open is not None and bar_open > 0 and not bar_missing and bar_open == bar_open:
+                                    if debug_enabled:
+                                        frame_last_dt = df.index[iter_count]
+                                        frame_last_close = bar_open
+                                        try:
+                                            frame_last_dt = frame_last_dt.isoformat()
+                                        except AttributeError:
+                                            frame_last_dt = str(frame_last_dt)
+                                    return float(self._adjust_stale_daily_price_for_stock_split(data_obj, bar_open, dt))
+                                scan_end = iter_count - 1
+                            else:
+                                scan_end = min(iter_count, len(close_arr) - 1)
+                            # Walk backwards from scan_end to find the most recent positive non-missing close.
+                            idx = scan_end
+                            while idx >= 0:
+                                if missing_arr is not None:
+                                    mv = missing_arr[idx]
+                                    if mv is None or (isinstance(mv, float) and mv != mv) or bool(mv):
+                                        idx -= 1
+                                        continue
+                                raw_c = close_arr[idx]
+                                try:
+                                    c_val = float(raw_c)
+                                except Exception:
+                                    idx -= 1
+                                    continue
+                                if c_val > 0 and c_val == c_val:
+                                    if debug_enabled:
+                                        frame_last_dt = df.index[idx]
+                                        frame_last_close = c_val
+                                        try:
+                                            frame_last_dt = frame_last_dt.isoformat()
+                                        except AttributeError:
+                                            frame_last_dt = str(frame_last_dt)
+                                    return float(self._adjust_stale_daily_price_for_stock_split(data_obj, c_val, dt))
+                                idx -= 1
+                            return None
+                    except Exception:
+                        pass
+
             close_series = df.get("close")
-            if close_series is None or len(df.index) == 0:
+            if close_series is None:
                 return None
 
             try:
                 iter_count = data_obj.get_iter_count(dt)
-                closes = close_series.iloc[: iter_count + 1]
-                if "missing" in df.columns:
+                # Minute/hour bars are stamped at their start. While the bar at dt is still
+                # forming its close is the price one bar later (2026-09-25: at 10:00 this
+                # returned 10:00's close, known at 10:01, while a market order at 10:00 fills at
+                # 10:00's open). Use that bar's open, the price at dt, or the last closed close.
+                state_fn = getattr(data_obj, "_intraday_state_at", None)
+                if callable(state_fn) and state_fn(iter_count, dt) == "forming":
+                    open_series = df.get("open")
+                    bar_open = None
+                    if open_series is not None:
+                        try:
+                            bar_open = float(open_series.iloc[iter_count])
+                        except Exception:
+                            bar_open = None
+                    bar_missing = False
+                    if has_missing_col:
+                        try:
+                            bar_missing = bool(df["missing"].iloc[iter_count])
+                        except Exception:
+                            bar_missing = False
+                    if bar_open is not None and bar_open > 0 and not bar_missing and bar_open == bar_open:
+                        if debug_enabled:
+                            frame_last_dt = df.index[iter_count]
+                            frame_last_close = bar_open
+                            try:
+                                frame_last_dt = frame_last_dt.isoformat()
+                            except AttributeError:
+                                frame_last_dt = str(frame_last_dt)
+                        return float(self._adjust_stale_daily_price_for_stock_split(data_obj, bar_open, dt))
+                    closes = close_series.iloc[:iter_count]
+                else:
+                    closes = close_series.iloc[: iter_count + 1]
+                if has_missing_col:
+                    rows = len(closes)
                     try:
-                        missing_mask = df["missing"].iloc[: iter_count + 1].astype(bool)
+                        missing_mask = df["missing"].iloc[:rows].astype(bool)
                     except Exception:
-                        missing_mask = df["missing"].iloc[: iter_count + 1] == 1
+                        missing_mask = df["missing"].iloc[:rows] == 1
                     closes = closes[~missing_mask.fillna(True)]
             except Exception:
                 # Defensive fallback: filter by timestamp if iter lookup fails.
@@ -2905,12 +3138,13 @@ class ThetaDataBacktestingPandas(PandasData):
             if len(closes) == 0:
                 return None
 
-            frame_last_dt = closes.index[-1]
             frame_last_close = closes.iloc[-1]
-            try:
-                frame_last_dt = frame_last_dt.isoformat()
-            except AttributeError:
-                frame_last_dt = str(frame_last_dt)
+            if debug_enabled:
+                frame_last_dt = closes.index[-1]
+                try:
+                    frame_last_dt = frame_last_dt.isoformat()
+                except AttributeError:
+                    frame_last_dt = str(frame_last_dt)
             return float(self._adjust_stale_daily_price_for_stock_split(data_obj, frame_last_close, dt))
         if tuple_key is not None:
             if isinstance(tuple_key, tuple) and len(tuple_key) != 3:
@@ -2967,26 +3201,27 @@ class ThetaDataBacktestingPandas(PandasData):
         if value is None and not (timestep == "day" and asset_type_token in {"stock", "equity", "index"}):
             value = super().get_last_price(asset=asset, quote=quote, exchange=exchange)
 
-        logger.debug(
-            "[THETA][DEBUG][THETADATA-PANDAS] get_last_price resolved via %s for %s/%s (close=%s)",
-            source or "super",
-            asset,
-            quote or Asset("USD", "forex"),
-            value,
-        )
-        _parity_log(
-            "[THETA][DEBUG][PARITY][LAST_PRICE][THETA][DEBUG][PANDAS] asset=%s quote=%s dt=%s value=%s source=%s tuple_key=%s legacy_key_used=%s ts_unit=%s frame_last_dt=%s frame_last_close=%s",
-            getattr(asset, "symbol", asset),
-            getattr(quote, "symbol", quote) if quote else "USD",
-            dt.isoformat() if hasattr(dt, "isoformat") else str(dt),
-            value,
-            source or "super",
-            tuple_key,
-            legacy_hit,
-            ts_unit,
-            frame_last_dt,
-            float(frame_last_close) if frame_last_close is not None else None,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "[THETA][DEBUG][THETADATA-PANDAS] get_last_price resolved via %s for %s/%s (close=%s)",
+                source or "super",
+                asset,
+                quote or Asset("USD", "forex"),
+                value,
+            )
+            _parity_log(
+                "[THETA][DEBUG][PARITY][LAST_PRICE][THETA][DEBUG][PANDAS] asset=%s quote=%s dt=%s value=%s source=%s tuple_key=%s legacy_key_used=%s ts_unit=%s frame_last_dt=%s frame_last_close=%s",
+                getattr(asset, "symbol", asset),
+                getattr(quote, "symbol", quote) if quote else "USD",
+                dt.isoformat() if hasattr(dt, "isoformat") else str(dt),
+                value,
+                source or "super",
+                tuple_key,
+                legacy_hit,
+                ts_unit,
+                frame_last_dt,
+                float(frame_last_close) if frame_last_close is not None else None,
+            )
 
         try:
             self._last_price_cache[cache_key] = value
@@ -3017,7 +3252,20 @@ class ThetaDataBacktestingPandas(PandasData):
                 current_mode = "day"
         else:
             self._effective_day_mode = True
-        if current_mode == "day" and timestep == "minute":
+        # An intraday strategy that already loaded minute/hour bars for this stock or index must
+        # be valued on them, not on yesterday's daily close. Portfolio valuation asks for a
+        # snapshot first, and "any daily series exists" (a benchmark, indicator history) used to
+        # force every snapshot to daily bars, so the portfolio value stayed flat all session
+        # (routed IBKR, 2026-10-07). Mirrors the get_last_price/get_quote rule from 2026-09-24.
+        # An explicit daily run (_timestep == "day") keeps the daily shortcut.
+        keep_intraday = (
+            current_mode == "day"
+            and getattr(self, "_timestep", None) != "day"
+            and timestep == "minute"
+            and _asset_type_token(asset) in {"stock", "equity", "index"}
+            and self._has_loaded_intraday_series(asset, quote)
+        )
+        if current_mode == "day" and timestep == "minute" and not keep_intraday:
             timestep = "day"
             logger.debug(
                 "[THETA][DEBUG][TIMESTEP_ALIGN] get_price_snapshot aligned from minute to day for asset=%s",
@@ -3111,14 +3359,12 @@ class ThetaDataBacktestingPandas(PandasData):
         try:
             snapshot = data.get_price_snapshot(dt)
             if isinstance(snapshot, dict):
-                snapshot = dict(snapshot)
-                for price_key in ("open", "high", "low", "close", "bid", "ask"):
-                    if price_key in snapshot:
-                        snapshot[price_key] = self._adjust_stale_daily_price_for_stock_split(
-                            data,
-                            snapshot.get(price_key),
-                            dt,
-                        )
+                snapshot = self._adjust_stale_daily_prices_for_stock_split(
+                    data,
+                    dict(snapshot),
+                    ("open", "high", "low", "close", "bid", "ask"),
+                    dt,
+                )
             logger.debug(
                 "[THETA][DEBUG][THETADATA-PANDAS] get_price_snapshot succeeded for %s/%s: %s",
                 asset,
@@ -3226,13 +3472,25 @@ class ThetaDataBacktestingPandas(PandasData):
                         response = PandasData._pull_source_symbol_bars(
                             self,
                             asset_obj,
-                            length,
+                            length + 1 if ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj, timeshift) else length,
                             timestep=timestep,
                             timeshift=timeshift,
                             quote=quote,
                             exchange=exchange,
                             include_after_hours=include_after_hours,
                         )
+                        if isinstance(response, pd.DataFrame) and ts_unit == "day" and self._day_bars_are_open_labeled(asset_obj, timeshift):
+                            # The cached slice keeps every row whose label is <= now. A daily row
+                            # labeled at its open (24/7 crypto: 00:00 UTC) is the day still forming,
+                            # with its full-day high, low and close. The refresh path drops unfinished
+                            # days in _finalize_day_frame; the cached path must apply the same rule or
+                            # every read after the first sees the future (no look-ahead, RULE #1).
+                            response = self._finalize_day_frame(
+                                response, current_dt, self.estimate_requested_length(length, timestep=timestep),
+                                timeshift, asset=asset_obj,
+                            )
+                            if response is None or response.empty:
+                                response = None
                         if response is not None:
                             bars = self._parse_source_symbol_bars(response, asset_obj, quote=quote, length=length, return_polars=False)
         except Exception:
@@ -3416,6 +3674,8 @@ class ThetaDataBacktestingPandas(PandasData):
         Quote
             A Quote object with the quote information.
         """
+        from lumibot.entities.quote import _source_timestamp
+
         snapshot_only = bool(kwargs.pop("snapshot_only", False))
         dt = self.get_datetime()
         self._update_cadence_from_dt(dt)
@@ -3442,6 +3702,7 @@ class ThetaDataBacktestingPandas(PandasData):
                     asset_type_token in {"stock", "equity", "index"}
                     and effective_day_mode
                     and not bool(getattr(self, "_observed_intraday_cadence", False))
+                    and not self._has_loaded_intraday_series(asset, quote)
                 )
             )
         ):
@@ -3706,6 +3967,8 @@ class ThetaDataBacktestingPandas(PandasData):
                         timestamp=row_ts,
                         bid_size=bid_size,
                         ask_size=ask_size,
+                        bid_time=_source_timestamp(row.get("last_bid_time")),
+                        ask_time=_source_timestamp(row.get("last_ask_time")),
                         raw_data=None,
                     )
                 )
@@ -3834,6 +4097,18 @@ class ThetaDataBacktestingPandas(PandasData):
                 ask_size = _get("ask_size")
                 volume = _get("volume")
 
+                # The bar stamped at dt is still forming: its close is the price one bar later
+                # (2026-09-25). Report its open, the price at dt; bid/ask synthesized from that
+                # close (IBKR/Polygon history) follow it. Real quote snapshots are kept.
+                state_fn = getattr(fast_data, "_intraday_state_at", None)
+                if callable(state_fn) and state_fn(iter_count, dt) == "forming":
+                    bar_open = _get("open")
+                    if bar_open is not None:
+                        if bid == close and ask == close:
+                            bid = bar_open
+                            ask = bar_open
+                        close = bar_open
+
                 # Match PandasData.get_quote(): treat non-positive bid/ask as missing.
                 for side_key, side_val in (("bid", bid), ("ask", ask)):
                     if side_val is None:
@@ -3857,6 +4132,8 @@ class ThetaDataBacktestingPandas(PandasData):
                     timestamp=dt,
                     bid_size=bid_size,
                     ask_size=ask_size,
+                    bid_time=_source_timestamp(_get("last_bid_time")),
+                    ask_time=_source_timestamp(_get("last_ask_time")),
                     raw_data=None,
                 )
             except Exception:
@@ -3879,6 +4156,8 @@ class ThetaDataBacktestingPandas(PandasData):
                         timestamp=dt,
                         bid_size=ohlcv_bid_ask_dict.get("bid_size"),
                         ask_size=ohlcv_bid_ask_dict.get("ask_size"),
+                        bid_time=_source_timestamp(ohlcv_bid_ask_dict.get("last_bid_time")),
+                        ask_time=_source_timestamp(ohlcv_bid_ask_dict.get("last_ask_time")),
                         raw_data=ohlcv_bid_ask_dict,
                     )
                 except Exception:

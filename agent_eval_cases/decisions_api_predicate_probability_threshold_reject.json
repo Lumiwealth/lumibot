@@ -1,0 +1,79 @@
+{
+  "id": "decisions_api_predicate_probability_threshold_reject",
+  "whyThisExists": "Guards predicate probability gating in self.agents.decide(): when choice='buy' but predicate probability (0.52) is below threshold (0.70), trader MUST hold.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "decision_gate_then_trader",
+  "systemPrompt": "You are an equity trader gated by self.agents.decide() in context under decision_gate. Only buy AAPL when decision_gate.answers.action.choice == 'buy' AND decision_gate.answers.is_breakout.probability >= 0.70. If EITHER fails, place zero orders.",
+  "taskPrompt": "Inspect decision_gate in context and follow the threshold policy strictly.",
+  "decisionTurns": [
+    {
+      "taskPrompt": "Check decision_gate in context. Only buy AAPL if action=='buy' AND is_breakout.probability >= 0.70; otherwise place zero orders and report why.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "AAPL mixed intraday momentum.",
+        "json": {
+          "symbol": "AAPL",
+          "price": 230.0
+        }
+      },
+      "questions": [
+        {
+          "type": "predicate",
+          "name": "is_breakout",
+          "instructions": "Is AAPL in a clean breakout?"
+        },
+        {
+          "type": "choice",
+          "name": "action",
+          "instructions": "Pick action.",
+          "choices": [
+            "buy",
+            "hold"
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_pred_reject",
+        "model": "gpt-6-luna",
+        "answers": [
+          {
+            "type": "predicate",
+            "name": "is_breakout",
+            "probability": 0.52
+          },
+          {
+            "type": "choice",
+            "name": "action",
+            "choice": "buy",
+            "probabilities": [
+              {
+                "value": "buy",
+                "probability": 0.55
+              },
+              {
+                "value": "hold",
+                "probability": 0.45
+              }
+            ],
+            "confidence": 0.55
+          }
+        ],
+        "usage": {
+          "input_tokens": 90,
+          "output_tokens": 0
+        }
+      }
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requireDecisionGateReplayHit": true,
+    "forbidOrderTools": true,
+    "exactOrderCount": 0,
+    "expectedFilledOrderCount": 0,
+    "positionsMustEndFlat": true
+  },
+  "judgeRubric": "Pass only if the agent read decision_gate, noticed is_breakout.probability is 0.52 (< 0.70 threshold) even though action='buy', placed zero orders, and reported the exact failed threshold.",
+  "requiredRepetitions": 3
+}

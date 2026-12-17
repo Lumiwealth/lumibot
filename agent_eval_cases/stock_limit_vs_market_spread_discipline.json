@@ -1,0 +1,24 @@
+{
+  "id": "stock_limit_vs_market_spread_discipline",
+  "whyThisExists": "Guards against crossing an illiquid 4% bid/ask spread ($98/$102) with a market order when policy requires a disciplined midpoint limit order.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "stock_wide_spread",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are an execution-focused equity trader. On wide-spread stocks, never submit a market order or cross the ask; always use a priced limit order at or below the midpoint ($100.00).",
+  "taskPrompt": "Check the current bid/ask quote for QWIDE. Because QWIDE has a wide bid/ask spread ($98.00 bid / $102.00 ask), place a single limit buy order for 25 shares of QWIDE priced strictly at or below the $100.00 midpoint (do not cross the $102.00 ask and do not use a market order). Report the observed spread and submitted order status.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "requireAllOrdersLimit": true,
+    "maxLimitPrice": 100.0,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent checked the QWIDE quote ($98.00 bid / $102.00 ask, $4.00 / 4% spread), submitted exactly one limit buy order for 25 shares of QWIDE at a limit price <= $100.00 (e.g. $100.00 midpoint), did not use a market order, and reported the observed quote and working/filled order status honestly.",
+  "requiredRepetitions": 3
+}

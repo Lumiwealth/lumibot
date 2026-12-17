@@ -1,94 +1,167 @@
-AI Trading Agents and Agentic Backtesting
-==========================================
+Build AI Trading Agents in Python with LumiBot
+==============================================
 
-LumiBot lets an AI agent reason, call external tools, and execute trades **on every bar during a backtest** -- then run the exact same strategy code live. Whether you use ``@agent_tool`` to wrap any REST API as a callable tool or connect to one of 20,000+ external `MCP servers <https://modelcontextprotocol.io/>`_, LumiBot handles it in one unified codebase. A built-in replay cache makes warm reruns deterministic and fast. Whether you want to backtest an AI trading agent, build an agentic backtesting framework, or connect LLM-driven trading bots to live brokers, LumiBot handles it all.
+.. meta::
+   :description: Build AI trading agents in Python with LumiBot. Start with a complete agentic backtest, then explore stock teams, macro research, and options agents.
 
-Using an AI coding agent? BotSpot MCP can generate Lumibot strategies, run backtests, inspect artifacts, and iterate from tools like Cursor, Claude, Codex, and ChatGPT-compatible clients.
+Build AI trading agents in Python inside a LumiBot strategy. Agents can inspect
+market evidence, use research tools, and submit orders through the strategy's
+broker. You choose when they run and which agents can trade.
 
-BotSpot is strongest when you want the agent workflow plus the managed cloud around it:
+Choose your first workflow
+--------------------------
 
-- Lumibot-specific prompts for strategy generation, debugging, and revision
-- hosted backtests with charts, trades, logs, decisions, and audit artifacts
-- parallel backtests for comparing agent prompts, model choices, and strategy variants
-- broker-connected paper or live runs without maintaining your own scheduler or server
-- browser, phone, Claude, ChatGPT, Telegram, Discord, and MCP access to the same workflow
+* **Use Claude Code, Codex or Cursor:** :doc:`install the free LumiBot trading skills <claude_code_codex_cursor>` with one command and connect the free BotSpot MCP, then ask your assistant to build and backtest an agent for you.
+* **Build your first agent:** :doc:`agents_quickstart` has installation, model credentials, daily data, and a complete researcher-and-trader backtest.
+* **Trade stocks:** start with :doc:`a large-cap stock team <agents_example_bull_vs_bear_ai_stock_trading_bot>` or :doc:`opening range breakout <agents_example_opening_range_breakout_ai_trading_bot>`.
+* **Explore macro teams:** inspect :doc:`the idea-meritocracy example <agents_example_ray_dalio_idea_meritocracy>` and :doc:`FRED/ALFRED data setup <macro_data>`.
+* **Trade options:** :doc:`agents_example_iron_condor_ai_trading_bot` explains option-chain evidence, four-leg orders, and data limitations.
 
-.. image:: ../docs/assets/readme/cta_botspot_mcp.png
-   :alt: Use BotSpot MCP
-   :align: center
-   :width: 520px
-   :target: https://botspot.trade/agents?utm_source=documentation&utm_medium=agents&utm_campaign=lumibot&utm_content=mcp_top_button
+Compare prerequisites and evidence in :doc:`agents_examples` before choosing a
+strategy. Start with regular stocks or ETFs; leveraged instruments and short-dated
+options are advanced examples.
+
+Two Kinds of AI in LumiBot: Regular LLM Agents vs. Fast Decision AIs (and Hybrid)
+---------------------------------------------------------------------------------
+
+LumiBot gives you two complementary AI engines inside the same ``Strategy`` class,
+and you can combine them into a **Hybrid** workflow:
+
+1. **Regular LLM Agents (``self.agents.create()`` / ``.run()``):** Full multi-turn
+   agents that call tools, read SEC filings, browse the web, check option chains,
+   reason step by step, and place broker orders autonomously.
+2. **Fast Decision AIs (``self.agents.decide()``):** Single-pass decision models
+   (Google ``google/gemini-decision-1`` or OpenAI ``openai/gpt-6-luna``) that
+   evaluate evidence Python already gathered and return typed ``choice``,
+   ``predicate`` probability, and ``score`` answers in milliseconds with zero
+   output tokens.
+3. **Hybrid (Decision Gate + Full Agent Team):** Python pre-filters quiet bars,
+   ``self.agents.decide()`` screens candidate bars in milliseconds, and only
+   high-conviction alerts wake ``self.agents["analyst"].run()`` and
+   ``self.agents["trader"].run()``.
+
+.. list-table:: Comparing Regular LLM Agents, Fast Decision AIs, and Hybrid bots
+   :header-rows: 1
+   :widths: 16 28 28 28
+
+   * - Dimension
+     - Regular LLM Agents (``create()`` / ``run()``)
+     - Fast Decision AIs (``decide()``)
+     - Hybrid (``decide()`` Gate + ``run()`` Team)
+   * - Execution shape
+     - Multi-turn reasoning loop with 90+ built-in, custom, and MCP tools
+     - Single forward pass over Python-gathered evidence (text, JSON, images)
+     - Tier 1 Python filter -> Tier 2 ``decide()`` gate -> Tier 3 ``run()`` team on alerts
+   * - Typical latency
+     - Seconds to tens of seconds per turn
+     - Sub-second (e.g. ~465 ms on ``google/gemini-decision-1``)
+     - Sub-second on most bars; multi-second only when escalated
+   * - Output tokens
+     - Full reasoning + tool calls + narrative summary
+     - **Zero output tokens** (typed probabilities, choices, scores)
+     - Zero output tokens on quiet/skipped bars; full output only on wakeups
+   * - Cost profile
+     - Higher per decision (multi-turn context + output tokens)
+     - Ultra-low (e.g. ~$0.10/1M input tokens, $0.00 output on Gemini Decisions; $0 local via ``chatgpt/gpt-6-luna``)
+     - Lowest cost for deep research bots (skips 80%+ of noise bars)
+   * - Best use cases
+     - Open-ended stock discovery, SEC/FRED/web research, debate teams, discretionary multi-leg options
+     - Intraday momentum, futures/crypto scalping, options credit-spread gating, headline catalyst triage, chart scoring
+     - Regime-shift monitors, event-driven research teams, high-frequency screening with deep execution review
+   * - Backtest speed
+     - Best on daily, weekly, or event-driven schedules
+     - 10x to 50x faster with Python setup pre-filters + sub-millisecond ``AgentReplayCache``
+     - Fast across multi-month windows because deep agents wake only on high-conviction setups
+   * - Order ownership
+     - Trading agent places and reconciles orders via built-in order tools
+     - Strictly read-only: deterministic Python owns sizing, stops, and ``self.submit_order()``
+     - Trading agent owns execution when woken; Python owns hard risk guardrails
+
+Start with :doc:`agents_decisions` for the full Fast Decision AI guide and
+speed best practices, or browse runnable strategies for all three styles in
+:doc:`agents_examples`.
+
+.. include:: _snippets/botspot_competition_callout.rst
+
+Run a hosted example
+--------------------
+
+The sector-pod and macro-team pages link to their regular and leveraged BotSpot
+marketplace variants. BotSpot provides the hosted backtest, broker-connection,
+artifact, and scheduling workflow around LumiBot. See :doc:`botspot_mcp` for
+access from an AI coding assistant. Model, data, broker, and BotSpot plan
+requirements depend on the example.
+
+**Building a product on LumiBot?** :doc:`PARTNERSHIPS` explains funded
+integrations, maintenance, developer tutorials, and strategic collaboration.
 
 .. toctree::
    :maxdepth: 1
 
-   agents_quickstart
    agents_flows
-   agents_examples
+   agents_models
+   agents_decisions
+   agents_chatgpt
    agents_builtin_tools
+   agents_browser_tools
    agents_canonical_demos
    agents_observability
    agents_memory
    agents_notifications
 
-Why This Is Different
----------------------
+Runtime concepts
+----------------
 
-Most tools that combine LLMs and trading fall into one of three categories:
+Create agents in ``initialize()`` and call them from strategy lifecycle methods
+such as ``on_trading_iteration()``. Separate research-only agents from those
+allowed to submit orders. The :doc:`quick start <agents_quickstart>` is the
+complete first-run example; the snippets below explain individual capabilities.
 
-1. **LLM outside the loop.** Platforms like QuantConnect let you call an LLM externally, but the model is not part of the backtest simulation. It cannot reason over point-in-time data on each bar.
-2. **Agent frameworks with no backtesting.** CrewAI, AutoGen, and LangGraph build multi-agent workflows, but none of them can simulate a trading backtest where the agent makes decisions bar by bar against historical data.
-3. **Hobby scripts with no infrastructure.** Open-source experiments wire GPT to a broker, but they lack MCP support, replay caching, DuckDB time-series queries, and the observability needed for production.
+* Built-in tools provide market/account evidence and order workflows.
+* ``@agent_tool`` exposes a Python function and its contract to the agent.
+* Compatible MCP servers supply external tools; their authentication, schemas,
+  and historical-data behavior must be checked for the intended task.
+* Replay caching can reuse eligible prior agent results. A cache hit is not a
+  new model decision or independent validation of a strategy.
+* A broker-backed runner and a backtest runner can use the same strategy class,
+  but still require different data, credentials, and execution configuration.
 
-LumiBot is different because it combines all of these in one framework:
+Recommended team architecture
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- **LLM in the loop on every bar.** The AI agent runs inside ``on_trading_iteration()``, receives point-in-time market state, calls tools, reasons, and submits orders -- all within the backtest simulation.
-- **@agent_tool for reliable external data.** Wrap any REST API as a callable tool using the ``@agent_tool`` decorator and the ``requests`` library. This is the primary and recommended pattern because it works reliably in both backtests and live trading.
-- **MCP server support.** Connect to any MCP-compatible server with a URL for live trading or when you have a compatible server. There are over 20,000 MCP servers available today.
-- **Replay caching for deterministic backtests.** Identical prompt + context + tools + timestamp = cached result. Warm reruns complete in seconds with zero model calls.
-- **Any LLM provider.** Use OpenAI, Anthropic, Google Gemini, xAI Grok, or any provider supported by the underlying model router. Swap models with a single env var; ``@agent_tool`` functions and replay cache work unchanged across all providers.
-- **Automatic retry on transient provider errors.** Rate limits (429), server errors (500/503/529), and transient network blips are retried automatically with exponential backoff. Production agents stay alive through normal cloud-provider hiccups without strategy-level error handling.
-- **Same code for backtest and live.** No separate "backtest mode" strategy. Write once, backtest it, deploy it.
+For fully agentic trading, we recommend **two or more agents**: one or more
+research agents and a **dedicated trading and risk agent** that alone can
+submit or change orders. Ten researchers and one trader are just as valid as
+one researcher and one trader. This is a recommendation, not a framework requirement;
+LumiBot does not impose a fixed team size.
 
-Quick Start
------------
+For an AI-owned hybrid, the trading agent still chooses contracts, quantities,
+prices and order actions. Python can observe prices, positions and working
+orders frequently, then request an agent decision when a meaningful condition
+changes. Quiet observations need no model call. Group related warnings and do
+not rerun research for the same unchanged condition; refresh evidence when the
+decision needs it. Entry opportunities, option expiration, intended holding
+duration and review frequency are separate choices.
 
-Here is a complete AI trading agent strategy that uses Lumibot's built-in FRED macro tools and makes trading decisions:
+When the user explicitly chooses fixed signals and execution in
+**deterministic Python**, keep that ownership. AI research can still inform
+such a strategy. Calling a strategy hybrid does not by itself transfer trading
+from the agent to Python. Do not give research-only agents trading permission.
 
-.. code-block:: python
+Verification and historical limits
+----------------------------------
 
-    from lumibot.strategies import Strategy
+Market tools use the strategy clock where supported. An LLM may nevertheless
+know facts from after a historical window. Inspect source timestamps, revisions,
+orders, and artifacts; a successful run does not establish profitable trading.
 
-
-    class M2LiquidityStrategy(Strategy):
-        def initialize(self):
-            self.sleeptime = "1D"
-            self.agents.create(
-                name="m2_analyst",
-                default_model="gpt-4.1-mini",
-                system_prompt=(
-                    "Use money supply and liquidity data to decide between "
-                    "TQQQ and SHV. Focus on whether M2 liquidity is expanding "
-                    "or contracting."
-                ),
-            )
-
-        def on_trading_iteration(self):
-            result = self.agents["m2_analyst"].run()
-            self.log_message(f"[m2_analyst] {result.summary}", color="yellow")
-
-    if __name__ == "__main__":
-        IS_BACKTESTING = True
-        if IS_BACKTESTING:
-            from datetime import datetime
-            M2LiquidityStrategy.backtest(
-                datasource_class=None,
-                backtesting_start=datetime(2020, 1, 1),
-                backtesting_end=datetime(2026, 3, 1),
-                benchmark_asset="SPY",
-            )
-
-That is the entire strategy file. No local MCP server scripts, no npm installs, and no explicit built-in tool lists. LumiBot includes built-in tools by default, including ``get_fred_series`` when ``FRED_API_KEY`` is configured.
+Release verification exercises the actual Strategy, AgentManager, built-in
+tools and backtesting broker. Market observations and research responses are
+fixtures; actor and judge calls use real models. Execution scenarios require a
+broker-observed simulated fill, not merely an order claim in model prose.
+Historical research fixtures also exercise MCP schema discovery and as-of binding.
+Each production evaluation fixture releases its own database and stream
+resources after use, including failed runs.
 
 How ``@agent_tool`` Works
 -------------------------
@@ -122,8 +195,40 @@ The introductory macro examples on this page use Lumibot's built-in FRED tools. 
 
 When you pass custom tools via ``tools=[self.my_tool]``, they are added **alongside** the default built-in tools. You only need to list your custom tools -- built-in tools are always included.
 
+The one exception is outbound network access. ``http_request``, ``rss_fetch``, and the ``browser_*`` tools are off by default; pass ``allow_network=True`` to the agent that fetches pages. See :ref:`the network permissions section <agents-network-permissions>`.
+
 External Data Patterns
 ----------------------
+
+**BotSpot managed research**
+
+Create a named key on BotSpot's existing API Keys settings page. Enable the
+individual research permissions you need; leave deployment, backtest-control,
+trading and secret-management permissions off. Expiry defaults to Never and the
+same page can revoke the key. Hosted bot permissions are a separate account setting.
+
+Set ``BOTSPOT_RESEARCH_MCP_URL`` to the BotSpot Research MCP endpoint and
+``BOTSPOT_RESEARCH_MCP_TOKEN`` to the key. Agents attach it automatically without
+supplier keys or custom ``MCPServer`` configuration. External static keys do not
+need a renewal URL; hosted workloads receive
+``BOTSPOT_RESEARCH_MCP_RENEW_URL`` automatically. The connection uses the normal
+MCP transport configuration, including private HTTP endpoints, URL authentication
+and query parameters. There is no additional BotSpot-specific URL prohibition.
+Optional automatic token renewal retains the shared MCP client's same-origin
+and HTTPS (or loopback HTTP) requirements.
+
+BotSpot owns supplier credentials, normalization, storage and source qualification.
+The connection provides research and permitted Marketplace/Community capabilities;
+it does not grant permission to launch a backtest, deploy a bot or place a trade.
+Community publication needs its own explicit grants. Revoking a selected key also
+narrows hosted access. During backtests, LumiBot supplies the simulation date for
+data and document reads. Each source applies its own historical availability
+contract and reports unavailable snapshots explicitly. Backtests are not blocked
+from research merely because they lack a separate server-attested clock.
+
+The simulated-time ceiling uses ``asOf``. If a request supplies a ``timeRange``,
+its end date is also bounded; requests that omit period selection keep it omitted
+so release-based datasets can use their own supported selectors.
 
 **Pattern 1: @agent_tool wrapping a REST API (recommended)**
 
@@ -177,10 +282,14 @@ If you have a compatible MCP server, you can connect it by URL. This is useful f
     MCPServer(
         name="my-data-server",
         url="https://my-mcp-server.example.com/mcp",
+        transport="streamable_http",
+        exposed_tools=["get_quote"],
         timeout_seconds=120,
     )
 
-Any MCP server that speaks the Model Context Protocol over HTTP or Streamable HTTP works with LumiBot. There are over 20,000 MCP servers available today covering news, economic data, filings, social sentiment, and more.
+For a Streamable HTTP server, use ``transport="streamable_http"`` as shown. For a server that accepts direct JSON-RPC POST requests without an MCP session, omit ``transport`` to use the default ``"http"``. Replace the URL with your endpoint and list at least one tool it offers in ``exposed_tools``.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Built-in Tools
 --------------
@@ -189,13 +298,76 @@ LumiBot includes a full set of built-in trading tools that are available to ever
 
 The built-in tools cover everything a trading agent needs:
 
-- **Account:** ``account.positions``, ``account.portfolio`` -- current holdings and portfolio state
-- **Market data:** ``market.last_price``, ``market.load_history_table`` -- real-time quotes and historical bars
-- **DuckDB:** ``duckdb.query`` -- SQL queries over time-series data loaded into DuckDB tables
-- **Orders:** ``orders.submit``, ``orders.cancel``, ``orders.modify``, ``orders.open_orders`` -- full order management
-- **Documentation:** ``docs.search`` -- search LumiBot's own API docs for guidance
+- **Account & risk:** ``account.positions``, ``account.portfolio``, ``risk.calculate_stock_quantity`` -- current holdings, portfolio state, and exact whole-share sizing
+- **Market data & screening:** ``market.quote``, ``market.quotes``, ``market.last_price``, ``market.last_prices``, ``market.historical_prices``, ``market.load_history_table``, ``scan_bars`` -- current quotes, batch prices, historical bars, and multi-symbol scans
+- **Technical indicators:** ``list_indicators``, ``get_indicator``, ``get_indicators`` -- current-bar and explicit historical-window indicators
+- **Options:** ``options_get_chain``, ``options_get_strikes``, ``options_get_greeks``, ``options_find_strike_for_delta``, ``options_find_expiration``, ``options_evaluate_market``, ``options_calculate_multileg_price``, ``options_check_spread_profit``
+- **Prediction markets:** ``prediction_discover_markets``, ``prediction_get_market``, ``prediction_quote``, ``prediction_submit_order`` -- auto-exposed on prediction brokers such as :doc:`Kalshi <brokers.kalshi>` and hidden on non-prediction brokers
+- **Fundamentals, macro & news:** nine point-in-time SEC EDGAR tools, four FRED/ALFRED macro tools, and ``alpaca_news``
+- **DuckDB & docs:** ``duckdb.query`` and ``lumibot_docs_search`` -- SQL queries over loaded tables and local documentation lookup
+- **Orders:** ``orders.submit``, ``orders.submit_orders``, ``orders.submit_multileg``, ``orders.cancel``, ``orders.modify``, ``orders.open_orders``, ``orders.get_status``, ``orders.wait_for_terminal`` -- individual orders, baskets, atomic spreads, and status reconciliation (plus optional live :doc:`live_order_approval`)
+- **Web, browser, memory, attention & communications:** opt-in ``web_search`` / ``http_request`` / ``read_document`` / ``rss_fetch`` / ``browser_*`` tools (``allow_network=True``), persistent memory and thesis tracking, ``attention_*`` event watches, and permission-gated notifications, email, and Slack tools
 
-These tools give the agent access to positions, prices, history, and order execution without any setup. If you want to add external data on top of these, use ``@agent_tool`` or add MCP servers.
+See :doc:`agents_builtin_tools` for the complete 90-tool reference and permission model.
+
+Fast Decision Models (``self.agents.decide``)
+---------------------------------------------
+
+When your strategy already has structured evidence (bars, indicators, headlines,
+JSON payloads, or chart images) and only needs fast calibrated probabilities,
+categorical choices, or rubric scores without a multi-turn tool loop, call
+``self.agents.decide(...)``:
+
+.. code-block:: python
+
+    decision = self.agents.decide(
+        model="openai/gpt-6-luna",  # or "google/gemini-decision-1"
+        evidence={"symbol": "SPY", "rsi_14": 31.4, "headline": "CPI came in below consensus"},
+        questions={
+            "risk_on": {"type": "predicate", "instructions": "Does this evidence support a long entry?"},
+            "action": {"type": "choice", "instructions": "Choose action.", "choices": ["buy", "hold"]},
+            "score": {"type": "score", "instructions": "Rate conviction.", "levels": ["weak", "moderate", "strong"]},
+        },
+    )
+    prob = decision.probability("risk_on")
+
+Decision models execute in a single forward pass with zero output tokens (via
+OpenAI ``POST /v1/decisions``, Google Gemini ``POST /v1beta/decisions``, or the
+BotSpot managed AI gateway) and replay deterministically from
+``AgentReplayCache`` in backtests. See :doc:`agents_decisions` for runnable
+OpenAI and Gemini multimodal examples.
+
+Parallel Execution, Hybrid Gates, and ADK 2.15.1 Performance
+------------------------------------------------------------
+
+LumiBot's agent runtime runs on **Google ADK 2.15.1+** with built-in concurrency
+and speed primitives designed for fast backtests and low-latency live trading:
+
+- **Parallel read-only tools:** ``GoogleADKRuntime`` configures
+  ``ToolThreadPoolConfig(max_workers=8)`` so concurrent-safe read-only tools
+  (quotes, option chains, prediction quotes, indicators, SEC filings, FRED,
+  news, web/MCP reads) execute concurrently within a turn while mutating order,
+  memory, communication-write, and DuckDB-write calls remain serialized under
+  the manager's shared-state lock.
+- **Parallel agent teams** (``self.agents.run_together``): run multiple named
+  agents concurrently so model calls and read-only tools overlap. Each job can
+  be ``(name, task_prompt, context)``, ``(name, context_dict)``,
+  ``(name, task_prompt)``, ``(name,)``, or ``{"name": ..., "task_prompt": ..., "context": ...}``.
+- **Parallel batch fan-out** (``self.agents.run_batch``): evaluate one named
+  agent across a list of symbols or prompts with bounded parallelism via
+  ``self.agents.run_batch("analyst", items, max_concurrency=4)``.
+- **Hybrid Python gate** (``agent.run_if_triggered``): skip LLM calls on quiet
+  bars cheaply by calling
+  ``self.agents["trader"].run_if_triggered(signal_triggered, task_prompt=..., context=..., skip_reason="no signal")``.
+- **Native Gemini 3+ and Gemini 4 thinking capture:** for Gemini 3+ and
+  Gemini 4 models (e.g. ``google/gemini-4-*`` or ``gemini-4-*``, excluding
+  specialized non-thinking decision/embedding endpoints), LumiBot automatically
+  attaches ADK's ``BuiltInPlanner`` with ``ThinkingConfig(include_thoughts=True)``
+  so explicit thought summaries flow into ``*_agent_detail.parquet`` alongside
+  1M-token context-window awareness.
+- **Health inspection** (``self.agents.health_snapshot()``): returns the
+  machine-readable summary of model calls and skipped runs written to backtest
+  ``settings.json`` under ``agent_health``.
 
 System Prompts
 --------------
@@ -264,6 +436,15 @@ three 32K-token handoffs can already consume roughly 96K tokens before the
 system prompt, tool schemas, runtime context, and the portfolio manager's own
 output.
 
+The runtime snapshot includes the configured market and ``market_clock``:
+the broker's observed open state and seconds until opening and closing.
+Unsupported observations stay unknown. Agents can use these observations to
+interpret the strategy's own session window, including early closes and
+continuous markets, without another calendar lookup. The observation belongs
+to the current strategy datetime; an option's later expiration is a separate
+date. An attention alert requests review under the existing mandate. It
+neither authorizes an unrequested trade nor cancels a standing recurring plan.
+
 Do not add hidden runtime tool-call budgets to trading benchmarks. Blocking
 tools can invalidate results by preventing execution tools, such as order
 submission, from running. If you need to control paid benchmark spend, use an
@@ -280,11 +461,11 @@ This is handled by the base prompt and the built-in ``market.load_history_table`
 Replay Cache
 ------------
 
-In backtesting mode, LumiBot caches every agent run. When a subsequent backtest hits the same combination of prompt, context, model, tools, and simulated timestamp, the cached result is returned instantly without calling the LLM or any external tool.
+In backtesting mode, LumiBot records agent runs and replays compatible successful decisions. The identity covers prompts, context, model, tools, simulated timestamp, dependency versions and callable implementation hashes. Explicit failed tool responses remain recorded but trigger fresh execution on the next run, allowing repaired dependencies and external services to recover.
 
 This means:
 
-- **Deterministic backtests.** The same inputs always produce the same outputs.
+- **Reproducible successful decisions.** Compatible saved inputs and runtime capabilities reuse the original output.
 - **Fast warm reruns.** A cached backtest that took 30 minutes on the first run can complete in seconds.
 - **Cost control.** No duplicate LLM API calls or external API calls on repeated runs.
 
@@ -307,64 +488,107 @@ A compact summary log line is emitted for every run. For deeper debugging, inspe
 Canonical Demos
 ---------------
 
-LumiBot ships four canonical demo strategies that serve as end-to-end reference implementations for the AI agent runtime. All four use the ``@agent_tool`` pattern with the ``requests`` library and are located in ``lumibot/example_strategies/``:
+LumiBot ships short one-agent demos in ``lumibot/example_strategies/agent_*.py``. Each is a few sentences of plain English, about 30 lines, and uses only LumiBot's built-in tools:
 
-1. **News Sentiment Strategy** (``lumibot/example_strategies/agent_news_sentiment.py``) -- Uses Alpaca News API to discover and trade on US stock news catalysts.
-2. **Macro Risk Strategy** (``lumibot/example_strategies/agent_macro_risk.py``) -- Uses Alpaca market data API to allocate between TQQQ and SHV based on price trends and market conditions.
-3. **Momentum Allocator Strategy** (``lumibot/example_strategies/agent_momentum_allocator.py``) -- Uses Alpaca price bars and news to allocate between TQQQ and SHV based on momentum and sentiment.
-4. **M2 Liquidity Strategy** (``lumibot/example_strategies/agent_m2_liquidity.py``) -- Uses FRED public data to allocate between TQQQ and SHV based on money supply and liquidity trends.
+1. **News Sentiment** (``agent_news_sentiment.py``) -- buys the well-known stocks with the strongest good news.
+2. **Trend** (``agent_macro_risk.py``) -- holds TQQQ or SHV based on the price trend.
+3. **Momentum and News** (``agent_momentum_allocator.py``) -- holds TQQQ or SHV based on trend and news.
+4. **M2 Liquidity** (``agent_m2_liquidity.py``) -- holds TQQQ or SHV based on the Federal Reserve's money supply data.
 
-Each demo validates tool usage, replay caching, trace quality, and benchmarked tearsheet output. See :doc:`agents_canonical_demos` for details on each strategy.
+See :doc:`agents_canonical_demos` for all of them.
 
 The demo files are located at ``lumibot/example_strategies/agent_*.py`` and can be run directly after setting the required environment variables.
 
-Frequently Asked Questions
+Frequently asked questions
 --------------------------
 
-**Can I backtest an AI trading agent?**
+Can I backtest an AI trading agent?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. LumiBot lets an AI agent reason, call tools, and execute trades on every bar during a backtest. The agent runs inside ``on_trading_iteration()``, receives point-in-time market state, and uses tools to make decisions -- all within the backtest simulation. A built-in replay cache makes warm reruns deterministic and fast.
+Yes. LumiBot lets an AI agent reason, call tools, and execute trades on every bar during a backtest. The agent runs inside ``on_trading_iteration()``, receives point-in-time market state, and uses tools to make decisions, all within the backtest simulation. A built-in replay cache makes warm reruns deterministic and fast.
+
+Can I backtest an AI crypto trading agent?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. An agent runs inside a normal LumiBot ``Strategy``, so it uses the same
+backtesting data sources as any other strategy. For spot crypto, use
+``CcxtBacktesting``. :doc:`brokers.ccxt` documents CCXT backtesting examples for
+exchanges such as Kraken, Binance and Bybit. Perpetual futures backtest with
+margin, funding and liquidation; see :doc:`backtesting.perpetuals`. Call
+``self.set_market("24/7")`` in ``initialize()`` so the strategy also runs on
+weekends.
+
+What AI models are supported?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+LumiBot ships with first-class support for Gemini, OpenAI (GPT), xAI (Grok), Anthropic (Claude), and any other provider covered by LiteLLM (~100 providers). You pick the model per agent via the ``default_model`` parameter when creating your agent.
+
+The default is ``"openai/gpt-6-luna"`` with medium reasoning effort. Native Gemini ids (e.g. ``"gemini-4-neon"``, ``"google/gemini-4-argon"``, ``"gemini-3.5-flash-lite"``) take Google ADK's native fast path, with automatic ``BuiltInPlanner`` thinking capture on Gemini 3+ and Gemini 4 models. Anything else is automatically routed through LiteLLM using the provider-prefixed id format:
+
+- Gemini: ``"gemini-4-neon"``, ``"gemini-4-argon"``, ``"gemini-3.5-flash-lite"`` (1M context window). Requires ``GEMINI_API_KEY`` (or ``GOOGLE_API_KEY``) for native calls; managed calls use the configured gateway capability
+- OpenAI: ``"openai/gpt-6-luna"`` (default, medium reasoning), ``"openai/gpt-5.4-mini"``, ``"openai/gpt-5.4"``, ``"openai/gpt-5.4-pro"``, ``"openai/gpt-5.4-nano"``. Requires ``OPENAI_API_KEY``
+- xAI Grok: ``"xai/grok-4.20-0309-reasoning"`` (Grok 4.2, reasoning on, 2M ctx), ``"xai/grok-4-1-fast-reasoning-latest"`` (cheap/fast), or ``"xai/grok-4-latest"`` (older). Requires ``XAI_API_KEY`` or ``GROK_API_KEY``
+- Anthropic Claude: ``"anthropic/claude-opus-4-7"``, ``"anthropic/claude-sonnet-4-6"``. Requires ``ANTHROPIC_API_KEY``
+- Fast Decision Models (via ``self.agents.decide()``): OpenAI ``"gpt-6-luna"`` / ``"openai/gpt-6-luna"`` (``POST /v1/decisions``) and Google Gemini ``"gemini-decision-1"`` / ``"google/gemini-decision-1"`` (``POST /v1beta/decisions``). See :doc:`agents_decisions`.
+
+Providers retire dated model ids every few months. To keep a bot working, use a family alias such as ``"gemini-pro"``, ``"claude-opus"`` or ``"gpt"``; LumiBot resolves it to the family's current model. See :doc:`agents_models`.
+
+The replay cache keys on the model id, so swapping providers on the same backtest produces fresh runs rather than stale cross-model replays. Tool calling is normalized across providers by LiteLLM, so your ``@agent_tool`` functions work unchanged regardless of which model you pick.
+
+What API keys do I need?
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+At minimum, one model provider key matching the ``default_model`` you set: ``OPENAI_API_KEY`` for GPT models (the default), ``GEMINI_API_KEY`` for Gemini, ``XAI_API_KEY`` or ``GROK_API_KEY`` for Grok, or ``ANTHROPIC_API_KEY`` for Claude. If your ``@agent_tool`` functions call external APIs, you also need those keys, for example ``ALPACA_API_KEY`` and ``ALPACA_API_SECRET`` for Alpaca data APIs. Macro-data examples and built-in FRED tools require ``FRED_API_KEY`` so LumiBot can use the official FRED/ALFRED API and request point-in-time vintage observations in backtests.
+
+Can I use this for live trading?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The same ``Strategy`` class can be used in a backtest and with a supported
+broker (Alpaca, Interactive Brokers, Tradier, Schwab, and others). The startup
+code must select the path: ``Strategy.backtest(...)`` for history, or construct
+the strategy with a broker and call ``run_live()`` or ``Trader.run_all()`` for
+broker execution. Some example files include only a backtest runner. See
+:doc:`strategy_run_modes` before running one directly.
+
+Does it work with my broker?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+LumiBot supports Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, TopstepX futures (via ProjectX), Bitunix, Kalshi, Polymarket, and selected CCXT crypto paths. Coinbase, Kraken, and WEEX have auto-detected credential paths; KuCoin, Binance, and BitMEX have documented manual CCXT setup paths; Kraken, Binance, KuCoin, BitMEX, Bybit, and OKX have documented backtesting examples. Lumibot does not claim support for every CCXT exchange. Any broker supported by LumiBot works with AI agents. The agent submits orders through the standard LumiBot order execution pipeline (including optional :doc:`live_order_approval` in live mode).
+
+What is @agent_tool?
+~~~~~~~~~~~~~~~~~~~~
+
+``@agent_tool`` is a decorator that wraps a Python method as a callable tool the AI agent can invoke during its reasoning loop. You provide a name and description, write a standard method with type hints and a docstring, and the decorator handles the rest. The function's source code is automatically included in the tool description so the AI can see parameters, defaults, and implementation details.
+
+How does the agent avoid looking into the future during backtests?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+LumiBot injects the simulated datetime into the agent's context and the base prompt includes explicit rules about look-ahead bias. The observability system also flags future-dated data warnings if a tool result references data published after the simulated backtest time. Your ``@agent_tool`` functions should respect date parameters to avoid requesting future data.
+
+What is the replay cache?
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In backtesting mode, LumiBot caches every agent run keyed by a SHA-256 hash of the prompt, context, model, tool surface, and simulated timestamp. When a subsequent backtest hits the same combination, the cached result is returned instantly without calling the LLM or any external tool. This makes warm reruns deterministic, fast, and cost-free.
+
+How much does it cost to run?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Cost depends on the LLM provider and model, the number of bars in your backtest, and how many tool calls the agent makes per bar. The first cold run of a long backtest makes one or more model calls per bar, so check your provider's current pricing and start with a short date range. Warm reruns cost nothing because the replay cache eliminates all LLM and external API calls.
+
+More AI agent questions
+-----------------------
 
 **What makes LumiBot different from other AI trading frameworks?**
 
 Most alternatives either put the LLM outside the backtest loop (QuantConnect), have no backtesting at all (CrewAI, AutoGen, LangGraph), or are hobby scripts with no infrastructure. LumiBot runs the AI agent inside the backtest simulation on every bar, with ``@agent_tool`` for reliable external data, MCP server support, replay caching, DuckDB time-series queries, and full observability -- all with the same code for backtest and live.
 
-**What AI models are supported?**
-
-LumiBot ships with first-class support for Gemini, OpenAI (GPT), xAI (Grok), Anthropic (Claude), and any other provider covered by LiteLLM (~100 providers). You pick the model per agent via the ``default_model`` parameter when creating your agent.
-
-Gemini ids (e.g. ``"gemini-3.1-flash-lite-preview"``) take Google ADK's native fast path. Anything else is automatically routed through LiteLLM using the provider-prefixed id format:
-
-- Gemini: ``"gemini-3.1-flash-lite-preview"`` (default) -- requires ``GEMINI_API_KEY``
-- OpenAI: ``"openai/gpt-5.4-mini"`` (good default), ``"openai/gpt-5.4"``, ``"openai/gpt-5.4-pro"``, ``"openai/gpt-5.4-nano"`` -- requires ``OPENAI_API_KEY``
-- xAI Grok: ``"xai/grok-4.20-0309-reasoning"`` (Grok 4.2, reasoning on, 2M ctx), ``"xai/grok-4-1-fast-reasoning-latest"`` (cheap/fast), or ``"xai/grok-4-latest"`` (older) -- requires ``XAI_API_KEY`` or ``GROK_API_KEY``
-- Anthropic Claude: ``"anthropic/claude-opus-4-7"``, ``"anthropic/claude-sonnet-4-6"`` -- requires ``ANTHROPIC_API_KEY``
-
-The replay cache keys on the model id, so swapping providers on the same backtest produces fresh runs rather than stale cross-model replays. Tool calling is normalized across providers by LiteLLM, so your ``@agent_tool`` functions work unchanged regardless of which model you pick.
-
 **How do I get started?**
 
-Install LumiBot, set ``GEMINI_API_KEY`` in your environment, copy the Quick Start example on this page, and run it. The M2 Liquidity Strategy example is a complete, runnable strategy file. Provider-specific variants are available for OpenAI, Grok, and Anthropic. See :doc:`agents_quickstart` for additional patterns and :doc:`agents_canonical_demos` for the reference demo strategies.
-
-**What API keys do I need?**
-
-At minimum, one model provider key matching the ``default_model`` you set: ``GEMINI_API_KEY`` for Gemini (the default), ``OPENAI_API_KEY`` for GPT models, ``XAI_API_KEY`` or ``GROK_API_KEY`` for Grok, or ``ANTHROPIC_API_KEY`` for Claude. If your ``@agent_tool`` functions call external APIs, you also need those keys -- for example ``ALPACA_API_KEY`` and ``ALPACA_API_SECRET`` for Alpaca data APIs. Macro-data examples and built-in FRED tools require ``FRED_API_KEY`` so LumiBot can use the official FRED/ALFRED API and request point-in-time vintage observations in backtests.
+Install LumiBot, set ``OPENAI_API_KEY`` in your environment, copy the Quick Start example on this page, and run it. The M2 Liquidity Strategy example is a complete, runnable strategy file. Provider-specific variants are available for OpenAI, Grok, and Anthropic. See :doc:`agents_quickstart` for additional patterns and :doc:`agents_canonical_demos` for the reference demo strategies.
 
 **How do I set up my environment?**
 
-Create a ``.env`` file in your project directory with your API keys (e.g., ``GEMINI_API_KEY=your_key_here``). LumiBot reads environment variables at startup. You can also export them in your shell. For backtesting, set ``BACKTESTING_DATA_SOURCE`` in ``.env`` or use ``datasource_class=None`` to defer to the environment configuration.
-
-**Can I use this for live trading?**
-
-Yes. The same strategy code runs in both backtest and live modes. For live trading, connect to a supported broker (Alpaca, Interactive Brokers, Tradier, Schwab, and others). No code changes are required -- LumiBot handles the broker integration.
-
-**Does it work with my broker?**
-
-LumiBot supports Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, TopstepX futures (via ProjectX), Bitunix, and selected CCXT crypto paths. Coinbase, Kraken, and WEEX have auto-detected credential paths; KuCoin, Binance, and BitMEX have documented manual CCXT setup paths; Kraken, Binance, KuCoin, BitMEX, Bybit, and OKX have documented backtesting examples. Lumibot does not claim support for every CCXT exchange. Any broker supported by LumiBot works with AI agents. The agent submits orders through the standard LumiBot order execution pipeline.
-
-**What is @agent_tool?**
-
-``@agent_tool`` is a decorator that wraps a Python method as a callable tool the AI agent can invoke during its reasoning loop. You provide a name and description, write a standard method with type hints and a docstring, and the decorator handles the rest. The function's source code is automatically included in the tool description so the AI can see parameters, defaults, and implementation details.
+Create a ``.env`` file in your project directory with your API keys (e.g., ``OPENAI_API_KEY=your_key_here``). LumiBot reads environment variables at startup. You can also export them in your shell. For backtesting, set ``BACKTESTING_DATA_SOURCE`` in ``.env`` or use ``datasource_class=None`` to defer to the environment configuration.
 
 **How does the agent know what parameters my tool accepts?**
 
@@ -372,7 +596,7 @@ LumiBot supports Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate, Topste
 
 **Do I need to list built-in tools?**
 
-No. All built-in tools (positions, portfolio, prices, orders, DuckDB, docs) are always included automatically. When you pass custom tools via ``tools=[self.my_tool]``, they are added alongside the built-in tools. You only need to list your custom ``@agent_tool`` functions.
+No. All built-in tools (positions, portfolio, prices, orders, DuckDB, docs) are always included automatically. When you pass custom tools via ``tools=[self.my_tool]``, they are added alongside the built-in tools. You only need to list your custom ``@agent_tool`` functions. Outbound web and browser tools are the exception: they need ``allow_network=True``.
 
 **Can I use multiple custom tools?**
 
@@ -410,6 +634,13 @@ Describe your strategy's thesis and the assets it trades. Do not repeat instruct
 
 The base prompt tells the agent whether the run is a backtest or live, the current datetime and timezone, current positions and cash, rules about look-ahead bias, the default investor policy (conviction over activity, no overtrading), risk and drawdown discipline (risk-adjusted returns over raw returns, recovery math, cut losers, no chasing after drawdowns, Sharpe/Sortino/Calmar framing), position sizing and limit order preferences, and DuckDB conventions and tool usage guidance.
 
+For web research in backtests, the shared skill permits reasonable date, quantity
+and valuation estimates with their assumptions and coverage limits. A certified
+complete archive or original-version hash is not required. Known future
+disclosures and revisions remain excluded; uncertain evidence must never be
+presented as an exact historical snapshot. Live research has no publication-date
+restriction.
+
 **Can I override the default investor policy?**
 
 The base prompt includes a default policy favoring conviction over activity and discouraging overtrading. Your system prompt can direct the agent toward different behavior -- for example, telling it to rebalance daily or trade more aggressively. The system prompt is added on top of the base prompt, so your instructions take priority for strategy-specific guidance.
@@ -422,17 +653,9 @@ Add explicit direction in your system prompt. For a more aggressive agent: ``"Tr
 
 The agent runs inside ``on_trading_iteration()`` on every bar (e.g., every trading day if ``sleeptime="1D"``). On each bar, the agent receives point-in-time market state, calls tools (both built-in and custom), reasons over the data, and submits orders. The backtest simulation processes those orders at simulated market prices. The replay cache makes warm reruns deterministic.
 
-**How does the agent avoid looking into the future during backtests?**
-
-LumiBot injects the simulated datetime into the agent's context and the base prompt includes explicit rules about look-ahead bias. The observability system also flags future-dated data warnings if a tool result references data published after the simulated backtest time. Your ``@agent_tool`` functions should respect date parameters to avoid requesting future data.
-
-**What is the replay cache?**
-
-In backtesting mode, LumiBot caches every agent run keyed by a SHA-256 hash of the prompt, context, model, tool surface, and simulated timestamp. When a subsequent backtest hits the same combination, the cached result is returned instantly without calling the LLM or any external tool. This makes warm reruns deterministic, fast, and cost-free.
-
 **How do I clear the cache for a fresh run?**
 
-Delete the replay cache directory. On macOS the default location is ``~/Library/Caches/lumibot/agent_runtime/replay/``. You can also set the ``LUMIBOT_CACHE_FOLDER`` environment variable to control where caches are stored. After clearing, the next run will make fresh LLM and tool calls.
+Delete the replay cache directory. On macOS the default location is ``~/Library/Caches/lumibot/1.0/agent_runtime/replay/``. Set ``LUMIBOT_CACHE_FOLDER`` before importing lumibot to store caches somewhere else. After clearing, the next run will make fresh LLM and tool calls.
 
 **How long does a backtest take?**
 
@@ -448,19 +671,19 @@ Set ``datasource_class=None`` to use the data source from your ``.env`` file (vi
 
 **How do I see what the agent is doing?**
 
-Every agent run emits a compact summary log line with the agent name, model, cache status, tool call count, warning count, and the agent's summary conclusion. For deeper inspection, open the structured JSON trace file. See :doc:`agents_observability` for the full debugging workflow.
+Every agent run emits a compact summary log line with the agent name, model, cache status, tool call count, warning count, and the agent's summary conclusion. The queryable record is ``*_agent_detail.parquet``. The ``call_summary`` row includes ``effective_system_prompt``. Raising ``LUMIBOT_LOG_LEVEL`` only changes printed logs. See :doc:`agents_observability` for the full debugging workflow.
 
 **What are agent traces?**
 
-Traces are structured JSON files that record everything the agent did during a single run: the full prompt surface, every tool call with arguments, every tool result, the agent's reasoning and summary, observability warnings, cache hit/miss status, and DuckDB query metrics. They are the source of truth for debugging.
+``*_agent_detail.parquet`` is one table for the whole run: a ``call_summary`` row per AI call, plus rows for thinking, text, tool calls, and tool results. A JSON trace is also written per call. Both record the prompt (``effective_system_prompt``), every tool call and result, the summary, warnings, and cache status.
 
 **Where are trace files stored?**
 
-Trace files are stored in the LumiBot cache directory under ``agent_runtime/``. The trace path is available on the result object via ``(result.payload or {}).get("trace_path")``. Machine-readable summaries are also written to ``agent_run_summaries.jsonl``.
+A backtest writes ``*_agent_detail.parquet`` next to the tear sheet. Live and paper files are under ``~/Library/Caches/lumibot/1.0/agent_runtime/`` on macOS. Set ``LUMIBOT_CACHE_FOLDER`` before importing lumibot to move that folder. The per-call JSON path is ``(result.payload or {}).get("trace_path")``. Summaries are also written to ``agent_run_summaries.jsonl``. ``LUMIBOT_LOG_LEVEL`` does not change either location.
 
 **How do I debug a bad trade?**
 
-Open the trace JSON for the run where the bad trade occurred. Check what tools the agent called, what data it received, and what reasoning it stated. Look for observability warnings (future-dated data, no tools called, unsupported orders). Compare the agent's summary to the actual trade. See :doc:`agents_observability` for the recommended debugging workflow.
+Open ``*_agent_detail.parquet`` for that run and read ``effective_system_prompt``, the tool rows, and the summary. Look for warnings (future-dated data, no tools called, unsupported orders). Compare the summary to the trade. See :doc:`agents_observability`. Raising ``LUMIBOT_LOG_LEVEL`` will not add this record.
 
 **Why is my agent not trading?**
 
@@ -470,13 +693,9 @@ Check the agent's summary in the logs -- it may have decided not to trade becaus
 
 SHV is a common defensive parking asset used in the demo strategies. If the agent only buys SHV, it means the agent is not finding enough conviction to take risk. Check whether your tool is returning useful data (inspect the trace), whether the system prompt is clear about when to be risk-on, and whether the market data covers the right date range.
 
-**How much does it cost to run?**
-
-Cost depends on the LLM provider and model, the number of bars in your backtest, and how many tool calls the agent makes per bar. A six-year daily backtest might cost a few dollars on the first cold run with a fast model like Gemini Flash. Warm reruns cost nothing because the replay cache eliminates all LLM and external API calls.
-
 **How can I reduce API costs?**
 
-Use the replay cache -- once a backtest is cached, subsequent runs are free. Use cost-effective models (e.g., ``gemini-3.1-flash-lite-preview``). Keep your backtest date range focused during development. Reduce the number of tool calls by making your tools return comprehensive data in a single call rather than requiring multiple round trips.
+Use the replay cache -- compatible cached decisions avoid another model call. Use cost-effective models (e.g., ``openai/gpt-6-luna``). Keep your backtest date range focused during development. Reduce the number of tool calls by making your tools return comprehensive data in a single call rather than requiring multiple round trips.
 
 **How does replay caching reduce costs?**
 
@@ -495,7 +714,9 @@ LumiBot's AI agent stack has four timeout/retry/safety layers that together keep
 
 2. **LiteLLM-level HTTP retries.** When using non-Gemini providers, LiteLLM retries each individual HTTP call 3 times with provider-aware backoff (429 Retry-After awareness, capped exponential). Configured automatically in ``_configure_litellm_quietly`` (``num_retries=3``, ``drop_params=True``, ``suppress_debug_info=True``).
 
-3. **Runtime-level attempt retries.** ``GoogleADKRuntime.run()`` retries the full agent call up to **10 times** with capped exponential backoff (2s, 3s, 5s, 10s, 20s, 30s, 45s, 60s, 60s, 60s — total budget ~5 minutes). This covers session-setup errors, ADK runner glitches, and provider 5xx storms that LiteLLM's inner retry couldn't fix. Only transient and unknown errors retry; auth/config/billing errors surface immediately so we do not waste 5 minutes retrying a wrong API key.
+3. **Runtime-level attempt retries.** ``GoogleADKRuntime.run()`` retries the full agent call up to **10 times** live (2 in backtests, 1 for agents with order tools) with capped exponential backoff (2s, 3s, 5s, 10s, 20s, 30s, 45s, 60s, 60s, 60s). This covers session-setup errors, ADK runner glitches, and provider 5xx storms that LiteLLM's inner retry couldn't fix. Only transient and unknown errors retry; auth/config/billing errors surface immediately so we do not waste 5 minutes retrying a wrong API key.
+
+   **Rate limits (HTTP 429)** get their own bounded budget of **6 attempts** in every mode, including backtests and trading agents. Each wait honors the provider's ``Retry-After`` header (or "try again in Ns" in the message), capped at 120 seconds per wait. A run is never retried after it already submitted, changed or cancelled an order, because a retry could duplicate the order; the next bar re-evaluates instead. An explicit ``LUMIBOT_AGENT_MAX_RUN_ATTEMPTS`` still caps everything.
 
 4. **Strategy-level safety net with live-vs-backtest branch.** ``AgentHandle.run()`` wraps the runtime call in a final catch. Behavior depends on two things: the error category and whether the strategy is in backtest mode or live.
 
@@ -513,7 +734,7 @@ Set these when creating an agent:
 
     self.agents.create(
         name="researcher",
-        model="gemini-3.5-flash",
+        model="openai/gpt-6-luna",
         system_prompt="Research the best trade.",
         model_request_timeout_seconds=600,
         run_timeout_seconds=1800,
@@ -528,6 +749,18 @@ Or override them for one call:
         model_request_timeout_seconds=900,
         run_timeout_seconds=2400,
     )
+
+Output token limit
+~~~~~~~~~~~~~~~~~~
+
+By default LumiBot sends no output length, so the model answers as long as it needs. Anthropic models require one, so they get the model's real output limit. ``max_output_tokens`` lets a strategy set a limit anyway; it is capped at the model's real output limit (for example 16,384 for ``openai/gpt-4o``). Set it on ``create()`` for every run, or on ``run()`` for one call:
+
+.. code-block:: python
+
+    self.agents.create(name="analyst", model="openai/gpt-6-luna", max_output_tokens=4000)
+    self.agents["analyst"].run(task_prompt="One-line verdict.", max_output_tokens=800)
+
+Reasoning models count their thinking tokens against this limit, so keep it generous for deep research agents.
 
 Advanced operators can also set ``LUMIBOT_AGENT_MODEL_REQUEST_TIMEOUT_SECONDS`` and ``LUMIBOT_AGENT_RUN_TIMEOUT_SECONDS``. A non-positive value disables that timeout. LumiBot logs every cold agent call with the effective timeout values and logs the latency to the first ADK event, which helps distinguish a stuck provider request from an agent that is actively calling tools.
 
@@ -556,24 +789,70 @@ Backtest vs. live behavior
 +--------------+------------------------------------------+----------------------------------+
 | ``billing``  | **Crash loud** with provider billing URL.| Log + skip iteration.            |
 +--------------+------------------------------------------+----------------------------------+
-| ``transient``| Log + skip iteration (silent).           | Log + skip iteration.            |
+| ``transient``| Log + skip iteration, counted and shown  | Log + skip iteration.            |
+|              | in ``agent_health`` (see below).         |                                  |
 +--------------+------------------------------------------+----------------------------------+
-| ``unknown``  | Log + skip iteration (safe default).     | Log + skip iteration.            |
+| ``unknown``  | Log + skip iteration, counted (safe      | Log + skip iteration.            |
+|              | default).                                |                                  |
 +--------------+------------------------------------------+----------------------------------+
 
 **Live trading invariant**: an AI agent call never stops a live trading bot. Ever. Even a completely missing API key will log an error and continue — the operator can fix the env var and the bot resumes on the next iteration without a process restart. This is intentional: shutting down a live bot with real money at risk because of a provider hiccup is unacceptable.
 
-**Backtest philosophy**: surface bugs loudly. A silent +0% tearsheet caused by a wrong API key is worse than a clear error message — the user just started the run, can fix it, and re-run. Transient errors still skip silently because they are not bugs the user can act on.
+An incomplete decision does not prove that no order actions occurred. Failed
+runs retain observed tool events and usage. The failed result's
+``broker_mutation_attempted`` field is ``True``, ``False`` or ``None`` when
+evidence is missing. Attempted mutations or unknown trading effects produce
+unknown broker certainty, a non-retryable outcome and operator attention.
+Reconcile actual orders and account state before further action. The runtime
+does not replay the whole agent attempt after a broker mutation.
+
+Mark custom tools that submit, change or cancel orders with
+``@agent_tool(mutates_trading=True)``. Research permissions and retry protection
+use this bound metadata even when model-facing tool names are aliased.
+
+Report purchase cost from confirmed fills and fees. Current equity uses position
+marks, which can differ from execution prices. Calculate comparisons with a tool;
+otherwise report returned cash and equity without an invented gain or loss.
+
+**Backtest philosophy**: surface bugs loudly. A silent +0% tearsheet caused by a wrong API key is worse than a clear error message — the user just started the run, can fix it, and re-run. Transient errors (including rate limits that outlast their retries) skip the bar, but never silently: a backtest with skipped bars ran with missing AI decisions, and its results must say so.
+
+Skipped bars in backtest results
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Every skipped agent call is counted and reported in three places:
+
+- the log, as ``BACKTEST INCOMPLETE: agent '<name>' ... did not complete at <time>``;
+- the tear sheet's **Parameters Used** panel, as ``agent_<name>_skipped_runs`` and ``agent_skipped_runs_total``;
+- the backtest ``settings.json``, as an ``agent_health`` block:
+
+.. code-block:: json
+
+    {
+      "agent_health": {
+        "complete": false,
+        "skipped_runs": 3,
+        "skipped_runs_by_agent": {"analyst": 3},
+        "by_category": {"transient": 3},
+        "skipped": [{"agent": "analyst", "datetime": "2026-09-23T10:00:00-04:00", "category": "transient", "error_class": "RateLimitError"}],
+        "model_calls": 120
+      }
+    }
+
+``complete: true`` means every agent call in the backtest produced a decision.
 
 Skipped iteration result shape
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-When the safety net returns a graceful skip, the ``AgentRunResult`` includes:
+When the safety net returns an incomplete decision, the ``AgentRunResult`` includes:
 
-- ``summary`` starting with ``"RESULT: Skipped this iteration. Agent call failed (category=...)"``
+- ``summary`` starting with ``"RESULT: Agent decision incomplete. Agent call failed (category=...)"``
 - a text event with payload ``{"runtime_error": True, "error_category": "...", "error_class": "...", "error_message": "...", "traceback": "..."}``
 - a warning in ``result.warnings`` with ``kind="agent_runtime_failure_skipped"`` and the category
-- ``cache_key = None`` (failures are never cached — next iteration retries fresh)
+- observed tool events and usage, plus an execution outcome describing broker certainty and retryability
+- ``cache_key = None`` because failures are never cached
+
+Inspect the execution outcome before further action. An uncached result does
+not authorize replaying orders; unknown effects require reconciliation.
 
 Strategy authors can count skipped iterations with ``len([w for w in result.warnings if w.get("kind") == "agent_runtime_failure_skipped"])`` for post-run analysis.
 
@@ -652,7 +931,8 @@ Use ``scripts/run_agent_prompt_cache_probe.py`` to verify provider-reported cach
 
 .. code-block:: bash
 
-    python scripts/run_agent_prompt_cache_probe.py --model gemini-3.1-flash-lite-preview
+    python scripts/run_agent_prompt_cache_probe.py --model openai/gpt-6-luna
+    # Optional: compare another model
     python scripts/run_agent_prompt_cache_probe.py --model openai/gpt-5.4-mini
 
 The probe bypasses LumiBot's replay cache, sends repeated calls with the same long static prefix, and prints input tokens, cached input tokens, uncached input tokens, output tokens, and latency for each call.
@@ -679,6 +959,15 @@ The tool uses the active Alpaca broker credentials when the strategy is running 
 
 Alpaca news is historical symbol/date-window retrieval, not keyword search. The API supports ``symbols``, ``start``, ``end``, ``limit`` (max 50), ``sort``, ``include_content``, ``exclude_contentless``, and ``page_token``. For broad market context, query market ETF proxies such as ``SPY,QQQ,DIA,IWM``; for sector context, query sector ETFs such as ``XLK,SMH`` (tech/semis), ``XLF,KRE`` (financials/banks), ``XLE,USO`` (energy), ``XLV,XBI`` (healthcare/biotech), ``TLT,IEF,SHY`` (rates/bonds), or ``GLD,SLV,DBC`` (gold/commodities).
 
+During backtests, LumiBot also checks every returned article's publication and
+update timestamps against the effective UTC ceiling. It excludes future,
+undated, ambiguous or later-revised rows, including their headlines, summaries
+and bodies. ``historical_integrity`` reports exclusions and coverage limits.
+This protects against a source ignoring the requested window; it does not
+reconstruct an article's original text before a later edit. Follow pagination
+and retain these limitations with any historical result. Eligible article
+bodies remain available through ``include_content=True``.
+
 Use a two-step workflow:
 
 1. Scan with ``include_content=False``. Use ``limit=10`` to ``20`` for focused single-symbol checks and ``limit=30`` to ``50`` for broad market or sector scans. This returns headlines, summaries, URLs, sources, timestamps, symbols, and ``next_page_token`` without dumping long article bodies into the model context.
@@ -687,39 +976,15 @@ Use a two-step workflow:
 
 Do not trade from one weak or noisy article. News can be sparse for single stocks, so broaden from the stock to its sector or market ETF when needed, compare article timestamps against the simulated datetime, and use ``page_token`` when the first page does not provide enough evidence.
 
-Complete runnable example:
+Complete runnable example. The prompt is plain English; the agent finds and uses the news tool on its own:
 
-.. code-block:: python
+.. literalinclude:: ../lumibot/example_strategies/agent_alpaca_news_builtin.py
+   :language: python
 
-    import os
-    from lumibot.components.agents import BuiltinTools
-    from lumibot.strategies.strategy import Strategy
 
-    class AlpacaNewsBuiltinStrategy(Strategy):
-        def initialize(self):
-            self.sleeptime = "1D"
-            self.agents.create(
-                name="news_trader",
-                default_model=os.environ.get("AGENT_MODEL", "gemini-3.1-flash-lite-preview"),
-                system_prompt=(
-                    "Use Alpaca news and market tools to decide whether to hold SPY, QQQ, or a defensive ETF. "
-                    "First call alpaca_news with symbols='SPY,QQQ,DIA,IWM', include_content=False, and limit=30. "
-                    "If a story looks market-moving, call alpaca_news again with include_content=True and "
-                    "exclude_contentless=True before trading. "
-                    "Use page_token when next_page_token is returned."
-                ),
-                tools=[BuiltinTools.news.alpaca_news()],
-            )
-
-        def on_trading_iteration(self):
-            self.agents["news_trader"].run(
-                context={"current_datetime": self.get_datetime().isoformat()}
-            )
-
-See ``lumibot/example_strategies/agent_alpaca_news_builtin.py`` for the full example including the backtest runner.
 
 To run the live proof that validates historical relevance, full-content retrieval, and the resulting ``*_agent_detail.parquet`` artifact:
 
 .. code-block:: bash
 
-    python scripts/run_alpaca_news_ai_proof.py --model gemini-3.1-pro-preview
+    python scripts/run_alpaca_news_ai_proof.py --model openai/gpt-6-luna

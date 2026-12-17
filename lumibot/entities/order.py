@@ -4,12 +4,15 @@ from decimal import Decimal
 from enum import Enum
 from threading import Event, Lock
 from typing import TYPE_CHECKING, Union
+from uuid import UUID
+from contextvars import ContextVar
 
 if TYPE_CHECKING:
     from lumibot.entities.asset import Asset
     from lumibot.entities.smart_limit import SmartLimitConfig
 
 import lumibot.entities as entities
+from lumibot.entities import _status_clock
 
 from lumibot._lazy_imports import LazyLogger, lazy_class
 from lumibot.tools.types import check_positive, check_price
@@ -116,6 +119,7 @@ VALID_STATUS = [
     "new",
     "open",
     "submitted",
+    "awaiting_approval",
     "fill",
     "partial_fill",
     "cancelling",
@@ -128,6 +132,11 @@ VALID_STATUS = [
     "exercised",
     "expired",
     "unknown",
+    "pending_replace",
+    "done_for_day",
+    "suspended",
+    "stopped",
+    "replaced",
 ]
 STATUS_ALIAS_MAP = {
     "cancelled": "canceled",
@@ -145,13 +154,15 @@ STATUS_ALIAS_MAP = {
     "apipending": "new",  # IBKR status
     "rejected": "error",  # Tradier status
     "submit": "submitted",
-    "done_for_day": "canceled",  # Alpaca status
-    "replaced": "canceled",  # Alpaca status
-    "stopped": "canceled",  # Alpaca status
-    "suspended": "canceled",  # Alpaca status
-    "pending_cancel": "canceled",  # Alpaca status
+    "pending_approval": "awaiting_approval",  # MetaMask Agent Wallet MFA approval
+    "awaiting_mfa": "awaiting_approval",  # MetaMask Agent Wallet MFA approval
+    "done_for_day": "done_for_day",  # Alpaca status
+    "replaced": "replaced",  # Alpaca status
+    "stopped": "stopped",  # Alpaca status
+    "suspended": "suspended",  # Alpaca status
+    "pending_cancel": "cancelling",  # Alpaca status
     "pending_new": "new",  # Alpaca status
-    "pending_replace": "canceled",  # Alpaca status
+    "pending_replace": "pending_replace",  # Alpaca status
     "pending_review": "open",  # Alpaca status
     "accepted": "open",  # Alpaca status
     "calculated": "open",  # Alpaca status
@@ -163,8 +174,22 @@ STATUS_ALIAS_MAP = {
 
 NONE_TYPE = type(None)  # Order is shadowing 'type' parameter, this is a workaround to still access type(None)
 
+# Orders currently being serialized by Order.to_dict on this thread/context.
+_SERIALIZING_ORDERS: ContextVar[frozenset] = ContextVar("lumibot_serializing_orders", default=frozenset())
+
 class Order:
     Transaction = namedtuple("Transaction", ["quantity", "price"])
+
+    # Freshness labels (live). ``status_updated_at``: UTC time the status last changed.
+    # ``status_checked_at``: UTC time a broker read last confirmed it. ``status_source``:
+    # "rest" or "stream" when the adapter reports where the status came from (Schwab
+    # does); None when the adapter does not say (every other broker today).
+    status_updated_at = None
+    status_source = None
+    status_checked_at = None
+    # Turned on by live brokers (Broker._enable_order_status_times); backtests create
+    # many orders and never pay for the wall-clock call.
+    _record_status_times = _status_clock.ENABLED
 
     class OrderClass(StrEnum):
         SIMPLE = "simple"
@@ -196,9 +221,15 @@ class Order:
     class OrderStatus(StrEnum):
         UNPROCESSED = "unprocessed"
         SUBMITTED = "submitted"
+        AWAITING_APPROVAL = "awaiting_approval"
         OPEN = "open"
         NEW = "new"
         CANCELLING = "cancelling"
+        PENDING_REPLACE = "pending_replace"
+        DONE_FOR_DAY = "done_for_day"
+        SUSPENDED = "suspended"
+        STOPPED = "stopped"
+        REPLACED = "replaced"
         CANCELED = "canceled"
         FILLED = "fill"
         PARTIALLY_FILLED = "partial_fill"
@@ -211,8 +242,13 @@ class Order:
         UNKNOWN = "unknown"
 
     ACTIVE_STATUSES = (
+        OrderStatus.PENDING_REPLACE,
+        OrderStatus.DONE_FOR_DAY,
+        OrderStatus.SUSPENDED,
+        OrderStatus.STOPPED,
         OrderStatus.UNPROCESSED,
         OrderStatus.SUBMITTED,
+        OrderStatus.AWAITING_APPROVAL,
         OrderStatus.OPEN,
         OrderStatus.NEW,
         OrderStatus.CANCELLING,
@@ -223,6 +259,7 @@ class Order:
     _ORDER_CLASS_BY_VALUE = {oc.value: oc for oc in OrderClass}
     _ORDER_CLASS_VALUES_STR = ", ".join(oc.value for oc in OrderClass)
     _ORDER_TYPE_VALUES_STR = ", ".join(ot.value for ot in OrderType)
+    _ORDER_STATUS_BY_VALUE = {status.value: status for status in OrderStatus}
 
     def __init__(
         self,
@@ -263,6 +300,9 @@ class Order:
         tag: str = "",
         status: OrderStatus = "unprocessed",
         smart_limit: "SmartLimitConfig" = None,
+        position_side: str = None,
+        position_id: str = None,
+        reduce_only: bool = False,
     ):
         """Order class for managing individual orders.
 
@@ -478,7 +518,7 @@ class Order:
         self.symbol = self.asset.symbol if self.asset else None
         self.identifier = identifier if identifier else _uuid4_hex()
         self.parent_identifier = None
-        self._status = "unprocessed"
+        self._status = Order.OrderStatus.UNPROCESSED
         self._date_created = date_created
         self.side = None
         self.time_in_force = time_in_force
@@ -489,6 +529,11 @@ class Order:
         self.stop_limit_price = None
         self.trail_price = None
         self.trail_percent = None
+        self.secondary_limit_price = None
+        self.secondary_stop_price = None
+        self.secondary_stop_limit_price = None
+        self.secondary_trail_price = None
+        self.secondary_trail_percent = None
         self.price_triggered = False
         self.take_profit_price = None # Used for bracket, OTO, and OCO orders TODO: Remove this because it is confusing (use child orders instead)
         self.stop_loss_price = None # Used for bracket, OTO, and OCO orders TODO: Remove this because it is confusing (use child orders instead)
@@ -502,6 +547,9 @@ class Order:
         self.trade_cost = trade_cost
         self.trade_slippage = 0.0 if trade_slippage is None else trade_slippage
         self.custom_params = custom_params
+        self.position_side = str(position_side).lower() if position_side is not None else None
+        self.position_id = position_id
+        self.reduce_only = bool(reduce_only)
         self._trail_stop_price = None  # Used by backtesting broker to track desired trailing stop price so far
         self.tag = tag
         self._avg_fill_price = avg_fill_price # The weighted average filled price for this order. Calculated if not given by broker
@@ -690,6 +738,14 @@ class Order:
             trail_percent,
             position_filled,
         )
+        # A stop-limit's limit is public under two names. Brokers and the backtester
+        # each read one of them, so carry the value in both; never guess when both
+        # were given and differ.
+        if self.order_type is self.OrderType.STOP_LIMIT:
+            if self.limit_price is None and self.stop_limit_price is not None:
+                self.limit_price = self.stop_limit_price
+            elif self.stop_limit_price is None and self.limit_price is not None:
+                self.stop_limit_price = self.limit_price
         self._set_order_class_children(
             secondary_limit_price,
             secondary_stop_price,
@@ -746,7 +802,7 @@ class Order:
         bool
             True if the order is a parent order, False otherwise.
         """
-        return bool(self.child_orders)
+        return bool(self.child_orders) or getattr(self, "order_class", None) == self.OrderClass.MULTILEG
 
     def add_child_order(self, o):
         """
@@ -762,6 +818,8 @@ class Order:
     def update_trail_stop_price(self, price):
         """Update the trail stop price.
         This will be used to determine if a trailing stop order should be triggered in a backtest.
+        Buy thresholds can only decrease; sell thresholds can only increase.
+        Backtesting uses a fractional percentage offset (0.02 means 2%).
 
         Parameters
         ----------
@@ -799,7 +857,7 @@ class Order:
                 return
 
             # Ratchet down the trail stop price for a buy order if the price has decreased.
-            if self.is_sell_order() and potential_trail_stop_price < self._trail_stop_price:
+            if self.is_buy_order() and potential_trail_stop_price < self._trail_stop_price:
                 # Update the trail stop price
                 self._trail_stop_price = potential_trail_stop_price
 
@@ -944,6 +1002,19 @@ class Order:
     def _set_order_class_children(self, secondary_limit_price, secondary_stop_price, secondary_stop_limit_price,
                                   secondary_trail_price, secondary_trail_percent):
 
+        # A trailing stop is a stop leg on its own; it needs no fixed secondary_stop_price.
+        has_stop_leg = (
+            secondary_stop_price is not None
+            or secondary_trail_price is not None
+            or secondary_trail_percent is not None
+        )
+
+        is_perpetual = getattr(self.asset, "asset_type", None) == entities.Asset.AssetType.CRYPTO_FUTURE
+        child_position_kwargs = {
+            "position_side": self.position_side,
+            "position_id": self.position_id,
+        }
+
         if self.order_class is self.OrderClass.OCO:
             # This is a "One-Cancel-Other" advanced order. All info needed to calculate the child orders exists
             # so they will be created automatically here unless specified directly by the user. It is expected that
@@ -959,6 +1030,8 @@ class Order:
                     limit_price=self.limit_price,
                     order_type=Order.OrderType.LIMIT,
                     quote=self.quote,
+                    reduce_only=self.reduce_only,
+                    **child_position_kwargs,
                 )
                 stop_order = Order(
                     # Stop Type will be filled in automatically for child based on the Stop Modifiers
@@ -971,6 +1044,8 @@ class Order:
                     trail_price=self.trail_price,
                     trail_percent=self.trail_percent,
                     quote=self.quote,
+                    reduce_only=self.reduce_only,
+                    **child_position_kwargs,
                 )
                 # Set dependencies so that the two orders will cancel the other in BackTesting
                 limit_order.dependent_order = stop_order
@@ -996,6 +1071,7 @@ class Order:
             # have been provided.
             if not self.child_orders:
                 child_side = self.OrderSide.SELL_TO_CLOSE if self.is_buy_order() else self.OrderSide.BUY_TO_CLOSE
+                exit_reduce_only = True if is_perpetual else self.reduce_only
                 if secondary_limit_price is not None:
                     self.child_orders.append(
                         Order(
@@ -1006,9 +1082,11 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
-                if secondary_stop_price is not None:
+                if has_stop_leg:
                     self.child_orders.append(
                         Order(
                             # Stop Type will be filled in automatically for child based on the Stop Modifiers
@@ -1021,6 +1099,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
 
@@ -1040,15 +1120,16 @@ class Order:
             # parent (entry) order as well as the child order.
             # Implement child orders: Open Position Order, one Triggered Order (Limit or Stop)
             if not self.child_orders:
-                if secondary_limit_price is not None and secondary_stop_price is not None:
+                if secondary_limit_price is not None and has_stop_leg:
                     raise ValueError("Order class is OTO but both secondary limit and stop prices have been provided. "
                                      "OTO only allows for one of these values.")
-                if secondary_limit_price is None and secondary_stop_price is None:
+                if secondary_limit_price is None and not has_stop_leg:
                     raise ValueError("Order class is OTO but no child order, secondary limit price, or secondary stop "
                                      "price has been provided. Must provide exactly one child order or one of "
                                      "'secondary_limit_price' or 'secondary_stop_price'.")
 
                 child_side = self.OrderSide.SELL_TO_CLOSE if self.is_buy_order() else self.OrderSide.BUY_TO_CLOSE
+                exit_reduce_only = True if is_perpetual else self.reduce_only
                 if secondary_limit_price is not None:
                     self.child_orders.append(
                         Order(
@@ -1059,9 +1140,11 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
-                elif secondary_stop_price is not None:
+                elif has_stop_leg:
                     self.child_orders.append(
                         Order(
                             # Stop Type will be filled in automatically for child based on the Stop Modifiers
@@ -1074,6 +1157,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            reduce_only=exit_reduce_only,
+                            **child_position_kwargs,
                         )
                     )
             elif len(self.child_orders) == 1:
@@ -1093,7 +1178,10 @@ class Order:
 
     @avg_fill_price.setter
     def avg_fill_price(self, value):
-        self._avg_fill_price = round(float(value), 2) if value is not None else None
+        # Keep the broker's precision (the constructor always did). Rounding to 2 decimals turned
+        # a sub-cent crypto fill into 0.0 and moved forex and sub-penny option fills, and live
+        # brokers pass this value into _process_filled_order, so cash and positions booked it.
+        self._avg_fill_price = float(value) if value is not None else None
 
     @property
     def identifier(self):
@@ -1112,13 +1200,30 @@ class Order:
 
     @status.setter
     def status(self, value):
+        # Remember when the status really changed (UTC). Compare after alias mapping so
+        # "filled" -> "fill" or "Filled" -> "fill" is not counted as a change.
+        if not Order._record_status_times:
+            self._set_status_value(value)
+            return
+        previous = getattr(self, "_status", None)
+        self._set_status_value(value)
+        if value is not None and getattr(self, "_status", None) != previous:
+            self.status_updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    def _set_status_value(self, value):
+        if isinstance(value, Order.OrderStatus):
+            self._status = value
+            return
         if value and isinstance(value, str):
-            if value.lower() in VALID_STATUS:
-                self._status = value.lower()
-            elif value.lower() in STATUS_ALIAS_MAP:
-                self._status = STATUS_ALIAS_MAP[value.lower()]
+            normalized = value.lower()
+            canonical = STATUS_ALIAS_MAP.get(normalized, normalized)
+            enum_member = Order._ORDER_STATUS_BY_VALUE.get(canonical)
+            if enum_member is not None:
+                self._status = enum_member
+            elif canonical in VALID_STATUS:
+                self._status = canonical
             else:
-                self._status = value.lower()
+                self._status = canonical
                 # Log an error
                 logger.error(f"Invalid order status: {value}")
 
@@ -1244,7 +1349,11 @@ class Order:
 
         # calculate the weighted average filled price since options often encounter partial fills
         # Some Backtest runs are using a Decimal for the Transaction quantity, so we need to convert to float
-        return round(sum([float(x.price) * float(x.quantity) for x in self.transactions]) / float(self.quantity), 2)
+        filled = sum(float(x.quantity) for x in self.transactions)
+        if not filled:
+            return None
+        average = sum(float(x.price) * float(x.quantity) for x in self.transactions) / filled
+        return average if self.asset.asset_type == "prediction_contract" else round(average, 2)
 
     def is_active(self):
         """
@@ -1276,7 +1385,7 @@ class Order:
         # ``cancelling`` means the broker has accepted or is processing a cancel
         # request.  It is deliberately active/non-terminal because a fill can
         # still win the race before the broker confirms cancellation.
-        return self.status.lower() in ["cancelled", "canceled", "cancel", "error", "expired"]
+        return self.status.lower() in ["cancelled", "canceled", "cancel", "error", "expired", "replaced"]
 
     def is_filled(self):
         """
@@ -1357,7 +1466,7 @@ class Order:
             logger.error(f"Cannot create position from order {self.identifier} - asset is None")
             return None
 
-        position_qty = Decimal(quantity)
+        position_qty = Decimal(str(quantity)) if isinstance(quantity, float) else Decimal(quantity)
         if self.is_sell_order():
             position_qty = -position_qty
 
@@ -1366,7 +1475,9 @@ class Order:
             self.asset,
             position_qty,
             orders=[self],
-            avg_fill_price=self.avg_fill_price
+            avg_fill_price=self.avg_fill_price,
+            position_side=self.position_side,
+            position_id=self.position_id,
         )
         return position
 
@@ -1450,6 +1561,10 @@ class Order:
         }
 
         # Only include prices if they're set
+        if self.position_side is not None:
+            result["position_side"] = self.position_side
+        if self.position_id is not None:
+            result["position_id"] = self.position_id
         if self.limit_price is not None:
             result["limit"] = float(self.limit_price)
         if self.stop_price is not None:
@@ -1457,9 +1572,32 @@ class Order:
         if self.smart_limit is not None:
             result["smart_limit"] = self.smart_limit.to_dict()
 
+        if isinstance(getattr(self, "decision_journal", None), dict):
+            result["decision_journal"] = dict(self.decision_journal)
+        if isinstance(getattr(self, "trade_decision_journal", None), dict):
+            result["trade_decision_journal"] = dict(self.trade_decision_journal)
+
         return result
 
     def to_dict(self):
+        # Linked orders (bracket/OCO siblings via `dependent_order`, or any other
+        # order reference) are written as identifiers. Nesting their full dicts
+        # recursed forever on mutually linked stop/target orders. `child_orders`
+        # stays nested; an order already being serialized higher up the tree is
+        # also written as its identifier, so any order graph is finite.
+        active = _SERIALIZING_ORDERS.get()
+        if id(self) in active:
+            return self._identifier_text()
+        token = _SERIALIZING_ORDERS.set(active | {id(self)})
+        try:
+            return self._to_dict_body()
+        finally:
+            _SERIALIZING_ORDERS.reset(token)
+
+    def _identifier_text(self):
+        return str(self._identifier) if isinstance(self._identifier, UUID) else self._identifier
+
+    def _to_dict_body(self):
         # Initialize an empty dictionary for serializable attributes
         order_dict = {}
 
@@ -1486,12 +1624,18 @@ class Order:
                 continue
 
             # Convert datetime objects to ISO format for JSON serialization
-            if isinstance(value, datetime.datetime):
+            if isinstance(value, UUID):
+                order_dict[key] = str(value)
+            elif isinstance(value, datetime.datetime):
                 order_dict[key] = value.isoformat()
 
             # If it is a Decimal object, convert it to a float
             elif isinstance(value, Decimal):
                 order_dict[key] = float(value)
+
+            # A reference to another order (e.g. dependent_order) is its identifier.
+            elif isinstance(value, Order):
+                order_dict[key] = value._identifier_text()
 
             # Recursively handle objects that have their own to_dict method (like asset, quote, etc.)
             elif hasattr(value, "to_dict"):
@@ -1519,7 +1663,7 @@ class Order:
         order_dict['status'] = self.status
         # `identifier` is the canonical order ID that downstream consumers
         # (strategy listener, UI, broker adapters) rely on for dedup and display.
-        order_dict['identifier'] = self._identifier
+        order_dict['identifier'] = str(self._identifier) if isinstance(self._identifier, UUID) else self._identifier
         # `avg_fill_price` is the weighted fill price for filled/partially-filled
         # orders — the single most important field for P&L and trade review.
         order_dict['avg_fill_price'] = (
@@ -1536,6 +1680,8 @@ class Order:
         if asset_data and isinstance(asset_data, dict):
             # Assuming Asset has its own from_dict method
             asset_obj = entities.Asset.from_dict(asset_data)
+        quote_data = order_dict.get('quote')
+        quote_obj = entities.Asset.from_dict(quote_data) if isinstance(quote_data, dict) else quote_data
 
         # Extract essential arguments, using None if the values are missing
         strategy = order_dict.get('strategy', None)
@@ -1547,6 +1693,7 @@ class Order:
             strategy=strategy,
             side=side,
             asset=asset_obj,  # Pass the constructed asset object
+            quote=quote_obj,
             quantity=quantity
         )
 
@@ -1557,7 +1704,7 @@ class Order:
 
         # Handle additional fields directly after the instance is created
         for key, value in order_dict.items():
-            if key not in ['strategy', 'side', 'asset', 'quantity'] and key not in non_serializable_keys:
+            if key not in ['strategy', 'side', 'asset', 'quote', 'quantity'] and key not in non_serializable_keys:
 
                 # Convert datetime strings back to datetime objects
                 if isinstance(value, str) and "T" in value:
@@ -1583,4 +1730,19 @@ class Order:
                 else:
                     setattr(obj, key, value)
 
+        cls._relink_dependent_orders([obj, *(obj.child_orders or [])])
         return obj
+
+    @staticmethod
+    def _relink_dependent_orders(orders):
+        """Point ``dependent_order`` identifiers back at the order objects.
+
+        ``to_dict`` writes linked orders (bracket/OCO stop and target) by
+        identifier. After restoring a set of orders, this rebuilds the links
+        among them. Identifiers with no restored order stay as they are."""
+        orders = [order for order in orders if isinstance(order, Order)]
+        by_id = {str(order.identifier): order for order in orders if order.identifier is not None}
+        for order in orders:
+            linked = getattr(order, "dependent_order", None)
+            if linked is not None and not isinstance(linked, Order) and str(linked) in by_id:
+                order.dependent_order = by_id[str(linked)]

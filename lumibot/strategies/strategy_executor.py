@@ -1,12 +1,16 @@
+import re
+from lumibot.tools.shared_market_calendars import get_market_calendar
 import math
 import os
 import time
 from contextlib import contextmanager
 from functools import wraps
 from queue import Empty, Queue
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread, current_thread
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
+
+_telemetry = LazyModule("lumibot.tools.backtest_telemetry")
 
 logger = LazyLogger(__name__)
 
@@ -163,6 +167,12 @@ class StrategyExecutor(Thread):
         self.lock = Lock()
         self.queue = Queue()
         self.priority_queue = Queue()
+        self._event_drain_lock = RLock()
+        self._smart_limit_lock = RLock()
+        self._graceful_exit_lock = RLock()
+        self._exiting = False
+        self._smart_limit_pending_replacements = {}
+        self._live_iteration_callbacks_ready = False
 
         self.strategy = strategy
         self._strategy_context = None
@@ -183,6 +193,7 @@ class StrategyExecutor(Thread):
         # APScheduler is only needed for continuous live loops and explicit cron callbacks.
         # Scheduled run_once deployments skip it, so create it lazily.
         self.scheduler = None
+        self._scheduler_job_executor = None
 
         # Initialize a target count and a current count for cron jobs to 0.
         # These are used to determine when to execute the on_trading_iteration method.
@@ -230,13 +241,14 @@ class StrategyExecutor(Thread):
             else self.strategy.on_trading_iteration
         )
 
-    @staticmethod
-    def _create_scheduler():
+    def _create_scheduler(self):
+        from apscheduler.executors.pool import ThreadPoolExecutor
         from apscheduler.jobstores.memory import MemoryJobStore
         from apscheduler.schedulers.background import BackgroundScheduler
 
         job_stores = {"default": MemoryJobStore(), "On_Trading_Iteration": MemoryJobStore()}
-        return BackgroundScheduler(jobstores=job_stores)
+        self._scheduler_job_executor = ThreadPoolExecutor()
+        return BackgroundScheduler(jobstores=job_stores, executors={"default": self._scheduler_job_executor})
 
     def ensure_scheduler(self):
         if self.scheduler is None:
@@ -266,7 +278,7 @@ class StrategyExecutor(Thread):
         return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
     def _scheduled_record_timing(self, **fields):
-        if not self._scheduled_exact_enabled():
+        if not _truthy(os.environ.get("LUMIBOT_SCHEDULED_EXECUTION")):
             return
         self._get_scheduled_timing().record(**fields)
 
@@ -285,17 +297,72 @@ class StrategyExecutor(Thread):
         )
 
     def _scheduled_drain_after_iteration(self):
-        if not _truthy(os.environ.get("LUMIBOT_SCHEDULED_EXECUTION")):
-            return
-        if _int_env("LUMIBOT_SCHEDULED_POST_ITERATION_SECONDS", 0) <= 0:
-            return
         self._get_scheduled_timing().drain_after_iteration(
             stop_event=self.stop_event,
-            process_queue=self.process_queue,
+            process_queue=self._process_run_once_work,
+            pending_work=self._scheduled_pending_work,
+            work_timeout_seconds=self._scheduled_work_timeout_seconds,
             now_utc=self._scheduled_now_utc,
             monotonic=time.monotonic,
             sleep=time.sleep,
         )
+
+    def _run_once_active_orders(self):
+        get_active = getattr(self.broker, "get_active_tracked_orders", None)
+        if callable(get_active):
+            orders = get_active(strategy=self.strategy.name)
+            # is_active can be true on a terminal parent because it has resting
+            # bracket children. Those children must not prolong the entry ladder.
+            return [order for order in orders if not order.is_filled() and not order.is_canceled()]
+        get_tracked = getattr(self.broker, "get_tracked_orders", None)
+        if callable(get_tracked):
+            return [order for order in get_tracked(self.strategy.name) if order.is_active()]
+        return []
+
+    def _scheduled_pending_work(self):
+        """Only runtime-managed work blocks exit; passive broker orders do not."""
+        pending = {}
+        submissions = getattr(self.broker, "_orders_queue", None)
+        # qsize/empty miss a dequeued submission whose broker request is still running.
+        unfinished = getattr(submissions, "unfinished_tasks", 0)
+        if unfinished:
+            pending["broker_submissions"] = unfinished
+        for order in self._run_once_active_orders():
+            if order.order_type == Order.OrderType.SMART_LIMIT and order.smart_limit is not None:
+                pending["smart_limit_orders"] = pending.get("smart_limit_orders", 0) + 1
+            elif str(order.status).lower() in {"cancelling", "pending_cancel", "pending_replace", "unprocessed"}:
+                pending["broker_transitions"] = pending.get("broker_transitions", 0) + 1
+        queued_callbacks = self.queue.qsize() + self.priority_queue.qsize()
+        replacements = getattr(self, "_smart_limit_pending_replacements", {})
+        if replacements:
+            pending["smart_limit_replacements"] = len(replacements)
+        if queued_callbacks:
+            pending["order_callbacks"] = queued_callbacks
+        return pending
+
+    def _scheduled_work_timeout_seconds(self):
+        """Allow configured SmartLimit lifetimes plus bounded broker-response grace."""
+        timeout = 300.0
+        for order in self._run_once_active_orders():
+            config = getattr(order, "smart_limit", None)
+            if order.order_type != Order.OrderType.SMART_LIMIT or config is None:
+                continue
+            duration = (
+                max(config.get_step_count() - 1, 0) * max(config.get_step_seconds(), 1)
+                + max(config.get_final_hold_seconds(), 0)
+            )
+            timeout = max(timeout, duration + 300.0)
+        return timeout
+
+    def _process_run_once_work(self):
+        # run_once does not start the continuous live check_queue worker. It
+        # must advance native SmartLimit ladders itself until they are terminal.
+        self.process_queue()
+        if callable(getattr(self.broker, "get_active_tracked_orders", None)) or callable(
+            getattr(self.broker, "get_tracked_orders", None)
+        ):
+            self._process_smart_limit_orders()
+        self.process_queue()
 
     @staticmethod
     def _scheduled_target_event():
@@ -412,7 +479,7 @@ class StrategyExecutor(Thread):
                 self._market_type_cache[market_name] = True
                 return True
 
-            cal = mcal.get_calendar(market_name)
+            cal = get_market_calendar(market_name, mcal.get_calendar)
 
             # Sample ~1.5 weeks so we can observe weekend gaps as well as daily spans.
             reference_day = pd.Timestamp('2025-01-13', tz='UTC')  # Monday
@@ -485,7 +552,12 @@ class StrategyExecutor(Thread):
         if self.broker.IS_BACKTESTING_BROKER:
             self.process_queue()
             update_payload = self._build_backtest_progress_payload()
-            self.broker._update_datetime(sleeptime, **update_payload)
+            advance = getattr(self.broker, "_advance_checking_resting_orders", None)
+            if callable(advance):
+                # Resting stops and limits are checked on every loaded bar the clock passes.
+                advance(sleeptime, self.strategy, after_event=self.process_queue, **update_payload)
+            else:
+                self.broker._update_datetime(sleeptime, **update_payload)
         else:
             # live: actually sleep
             time.sleep(sleeptime)
@@ -576,241 +648,102 @@ class StrategyExecutor(Thread):
         if self.broker.IS_BACKTESTING_BROKER:
             return
 
+        # Nothing can have changed at the broker since the last good order-list and
+        # account read (see Broker.idle_read_skip_age for the safety rules): skip both.
+        idle_age = self.broker.idle_read_skip_age(self.strategy) if hasattr(self.broker, "idle_read_skip_age") else None
+        if idle_age is not None:
+            self.strategy.logger.debug(f"[IdleRead] order list and account served from reads {idle_age:.1f} s old")
+            return
+
         # Ensure that the orders are submitted to the broker before auditing.
-        orders_queue_len = 1
+        # Short sleeps: a tight spin here holds the GIL and slows the order and
+        # fill threads it is waiting for (seen as a ~0.7 s pause after a live fill).
+        orders_queue_len = len(self.broker._orders_queue.queue)
         while orders_queue_len > 0:
+            time.sleep(0.002)
             orders_queue_len = len(self.broker._orders_queue.queue)
 
         # Traps all new trade/order notifications to list broker._held_trades
         # Trapped at the broker._process_trade_event method
         self.broker._hold_trade_events = True
 
-        # Get the snapshot.
-        # If the _held_trades list is not empty, process these and then snapshot again
-        # ensuring that the lumibot broker and the real broker should match.
-        held_trades_len = 1
-        cash_broker_max_retries = 3
-        cash_broker_retries = 0
-        orders_broker = []
-        positions_broker = []
-        while held_trades_len > 0:
-            # Snapshot for the broker and lumibot:
-            self.strategy
-            try:
-                broker_balances = self.broker._get_balances_at_broker(self.strategy.quote_asset, self.strategy)
-            except Exception as balance_exc:
-                # Gracefully handle rate-limit style failures by falling back to cached values when available
-                status_code = getattr(balance_exc, "status_code", None)
-                message = str(balance_exc)
-                cached_balances = getattr(self.broker, "_cached_balances", None)
+        try:
+            # Get the snapshot.
+            # If the _held_trades list is not empty, process these and then snapshot again
+            # ensuring that the lumibot broker and the real broker should match.
+            held_trades_len = 1
+            cash_broker_max_retries = 3
+            cash_broker_retries = 0
+            orders_broker = []
+            positions_broker = []
+            while held_trades_len > 0:
+                # Snapshot for the broker and lumibot:
+                self.strategy
+                try:
+                    broker_balances = self.broker._get_balances_at_broker(self.strategy.quote_asset, self.strategy)
+                except Exception as balance_exc:
+                    # Gracefully handle rate-limit style failures by falling back to cached values when available
+                    status_code = getattr(balance_exc, "status_code", None)
+                    message = str(balance_exc)
+                    cached_balances = getattr(self.broker, "_cached_balances", None)
 
-                if status_code == 429 or "rate limit" in message.lower():
-                    if cached_balances is not None:
-                        self.strategy.logger.warning(
-                            "Broker balance refresh hit rate limit; using cached values and continuing"
-                        )
-                        broker_balances = cached_balances
+                    if status_code == 429 or "rate limit" in message.lower():
+                        if cached_balances is not None:
+                            self.strategy.logger.warning(
+                                "Broker balance refresh hit rate limit; using cached values and continuing"
+                            )
+                            broker_balances = cached_balances
+                        else:
+                            self.strategy.logger.warning(
+                                "Broker balance refresh hit rate limit and no cached value is available; retrying"
+                            )
+                            broker_balances = None
                     else:
+                        # Unexpected failure follows legacy retry path
                         self.strategy.logger.warning(
-                            "Broker balance refresh hit rate limit and no cached value is available; retrying"
+                            f"Broker balance refresh failed with {balance_exc}; retrying"
                         )
                         broker_balances = None
-                else:
-                    # Unexpected failure follows legacy retry path
-                    self.strategy.logger.warning(
-                        f"Broker balance refresh failed with {balance_exc}; retrying"
-                    )
-                    broker_balances = None
 
-            if broker_balances is None:
-                if cash_broker_retries < cash_broker_max_retries:
-                    self.strategy.logger.info("Unable to get cash from broker, trying again.")
-                    cash_broker_retries += 1
-                    continue
-                else:
-                    self.strategy.logger.info(
-                        f"Unable to get the cash balance after {cash_broker_max_retries} "
-                        f"tries; leaving last known cash and portfolio values unchanged."
-                    )
-                    break
-            else:
-                cash_balance = broker_balances[0]
-                portfolio_value = broker_balances[2]
-                self.strategy._set_cash_position(cash_balance)
-                self.strategy.portfolio_value = portfolio_value
-                self.strategy.logger.debug(f"Got Cash Balance: ${cash_balance:.2f}, Portfolio: ${portfolio_value:.2f}")
-
-
-            held_trades_len = len(self.broker._held_trades)
-            if held_trades_len > 0:
-                self.broker._hold_trade_events = False
-                self.broker.process_held_trades()
-                self.broker._hold_trade_events = True
-
-        # POSITIONS
-        # Update Lumibot positions to match broker positions.
-        # Any new trade notifications will not affect the sync as they
-        # are being held pending the completion of the sync.
-        self.broker.sync_positions(self.strategy)
-
-        # ORDERS
-        orders_broker = self.broker._pull_all_orders(self.name, self.strategy)
-        # Filter out None orders to prevent crashes
-        orders_broker = [order for order in orders_broker if order is not None]
-        if len(orders_broker) > 0 or self.broker.get_all_orders():
-            orders_lumi = self.broker.get_all_orders()
-            orders_lumi_by_identifier = self._index_orders_by_identifier(orders_lumi)
-
-            # Check orders at the broker against those in lumibot.
-            for order in orders_broker:
-                # Check against existing orders.
-                order_lumi = orders_lumi_by_identifier.get(order.identifier)
-                if isinstance(order_lumi, list):
-                    self.strategy.logger.warning(
-                        f"Multiple orders found in lumibot with the same identifier {order.identifier}. "
-                        f"This should not happen and indicates a bug in the order tracking. This is manifesting as "
-                        f"a race condition with ProjectX where a 'new' order event is being added along with a 'fill' "
-                        f"and the 'new' queue never gets cleared causing duplicate orders to be added to lumibot. "
-                        f"Orders: {order_lumi}"
-                    )
-                    order_lumi = self.broker._clean_order_trackers(order)
-
-                if order_lumi:
-                    # Compare the orders.
-                    if not order_lumi.equivalent_status(order.status):
-                        order_lumi.status = order.status
-                    if order_lumi.quantity != order.quantity:
-                        order_lumi.quantity = order.quantity
-                    order_attrs = [
-                        # "position_filled",
-                        # "status",
-                        "limit_price",
-                        "stop_price",
-                    ]
-                    for order_attr in order_attrs:
-                        olumi = getattr(order_lumi, order_attr)
-                        obroker = getattr(order, order_attr)
-                        if olumi is not None and obroker is not None:  # Ensure both values are not None
-                            if isinstance(olumi, float) and isinstance(obroker, float):
-                                # check if both are floats
-                                if not math.isclose(olumi, obroker, abs_tol=1e-9):
-                                    setattr(order_lumi, order_attr, obroker)
-                                    self.strategy.logger.warning(
-                                        f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                        f"to be {obroker} because what we have in memory does not match the broker "
-                                        f"and both are floats"
-                                    )
-                            elif isinstance(olumi, (int, float, Decimal)) and isinstance(obroker, (int, float, Decimal)):
-                                # check if both are ints
-                                if isinstance(olumi, int) and isinstance(obroker, int):
-                                    if olumi != obroker:
-                                        setattr(order_lumi, order_attr, obroker)
-                                        self.strategy.logger.warning(
-                                            f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                            f"to be {obroker} because what we have in memory does not match the broker "
-                                            f"and both are ints."
-                                        )
-                                elif not math.isclose(float(olumi), float(obroker), abs_tol=1e-9):
-                                    # Convert to float for comparison
-                                    setattr(order_lumi, order_attr, obroker)
-                                    self.strategy.logger.warning(
-                                        f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                        f"to be {obroker} because what we have in memory does not match the broker "
-                                        f"and one is float and one is int."
-                                    )
-
-                            elif type(olumi) == type(obroker):  # Compare if types are the same
-                                if olumi != obroker:
-                                    setattr(order_lumi, order_attr, obroker)
-                                    self.strategy.logger.warning(
-                                        f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                        f"to be {obroker} because what we have in memory does not match the broker "
-                                        f"and they are both the same type: {type(olumi)}."
-                                    )
-                            else:
-                                setattr(order_lumi, order_attr, obroker)  # Update if types are different
-                                self.strategy.logger.warning(
-                                    f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                    f"to be {obroker} because what we have in memory does not match the broker "
-                                    f"and the types are different. olumi:{type(olumi)} obroker: {type(obroker)}."
-                                )
-                        elif olumi != obroker:  # Handle cases where one or both are None
-                            setattr(order_lumi, order_attr, obroker)
-                            self.strategy.logger.warning(
-                                f"We are adjusting the {order_attr} of the order {order_lumi}, from {olumi} "
-                                f"to be {obroker} because what we have in memory does not match the broker "
-                                f" and one or both are none."
-                            )
-
-                else:
-                    # If it is the brokers first iteration then fully process the order because it is likely
-                    # that the order was filled/canceled/etc before the strategy started. This is also a recovery
-                    # mechanism for bot restarts where the broker has orders that lumibot does not.
-                    if self.broker._first_iteration:
-                        if order.status == Order.OrderStatus.FILLED:
-                            self.broker._process_new_order(order)
-                            self.broker._process_filled_order(order, order.avg_fill_price, order.quantity)
-                        elif order.status == Order.OrderStatus.CANCELED:
-                            self.broker._process_new_order(order)
-                            self.broker._process_canceled_order(order)
-                        elif order.status == Order.OrderStatus.PARTIALLY_FILLED:
-                            self.broker._process_new_order(order)
-                            self.broker._process_partially_filled_order(order, order.avg_fill_price, order.quantity)
-                        elif order.status == Order.OrderStatus.NEW:
-                            self.broker._process_new_order(order)
-                        elif order.status == Order.OrderStatus.ERROR:
-                            self.broker._process_new_order(order)
-                            self.broker._process_error_order(order, order.error_message)
-                    else:
-                        # Some brokers return broad recent history from the order-list endpoint.
-                        # Do not promote old filled/canceled/error history into a fresh active order.
-                        if order.is_active():
-                            self.broker._process_new_order(order)
-
-            broker_identifiers = self._get_all_order_identifiers(orders_broker)
-            for order_lumi in orders_lumi:
-                # Remove lumibot orders if not in broker.
-                # Check both main order IDs and child order IDs from broker
-                if order_lumi.identifier not in broker_identifiers:
-                    # Filled or canceled orders can be dropped by the broker as they no longer have any effect.
-                    # However, active orders should not be dropped as they are still in effect and if they can't
-                    # be found in the broker, they should be canceled because something went wrong.
-
-                    # Skip auto-cancellation for orders that were synced from broker to prevent false cancellations
-                    if hasattr(order_lumi, '_synced_from_broker') and order_lumi._synced_from_broker:
-                        self.strategy.logger.debug(
-                            f"Skipping auto-cancellation for synced order {order_lumi} (id={order_lumi.identifier}) - "
-                            f"was synced from broker and may have been filled/canceled between sync and validation"
-                        )
+                if broker_balances is None:
+                    if cash_broker_retries < cash_broker_max_retries:
+                        self.strategy.logger.info("Unable to get cash from broker, trying again.")
+                        cash_broker_retries += 1
                         continue
-
-                    if order_lumi.is_active():
-                        # Add grace period for newly submitted orders (especially market orders)
-                        # Market orders might fill instantly and not appear in order search
-                        from datetime import datetime, timedelta
-                        if hasattr(order_lumi, 'created_at') and order_lumi.created_at:
-                            age = datetime.now() - order_lumi.created_at.replace(tzinfo=None)
-                            if age < timedelta(seconds=10):
-                                self.strategy.logger.debug(
-                                    f"Order {order_lumi} (id={order_lumi.identifier}) is only {age.seconds}s old, "
-                                    f"skipping auto-cancel (might be filling)"
-                                )
-                                continue
-                        
-                        self.broker._refresh_missing_active_order_from_broker(
-                            order_lumi,
-                            self.strategy.name,
-                            strategy_object=self.strategy,
-                            broker_order_count=len(orders_broker),
-                            logger_obj=self.strategy.logger,
-                            terminalize_missing=(
-                                order_lumi.order_type and order_lumi.order_type == Order.OrderType.MARKET
-                            ),
+                    else:
+                        self.strategy.logger.info(
+                            f"Unable to get the cash balance after {cash_broker_max_retries} "
+                            f"tries; leaving last known cash and portfolio values unchanged."
                         )
+                        break
+                else:
+                    cash_balance = broker_balances[0]
+                    portfolio_value = broker_balances[2]
+                    self.strategy._set_cash_position(cash_balance)
+                    self.strategy.portfolio_value = portfolio_value
+                    self.strategy.logger.debug(f"Got Cash Balance: ${cash_balance:.2f}, Portfolio: ${portfolio_value:.2f}")
 
-        self.broker._invalidate_order_caches()
-        self.broker._hold_trade_events = False
-        self.broker.process_held_trades()
+
+                held_trades_len = len(self.broker._held_trades)
+                if held_trades_len > 0:
+                    self.broker._hold_trade_events = False
+                    self.broker.process_held_trades()
+                    self.broker._hold_trade_events = True
+
+            # POSITIONS
+            # Update Lumibot positions to match broker positions.
+            # Any new trade notifications will not affect the sync as they
+            # are being held pending the completion of the sync.
+            self.broker.sync_positions(self.strategy)
+
+            # Use the broker's normalization/reconciliation owner. The former
+            # duplicate executor path restored an order's requested quantity as its
+            # executed quantity and charged cash already included in the snapshot.
+            self.broker.sync_orders(self.strategy)
+        finally:
+            self.broker._invalidate_order_caches()
+            self.broker._hold_trade_events = False
+            self.broker.process_held_trades()
 
     @staticmethod
     def _index_orders_by_identifier(orders: list[Order]) -> dict:
@@ -860,14 +793,19 @@ class StrategyExecutor(Thread):
         else:
             self.queue.put((event_name, payload))
 
-    def process_event(self, event, payload):
+    def process_event(self, event, payload, skip_first_iteration_events=True):
         # Log that we are processing an event.
         if self.strategy.logger.isEnabledFor(10):
             self.strategy.logger.debug(f"Processing event: {event}, payload: {payload}")
 
         # If it's the first iteration, we don't want to process any events.
         # This is because in this case we are most likely processing events that occurred before the strategy started.
-        if self.strategy._first_iteration or self.broker._first_iteration:
+        # Callers draining fills the strategy itself just produced mid-iteration pass False.
+        if (
+            skip_first_iteration_events
+            and not self._live_iteration_callbacks_ready
+            and (self.strategy._first_iteration or self.broker._first_iteration)
+        ):
             # Reduce noise on startup: log at debug instead of info
             if self.strategy.logger.isEnabledFor(10):
                 self.strategy.logger.debug(
@@ -922,6 +860,7 @@ class StrategyExecutor(Thread):
                 update_cash
                 and asset_type not in (
                     Asset.AssetType.CRYPTO,
+                    Asset.AssetType.CRYPTO_FUTURE,
                     Asset.AssetType.FUTURE,
                     Asset.AssetType.CONT_FUTURE,
                     Asset.AssetType.PREDICTION_CONTRACT,
@@ -962,6 +901,7 @@ class StrategyExecutor(Thread):
                 update_cash
                 and asset_type not in (
                     Asset.AssetType.CRYPTO,
+                    Asset.AssetType.CRYPTO_FUTURE,
                     Asset.AssetType.FUTURE,
                     Asset.AssetType.CONT_FUTURE,
                     Asset.AssetType.PREDICTION_CONTRACT,
@@ -980,20 +920,158 @@ class StrategyExecutor(Thread):
         else:
             self.strategy.logger.error(f"Event {event} not recognized. Payload: {payload}")
 
-    def process_queue(self):
-        while True:
-            try:
-                event, payload = self.priority_queue.get_nowait()
-            except Empty:
+    def process_queue(self, skip_first_iteration_events=True):
+        # A callback may itself drain newly queued events; keep that reentrant,
+        # while preventing the background and iteration workers from overlapping.
+        with self._event_drain_lock:
+            while True:
                 try:
-                    event, payload = self.queue.get_nowait()
+                    event, payload = self.priority_queue.get_nowait()
                 except Empty:
+                    try:
+                        event, payload = self.queue.get_nowait()
+                    except Empty:
+                        break
+                if skip_first_iteration_events:
+                    self.process_event(event, payload)
+                else:
+                    self.process_event(event, payload, skip_first_iteration_events=False)
+
+    def _refresh_smart_limit_order(self, order):
+        """Reconcile a mutation's outcome using the broker's normalized reads.
+
+        Streams may be delayed or disconnected. A missing/error response is
+        never cancellation confirmation. Follow only broker-provided replacement
+        links so an old replaced record cannot authorize a duplicate purchase.
+        """
+        pull = getattr(self.broker, "_pull_order", None)
+        apply = getattr(self.broker, "_apply_direct_order_observation", None)
+        if not callable(pull) or not callable(apply):
+            return False
+        try:
+            identifier = order.identifier
+            seen = set()
+            while identifier is not None and str(identifier) not in seen:
+                seen.add(str(identifier))
+                observed = pull(identifier, order.strategy)
+                if observed is None or str(observed.identifier) != str(identifier):
+                    return False
+                if observed.status != Order.OrderStatus.REPLACED:
                     break
-            self.process_event(event, payload)
+                identifier = getattr(observed, "replaced_by", None)
+            else:
+                return False
+            if str(order.identifier) != str(observed.identifier):
+                order.identifier = observed.identifier
+                for child in order.child_orders:
+                    child.parent_identifier = order.identifier
+            apply(order, observed)
+            return True
+        except Exception as exc:
+            self.strategy.logger.error(f"SMART_LIMIT status refresh failed for {order.identifier}: {exc}")
+            return False
+
+    @staticmethod
+    def _smart_limit_remaining(order):
+        processed = sum((Decimal(str(t.quantity)) for t in order.transactions), Decimal(0))
+        filled = max(processed, Decimal(str(getattr(order, "filled_quantity", 0) or 0)))
+        return max(Decimal(0), Decimal(str(order.quantity)) - filled)
+
+    @staticmethod
+    def _smart_limit_replacement_order(order, quantity):
+        """A new remainder has fresh lifecycle state; never reuse a filled object."""
+        fields = (
+            "strategy", "asset", "side", "quote", "exchange", "time_in_force", "good_till_date", "tag",
+            "stop_price", "stop_limit_price", "trail_price", "trail_percent", "secondary_limit_price",
+            "secondary_stop_price", "secondary_stop_limit_price", "secondary_trail_price", "secondary_trail_percent",
+            "position_side", "position_id", "reduce_only", "order_class",
+        )
+        values = {field: getattr(order, field, None) for field in fields}
+        replacement = Order(**values, quantity=quantity, order_type=Order.OrderType.LIMIT,
+                            limit_price=order.limit_price, custom_params=dict(order.custom_params or {}))
+        if "client_order_id" in replacement.custom_params:
+            replacement.custom_params["client_order_id"] = str(replacement.identifier)
+        return replacement
+
+    def _advance_smart_limit_replacement(self, intent, now):
+        order, state = intent["order"], intent["order"]._smart_limit_state
+        # A submission with an uncertain outcome consumes this attempt. Never
+        # create fresh identities until the broker resolves that attempt.
+        if intent.get("submission_attempted"):
+            return
+        interval = getattr(self.broker, "polling_interval", 5)
+        interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
+        if now - intent.get("refresh_at", float("-inf")) < interval:
+            return
+        intent["refresh_at"] = now
+        confirmed = self._refresh_smart_limit_order(order)
+        if not order._closed_event.is_set():
+            if not intent.get("cancel_requested"):
+                try:
+                    self.broker.cancel_order(order)
+                    intent["cancel_requested"] = True
+                except Exception as exc:
+                    self.strategy.logger.error(f"SMART_LIMIT cancel failed for {order.identifier}: {exc}")
+                confirmed = self._refresh_smart_limit_order(order)
+            if not order._closed_event.is_set():
+                return
+        # A fill may win either replace or cancel. Error/expired/replaced is not
+        # an affirmative cancellation of the current live replacement chain.
+        if order.is_filled() or str(order.status).lower() not in {"canceled", "cancelled", "cancel"}:
+            self._smart_limit_pending_replacements.pop(id(order), None)
+            return
+        if not confirmed and not callable(getattr(self.broker, "_pull_order", None)):
+            # A real stream callback can itself confirm terminal cancellation.
+            # Its closed event is sufficient, unlike a copied status string.
+            confirmed = order._canceled_event.is_set()
+        if not confirmed:
+            return
+        deadline = state["step_seconds"] * (state["steps"] - 1) + state["final_hold_seconds"]
+        remaining = self._smart_limit_remaining(order)
+        if remaining <= 0 or now - state["created_at"] >= deadline:
+            self._smart_limit_pending_replacements.pop(id(order), None)
+            return
+        try:
+            if intent["multileg"]:
+                children = []
+                for child in order.child_orders:
+                    expected = Decimal(str(child.quantity)) * remaining / Decimal(str(order.quantity))
+                    if self._smart_limit_remaining(child) != expected:
+                        # Do not duplicate an asymmetrically executed leg while
+                        # the package/leg observations are still inconsistent.
+                        return
+                    children.append(self._smart_limit_replacement_order(child, expected))
+                intent["submission_attempted"] = True
+                submitted = self.broker.submit_orders(
+                    children, is_multileg=True, order_type=intent["order_type"], price=intent["price"],
+                )
+                replacement = submitted[0] if isinstance(submitted, list) and submitted else submitted
+            else:
+                replacement = self._smart_limit_replacement_order(order, remaining)
+                replacement.limit_price = intent["price"]
+                intent["submission_attempted"] = True
+                self.broker.submit_order(replacement)
+            if replacement is None:
+                return
+            replacement.smart_limit = order.smart_limit
+            replacement.order_type = Order.OrderType.SMART_LIMIT
+            replacement._smart_limit_state = dict(state)
+            replacement._smart_limit_state.pop("cancel_requested", None)
+            if intent["multileg"]:
+                replacement._smart_limit_state["multileg_order_type"] = intent["order_type"]
+                replacement.limit_price = 0.0 if intent["price"] is None else float(intent["price"])
+            self._smart_limit_pending_replacements.pop(id(order), None)
+        except Exception as exc:
+            self.strategy.logger.error(f"SMART_LIMIT replacement failed for {order.identifier}: {exc}")
 
     def _process_smart_limit_orders(self):
         if self.broker.IS_BACKTESTING_BROKER:
             return
+
+        with self._smart_limit_lock:
+            self._process_smart_limit_orders_locked()
+
+    def _process_smart_limit_orders_locked(self):
 
         # SMART_LIMIT should only operate on active orders. Scanning the full tracked-order
         # history (which can include large closed/filled histories) in a tight background loop
@@ -1006,13 +1084,40 @@ class StrategyExecutor(Thread):
         else:
             orders = [o for o in self.broker.get_tracked_orders(self.strategy.name) if o.is_active()]
 
-        if not orders:
+        pending = self._smart_limit_pending_replacements
+        if not orders and not pending:
             return
 
         now = time.monotonic()
+        # Terminal callbacks remove orders from the active fast path, but a
+        # confirmed-cancel remainder still has one pending replacement intent.
+        for intent in list(pending.values()):
+            self._advance_smart_limit_replacement(intent, now)
         for order in orders:
             smart_limit = getattr(order, "smart_limit", None)
             if smart_limit is None or order.order_type != Order.OrderType.SMART_LIMIT:
+                continue
+            if order.is_filled() or order.is_canceled():
+                continue
+            if id(order) in pending:
+                continue
+            state = getattr(order, "_smart_limit_state", None)
+            if state is not None and state.get("cancel_requested"):
+                last_refresh = state.get("cancel_refresh_at", float("-inf"))
+                interval = getattr(self.broker, "polling_interval", 5)
+                interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
+                if now - last_refresh >= interval:
+                    state["cancel_refresh_at"] = now
+                    self._refresh_smart_limit_order(order)
+                continue
+            if str(order.status).lower() in {"cancelling", "pending_cancel", "pending_replace"}:
+                # Keep the run alive for broker confirmation without repeatedly
+                # canceling/repricing an order whose mutation is already pending.
+                interval = getattr(self.broker, "polling_interval", 5)
+                interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
+                if now - getattr(order, "_smart_limit_transition_refresh_at", float("-inf")) >= interval:
+                    order._smart_limit_transition_refresh_at = now
+                    self._refresh_smart_limit_order(order)
                 continue
 
             state = getattr(order, "_smart_limit_state", None)
@@ -1039,15 +1144,66 @@ class StrategyExecutor(Thread):
             elapsed = now - state["created_at"]
             step_index = min(state["steps"] - 1, int(elapsed // state["step_seconds"]))
             final_hold_start = state["step_seconds"] * (state["steps"] - 1)
+            interval = getattr(self.broker, "polling_interval", 5)
+            interval = max(1, float(interval)) if isinstance(interval, (int, float)) else 5
 
+            if state.get("modify_uncertain"):
+                if now < state.get("modify_refresh_at", float("-inf")):
+                    continue
+                state["modify_refresh_at"] = now + interval
+                if not self._refresh_smart_limit_order(order) or not order.is_active():
+                    continue
+                if str(order.status).lower() in {"pending_cancel", "pending_replace", "cancelling"}:
+                    continue
+                # A working snapshot can predate the amendment. Never reprice
+                # again, but retain the original deadline to cancel that ID.
+                if elapsed < final_hold_start + state["final_hold_seconds"]:
+                    continue
+                state.pop("modify_uncertain")
             if step_index == state["steps"] - 1 and elapsed >= final_hold_start + state["final_hold_seconds"]:
+                if now < state.get("cancel_retry_at", float("-inf")):
+                    continue
+                if state.get("cancel_failures"):
+                    # Never send another mutation on a missing or stale read.
+                    state["cancel_retry_at"] = now + interval
+                    if not self._refresh_smart_limit_order(order) or not order.is_active():
+                        continue
+                    if (state["cancel_failures"] >= 3 or order.status == Order.OrderStatus.CANCELLING
+                            or state.get("cancel_uncertain")):
+                        continue
                 try:
                     self.broker.cancel_order(order)
+                    state["cancel_requested"] = True
+                    state["cancel_refresh_at"] = now
+                    state.pop("cancel_failures", None)
+                    state.pop("cancel_retry_at", None)
+                    self._refresh_smart_limit_order(order)
                 except Exception as exc:
                     self.strategy.logger.error(f"SMART_LIMIT cancel failed for {order.identifier}: {exc}")
+                    # A fill or prior terminal state may have beaten cancel; refresh
+                    # immediately before scheduling any retry, and apply bounded
+                    # exponential backoff so SMART_LIMIT can never spin on failures.
+                    self._refresh_smart_limit_order(order)
+                    if order.is_active() and not order.is_filled() and not order.is_canceled():
+                        failures = int(state.get("cancel_failures", 0)) + 1
+                        state["cancel_failures"] = failures
+                        state["cancel_uncertain"] = getattr(
+                            exc, "write_outcome_unknown", isinstance(exc, (TimeoutError, ConnectionError))
+                        )
+                        backoff = min(60.0, interval * (2 ** min(failures - 1, 4)))
+                        state["cancel_retry_at"] = now + backoff
                 continue
 
             if step_index == state["step_index"]:
+                # On scheduled/streamless runs, live push events are disabled; poll
+                # bounded order status so fills are detected without waiting for final_hold.
+                stream_disabled = (
+                    not getattr(self.broker, "connect_stream", True)
+                    or getattr(self.broker, "order_event_state", None) in {"disabled", "polling"}
+                )
+                if stream_disabled and now - state.get("status_refresh_at", float("-inf")) >= interval:
+                    state["status_refresh_at"] = now
+                    self._refresh_smart_limit_order(order)
                 continue
 
             state["step_index"] = step_index
@@ -1064,7 +1220,8 @@ class StrategyExecutor(Thread):
                         leg_ask = None
                     quote_data.append((leg, leg_bid, leg_ask))
 
-                if any(b is None or a is None or b < 0 or a <= 0 for _, b, a in quote_data):
+                if any(b is None or a is None or not math.isfinite(b) or not math.isfinite(a)
+                       or b < 0 or a <= 0 or b > a for _, b, a in quote_data):
                     if not getattr(order, "_smart_limit_missing_quote_logged", False):
                         self.strategy.log_message(
                             f"[SMART_LIMIT] Missing bid/ask for {order.asset}; keeping last limit.",
@@ -1075,13 +1232,16 @@ class StrategyExecutor(Thread):
 
                 net_best = 0.0
                 net_fastest = 0.0
-                for leg, leg_bid, leg_ask in quote_data:
+                from lumibot.tools.helpers import get_multileg_quantity_units
+
+                _, ratios = get_multileg_quantity_units(leg.quantity for leg in order.child_orders)
+                for (leg, leg_bid, leg_ask), ratio in zip(quote_data, ratios):
                     if leg.is_buy_order():
-                        net_best += float(leg_bid)
-                        net_fastest += float(leg_ask)
+                        net_best += ratio * float(leg_bid)
+                        net_fastest += ratio * float(leg_ask)
                     else:
-                        net_best -= float(leg_ask)
-                        net_fastest -= float(leg_bid)
+                        net_best -= ratio * float(leg_ask)
+                        net_fastest -= ratio * float(leg_bid)
 
                 tick = infer_tick_size(net_best, net_fastest)
                 mid = compute_mid(net_best, net_fastest)
@@ -1118,23 +1278,9 @@ class StrategyExecutor(Thread):
                         should_replace = True
 
                 if should_replace:
-                    try:
-                        self.broker.cancel_order(order)
-                        submitted = self.broker.submit_orders(
-                            order.child_orders,
-                            is_multileg=True,
-                            order_type=target_type,
-                            price=target_price,
-                        )
-                        new_parent = submitted[0] if isinstance(submitted, list) and submitted else submitted
-                        if new_parent is not None:
-                            new_parent.smart_limit = smart_limit
-                            new_parent.order_type = Order.OrderType.SMART_LIMIT
-                            new_parent._smart_limit_state = state
-                            state["multileg_order_type"] = target_type
-                            new_parent.limit_price = 0.0 if target_price is None else float(target_price)
-                    except Exception as exc:
-                        self.strategy.logger.error(f"SMART_LIMIT reprice failed for {order.identifier}: {exc}")
+                    intent = {"order": order, "price": target_price, "order_type": target_type, "multileg": True}
+                    pending[id(order)] = intent
+                    self._advance_smart_limit_replacement(intent, now)
 
                 continue
 
@@ -1146,7 +1292,12 @@ class StrategyExecutor(Thread):
             bid = getattr(quote, "bid", None)
             ask = getattr(quote, "ask", None)
 
-            if bid is None or ask is None or bid < 0 or ask <= 0:
+            from lumibot.tools.smart_limit_utils import extended_session, usable_extended_quote
+            if extended_session(order) and not usable_extended_quote(quote):
+                # Preserve the resting order and final cancellation deadline.
+                continue
+            if (bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask)
+                    or bid < 0 or ask <= 0 or bid > ask):
                 if not getattr(order, "_smart_limit_missing_quote_logged", False):
                     self.strategy.log_message(
                         f"[SMART_LIMIT] Missing bid/ask for {order.asset}; keeping last limit.",
@@ -1161,21 +1312,23 @@ class StrategyExecutor(Thread):
             ladder = build_price_ladder(mid, final_price, smart_limit.get_step_count())
             target_price = round_to_tick(ladder[step_index], tick, side=side)
 
-            if order.limit_price is not None and abs(order.limit_price - target_price) < 1e-9:
+            if order.limit_price is not None and abs(float(order.limit_price) - target_price) < 1e-9:
                 continue
 
-            order.limit_price = target_price
             try:
                 self.broker.modify_order(order, limit_price=target_price)
-            except Exception:
-                try:
-                    self.broker.cancel_order(order)
-                    original_type = order.order_type
-                    order.order_type = Order.OrderType.LIMIT
-                    self.broker.submit_order(order)
-                    order.order_type = original_type
-                except Exception as exc:
-                    self.strategy.logger.error(f"SMART_LIMIT reprice failed for {order.identifier}: {exc}")
+                if order.is_active():
+                    order.limit_price = target_price
+            except Exception as exc:
+                if getattr(exc, "write_outcome_unknown", False):
+                    # The venue may have accepted the change. Reconcile the
+                    # existing identity before any subsequent write.
+                    state["modify_uncertain"] = True
+                    self._refresh_smart_limit_order(order)
+                    continue
+                intent = {"order": order, "price": target_price, "order_type": None, "multileg": False}
+                pending[id(order)] = intent
+                self._advance_smart_limit_replacement(intent, now)
 
     def stop(self):
         self.stop_event.set()
@@ -1297,6 +1450,16 @@ class StrategyExecutor(Thread):
         self.strategy._append_row(result)
         return result
 
+    def _record_backtest_milestone(self, name):
+        if not getattr(self.broker, "IS_BACKTESTING_BROKER", False):
+            return
+        try:
+            recorder = getattr(self.broker.data_source, "record_runtime_milestone", None)
+            if callable(recorder):
+                recorder(name)
+        except Exception:
+            pass
+
     # =======Lifecycle methods====================
 
     @lifecycle_method
@@ -1314,7 +1477,9 @@ class StrategyExecutor(Thread):
             for arg in args:
                 if arg in self.strategy.parameters and arg != "self":
                     safe_params_to_pass[arg] = self.strategy.parameters[arg]
+        self._record_backtest_milestone("initialize_entered_at")
         self.strategy.initialize(**safe_params_to_pass)
+        self._record_backtest_milestone("initialize_completed_at")
 
         # Backtesting perf guard:
         # For daily-cadence strategies (e.g. sleeptime="1D"), prime the data source cadence so
@@ -1327,7 +1492,9 @@ class StrategyExecutor(Thread):
                 sleep_value = str(getattr(self.strategy, "sleeptime", "") or "").strip().lower()
                 if sleep_value.endswith("d"):
                     data_source = getattr(self.broker, "data_source", None)
-                    if data_source is not None:
+                    # A data source whose bar size the caller set explicitly (for example
+                    # AlpacaBacktesting(timestep="minute")) keeps it; only defaults are primed.
+                    if data_source is not None and not getattr(data_source, "_timestep_explicit", False):
                         setattr(data_source, "_timestep", "day")
                         if hasattr(data_source, "_effective_day_mode"):
                             setattr(data_source, "_effective_day_mode", True)
@@ -1357,6 +1524,13 @@ class StrategyExecutor(Thread):
         keep draining priority fill/cancel events so hedge submission is not
         delayed by the full scan duration.
         """
+        # Synchronization has finished. Discard queued startup notifications
+        # before user code can submit an order, then let every drain deliver
+        # fresh callbacks even while the public first-iteration flags stay true.
+        with self._event_drain_lock:
+            self.process_queue()
+            self._live_iteration_callbacks_ready = True
+
         done = Event()
         errors: list[BaseException] = []
 
@@ -1393,6 +1567,32 @@ class StrategyExecutor(Thread):
     @lifecycle_method
     @trace_stats
     def _on_trading_iteration(self):
+        # The flag says "the user's iteration is running". Ticks that only count toward
+        # a longer sleeptime, and market-closed ticks, return early and must not leave
+        # it set (it gates the wake after a fill and the queue poll interval).
+        try:
+            return self._on_trading_iteration_body()
+        finally:
+            self._in_trading_iteration = False
+
+    def _prefetch_live_quotes(self):
+        """Live: let each data source fetch the quotes asked for recently in one request."""
+        if self.broker.IS_BACKTESTING_BROKER:
+            return
+        sources = {}
+        for source in (getattr(self.broker, "data_source", None), getattr(self.broker, "option_source", None)):
+            if source is not None:
+                sources[id(source)] = source
+        for source in sources.values():
+            prefetch = getattr(source, "prefetch_quotes", None)
+            if not callable(prefetch):
+                continue
+            try:
+                prefetch()
+            except Exception as exc:
+                self.strategy.logger.warning(f"Quote prefetch failed; quotes are asked for one by one: {exc}")
+
+    def _on_trading_iteration_body(self):
         self._in_trading_iteration = True
 
         # If we are running live, we need to check if it's time to execute the trading iteration.
@@ -1410,10 +1610,7 @@ class StrategyExecutor(Thread):
                 return
 
         # Check if self.strategy.sleeptime is a number or a string.
-        if isinstance(self.strategy.sleeptime, (int, float)):
-            sleep_units = "m"
-        else:
-            sleep_units = self.strategy.sleeptime[-1].lower()
+        sleep_units = self._parse_sleeptime(self.strategy.sleeptime)[1].lower()
         start_dt = datetime.now()
         self.sync_broker()
 
@@ -1443,6 +1640,7 @@ class StrategyExecutor(Thread):
                 color="green",
             )
         on_trading_iteration = self._on_trading_iteration_callable
+        self._prefetch_live_quotes()
 
         # Time-consuming
         try:
@@ -1450,7 +1648,12 @@ class StrategyExecutor(Thread):
             if not self._run_once_requested:
                 self.strategy.load_variables_from_db()
             if self.broker.IS_BACKTESTING_BROKER:
-                on_trading_iteration()
+                self._record_backtest_milestone("first_callback_entered_at")
+                iteration_started = _telemetry.iteration_started()
+                try:
+                    on_trading_iteration()
+                finally:
+                    _telemetry.iteration_finished(iteration_started, getattr(self.broker, "datetime", None))
             else:
                 # Live: drain fill/hedge events while the user scan runs so a
                 # 100s+ on_trading_iteration cannot gate order management.
@@ -1467,6 +1670,17 @@ class StrategyExecutor(Thread):
 
             end_dt = datetime.now()
             runtime = (end_dt - start_dt).total_seconds()
+            if not self.broker.IS_BACKTESTING_BROKER:
+                try:
+                    self.broker._get_order_health().iteration(runtime)
+                except Exception:
+                    pass
+                try:
+                    recorder = self.broker._speed_summary()
+                    recorder.iteration(runtime)
+                    recorder.maybe_emit(self.strategy.logger)
+                except Exception:
+                    pass
 
             # Variable Backup
             self._in_trading_iteration = False
@@ -1526,7 +1740,22 @@ class StrategyExecutor(Thread):
                 self.exception = e
                 raise
 
-            self._on_bot_crash(e)
+            # Hold _graceful_exit_lock across crash handling + gracefully_exit so
+            # StrategyExecutor.run() never returns before on_bot_crash, broker
+            # disconnect, and self.vars backup finish on this worker thread.
+            exit_lock = getattr(self, "_graceful_exit_lock", None)
+            if exit_lock is not None:
+                exit_lock.acquire()
+            try:
+                self._exiting = True
+                self.exception = e
+                self._on_bot_crash(e)
+            finally:
+                stop_event = getattr(self, "stop_event", None)
+                if stop_event is not None:
+                    stop_event.set()
+                if exit_lock is not None:
+                    exit_lock.release()
 
     @lifecycle_method
     @trace_stats
@@ -1554,6 +1783,11 @@ class StrategyExecutor(Thread):
         """Use this lifecycle event to execute code
         when an exception is raised and the bot crashes"""
         self.strategy.log_message("Executing the on_bot_crash event method")
+        if not self.broker.IS_BACKTESTING_BROKER:
+            # One tip per run, live only; never raises.
+            from lumibot.components.agents import botspot_hint
+
+            botspot_hint.show_bot_crash_tip(self.strategy.logger)
         self.strategy.on_bot_crash(error)
 
         self.gracefully_exit()
@@ -1576,35 +1810,57 @@ class StrategyExecutor(Thread):
 
 
     def gracefully_exit(self):
-        # Shutdown APScheduler FIRST to prevent infinite error loops during exit
-        if hasattr(self, 'scheduler') and self.scheduler is not None:
-            try:
-                if self.scheduler.running:
-                    # Remove all jobs first to prevent new scheduling
-                    self.scheduler.remove_all_jobs()
-                    # Shutdown and wait for completion to prevent race conditions
-                    self.scheduler.shutdown(wait=True)
-                # Set scheduler to None to prevent reuse
-                self.scheduler = None
-            except Exception as e:
-                # Log but don't let scheduler shutdown errors prevent graceful exit
-                print(f"Warning: Error shutting down scheduler: {e}")
-                # Force set to None even if shutdown failed
-                self.scheduler = None
-        
-        if self.broker.IS_BACKTESTING_BROKER:
-            self.strategy._dump_stats()
+        exit_lock = getattr(self, "_graceful_exit_lock", None)
+        if exit_lock is not None:
+            exit_lock.acquire()
+        try:
+            self._exiting = True
 
-        if self.strategy.broker is not None and hasattr(self.strategy.broker, '_close_connection'):
-            self.strategy.broker._close_connection()
+            # Shutdown APScheduler FIRST to prevent infinite error loops during exit
+            if hasattr(self, 'scheduler') and self.scheduler is not None:
+                try:
+                    if self.scheduler.running:
+                        # Remove all jobs first to prevent new scheduling
+                        self.scheduler.remove_all_jobs()
+                        # APScheduler holds its jobs lock while shutting down executors.
+                        # A running iteration can need that lock to read its next run.
+                        # Stop dispatch first, then join our workers outside scheduler locks.
+                        self.scheduler.shutdown(wait=False)
+                    job_executor = getattr(self, "_scheduler_job_executor", None)
+                    if job_executor is not None:
+                        pool_threads = getattr(getattr(job_executor, "_pool", None), "_threads", None)
+                        in_worker_thread = bool(pool_threads and current_thread() in pool_threads)
+                        job_executor.shutdown(wait=not in_worker_thread)
+                        self._scheduler_job_executor = None
+                    # Set scheduler to None to prevent reuse
+                    self.scheduler = None
+                except Exception as e:
+                    # Log but don't let scheduler shutdown errors prevent graceful exit
+                    print(f"Warning: Error shutting down scheduler: {e}")
+                    # Force set to None even if shutdown failed
+                    self.scheduler = None
 
-        # Stop and cleanup check_queue thread
-        self.check_queue_stop_event.set()
-        if hasattr(self, 'check_queue_thread') and self.check_queue_thread is not None:
-            if self.check_queue_thread.is_alive():
-                self.check_queue_thread.join(timeout=5.0)
+            if self.broker.IS_BACKTESTING_BROKER:
+                self.strategy._dump_stats()
 
-        self.strategy.backup_variables_to_db()
+            if self.strategy.broker is not None and hasattr(self.strategy.broker, '_close_connection'):
+                self.strategy.broker._close_connection()
+
+            # Stop and cleanup check_queue thread
+            self.check_queue_stop_event.set()
+            if hasattr(self, 'check_queue_thread') and self.check_queue_thread is not None:
+                if self.check_queue_thread.is_alive():
+                    self.check_queue_thread.join(timeout=5.0)
+
+            self.strategy.backup_variables_to_db()
+        finally:
+            # Signal stop_event AFTER broker disconnect & variable backup finish so
+            # StrategyExecutor.run() never exits before graceful cleanup completes.
+            stop_event = getattr(self, "stop_event", None)
+            if stop_event is not None:
+                stop_event.set()
+            if exit_lock is not None:
+                exit_lock.release()
 
     def __del__(self):
         """Destructor to ensure scheduler is shut down when executor is garbage collected"""
@@ -1622,28 +1878,93 @@ class StrategyExecutor(Thread):
 
     @event_method
     def _on_new_order(self, order):
+        if not self._owns_order_event(order):
+            return
         self.strategy.on_new_order(order)
+
+    def _persist_variables_after_order_event(self):
+        if self.broker.IS_BACKTESTING_BROKER:
+            return
+        backup = getattr(self.strategy, "backup_variables_to_db", None)
+        if callable(backup):
+            try:
+                backup()
+            except Exception:
+                self.strategy.logger.error("Error backing up variables after order callback", exc_info=True)
 
     @event_method
     def _on_canceled_order(self, order):
+        if not self._owns_order_event(order):
+            return
         self.strategy.on_canceled_order(order)
+        self._persist_variables_after_order_event()
+
+    def _owns_order_event(self, order):
+        owned = self.broker.IS_BACKTESTING_BROKER or self.broker.order_belongs_to_local_strategy(
+            order, getattr(self.strategy, "name", None) or getattr(self.strategy, "_name", None)
+        )
+        if not owned:
+            self.broker._record_foreign_callback()
+        return owned
+
+    def _record_fill_callback_time(self, started):
+        if self.broker.IS_BACKTESTING_BROKER:
+            return
+        try:
+            recorder = self.broker._speed_summary()
+            recorder.fill_callback(started, time.monotonic())
+            recorder.maybe_emit(self.strategy.logger)
+        except Exception:
+            pass
+
+    def _wake_iteration_after_fill(self, partial: bool = False):
+        """Run the next live trading iteration now instead of at its next scheduled tick.
+
+        Opt-in (``wake_iteration_on_fill = True`` on the strategy class): a strategy that
+        acts on a fill in its next iteration (send the hedge, start the next trade)
+        should not wait out the rest of its sleeptime. Off by default because a strategy
+        that places its order in every iteration (daily, DCA) would place it again.
+        Partial fills wake only with ``wake_iteration_on_partial_fill = True``. Only when
+        no iteration is running; at most one wake per fill burst. Backtests never wake.
+        """
+        if self.broker.IS_BACKTESTING_BROKER or not getattr(self.strategy, "wake_iteration_on_fill", False):
+            return
+        if partial and not getattr(self.strategy, "wake_iteration_on_partial_fill", False):
+            return
+        if getattr(self, "_in_trading_iteration", False) or self._is_running_once():
+            return
+        scheduler = getattr(self, "scheduler", None)
+        if scheduler is None or not getattr(scheduler, "running", False):
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_fill_wake", -1e9) < 0.25:
+            return
+        self._last_fill_wake = now
+        try:
+            job = scheduler.get_job("OTIM", jobstore="On_Trading_Iteration")
+            if job is None:
+                return
+            # The iteration counts cron ticks; make the woken tick an executing one.
+            self.cron_count = max(int(self.cron_count_target or 1) - 1, 0)
+            job.modify(next_run_time=datetime.now().astimezone())
+            self.strategy.logger.debug("Next trading iteration moved to now after a fill")
+        except Exception as exc:
+            self.strategy.logger.debug(f"Could not wake the trading iteration after a fill: {exc}")
+
+    def _is_running_once(self):
+        return bool(getattr(self, "_run_once_requested", False))
 
     @event_method
     def _on_partially_filled_order(self, position, order, price, quantity, multiplier):
-        local_name = getattr(self.strategy, "name", None) or getattr(self.strategy, "_name", None)
-        order_strategy = getattr(order, "strategy", None)
-        order_tag = getattr(order, "tag", None)
-        belongs = True
-        if not self.broker.IS_BACKTESTING_BROKER and local_name and (order_tag or order_strategy):
-            from lumibot.brokers.broker import Broker as _Broker
-
-            if order_tag:
-                belongs = _Broker.strategy_tag_matches(order_tag, local_name)
-            else:
-                belongs = _Broker.strategy_tag_matches(order_strategy, local_name)
-        if not belongs:
+        if not self._owns_order_event(order):
             return
+        if not self.broker.IS_BACKTESTING_BROKER:
+            self.broker._record_fill_callback_entry()
+        callback_started = time.monotonic()
         self.strategy.on_partially_filled_order(position, order, price, quantity, multiplier)
+        self._persist_variables_after_order_event()
+        self._record_fill_callback_time(callback_started)
+        self._wake_iteration_after_fill(partial=True)
 
     @event_method
     def _on_filled_order(self, position, order, price, quantity, multiplier):
@@ -1652,15 +1973,7 @@ class StrategyExecutor(Thread):
         local_name = getattr(self.strategy, "name", None) or getattr(self.strategy, "_name", None)
         order_strategy = getattr(order, "strategy", None)
         order_tag = getattr(order, "tag", None)
-        belongs = True
-        if not self.broker.IS_BACKTESTING_BROKER and local_name and (order_tag or order_strategy):
-            from lumibot.brokers.broker import Broker as _Broker
-
-            if order_tag:
-                belongs = _Broker.strategy_tag_matches(order_tag, local_name)
-            else:
-                belongs = _Broker.strategy_tag_matches(order_strategy, local_name)
-        if not belongs:
+        if not self._owns_order_event(order):
             if self.strategy.logger.isEnabledFor(20):
                 self.strategy.logger.info(
                     f"Skipping on_filled_order for foreign order "
@@ -1669,7 +1982,13 @@ class StrategyExecutor(Thread):
                 )
             return
 
+        if not self.broker.IS_BACKTESTING_BROKER:
+            self.broker._record_fill_callback_entry()
+        callback_started = time.monotonic()
         self.strategy.on_filled_order(position, order, price, quantity, multiplier)
+        self._persist_variables_after_order_event()
+        self._record_fill_callback_time(callback_started)
+        self._wake_iteration_after_fill()
 
         # PERF: In backtesting we never send Discord notifications (`Strategy.send_discord_message`
         # hard-returns), but building the formatted message is still non-trivial work and can
@@ -1742,36 +2061,45 @@ class StrategyExecutor(Thread):
                     self.strategy.on_error_order(order)
                 except Exception:
                     self.strategy.logger.error("Error in on_error_order handler", exc_info=True)
+            self._persist_variables_after_order_event()
         else:
             # no user handler defined—just log the error
             self.strategy.logger.error(f"Unhandled order error: {order}, error: {error}")
 
     @staticmethod
     def _sleeptime_to_seconds(sleeptime):
-        """Convert the sleeptime to seconds"""
+        """Convert the sleeptime to seconds."""
+        count, unit = StrategyExecutor._parse_sleeptime(sleeptime)
+        return count * {"S": 1, "M": 60, "H": 3600, "D": 86400}[unit]
 
-        val_err_msg = ("You can set the sleep time as an integer which will be interpreted as minutes. "
-                       "eg: sleeptime = 50 would be 50 minutes. Conversely, you can enter the time as a string "
-                       "with the duration numbers first, followed by the time units: 'M' for minutes, 'S' for seconds "
-                       "eg: '300S' is 300 seconds.")
+    _SLEEPTIME_UNITS = {
+        "s": "S", "sec": "S", "secs": "S", "second": "S", "seconds": "S",
+        "m": "M", "t": "M", "min": "M", "mins": "M", "minute": "M", "minutes": "M",
+        "h": "H", "hr": "H", "hrs": "H", "hour": "H", "hours": "H",
+        "d": "D", "day": "D", "days": "D",
+    }
 
-        if isinstance(sleeptime, int):
-            return sleeptime * 60
-        elif isinstance(sleeptime, str):
-            unit = sleeptime[-1]
-            time_raw = int(sleeptime[:-1])
-            if unit.lower() == "s":
-                return time_raw
-            elif unit.lower() == "m" or unit.lower() == "t":
-                return time_raw * 60
-            elif unit.lower() == "h":
-                return time_raw * 60 * 60
-            elif unit.lower() == "d":
-                return time_raw * 60 * 60 * 24
-            else:
-                raise ValueError(val_err_msg)
-        else:
-            raise ValueError(val_err_msg)
+    @staticmethod
+    def _parse_sleeptime(sleeptime):
+        """``(count, unit)`` for a sleeptime, unit one of S, M, H, D.
+
+        An integer is minutes. A string is a whole number followed by a unit, short or spelled
+        out the way bar sizes are: "15M", "15T", "1H", "1D", "300S", "15 minutes", "1 hour",
+        "2 hours", "1 day".
+        """
+        if isinstance(sleeptime, int) and not isinstance(sleeptime, bool):
+            return sleeptime, "M"
+        if isinstance(sleeptime, str):
+            match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]+)\s*", sleeptime)
+            if match:
+                unit = StrategyExecutor._SLEEPTIME_UNITS.get(match.group(2).lower())
+                if unit is not None:
+                    return int(match.group(1)), unit
+        raise ValueError(
+            f"Invalid sleeptime {sleeptime!r}. Use a whole number of minutes (for example 15) or a whole number "
+            "followed by a unit: \"30S\" or \"30 seconds\", \"15M\" or \"15 minutes\", \"1H\" or \"1 hour\", "
+            "\"2 hours\", \"1D\" or \"1 day\"."
+        )
 
     @staticmethod
     def _seconds_to_sleeptime_count(seconds, unit="s"):
@@ -1812,27 +2140,9 @@ class StrategyExecutor(Thread):
             until the market opens. The default is True.
         """
 
-        # Define a standard error message about acceptable formats for 'sleeptime'.
-        sleeptime_err_msg = (
-            "You can set the sleep time as an integer which will be interpreted as "
-            "minutes. eg: sleeptime = 50 would be 50 minutes. Conversely, you can enter "
-            "the time as a string with the duration numbers first, followed by the time "
-            "units: 'M' for minutes, 'S' for seconds eg: '300S' is 300 seconds."
-        )
-        # Check the type of 'sleeptime'. If it's an integer, it is interpreted as minutes.
-        # If it's a string, the last character is taken as the unit of time, and the rest is converted to an integer.
-        if isinstance(self.strategy.sleeptime, int):
-            units = "M"
-            time_raw = self.strategy.sleeptime
-        elif isinstance(self.strategy.sleeptime, str):
-            units = self.strategy.sleeptime[-1:]
-            time_raw = int(self.strategy.sleeptime[:-1])
-        else:
-            raise ValueError(sleeptime_err_msg)  # If it's neither, raise an error with the defined message.
-
-        # Check if the units are valid (S for seconds, M for minutes, H for hours, D for days).
-        if units not in "TSMHDsmhd":
-            raise ValueError(sleeptime_err_msg)
+        # An integer is minutes; a string is a count and a unit ("15M", "1H", "15 minutes", "1 hour").
+        # Unparseable values raise a ValueError that lists valid forms.
+        time_raw, units = self._parse_sleeptime(self.strategy.sleeptime)
 
         # Assign the raw time to the target count for cron jobs so that later we can compare the current count to the
         # target count.
@@ -1972,21 +2282,8 @@ class StrategyExecutor(Thread):
 
             time_to_before_closing = time_to_close - self.strategy.minutes_before_closing * 60
 
-        sleeptime_err_msg = (
-            "You can set the sleep time as an integer which will be interpreted as "
-            "minutes. eg: sleeptime = 50 would be 50 minutes. Conversely, you can enter "
-            "the time as a string with the duration numbers first, followed by the time "
-            "units: 'M' for minutes, 'S' for seconds eg: '300S' is 300 seconds."
-        )
-        if isinstance(self.strategy.sleeptime, int):
-            units = "M"
-        elif isinstance(self.strategy.sleeptime, str):
-            units = self.strategy.sleeptime[-1:]
-        else:
-            raise ValueError(sleeptime_err_msg)
-
-        if units not in "TSMHDsmhd":
-            raise ValueError(sleeptime_err_msg)
+        # Raises a clear ValueError listing valid forms when the sleeptime cannot be parsed.
+        _count, units = self._parse_sleeptime(self.strategy.sleeptime)
 
         strategy_sleeptime = self._sleeptime_to_seconds(self.strategy.sleeptime)
 
@@ -2193,7 +2490,14 @@ class StrategyExecutor(Thread):
             self.lifecycle_last_date['before_market_opens'] = current_date
 
     def _ensure_progress_inside_open_session(self, time_to_close):
-        """Advance the broker clock if we're stuck while the market is open."""
+        """Advance a simulated broker clock if it is stuck while the market is open.
+
+        Live brokers run on the wall clock and have no clock to move.
+        """
+        if not getattr(self.broker, "IS_BACKTESTING_BROKER", False) or not callable(
+            getattr(self.broker, "_update_datetime", None)
+        ):
+            return time_to_close
         if self.broker.is_market_open() and (time_to_close is None or time_to_close <= 0):
             self.strategy.logger.debug(
                 "Broker clock stalled with market open; nudging forward by one second."
@@ -2230,6 +2534,8 @@ class StrategyExecutor(Thread):
 
         # Now go to the actual open without considering minutes_before_opening
         self.strategy.await_market_to_open(timedelta=0)
+        if not self.broker.should_continue():
+            return False
         self._before_starting_trading()
         self.lifecycle_last_date['before_starting_trading'] = self.strategy.get_datetime().date()
 
@@ -2269,7 +2575,7 @@ class StrategyExecutor(Thread):
             iteration_count += 1
 
             # Stop after we pass the backtesting end date
-            if self.broker.IS_BACKTESTING_BROKER and self.broker.datetime > self.broker.data_source.datetime_end:
+            if self.broker.IS_BACKTESTING_BROKER and self.broker.datetime >= self.broker.data_source.datetime_end:
                 break
 
             if not self._is_pandas_daily_data_source():
@@ -2365,6 +2671,8 @@ class StrategyExecutor(Thread):
 
                 # Get the current jobs from the scheduler (may be None if gracefully exited previously)
                 if self.scheduler is None:
+                    if not self.should_continue or getattr(self, "_exiting", False) or self.exception is not None:
+                        break
                     self.strategy.log_message("⚠️ Scheduler is None, attempting to recreate", color="yellow")
                     # Attempt to re-create and start the scheduler
                     self._setup_live_trading_scheduler()
@@ -2384,7 +2692,22 @@ class StrategyExecutor(Thread):
                 # Handle LifeCycle methods
                 self._handle_lifecycle_methods()
 
-                time.sleep(1)  # Sleep to save CPU
+                self.stop_event.wait(1)  # Interruptible sleep to save CPU
+
+            # If the live loop exited because the strategy stopped, crashed (gracefully_exit),
+            # or the broker signaled shutdown, wait for any in-flight graceful cleanup to finish
+            # and return immediately instead of falling into await_market_to_close().
+            if (
+                not self.should_continue
+                or not self.broker.should_continue()
+                or getattr(self, "_exiting", False)
+                or self.exception is not None
+            ):
+                exit_lock = getattr(self, "_graceful_exit_lock", None)
+                if exit_lock is not None:
+                    with exit_lock:
+                        pass
+                return
 
         #####
         # The main loop for backtesting if strategy is 24 hours
@@ -2401,7 +2724,7 @@ class StrategyExecutor(Thread):
             # should be a warm-cache, bounded run.
             try:
                 datetime_end = getattr(getattr(self.broker, "data_source", None), "datetime_end", None)
-                if datetime_end is not None and self.broker.datetime > datetime_end:
+                if datetime_end is not None and self.broker.datetime >= datetime_end:
                     # Still run the close lifecycle once so stats/tearsheets have a final mark-to-market
                     # snapshot, but avoid advancing time beyond the configured backtest window.
                     if self.broker.is_market_open():
@@ -2435,14 +2758,18 @@ class StrategyExecutor(Thread):
         self._after_market_closes()
 
     def get_next_ap_scheduler_run_time(self):
-        # Check if scheduler object exists.
+        # Fast-path before importing apscheduler: backtests never create a scheduler, and
+        # importing apscheduler eagerly scans all importlib.metadata entry_points (~1-3s).
+        scheduler = self.scheduler
+        if scheduler is None:
+            return None
         from apscheduler.schedulers.background import BackgroundScheduler
 
-        if self.scheduler is None or not isinstance(self.scheduler, BackgroundScheduler):
+        if not isinstance(scheduler, BackgroundScheduler):
             return None
 
         # Get the current jobs from the scheduler.
-        jobs = self.scheduler.get_jobs()
+        jobs = scheduler.get_jobs()
 
         if not jobs or len(jobs) == 0:
             return None
@@ -2526,10 +2853,6 @@ class StrategyExecutor(Thread):
             )
             self.process_queue()
             self._scheduled_drain_after_iteration()
-            self._scheduled_record_timing(
-                status="completed",
-                exact_timing_verified=True,
-            )
             return True
         finally:
             self._in_trading_iteration = False
@@ -2565,6 +2888,11 @@ class StrategyExecutor(Thread):
             iteration_ran = self._run_live_once()
             if iteration_ran and self._run_once_user_iteration_ran:
                 self._on_strategy_end()
+                # on_strategy_end and its callbacks can enqueue more broker
+                # work. Publish and disconnect only after that work finishes too.
+                if self._scheduled_pending_work():
+                    self._scheduled_drain_after_iteration()
+                self._scheduled_record_timing(status="completed", exact_timing_verified=True)
             if iteration_ran:
                 self._publish_run_once_final_cloud_state()
 
@@ -2674,40 +3002,70 @@ class StrategyExecutor(Thread):
             market_name = getattr(self.broker, "market", None)
             is_continuous_market = market_name and self._is_continuous_market(market_name)
 
-            while self.broker.should_continue() and self.should_continue:
-                try:
-                    self._run_trading_session()
+            from contextlib import ExitStack
+            from lumibot.backtesting.market_input_evidence import market_input_deferred_commits
 
-                except Exception as e:
-                    # The bot crashed so log the error, call the on_bot_crash method, and continue
-                    self.strategy.logger.error(e)
-                    self.strategy.logger.error(_format_exc())
+            with ExitStack() as _evidence_stack:
+                if self.strategy.is_backtesting:
+                    _seen_sources = set()
+                    for _src in (
+                        getattr(self.broker, "data_source", None),
+                        getattr(self.broker, "option_source", None),
+                    ):
+                        if _src is not None and id(_src) not in _seen_sources:
+                            _seen_sources.add(id(_src))
+                            _evidence_stack.enter_context(market_input_deferred_commits(_src))
+
+                while self.broker.should_continue() and self.should_continue:
                     try:
-                        self._on_bot_crash(e)
-                    except Exception as e1:
-                        self.strategy.logger.error(e1)
+                        self._run_trading_session()
+
+                    except Exception as e:
+                        # The bot crashed so log the error, call the on_bot_crash method, and continue
+                        self.strategy.logger.error(e)
                         self.strategy.logger.error(_format_exc())
+                        try:
+                            self._on_bot_crash(e)
+                        except Exception as e1:
+                            self.strategy.logger.error(e1)
+                            self.strategy.logger.error(_format_exc())
 
-                    # In BackTesting, we want to stop the bot if it crashes so there isn't an infinite loop
-                    if self.strategy.is_backtesting:
-                        raise e  # Re-raise original exception to preserve error message for tests
+                        # In BackTesting, we want to stop the bot if it crashes so there isn't an infinite loop
+                        if self.strategy.is_backtesting:
+                            raise e  # Re-raise original exception to preserve error message for tests
 
-                # Different logic for continuous vs non-continuous markets
-                if self._is_pandas_daily_data_source():
-                    # Pandas daily backtests advance via ``_process_pandas_daily_data`` (date-index driven),
-                    # so we must NOT also advance via the exchange trading calendar.
-                    if hasattr(self, "stop_event") and self.stop_event.is_set():
+                    # Different logic for continuous vs non-continuous markets
+                    if (
+                        not self.should_continue
+                        or not self.broker.should_continue()
+                        or getattr(self, "_exiting", False)
+                    ):
                         break
-                    continue
-                if is_continuous_market:
-                    # For continuous markets (24/7, futures), _run_trading_session handles the entire backtest
-                    # No need to call _strategy_sleep or continue the loop - we're done
-                    break
-                else:
-                    # For non-continuous markets (stocks), advance to next trading day
-                    if not self._advance_to_next_trading_day():
-                        # Can't advance to next day (end of backtest period)
+                    if not self.strategy.is_backtesting and self.exception is not None:
                         break
+                    if self._is_pandas_daily_data_source():
+                        # Pandas daily backtests advance via ``_process_pandas_daily_data`` (date-index driven),
+                        # so we must NOT also advance via the exchange trading calendar.
+                        if hasattr(self, "stop_event") and self.stop_event.is_set():
+                            break
+                        continue
+                    if is_continuous_market:
+                        # For continuous markets (24/7, futures), _run_trading_session handles the entire backtest
+                        # No need to call _strategy_sleep or continue the loop - we're done
+                        break
+                    else:
+                        # For non-continuous markets (stocks), advance to next trading day
+                        if not self._advance_to_next_trading_day():
+                            # Can't advance to next day (end of backtest period)
+                            break
+            exit_lock = getattr(self, "_graceful_exit_lock", None)
+            if exit_lock is not None:
+                with exit_lock:
+                    pass
+            if not self.strategy.is_backtesting and self.exception is not None:
+                self.result = self.strategy._analysis if hasattr(self.strategy, "_analysis") else {}
+                return False
+
             try:
                 # In backtesting we sometimes use ``stop_event`` as an internal sentinel to end the
                 # simulation loop (e.g., the pure Pandas daily fast-path sets it when the data index

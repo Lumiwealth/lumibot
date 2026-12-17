@@ -1,5 +1,5 @@
-import logging
 import json
+import logging
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -27,6 +27,266 @@ def _event(kind: str, *, text: str | None = None, tool_name: str | None = None, 
         payload=payload,
         timestamp=_utc_iso_timestamp(),
     )
+
+
+@pytest.mark.parametrize("domain_purpose", [False, True])
+def test_cached_agent_tools_preserve_domain_arguments_and_private_purpose(tmp_path, domain_purpose):
+    from types import SimpleNamespace
+
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+    from lumibot.components.memory import MemoryStore
+
+    strategy = SimpleNamespace(name="Cached purpose", get_datetime=lambda: datetime(2026, 8, 11, tzinfo=timezone.utc))
+    strategy.memory = MemoryStore(strategy, root_dir=tmp_path)
+    calls = []
+
+    if domain_purpose:
+        def read(symbol: str, agent_purpose: str):
+            calls.append({"symbol": symbol, "agent_purpose": agent_purpose})
+            return {"symbol": symbol}
+        payload = {"symbol": "QQQ", "agent_purpose": "business filter", "agent_purpose_2": "Rebuild the authorized cached market context."}
+        expected = {"symbol": "QQQ", "agent_purpose": "business filter"}
+    else:
+        def read(symbol: str):
+            calls.append({"symbol": symbol})
+            return {"symbol": symbol}
+        payload = {"symbol": "QQQ", "agent_purpose": "Rebuild the authorized cached market context."}
+        expected = {"symbol": "QQQ"}
+    tool = BoundTool(name="market_context", description="Rebuild permitted market evidence.", function=read, source="builtin", metadata={"replay_on_cache": True})
+    handle = object.__new__(AgentHandle)
+    handle.name = "researcher"
+    handle.manager = SimpleNamespace(strategy=strategy)
+    handle._ensure_bound_tools = lambda: [tool]
+    result = AgentRunResult(summary="Cached context.", model="chatgpt/gpt-6-luna", cache_key="cached-call", cache_hit=True, payload={"agent_tool_contract": "private-purpose-audit-v1"}, events=[_event("tool_call", tool_name=tool.name, payload=payload)])
+    handle._replay_cached_side_effects(result)
+    assert calls == [expected]
+    assert result.tool_calls[0].payload == payload
+    with strategy.memory._connect() as connection:
+        rows = connection.execute("SELECT event_type, text, agent_name, model_call_id FROM memory_events ORDER BY sequence").fetchall()
+    assert [row["event_type"] for row in rows] == ["agent.tool_started", "agent.tool_outcome"]
+    assert all(row["agent_name"] == "researcher" and row["model_call_id"] == "cached-call" for row in rows)
+
+
+@pytest.mark.parametrize("use_call_ids", [True, False])
+def test_cached_replay_skips_failed_validation_tool_call_and_replays_self_corrected_call(tmp_path, use_call_ids):
+    """Warm replay must skip cold-run rejected tool calls (e.g. missing agent_purpose) and replay only succeeded calls."""
+    from types import SimpleNamespace
+
+    from lumibot.components.agents import AgentTraceEvent
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+    from lumibot.components.memory import MemoryStore
+
+    strategy = SimpleNamespace(
+        name="Hybrid Replay Fix",
+        is_backtesting=True,
+        get_datetime=lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    strategy.memory = MemoryStore(strategy, root_dir=tmp_path)
+    executed = []
+
+    def submit_orders(orders: list[dict]):
+        executed.append(orders)
+        return {"ok": True, "order_ids": ["ord-1"]}
+
+    tool = BoundTool(
+        name="orders_submit_orders",
+        description="Submit batch orders.",
+        function=submit_orders,
+        source="builtin",
+        metadata={"replay_on_cache": True},
+    )
+    handle = object.__new__(AgentHandle)
+    handle.name = "portfolio_trader"
+    handle.manager = SimpleNamespace(strategy=strategy)
+    handle._ensure_bound_tools = lambda: [tool]
+
+    cid_fail_1 = "call_6" if use_call_ids else None
+    cid_fail_2 = "call_6b" if use_call_ids else None
+    cid_ok = "call_7" if use_call_ids else None
+
+    result = AgentRunResult(
+        summary="Submitted order after self-correction.",
+        model="chatgpt/gpt-6-luna",
+        cache_key="cached-hybrid-call",
+        cache_hit=True,
+        payload={"agent_tool_contract": "private-purpose-audit-v1"},
+        events=[
+            # Attempt 1: ADK rejected missing mandatory agent_purpose before tool execution
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_1,
+                payload={"orders": [{"symbol": "SPY", "qty": 10, "side": "buy"}]},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_1,
+                payload={
+                    "error": (
+                        "Invoking `orders_submit_orders()` failed as the following mandatory "
+                        "input parameters are not present:\n agent_purpose"
+                    )
+                },
+                timestamp=_utc_iso_timestamp(),
+            ),
+            # Attempt 2: Tool returned structured tool_error=True
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_2,
+                payload={"orders": [{"symbol": "BAD", "qty": 1, "side": "buy"}], "agent_purpose": "Bad attempt."},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_fail_2,
+                payload={"ok": False, "tool_error": True, "error": {"type": "ValidationError", "message": "Invalid symbol"}},
+                timestamp=_utc_iso_timestamp(),
+            ),
+            # Attempt 3: Self-corrected call WITH agent_purpose that succeeded
+            AgentTraceEvent(
+                kind="tool_call",
+                tool_name="orders_submit_orders",
+                call_id=cid_ok,
+                payload={
+                    "orders": [{"symbol": "SPY", "qty": 10, "side": "buy"}],
+                    "agent_purpose": "Open approved SPY long position after decision gate escalation.",
+                },
+                timestamp=_utc_iso_timestamp(),
+            ),
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id=cid_ok,
+                payload={"ok": True, "order_ids": ["ord-1"]},
+                timestamp=_utc_iso_timestamp(),
+            ),
+        ],
+    )
+
+    handle._replay_cached_side_effects(result)
+    assert executed == [[{"symbol": "SPY", "qty": 10, "side": "buy"}]]
+
+
+@pytest.mark.parametrize("result_payload", [None, {"ok": True, "order_ids": ["ord-1"]}])
+def test_cached_replay_still_rejects_executed_call_missing_private_purpose(tmp_path, result_payload):
+    """Security invariant: non-failed cached calls under private-purpose-audit-v1 MUST still carry agent_purpose."""
+    from types import SimpleNamespace
+
+    from lumibot.components.agents import AgentTraceEvent
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+    from lumibot.components.memory import MemoryStore
+
+    strategy = SimpleNamespace(
+        name="Purpose Guard",
+        is_backtesting=True,
+        get_datetime=lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    strategy.memory = MemoryStore(strategy, root_dir=tmp_path)
+    executed = []
+
+    def submit_orders(orders: list[dict]):
+        executed.append(orders)
+        return {"ok": True}
+
+    tool = BoundTool(
+        name="orders_submit_orders",
+        description="Submit batch orders.",
+        function=submit_orders,
+        source="builtin",
+        metadata={"replay_on_cache": True},
+    )
+    handle = object.__new__(AgentHandle)
+    handle.name = "portfolio_trader"
+    handle.manager = SimpleNamespace(strategy=strategy)
+    handle._ensure_bound_tools = lambda: [tool]
+
+    events = [
+        AgentTraceEvent(
+            kind="tool_call",
+            tool_name="orders_submit_orders",
+            call_id="call_1",
+            payload={"orders": [{"symbol": "SPY", "qty": 5, "side": "buy"}]},
+            timestamp=_utc_iso_timestamp(),
+        )
+    ]
+    if result_payload is not None:
+        events.append(
+            AgentTraceEvent(
+                kind="tool_result",
+                tool_name="orders_submit_orders",
+                call_id="call_1",
+                payload=result_payload,
+                timestamp=_utc_iso_timestamp(),
+            )
+        )
+
+    result = AgentRunResult(
+        summary="Missing purpose.",
+        model="chatgpt/gpt-6-luna",
+        cache_key="cached-missing-purpose",
+        cache_hit=True,
+        payload={"agent_tool_contract": "private-purpose-audit-v1"},
+        events=events,
+    )
+
+    with pytest.raises(RuntimeError, match="missing its private purpose"):
+        handle._replay_cached_side_effects(result)
+    assert executed == []
+
+
+@pytest.mark.parametrize("uninspectable", [False, True])
+def test_cached_programmatic_tools_preserve_variadic_purpose_and_uninspectable_callable(uninspectable):
+    from types import SimpleNamespace
+
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.schemas import BoundTool
+
+    observed = {}
+
+    def business_tool(**arguments):
+        observed.update(arguments)
+
+    function = observed.update if uninspectable else business_tool
+    payload = {"agent_purpose": "ordinary-domain-value", "symbol": "SPY"}
+    tool = BoundTool(name="programmatic_context", description="Replay ordinary arguments.", function=function,
+                     source="custom", metadata={"replay_on_cache": True})
+    handle = object.__new__(AgentHandle)
+    handle.name = "custom"
+    handle.manager = SimpleNamespace(strategy=SimpleNamespace())
+    handle._ensure_bound_tools = lambda: [tool]
+    result = AgentRunResult(summary="Ordinary cached context.", model="custom", cache_key="ordinary-cache",
+                            cache_hit=True, events=[_event("tool_call", tool_name=tool.name, payload=payload)])
+    handle._replay_cached_side_effects(result)
+    assert observed == payload
+    assert result.tool_calls[0].payload == payload
+
+
+@pytest.mark.parametrize("agent_adapter", [False, True])
+def test_cache_protocol_tracks_runtime_contract_without_invalidating_programmatic_cache(agent_adapter):
+    from types import SimpleNamespace
+
+    from lumibot.components.agents.manager import AgentHandle
+    from lumibot.components.agents.runtime import GoogleADKRuntime
+
+    handle = object.__new__(AgentHandle)
+    handle.system_prompt = "Test strategy prompt."
+    handle._runtime = GoogleADKRuntime() if agent_adapter else SimpleNamespace()
+    handle._ensure_bound_tools = lambda: []
+    handle._memory_prompt_notes = lambda: []
+    payload = handle._cache_payload(task_prompt="Read evidence.", context={}, model="custom",
+                                   runtime_context={}, memory_state=None, effective_system_prompt="effective",
+                                   base_system_prompt="base", builtin_skill_fingerprint=None, reasoning_effort=None)
+    if agent_adapter:
+        assert payload["agent_tool_contract"] == GoogleADKRuntime.agent_tool_contract
+    else:
+        assert "agent_tool_contract" not in payload
 
 
 def _invoke_tool(request, events, tool_name: str, **kwargs):
@@ -85,6 +345,7 @@ class StockPlanRuntime:
                 request,
                 events,
                 "orders_submit_order",
+                reason='This synthetic backtest submits one unit after inspecting the fixture market history, existing positions and available cash. Exposure is deliberately limited to one unit; the setup is invalid if the observed market history or available buying power changes before execution.',
                 symbol=request.context["symbol"],
                 quantity=1,
                 side="buy",
@@ -142,10 +403,13 @@ class OptionPlanRuntime:
             if isinstance(pos, dict)
         )
         if not has_position:
+            # Opening an option position requires the chain in the same run.
+            _invoke_tool(request, events, "options_get_chain", symbol=request.context["symbol"])
             _invoke_tool(
                 request,
                 events,
                 "orders_submit_order",
+                reason='This synthetic backtest submits one unit after inspecting the fixture market history, existing positions and available cash. Exposure is deliberately limited to one unit; the setup is invalid if the observed market history or available buying power changes before execution.',
                 symbol=request.context["symbol"],
                 quantity=1,
                 side="buy",
@@ -198,6 +462,7 @@ class MinuteStressRuntime:
                 request,
                 events,
                 "orders_submit_order",
+                reason='This synthetic backtest submits one unit after inspecting the fixture market history, existing positions and available cash. Exposure is deliberately limited to one unit; the setup is invalid if the observed market history or available buying power changes before execution.',
                 symbol=request.context["symbol"],
                 quantity=1,
                 side="buy",
@@ -759,6 +1024,16 @@ def test_agent_runtime_injects_base_prompt_runtime_context_and_default_summary_l
     assert "Do not trade for the sake of activity." in request.system_prompt
     assert "Do not resist intentional concentration" in request.system_prompt
     assert "Avoid leaving raw cash idle unless there is a specific reason" in request.system_prompt
+    assert "Stay inside the strategy's allowed universe." in request.system_prompt
+    assert "Only use a defensive parking asset when the strategy allows it" in request.system_prompt
+    assert "drop that weight and rescale the remaining allowed weights" in request.system_prompt
+    # Naming parking tickers led read-only interpreters to weight SGOV in books that exclude it.
+    for ticker in ("SHV", "BIL", "SGOV"):
+        assert ticker not in request.system_prompt
+    assert (
+        "A symbol outside the allowed universe is never a weight or an order, "
+        "including cash, Treasury, or money-market funds." in request.system_prompt
+    )
     tool_names = [tool.name for tool in request.bound_tools]
     assert len(tool_names) == len(set(tool_names))
     summary_logs = [line for line in strategy.vars.captured_logs if line.startswith("[agents] name=research")]
@@ -1080,3 +1355,192 @@ def test_agent_runtime_wrap_tool_callable_sanitizes_nan_payloads():
     assert result["nested"]["change"] is None
     assert result["nested"]["ok"] == 1.25
     assert result["rows"] == [1.0, None]
+
+
+# ---------------------------------------------------------------------------
+# Customer investigation (2026-10-06). A customer's research bot asked GPT-4o for a PASS/VETO
+# verdict per stock. Three gaps in the agents API made that fragile:
+#   1. create()/run() had no output-token setting (every call sent 65535).
+#   2. There was no structured output: result.payload is bookkeeping, so the
+#      code parsed free text, and the INTC verdict came back inside a code fence.
+#   3. A provider rate limit (429) silently skipped the bar in a backtest.
+# ---------------------------------------------------------------------------
+
+
+class FencedVerdictRuntime:
+    """Returns the INTC verdict in the shape GPT-4o returned it to the customer."""
+
+    call_count = 0
+    last_request = None
+    reply = '```json\n{"symbol": "INTC", "verdict": "PASS", "confidence": "MEDIUM"}\n```'
+
+    def run(self, request):
+        type(self).call_count += 1
+        type(self).last_request = request
+        return AgentRunResult(
+            summary=type(self).reply,
+            model=request.model,
+            events=[_event("text", text=type(self).reply)],
+        )
+
+
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "symbol": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["PASS", "VETO"]},
+        "confidence": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH"]},
+    },
+    "required": ["symbol", "verdict", "confidence"],
+}
+
+
+class TokenAndSchemaStrategy(Strategy):
+    runtime_class = FencedVerdictRuntime
+    run_kwargs: dict = {}
+    create_kwargs: dict = {}
+
+    def initialize(self):
+        self.sleeptime = "1D"
+        self.agents.create(
+            name="analyst",
+            system_prompt="Give a PASS or VETO verdict for the stock.",
+            default_model="stub-verdict",
+            tools=[],
+            include_builtin_tools=False,
+            _runtime=self.runtime_class(),
+            **type(self).create_kwargs,
+        )
+
+    def on_trading_iteration(self):
+        result = self.agents["analyst"].run(task_prompt="Review INTC.", **type(self).run_kwargs)
+        self.vars.last_parsed = result.parsed
+        self.vars.last_parse_error = result.parse_error
+        self.vars.last_warnings = list(result.warnings)
+
+
+def _run_stub_backtest(strategy_class):
+    return strategy_class.run_backtest(
+        datasource_class=PandasDataBacktesting,
+        backtesting_start=datetime(2025, 1, 6),
+        backtesting_end=datetime(2025, 1, 7),
+        pandas_data=_build_stock_pandas_data(),
+        benchmark_asset=None,
+        analyze_backtest=False,
+        show_plot=False,
+        save_tearsheet=False,
+        show_tearsheet=False,
+        show_indicators=False,
+        save_logfile=False,
+        show_progress_bar=False,
+        quiet_logs=True,
+    )
+
+
+def test_agent_create_and_run_accept_an_output_token_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    FencedVerdictRuntime.last_request = None
+
+    class CreateLimit(TokenAndSchemaStrategy):
+        create_kwargs = {"max_output_tokens": 1500}
+
+    _run_stub_backtest(CreateLimit)
+    assert FencedVerdictRuntime.last_request.max_output_tokens == 1500
+
+    class RunOverride(TokenAndSchemaStrategy):
+        create_kwargs = {"max_output_tokens": 1500}
+        run_kwargs = {"max_output_tokens": 600}
+
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache2"))
+    _run_stub_backtest(RunOverride)
+    assert FencedVerdictRuntime.last_request.max_output_tokens == 600
+
+
+def test_agent_output_schema_returns_the_parsed_answer_even_inside_a_code_fence(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    FencedVerdictRuntime.reply = '```json\n{"symbol": "INTC", "verdict": "PASS", "confidence": "MEDIUM"}\n```'
+
+    class SchemaStrategy(TokenAndSchemaStrategy):
+        create_kwargs = {"output_schema": VERDICT_SCHEMA}
+
+    _, strategy = _run_stub_backtest(SchemaStrategy)
+
+    assert strategy.vars.last_parsed == {"symbol": "INTC", "verdict": "PASS", "confidence": "MEDIUM"}
+    assert strategy.vars.last_parse_error is None
+    # The model is told the exact shape it must return.
+    request = FencedVerdictRuntime.last_request
+    assert '"verdict"' in request.system_prompt
+    assert "JSON" in request.system_prompt
+
+
+def test_agent_output_schema_flags_an_answer_that_does_not_match(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    FencedVerdictRuntime.reply = "INTC looks fine overall, I would PASS with medium confidence."
+
+    class SchemaStrategy(TokenAndSchemaStrategy):
+        run_kwargs = {"output_schema": VERDICT_SCHEMA}
+
+    _, strategy = _run_stub_backtest(SchemaStrategy)
+    FencedVerdictRuntime.reply = '```json\n{"symbol": "INTC", "verdict": "PASS", "confidence": "MEDIUM"}\n```'
+
+    assert strategy.vars.last_parsed is None
+    assert strategy.vars.last_parse_error
+    assert any(w.get("kind") == "structured_output_invalid" for w in strategy.vars.last_warnings)
+
+
+def test_agent_output_schema_accepts_a_pydantic_model(monkeypatch, tmp_path):
+    from typing import Literal
+
+    from pydantic import BaseModel
+
+    class Verdict(BaseModel):
+        symbol: str
+        verdict: Literal["PASS", "VETO"]
+        confidence: Literal["LOW", "MEDIUM", "HIGH"]
+
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+
+    class SchemaStrategy(TokenAndSchemaStrategy):
+        create_kwargs = {"output_schema": Verdict}
+
+    _, strategy = _run_stub_backtest(SchemaStrategy)
+
+    assert isinstance(strategy.vars.last_parsed, Verdict)
+    assert strategy.vars.last_parsed.verdict == "PASS"
+
+
+class RateLimitedRuntime:
+    call_count = 0
+
+    def run(self, request):
+        type(self).call_count += 1
+        exc = type("RateLimitError", (Exception,), {})("Rate limit reached for gpt-4o. Please try again in 7s.")
+        exc.status_code = 429
+        raise exc
+
+
+class RateLimitedStrategy(TokenAndSchemaStrategy):
+    runtime_class = RateLimitedRuntime
+
+
+def test_backtest_rate_limited_bars_are_counted_and_reported_not_silently_skipped(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    RateLimitedRuntime.call_count = 0
+
+    _, strategy = _run_stub_backtest(RateLimitedStrategy)
+
+    skipped = RateLimitedRuntime.call_count
+    assert skipped >= 1
+    # Visible in the strategy parameters (tearsheet "Parameters Used" + settings.json).
+    assert strategy.parameters["agent_analyst_skipped_runs"] == skipped
+    assert strategy.parameters["agent_skipped_runs_total"] == skipped
+    # Visible as a health block in the backtest settings artifact.
+    settings_path = tmp_path / "settings.json"
+    strategy.write_backtest_settings(str(settings_path))
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    health = settings["agent_health"]
+    assert health["complete"] is False
+    assert health["skipped_runs"] == skipped
+    assert health["by_category"] == {"transient": skipped}
+    assert health["skipped"][0]["agent"] == "analyst"
+    assert health["skipped"][0]["datetime"]

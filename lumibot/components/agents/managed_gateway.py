@@ -11,17 +11,23 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import threading
 import urllib.error
 import urllib.request
 import uuid
+from functools import partial
 from typing import Any, Callable
 
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import PrivateAttr
+
+from .model_aliases import alias_provider, is_model_alias
+
+logger = logging.getLogger(__name__)
 
 
 class ManagedAiGatewayError(RuntimeError):
@@ -33,7 +39,21 @@ class ManagedAiGatewayError(RuntimeError):
         self.code = code
 
 
+# The gateway owns model routing: family names, aliases and retired ids are all
+# resolved there, so LumiBot keeps no list of families that could go stale.
+# Whatever exact model the gateway reports (``resolvedModel``) or substitutes
+# (``modelSubstitution``) is accepted, recorded and logged once.
+
+
+def _canonical_model(model: str, provider: str) -> str:
+    value = model.removeprefix(f"{provider}/")
+    return value.removeprefix("models/") if provider == "google" else value
+
+
 def _provider_for_model(model: str) -> str | None:
+    aliased = alias_provider(model)
+    if aliased is not None:
+        return aliased
     lower = model.strip().lower()
     if lower.startswith("gemini-") or lower.startswith("models/gemini") or lower.startswith("google/"):
         return "google"
@@ -243,7 +263,9 @@ def _tools(llm_request: Any) -> list[dict[str, Any]]:
     return [tool for tool in result if tool["name"]]
 
 
-def _post_json(url: str, token: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def _post_json(
+    url: str, token: str, payload: dict[str, Any], *, timeout_seconds: float | None = 120
+) -> tuple[int, dict[str, Any]]:
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"),
@@ -255,7 +277,7 @@ def _post_json(url: str, token: str, payload: dict[str, Any]) -> tuple[int, dict
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         try:
@@ -274,6 +296,12 @@ class BotSpotManagedLlm(BaseLlm):
     _access_token: str = PrivateAttr()
     _post: Callable[[str, str, dict[str, Any]], tuple[int, dict[str, Any]]] = PrivateAttr()
     _renew_lock: threading.Lock = PrivateAttr()
+    _model_lock: threading.Lock = PrivateAttr()
+    _resolved_model: str | None = PrivateAttr(default=None)
+    _resolution_seen: bool = PrivateAttr(default=False)
+    _model_substitution: dict[str, Any] | None = PrivateAttr(default=None)
+    _logged_resolutions: set = PrivateAttr(default_factory=set)
+    _reasoning_effort: str | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -281,13 +309,24 @@ class BotSpotManagedLlm(BaseLlm):
         model: str,
         gateway_url: str,
         access_token: str,
+        reasoning_effort: str | None = None,
+        model_request_timeout_seconds: float | None = 120,
         post: Callable[[str, str, dict[str, Any]], tuple[int, dict[str, Any]]] = _post_json,
     ) -> None:
         super().__init__(model=model)
         self._gateway_url = gateway_url.rstrip("/")
         self._access_token = access_token
-        self._post = post
+        # Keep the existing three-argument injectable transport contract. The
+        # default HTTP client alone owns the socket timeout; zero disables it.
+        timeout = model_request_timeout_seconds
+        if timeout is not None and timeout <= 0:
+            timeout = None
+        self._post = partial(_post_json, timeout_seconds=timeout) if post is _post_json else post
         self._renew_lock = threading.Lock()
+        self._model_lock = threading.Lock()
+        if reasoning_effort not in {None, "none", "low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("Unsupported managed AI reasoning effort.")
+        self._reasoning_effort = reasoning_effort
 
     def _renew(self) -> None:
         status, body = self._post(f"{self._gateway_url}/v1/grants/renew", self._access_token, {})
@@ -318,6 +357,89 @@ class BotSpotManagedLlm(BaseLlm):
             )
         return body
 
+    @property
+    def resolved_model(self) -> str | None:
+        """The exact model the gateway pinned for this name, when it reported one."""
+
+        return self._resolved_model
+
+    @property
+    def model_substitution(self) -> dict[str, Any] | None:
+        """The last substitution the gateway reported (alias or retired model), if any."""
+
+        return self._model_substitution
+
+    def _log_once(self, key: tuple, message: str, *args: Any) -> None:
+        if key in self._logged_resolutions:
+            return
+        self._logged_resolutions.add(key)
+        logger.warning(message, *args)
+
+    def _resolved_inference(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Only the first resolution needs single-flight so concurrent first
+        # calls pin one model. Later calls remain parallel, including the
+        # existing credential-renewal protocol.
+        # A name with no version digits ("google/gemini-pro", "anthropic/opus")
+        # is a family name the gateway may pin; dated exact ids stay parallel.
+        if not self._resolution_seen and not any(char.isdigit() for char in self.model):
+            with self._model_lock:
+                body = self._infer_pinned_model(payload)
+                # Set only after the resolution is recorded, so a caller that
+                # skips the lock always sees the pinned model.
+                self._resolution_seen = True
+                return body
+        return self._infer_pinned_model(payload)
+
+    def _infer_pinned_model(self, payload: dict[str, Any]) -> dict[str, Any]:
+        sent_model = self._resolved_model or self.model
+        payload = {**payload, "model": sent_model}
+        body = self._inference(payload)
+        provider = _provider_for_model(self.model)
+
+        substitution = body.get("modelSubstitution")
+        if isinstance(substitution, dict):
+            # A substitution is resolved again by the gateway on every call, so
+            # it is recorded but never pinned here.
+            substituted = substitution.get("resolvedModel")
+            if isinstance(substituted, str) and substituted.strip():
+                self._check_resolved_model(substituted, provider)
+            self._model_substitution = dict(substitution)
+            reason = str(substitution.get("reason") or "substitution")
+            self._log_once(
+                ("substitution", sent_model, substituted, reason),
+                "AI model '%s' is now served as '%s' (%s). Update the strategy to a current model "
+                "or a family alias to remove this notice.",
+                substitution.get("requestedModel") or sent_model, substituted, reason,
+            )
+
+        resolved = body.get("resolvedModel")
+        if resolved is None:
+            # Older gateways omit this field, and a substitution never carries it.
+            return body
+        self._check_resolved_model(resolved, provider)
+        if resolved != self._resolved_model:
+            if resolved != _canonical_model(self.model, provider or ""):
+                self._log_once(
+                    ("resolved", self.model, resolved),
+                    "AI model '%s' resolved to '%s'.", self.model, resolved,
+                )
+            self._resolved_model = resolved
+        return body
+
+    @staticmethod
+    def _check_resolved_model(resolved: Any, provider: str | None) -> None:
+        # The gateway may choose any current model, but it must be a plain
+        # exact id from the provider the request was routed to.
+        if (
+            not isinstance(resolved, str) or not resolved.strip() or len(resolved) > 160
+            or "/" in resolved or is_model_alias(resolved)
+            or _provider_for_model(resolved) != provider
+        ):
+            raise ManagedAiGatewayError(
+                "Managed AI returned inconsistent model resolution; the decision cannot continue.",
+                code="protocol_integrity_error",
+            )
+
     async def generate_content_async(self, llm_request: Any, stream: bool = False):
         provider = _provider_for_model(self.model)
         if provider is None:
@@ -330,7 +452,7 @@ class BotSpotManagedLlm(BaseLlm):
             "model": self.model,
             "messages": _messages(llm_request),
             "tools": _tools(llm_request),
-            "maxOutputTokens": int(getattr(config, "max_output_tokens", None) or 16_384),
+            "maxOutputTokens": min(int(getattr(config, "max_output_tokens", None) or 16_384), 200_000),
         }
         continuation_id = getattr(llm_request, "previous_interaction_id", None)
         if continuation_id:
@@ -338,7 +460,9 @@ class BotSpotManagedLlm(BaseLlm):
         temperature = getattr(config, "temperature", None)
         if temperature is not None:
             payload["temperature"] = float(temperature)
-        body = await asyncio.to_thread(self._inference, payload)
+        if self._reasoning_effort is not None:
+            payload["reasoningEffort"] = self._reasoning_effort
+        body = await asyncio.to_thread(self._resolved_inference, payload)
 
         raw_parts = body.get("parts")
         if not isinstance(raw_parts, list) or not raw_parts:
@@ -365,9 +489,13 @@ class BotSpotManagedLlm(BaseLlm):
         )
 
 
-def managed_gateway_model(model: str) -> BotSpotManagedLlm:
+def managed_gateway_model(
+    model: str, *, reasoning_effort: str | None = None, model_request_timeout_seconds: float | None = 120
+) -> BotSpotManagedLlm:
     return BotSpotManagedLlm(
         model=model,
         gateway_url=str(os.environ["LUMIBOT_AI_GATEWAY_URL"]),
         access_token=str(os.environ["LUMIBOT_AI_GATEWAY_TOKEN"]),
+        reasoning_effort=reasoning_effort,
+        model_request_timeout_seconds=model_request_timeout_seconds,
     )

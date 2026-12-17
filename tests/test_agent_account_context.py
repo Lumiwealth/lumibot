@@ -9,6 +9,10 @@ from lumibot.components.agents.runtime import _wrap_tool_callable
 from lumibot.entities import Asset, Order, Position
 
 
+# Order explanations are now required; retain every existing readiness/risk assertion.
+ORDER_ACTION_REASON = 'After checking the current quote, account cash, positions and pending orders, take the requested action within the strategy risk budget. The evidence is limited to this fixture timestamp. Reconcile the broker response and remaining exposure before taking any further action.'
+
+
 class _Vars(dict):
     def set(self, key, value):
         self[key] = value
@@ -57,7 +61,7 @@ class _AccountStrategy:
             child_orders=[],
         )
 
-    def submit_order(self, order):
+    def submit_order(self, order, **kwargs):
         self.submitted_orders.append(order)
         return order
 
@@ -104,6 +108,21 @@ def _wrapped_tools(strategy, definitions, *, snapshot=None):
     }
     tools = [definition.binder(strategy, manager) for definition in definitions]
     return {tool.name: _wrap_tool_callable(tool, context) for tool in tools}, context
+
+
+def test_order_snapshots_preserve_package_membership_for_a_separately_listed_leg():
+    leg = Order('Test', Asset('XYZ'), 2, 'sell', identifier='child-1')
+    parent = Order('Test', Asset('XYZ', asset_type='multileg'), 2, 'sell',
+                   identifier='package-1', order_class=Order.OrderClass.MULTILEG,
+                   child_orders=[leg])
+    leg.parent_identifier = parent.identifier
+    child_payload = _order_to_dict(leg)
+    parent_payload = _order_to_dict(parent)
+    assert child_payload['parent_identifier'] == parent.identifier
+    assert parent_payload['legs'][0]['identifier'] == child_payload['identifier']
+    assert parent_payload['legs'][0]['parent_identifier'] == parent.identifier
+    standalone = _order_to_dict(Order('Test', Asset('XYZ'), 1, 'buy'))
+    assert 'parent_identifier' not in standalone
 
 
 def test_position_agent_projection_is_compact_and_omits_unknown_or_internal_fields():
@@ -416,7 +435,7 @@ def test_truncated_snapshot_and_incomplete_position_page_do_not_satisfy_order_re
     tools["orders_open_orders"]()
     tools["market_last_price"](symbol="QQQ", asset_type="stock")
 
-    blocked = tools["orders_submit_order"](
+    blocked = tools["orders_submit_order"](reason=ORDER_ACTION_REASON,
         symbol="QQQ",
         quantity=1,
         side="buy",
@@ -449,7 +468,7 @@ def test_contiguous_position_pages_and_open_orders_satisfy_order_readiness():
     tools["orders_open_orders"]()
     tools["market_last_price"](symbol="QQQ", asset_type="stock")
 
-    submitted = tools["orders_submit_order"](
+    submitted = tools["orders_submit_order"](reason=ORDER_ACTION_REASON,
         symbol="QQQ",
         quantity=1,
         side="buy",
@@ -481,7 +500,7 @@ def test_changed_position_membership_with_same_count_invalidates_paginated_readi
     tools["orders_open_orders"]()
     tools["market_last_price"](symbol="QQQ", asset_type="stock")
 
-    blocked = tools["orders_submit_order"](
+    blocked = tools["orders_submit_order"](reason=ORDER_ACTION_REASON,
         symbol="QQQ",
         quantity=1,
         side="buy",
@@ -493,3 +512,69 @@ def test_changed_position_membership_with_same_count_invalidates_paginated_readi
     assert blocked["tool_error"] is True
     assert "complete account_positions pagination" in blocked["error"]["message"]
     assert strategy.submitted_orders == []
+
+
+def test_order_agent_projection_reports_the_fill_price_once_filled():
+    # The agent prompt requires reporting actual fill prices after an order fills
+    # (CodeRabbit on PR #1180: orders_get_status exposed no fill price, so the
+    # agent could not honor it). Unfilled orders keep the compact shape.
+    short_put = _option_position(480, -1).asset
+    leg = Order("Test", short_put, 1, "sell_to_open", order_type="limit", limit_price=2.15)
+    assert "avg_fill_price" not in _order_to_dict(leg)
+
+    leg.avg_fill_price = 2.1
+    parent = Order(
+        "Test",
+        Asset("QQQ", asset_type=Asset.AssetType.MULTILEG),
+        1,
+        "buy",
+        order_type="limit",
+        limit_price=-1.05,
+        child_orders=[leg],
+    )
+    parent.avg_fill_price = -0.8
+
+    payload = _order_to_dict(parent)
+
+    assert payload["avg_fill_price"] == -0.8
+    assert payload["legs"][0]["avg_fill_price"] == 2.1
+
+
+class _CashLineStrategy(_AccountStrategy):
+    """Mirrors Strategy.get_positions: the quote-currency cash line is a tracked
+    position that only appears with include_cash_positions=True."""
+
+    quote_asset = Asset("USD", asset_type=Asset.AssetType.FOREX)
+
+    def __init__(self, positions=None):
+        super().__init__(positions=positions)
+        self._cash_line = Position("Test", self.quote_asset, Decimal("100000"))
+
+    def get_positions(self, include_cash_positions=False):
+        held = list(self._positions)
+        return held + [self._cash_line] if include_cash_positions else held
+
+
+def test_quote_cash_line_is_account_cash_not_a_position():
+    # Release evals (Dec 5 2026, 6 of 10 cases): the agent read "positions: none"
+    # beside "pos=1/1", said the account had no positions, and the judge failed it
+    # because the snapshot listed the 100,000 USD cash line as a position. Cash is
+    # already account.cash; Strategy.get_positions() excludes it by default.
+    eur = Position("Test", Asset("EUR", asset_type=Asset.AssetType.FOREX), Decimal("500"))
+    for held, expected in (([], []), ([eur], ["EUR"])):
+        strategy = _CashLineStrategy(positions=held)
+        strategy.is_backtesting = False
+        runtime = _CaptureRuntime()
+        agent = AgentManager(strategy).create(
+            name="cash_line", tools=[], include_builtin_tools=False, _runtime=runtime
+        )
+        agent.run(task_prompt="Inspect the account.")
+        context = runtime.requests[0].runtime_context
+        assert [p["asset"]["symbol"] for p in context["positions"]] == expected
+        assert context["account_snapshot"]["positions_total"] == len(expected)
+        assert context["account"]["cash"] == 100_000.0
+
+        tools, _ = _wrapped_tools(strategy, [BuiltinTools.account.positions()])
+        page = tools["account_positions"]()
+        assert page["total"] == len(expected)
+        assert [p["asset"]["symbol"] for p in page["positions"]] == expected

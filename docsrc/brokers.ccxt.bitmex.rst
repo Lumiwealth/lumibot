@@ -1,42 +1,71 @@
-BitMEX CCXT Configuration
-=========================
+:seo_title: BitMEX adapter status in LumiBot
 
-BitMEX has documented Lumibot CCXT examples, but it is not currently one of the
-global auto-detected credential paths. Use an explicit ``Ccxt`` config and
-validate exchange-specific behavior carefully.
+BitMEX adapter status
+=====================
 
-Status
-------
+.. meta::
+   :description: CCXT removed its BitMEX adapter. Check installed adapter availability and find current LumiBot crypto exchange guides.
 
-* **Live trading path:** explicit ``Ccxt`` config
-* **Credential style:** API key and secret
-* **Backtesting:** documented CCXT backtesting exchange id: ``bitmex``
-* **Asset class:** crypto derivatives exchange; verify product support before live use
+CCXT removed its ``bitmex`` adapter in its upstream
+`delisting change <https://github.com/ccxt/ccxt/pull/30612>`_.
+Current CCXT installations do not provide this adapter, so this page no longer
+offers connection or trading examples. The page stays at its existing URL for
+users following older links.
 
-Manual Config
--------------
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Frequently asked questions
+--------------------------
+
+Why is the BitMEX setup guide no longer here?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+CCXT removed the adapter from its distributed package. The preserved CCXT
+4.5.64 metadata describes an older installation. Instructions to install LumiBot and select
+``bitmex`` would no longer work with current CCXT.
+
+Can a current CCXT installation connect to BitMEX through LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. LumiBot's shared crypto broker needs an adapter supplied by the installed
+CCXT package. The upstream removal does not establish whether BitMEX's own
+services remain available; it means this CCXT connection is no longer provided.
+
+Does this documentation change disable an older installed adapter?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. LumiBot still discovers the adapters in the installed CCXT package and has
+no exchange allowlist. An older installation that includes ``bitmex`` keeps
+that runtime path. Adapter presence alone does not verify that the exchange's
+current API accepts its requests.
+
+The `earlier guide <https://github.com/Lumiwealth/lumibot/blob/71c21d231ee9a64170458b087a8076a24ead95f1/docsrc/brokers.ccxt.bitmex.rst>`_
+remains available as historical documentation for those installations.
+
+How do I check which adapters my installation provides?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This reads installed package metadata without connecting to an exchange:
 
 .. code-block:: python
 
-   from lumibot.brokers import Ccxt
+   import ccxt
 
-   BITMEX_CONFIG = {
-       "exchange_id": "bitmex",
-       "apiKey": "your_api_key",
-       "secret": "your_api_secret",
-       "margin": False,
-       "sandbox": False,
-   }
+   print(ccxt.__version__)
+   print("bitmex" in ccxt.exchanges)
+   print(ccxt.exchanges)
 
-   broker = Ccxt(BITMEX_CONFIG)
+Where can I find other crypto exchange guides?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Backtesting
------------
+See :doc:`brokers.crypto` for exchange guides and :doc:`brokers.ccxt` for the
+shared broker configuration. Each guide describes its exchange's credentials
+and supported market types.
 
-.. code-block:: bash
+Sources
+-------
 
-   export BACKTESTING_DATA_SOURCE=bitmex
-
-BitMEX products can involve leverage, contract multipliers, and derivative
-semantics that differ from spot crypto. Validate the exact asset, quantity,
-margin, and PnL behavior before live trading.
+* `CCXT BitMEX delisting change <https://github.com/ccxt/ccxt/pull/30612>`_
+  (reviewed 2026-11-01).
+* The `CCXT 4.5.64 facts snapshot <https://github.com/Lumiwealth/lumibot/blob/71c21d231ee9a64170458b087a8076a24ead95f1/docsrc/_data/ccxt_exchange_facts.json>`_
+  was generated 2026-10-23. It is historical metadata, not a current availability claim.

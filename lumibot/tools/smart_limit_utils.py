@@ -1,5 +1,35 @@
+import math
+import time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from typing import List, Optional
+
+
+def extended_session(order) -> bool:
+    params = getattr(order, "custom_params", None) or {}
+    return (str(params.get("support_trading_session") or "").upper() in {"ALL", "NIGHT"}
+            or params.get("extended_hours") is True)
+
+
+def usable_extended_quote(quote, *, last_only=False) -> bool:
+    """Validate the source time and price used, at both entry and replacement."""
+    def recent(stamp):
+        try:
+            return stamp.tzinfo is not None and 0 <= time.time() - stamp.timestamp() <= 60
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+            return False
+
+    stamp = getattr(quote, "timestamp", None)
+    bid, ask = getattr(quote, "bid", None), getattr(quote, "ask", None)
+    try:
+        if any(px is not None and (not math.isfinite(px) or px <= 0) for px in (bid, ask)):
+            return False
+        if bid is None or ask is None:
+            price = getattr(quote, "price", None)
+            trade_time = getattr(quote, "last_trade_time", stamp)
+            return bool(last_only and recent(trade_time) and price is not None and math.isfinite(price) and price > 0)
+        return bid <= ask and recent(getattr(quote, "quote_time", None) or stamp)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def infer_tick_size(bid: Optional[float], ask: Optional[float]) -> Optional[float]:

@@ -3,13 +3,34 @@
 Pandas (CSV or other data)
 ===================================
 
+.. meta::
+   :description: NOTE: Please ensure you have installed the latest lumibot version using pip install lumibot --upgrade before proceeding as there have been some major changes to the.
+
 **NOTE: Please ensure you have installed the latest lumibot version using ``pip install lumibot --upgrade`` before proceeding as there have been some major changes to the backtesting module in the latest version.**
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 **For most situations, you will want to use the Polygon backtester or the Yahoo backtester instead, they are much easier to use and get started with. The Pandas backtester is intended for advanced users who have their own data and want to use it with Lumibot.**
 
 Pandas backtester is named after the python dataframe library because the user must provide a strictly formatted dataframe. You can use any csv, parquet, database data, etc that you wish, but Lumibot will only accept one format of dataframe.
 
 Pandas backtester allows for intra-day and inter-day backtesting. Time frames for raw data are 1 minute and 1 day.
+
+Stock execution with a daily cadence
+-----------------------------------
+
+Stock market and limit orders use matching intraday bars when those bars are
+already loaded. A missing current bar leaves an order pending; a quote from the
+previous session cannot fill a newly submitted order. Historical daily research
+bars retain their normal completed-bar meaning.
+
+For daily-only stock data, a limit can execute against the current session open.
+While that session is forming, its future high and low cannot cause a fill. The
+full daily range becomes eligible at the known calendar close, including an
+early close. Before the open there is no executable daily aggregate. If the
+calendar close is unknown, the range is not assumed complete. These are OHLC
+simulation conventions; use finer data when intraday fill timing matters. This
+does not automatically download another data resolution.
 
 Additionally, with Pandas backtester, it is possible to backtest stocks, stock-like securities, futures contracts, crypto and FOREX.
 
@@ -34,6 +55,22 @@ Next, create your Strategy class as you normally would. You can use any of the b
 Lumibot will start trading at 0000 hrs for the first date and up to 2359 hrs for the last. This is considered to be in the default time zone of Lumibot unless changed. This is America/New York (aka: EST)
 
 Pandas backtester will receive a dataframe in the following format:
+
+You may also include ``dividend`` (cash per share) and ``stock_splits``
+(split ratio, such as ``2.0`` for a 2:1 split). Put each action on its recorded
+timestamp and use zero on rows without an action. During shared-index alignment,
+Pandas and Polars data objects preserve exact action timestamps and treat null
+events or inserted rows as zero. For example, adding Tuesday between a Monday
+dividend and a Wednesday bar leaves the dividend on Monday only. Duplicate
+timestamps retain the first input row. An action whose timestamp is absent from
+the requested index is not moved to another row by price-mark filling.
+
+If a nonzero action falls between the first and last retained timestamps but has
+no matching row, LumiBot warns once per data object. The message names the asset
+and affected columns. Check that your action timestamps match the alignment
+index. Actions outside this window, zero/null events and discarded duplicate
+rows do not trigger this warning.
+Warnings follow your normal logging settings.
 
 .. code-block:: python
 
@@ -215,7 +252,7 @@ If you prefer not to specify `backtesting_start` and `backtesting_end` in code, 
      - **Description**
      - **Example**
    * - IS_BACKTESTING
-     - (Optional) **"True"** to run in backtesting mode, **"False"** for live.
+     - (Optional) Read only by startup code that checks it. It does not change a ``backtest()`` call into a broker run; see :doc:`strategy_run_modes`.
      - False
    * - BACKTESTING_START
      - (Optional) Start date (YYYY-MM-DD).
@@ -252,3 +289,48 @@ Below is **the full code** that relies *entirely on environment variables*:
             PandasDataBacktesting,
             pandas_data=pandas_data
         )
+
+Frequently asked questions
+--------------------------
+
+How do I backtest with my own CSV data?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Load the file into a pandas DataFrame, wrap it in a ``Data`` object with its ``Asset`` and timestep, and put it in a ``pandas_data`` dictionary keyed by the asset. Then pass ``PandasDataBacktesting`` and ``pandas_data=pandas_data`` to ``run_backtest()``, as in the full example above.
+
+What columns does my DataFrame need?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+It needs ``open``, ``high``, ``low``, ``close`` and ``volume``. Upper case names such as ``Close`` are changed to lower case for you. The index should be the date and time. If it is not, LumiBot looks for a column named ``datetime``, ``date``, ``timestamp`` or ``time`` and uses that as the index.
+
+What timezone should my data use?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If your timestamps have no timezone, LumiBot treats them as America/New_York time. If they have a timezone, LumiBot converts them to America/New_York. You can also pass ``timezone=...`` to ``Data`` to set the timezone of naive timestamps.
+
+Which timesteps does the Pandas backtester support?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``timestep="minute"`` for minute bars or ``timestep="day"`` for daily bars. The ``Data`` class also accepts ``"hour"``. The timestep must match the bars in your file.
+
+Which assets can I backtest with my own data?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Stocks and stock-like securities, futures, crypto and forex. You must create an ``Asset`` for each data set. For crypto, also pass a ``quote`` asset (for example USD) to ``Data``, or LumiBot raises an error.
+
+Can I load data from Parquet or a database instead of CSV?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Any source works as long as you end up with a DataFrame in the format above. CSV is just the most common starting point.
+
+Can I select the Pandas backtester with BACKTESTING_DATA_SOURCE?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. Pass ``PandasDataBacktesting`` in your code instead. If ``BACKTESTING_DATA_SOURCE`` names a single other source, it wins over the class in your code, so leave it unset (or set it to ``none``) when you use your own data.
+
+If ``BACKTESTING_DATA_SOURCE`` is a routing map (JSON such as ``{"default": "ibkr", "stock": "ibkr"}``), the assets you pass in ``pandas_data`` still come only from your own data: prices, history and fills for those assets never go to a provider. Any other asset the strategy asks for follows the map. The run's ``data_provenance.json`` lists your assets with the vendor ``your_own_data`` so you can confirm where the prices came from.
+
+How are option expirations handled with my own data?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Equity and ETF options settle physically, index options settle in cash at intrinsic value, and out of the money contracts expire. The trade files mark these events as ``assigned``, ``exercised``, ``cash_settled`` or ``expired``.

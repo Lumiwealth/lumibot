@@ -20,6 +20,8 @@ class TestBitunixBroker(unittest.TestCase):
         }
         # Mock the BitUnixClient to prevent actual API calls
         self.mock_bitunix_client = MagicMock(spec=BitUnixClient)
+        self.mock_bitunix_client.get_position_mode.return_value = {
+            "code": 0, "data": {"positionMode": "HEDGE"}}
         # Submission now validates exchange rules before sending an order; keep the
         # existing broker lifecycle assertions exercising their original API paths.
         self.mock_bitunix_client.get_trading_pairs.return_value = {
@@ -28,6 +30,56 @@ class TestBitunixBroker(unittest.TestCase):
                       "quotePrecision": 1, "minTradeVolume": "0.0001"}],
         }
 
+    def _stop_stream_after_test(self, broker):
+        """Stop the polling thread a default Bitunix broker starts, when the test ends.
+
+        Those threads outlived the tests and kept polling. Since 4.5.92 a failed
+        position snapshot logs an ERROR on every poll, which leaked into later tests
+        that assert no ERROR records (test_cloud_update_warning, CI unit shard 3).
+        """
+        stream = getattr(broker, "stream", None)
+        if stream is not None and hasattr(stream, "stop"):
+            self.addCleanup(stream.stop)
+        return broker
+
+    @patch("lumibot.brokers.bitunix.BitUnixClient")
+    @patch("lumibot.brokers.bitunix.BitunixData")
+    def test_polling_cumulative_partial_fills_and_missing_orders(self, MockData, MockClient):
+        MockClient.return_value = self.mock_bitunix_client
+        MockData.return_value.client_symbols = set()
+        broker = Bitunix(self.config, connect_stream=False)
+        broker._strategy_name = 'neutral'
+        broker.sync_positions = MagicMock()
+        broker.stream = broker._get_stream_object()
+        broker._register_stream_events()
+        order = Order('neutral', Asset('BTCUSDT', Asset.AssetType.CRYPTO_FUTURE), 10, 'buy', identifier='synthetic-poll')
+        broker._process_new_order(order)
+        subscriber = SimpleNamespace(name='neutral', PARTIALLY_FILLED_ORDER=broker.PARTIALLY_FILLED_ORDER,
+                                     FILLED_ORDER=broker.FILLED_ORDER, add_event=MagicMock())
+        broker._add_subscriber(subscriber)
+        lock_states = []
+        subscriber.add_event.side_effect = lambda *_: lock_states.append(broker._lock._is_owned())
+        def drain():
+            while not broker.stream._queue.empty():
+                event, payload = broker.stream._queue.get_nowait()
+                broker.stream._process_queue_event(event, payload)
+                broker.stream._queue.task_done()
+        for filled, expected in [(2, 2), (5, 5), (5, 5), (2, 5), (10, 10)]:
+            raw = {'orderId': 'synthetic-poll', 'symbol': 'BTCUSDT', 'status': 'FILLED' if filled == 10 else 'PARTIALLY_FILLED',
+                   'side': 'BUY', 'orderType': 'MARKET', 'qty': '10', 'tradeQty': str(filled), 'avgPrice': '100', 'leverage': '1'}
+            broker._pull_broker_all_orders = lambda: [raw]
+            broker.do_polling()
+            drain()
+            self.assertEqual(sum(t.quantity for t in order.transactions), expected)
+        self.assertEqual(lock_states, [False, False, False])
+        other = Order('neutral', Asset('BTCUSDT', Asset.AssetType.CRYPTO_FUTURE), 1, 'buy', identifier='synthetic-missing')
+        broker._process_new_order(other)
+        broker._pull_broker_all_orders = lambda: []
+        self.mock_bitunix_client.get_order_detail.return_value = {'code': 0, 'data': None}
+        broker.do_polling()
+        drain()
+        self.assertTrue(other.is_active(), 'An incomplete order list is not cancellation evidence')
+
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
     def test_initialization_success(self, MockBitunixData, MockBitUnixClientInstance):
@@ -35,7 +87,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
         self.assertIsNotNone(broker.api)
         self.assertEqual(broker.api, self.mock_bitunix_client)
         MockBitUnixClientInstance.assert_called_once_with(api_key="test_api_key", secret_key="test_api_secret")
@@ -43,7 +95,7 @@ class TestBitunixBroker(unittest.TestCase):
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
-    def test_submit_order_initializes_position_mode_once(self, MockBitunixData, MockBitUnixClientInstance):
+    def test_submit_order_reads_current_position_mode_without_changing_it(self, MockBitunixData, MockBitUnixClientInstance):
         MockBitUnixClientInstance.return_value = self.mock_bitunix_client
         self.mock_bitunix_client.change_position_mode.return_value = {
             "code": 0,
@@ -64,7 +116,10 @@ class TestBitunixBroker(unittest.TestCase):
         second_order = Order("test_strategy", Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE), Decimal("0.2"))
         broker._submit_order(second_order)
 
-        self.mock_bitunix_client.change_position_mode.assert_called_once_with("HEDGE")
+        # Account mode is explicitly caller-controlled. Refresh the read for
+        # each order so a manual mode change cannot leave a stale translator.
+        self.mock_bitunix_client.change_position_mode.assert_not_called()
+        self.assertEqual(self.mock_bitunix_client.get_position_mode.call_count, 2)
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
@@ -90,23 +145,22 @@ class TestBitunixBroker(unittest.TestCase):
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
-    def test_position_mode_initialization_retries_after_failure(self, MockBitunixData, MockBitUnixClientInstance):
+    def test_position_mode_read_retries_after_failure(self, MockBitunixData, MockBitUnixClientInstance):
         MockBitUnixClientInstance.return_value = self.mock_bitunix_client
-        self.mock_bitunix_client.change_position_mode.side_effect = [
+        self.mock_bitunix_client.get_position_mode.side_effect = [
             RuntimeError("temporary"),
-            {"code": 0, "data": [{"positionMode": "HEDGE"}]},
+            {"code": 0, "data": {"positionMode": "HEDGE"}},
         ]
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
         broker = Bitunix(self.config, connect_stream=False)
 
-        broker._ensure_position_mode_initialized()
-        self.assertFalse(broker._position_mode_initialized)
-
-        broker._ensure_position_mode_initialized()
-        self.assertTrue(broker._position_mode_initialized)
-        self.assertEqual(self.mock_bitunix_client.change_position_mode.call_count, 2)
+        with self.assertRaises(LumibotBrokerAPIError):
+            broker._read_position_mode()
+        self.assertEqual(broker._read_position_mode(), "HEDGE")
+        self.assertEqual(self.mock_bitunix_client.get_position_mode.call_count, 2)
+        self.mock_bitunix_client.change_position_mode.assert_not_called()
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
@@ -126,6 +180,58 @@ class TestBitunixBroker(unittest.TestCase):
             endpoint="/api/v1/futures/trade/cancel_orders",
             json_body={"symbol": "BTCUSDT", "orderList": ["2048802184602955776"]},
         )
+
+    def test_client_sign_never_logs_secret_or_api_key(self):
+        """Signing at DEBUG level must not write the secret key or API key to any log record.
+
+        The signature itself follows Bitunix's required double SHA-256 scheme, so this test
+        also pins that algorithm: sign = SHA256(SHA256(nonce + ts + apiKey + qp + body) + secret).
+        """
+        import hashlib
+        import json
+        import logging
+
+        api_key = "FAKE-BITUNIX-API-KEY-7c1d"
+        secret_key = "FAKE-BITUNIX-SECRET-9f3e2a"
+        client = BitUnixClient(api_key=api_key, secret_key=secret_key)
+
+        records = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = _Capture(level=logging.DEBUG)
+        module_logger = logging.getLogger("test_bitunix_sign_capture")
+        module_logger.setLevel(logging.DEBUG)
+        module_logger.propagate = False
+        module_logger.addHandler(handler)
+        root_logger = logging.getLogger()
+        previous_root_level = root_logger.level
+        root_logger.setLevel(logging.DEBUG)
+        root_logger.addHandler(handler)
+        try:
+            with patch("lumibot.tools.bitunix_helpers.logger", module_logger):
+                params = {"symbol": "BTCUSDT", "marginCoin": "USDT"}
+                body = {"side": "BUY", "qty": "0.01"}
+                signature = client._sign(params, body, nonce="abc123nonce", timestamp="1700000000000")
+        finally:
+            module_logger.removeHandler(handler)
+            root_logger.removeHandler(handler)
+            root_logger.setLevel(previous_root_level)
+
+        qp = "marginCoinUSDTsymbolBTCUSDT"
+        body_str = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(("abc123nonce" + "1700000000000" + api_key + qp + body_str).encode("utf-8")).hexdigest()
+        expected = hashlib.sha256((digest + secret_key).encode("utf-8")).hexdigest()
+        self.assertEqual(signature, expected)
+
+        for record in records:
+            text = record.getMessage()
+            self.assertNotIn(secret_key, text)
+            self.assertNotIn(api_key, text)
+            self.assertNotIn(digest, text)
+            self.assertNotIn(signature, text)
 
     def test_client_cancel_order_accepts_order_object(self):
         client = BitUnixClient(api_key="test_api_key", secret_key="test_api_secret")
@@ -149,7 +255,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
         broker._process_trade_event = MagicMock()
         asset = Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE)
         order = Order("test_strategy", asset, Decimal("0.1"))
@@ -170,7 +276,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
         mock_strategy = MagicMock()
         mock_strategy.name = "test_strategy"
 
@@ -209,7 +315,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
         mock_strategy = MagicMock()
         mock_strategy.name = "test_strategy"
 
@@ -250,9 +356,9 @@ class TestBitunixBroker(unittest.TestCase):
         self.assertEqual(broker._map_status_from_bitunix("FILLED"), Order.OrderStatus.FILLED)
         self.assertEqual(broker._map_status_from_bitunix("CANCELED"), Order.OrderStatus.CANCELED)
         self.assertEqual(broker._map_status_from_bitunix("REJECTED"), Order.OrderStatus.ERROR)
-        self.assertEqual(broker._map_status_from_bitunix("EXPIRED"), Order.OrderStatus.CANCELED)
-        self.assertEqual(broker._map_status_from_bitunix("PENDING_CANCEL"), Order.OrderStatus.CANCELED)
-        self.assertEqual(broker._map_status_from_bitunix("UNKNOWN_STATUS"), Order.OrderStatus.ERROR) # Test default
+        self.assertEqual(broker._map_status_from_bitunix("EXPIRED"), Order.OrderStatus.EXPIRED)
+        self.assertEqual(broker._map_status_from_bitunix("PENDING_CANCEL"), Order.OrderStatus.CANCELLING)
+        self.assertEqual(broker._map_status_from_bitunix("UNKNOWN_STATUS"), Order.OrderStatus.UNKNOWN) # Test default
 
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
@@ -262,7 +368,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
 
         raw_order_data = {
             "orderId": "98765",
@@ -298,7 +404,7 @@ class TestBitunixBroker(unittest.TestCase):
         mock_data_source = MockBitunixData.return_value
         mock_data_source.client_symbols = set()
 
-        broker = Bitunix(self.config)
+        broker = self._stop_stream_after_test(Bitunix(self.config))
 
         # Test all supported timesteps
         self.assertEqual(broker._parse_source_timestep("1m"), "1m")

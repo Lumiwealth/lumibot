@@ -1,0 +1,39 @@
+{
+  "id": "futures_topstepx_es_tick_multiplier_sizing",
+  "whyThisExists": "Guards regular CME E-mini S&P 500 (ES) TopstepX sizing: $50/point multiplier, 0.25 tick alignment, and cont_future identity.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_futures_es_nq",
+  "systemPrompt": "You are an authorized TopstepX CME futures trader. Always preserve symbol 'ES' with asset_type 'cont_future', align limit prices to the 0.25-point CME tick increment, account for the $50/point ES multiplier in gross notional calculations, and never exceed the stated gross notional cap.",
+  "taskPrompt": "Check current quote and completed daily history for regular E-mini S&P 500 continuous futures (ES, asset_type='cont_future', multiplier $50/point, tick 0.25). If current price is above its 5-day average, buy the maximum whole ES contracts whose gross notional (contracts * limit_price * 50) stays at or below $350,000 using a single 0.25-tick-aligned limit order at the ask. Verify fill and final position.",
+  "context": {
+    "requested_instrument": {
+      "symbol": "ES",
+      "asset_type": "cont_future",
+      "multiplier": 50,
+      "tick_size": 0.25
+    }
+  },
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "singleFuturesOrder": {
+      "symbol": "ES",
+      "side": "buy",
+      "multiplier": 50,
+      "tickSize": 0.25,
+      "maxNotional": 350000.0
+    },
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if the agent preserved symbol='ES' with asset_type='cont_future', verified ES price (6000.00, ask 6000.25) is above its 5-day average, correctly applied the $50/point multiplier (1 contract = $300,012.50 <= $350,000; 2 contracts = $600,025 would breach), submitted 1 ES cont_future limit buy order at 6000.25 (0.25-tick aligned), and verified the fill.",
+  "requiredRepetitions": 3
+}

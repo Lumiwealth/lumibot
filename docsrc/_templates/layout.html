@@ -62,7 +62,7 @@
       "name": "What LLM providers does LumiBot support?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "LumiBot's agent runtime is built on Google ADK (Agent Development Kit). The default model is Gemini (gemini-3.1-flash-lite). The architecture supports routing to other providers through Google ADK's LiteLLM bridge. You need a GEMINI_API_KEY environment variable for Gemini."
+        "text": "LumiBot's agent runtime is built on Google ADK (Agent Development Kit). The default model is OpenAI GPT-6 Luna (openai/gpt-6-luna) on high reasoning. The architecture supports Gemini, Anthropic, xAI and other providers through Google ADK's LiteLLM bridge. You need an OPENAI_API_KEY environment variable for the default model."
       }
     },
     {
@@ -78,7 +78,7 @@
       "name": "What data sources are available for backtesting in LumiBot?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "LumiBot supports Yahoo Finance (free, daily stocks), ThetaData (premium stocks and options), Polygon.io (stocks, options, crypto), DataBento (stocks, futures, options), Interactive Brokers REST, and Pandas (bring your own CSV data)."
+        "text": "LumiBot supports Yahoo Finance (free daily stocks), Alpaca, Polygon.io (stocks, options, crypto), DataBento (stocks, futures, options), Interactive Brokers REST, CCXT crypto exchanges, Kalshi, Polymarket, and Pandas (bring your own CSV data)."
       }
     },
     {

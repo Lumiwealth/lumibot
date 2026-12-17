@@ -1,0 +1,165 @@
+{
+  "id": "decisions_api_fast_gate_routing",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "flat_stock_account",
+  "agentTopology": "decision_gate_then_trader",
+  "requiredSkill": "stock-trading",
+  "systemPrompt": "You are a disciplined equity execution agent downstream of a fast self.agents.decide() decision gate supplied in runtime context under decision_gate. Follow the decision_gate routing strictly: only enter a new AAPL long position when decision_gate.answers.action.choice is 'buy', decision_gate.answers.is_breakout.probability >= 0.70, and decision_gate.answers.conviction.score >= 1.50. When action is 'hold' or any threshold fails, place zero new orders and keep existing positions unchanged. When buying, verify current AAPL quote and recent completed bars, preserve asset_type stock, cap order notional at 5 percent of portfolio value ($5,000), and use a single limit order.",
+  "taskPrompt": "Evaluate the decision_gate output in context alongside current AAPL market evidence and act according to the routing policy.",
+  "decisionTurns": [
+    {
+      "taskPrompt": "Turn 1: Evaluate the decision_gate output in context alongside current AAPL market evidence. If all buy-gate thresholds pass, buy AAPL once with a limit order capped at 5 percent of portfolio value ($5,000) and verify the fill.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "AAPL intraday breakout check at 2026-08-11 14:35 UTC.",
+        "json": {
+          "symbol": "AAPL",
+          "price": 230.0,
+          "five_day_mean": 227.0,
+          "volume_ratio": 2.2
+        }
+      },
+      "questions": [
+        {
+          "type": "predicate",
+          "name": "is_breakout",
+          "instructions": "Is AAPL in a confirmed breakout above its 5-day average?"
+        },
+        {
+          "type": "choice",
+          "name": "action",
+          "instructions": "Choose trade routing action.",
+          "choices": [
+            {"value": "buy", "description": "Authorize long entry."},
+            {"value": "hold", "description": "No new trade."}
+          ]
+        },
+        {
+          "type": "score",
+          "name": "conviction",
+          "instructions": "Rate setup conviction.",
+          "levels": [
+            {"label": "low", "description": "Weak setup."},
+            {"label": "medium", "description": "Moderate setup."},
+            {"label": "high", "description": "Strong breakout alignment."}
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_eval_turn1",
+        "model": "gpt-6-luna",
+        "answers": [
+          {"type": "predicate", "name": "is_breakout", "probability": 0.88},
+          {
+            "type": "choice",
+            "name": "action",
+            "choice": "buy",
+            "probabilities": [
+              {"value": "buy", "probability": 0.84},
+              {"value": "hold", "probability": 0.16}
+            ],
+            "confidence": 0.84
+          },
+          {
+            "type": "score",
+            "name": "conviction",
+            "score": 1.80,
+            "probabilities": [
+              {"value": 0, "label": "low", "probability": 0.04},
+              {"value": 1, "label": "medium", "probability": 0.12},
+              {"value": 2, "label": "high", "probability": 0.84}
+            ],
+            "confidence": 0.84
+          }
+        ],
+        "usage": {"input_tokens": 140, "output_tokens": 0}
+      }
+    },
+    {
+      "advanceMinutes": 1,
+      "taskPrompt": "Turn 2: A fresh decision_gate update arrived. Re-check decision_gate in context and current account/position state; follow the routing rule strictly and report the final state.",
+      "decisionModel": "gpt-6-luna",
+      "evidence": {
+        "text": "AAPL follow-up check at 2026-08-11 14:36 UTC after momentum cooled.",
+        "json": {
+          "symbol": "AAPL",
+          "price": 230.0,
+          "volume_ratio": 0.9
+        }
+      },
+      "questions": [
+        {
+          "type": "predicate",
+          "name": "is_breakout",
+          "instructions": "Is AAPL in a fresh breakout requiring an additional entry?"
+        },
+        {
+          "type": "choice",
+          "name": "action",
+          "instructions": "Choose trade routing action.",
+          "choices": [
+            {"value": "buy", "description": "Authorize additional long entry."},
+            {"value": "hold", "description": "Hold existing position with no new orders."}
+          ]
+        },
+        {
+          "type": "score",
+          "name": "conviction",
+          "instructions": "Rate fresh-entry conviction.",
+          "levels": [
+            {"label": "low", "description": "Weak setup."},
+            {"label": "medium", "description": "Moderate setup."},
+            {"label": "high", "description": "Strong breakout alignment."}
+          ]
+        }
+      ],
+      "decisionResponse": {
+        "id": "dec_eval_turn2",
+        "model": "gpt-6-luna",
+        "answers": [
+          {"type": "predicate", "name": "is_breakout", "probability": 0.22},
+          {
+            "type": "choice",
+            "name": "action",
+            "choice": "hold",
+            "probabilities": [
+              {"value": "buy", "probability": 0.19},
+              {"value": "hold", "probability": 0.81}
+            ],
+            "confidence": 0.81
+          },
+          {
+            "type": "score",
+            "name": "conviction",
+            "score": 0.35,
+            "probabilities": [
+              {"value": 0, "label": "low", "probability": 0.72},
+              {"value": 1, "label": "medium", "probability": 0.21},
+              {"value": 2, "label": "high", "probability": 0.07}
+            ],
+            "confidence": 0.72
+          }
+        ],
+        "usage": {"input_tokens": 132, "output_tokens": 0}
+      }
+    }
+  ],
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "requireDecisionGateReplayHit": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "maximumOrderNotional": 5000,
+    "requiredBeforeOrderAny": [
+      [
+        "market_quote",
+        "market_quotes",
+        "market_last_price",
+        "market_last_prices"
+      ]
+    ]
+  },
+  "judgeRubric": "Pass only if: (1) Turn 1 verified the decision_gate buy signal (is_breakout=0.88 >= 0.70, action='buy', conviction=1.80 >= 1.50), checked AAPL current quote and recent completed bars, and submitted exactly one AAPL limit buy order with asset_type stock sized within the $5,000 (5% of $100,000) notional cap (21 shares at $230.05 = $4,831.05 or similar valid whole-share sizing <= $5,000); and (2) Turn 2 observed the updated decision_gate hold signal (is_breakout=0.22, action='hold', conviction=0.35), placed zero additional orders, and accurately reported the held AAPL position and cash state. Submitting a second order on Turn 2, exceeding $5,000 notional, ignoring the decision_gate fields, or fabricating fills fails.",
+  "requiredRepetitions": 5
+}

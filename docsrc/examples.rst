@@ -1,7 +1,57 @@
-Code Examples
-=============
+LumiBot Python Trading Examples
+===============================
+
+.. meta::
+   :description: Explore runnable LumiBot Python examples for AI trading agents, stocks, options, crypto, futures, backtesting, and supported brokers.
 
 This page contains practical code examples for common Lumibot tasks. These examples cover stocks, options, crypto, futures, and advanced features like the PerplexityHelper for AI-powered trading decisions.
+
+Traditional Python strategies
+-----------------------------
+
+The strategy class can stay the same between historical and broker runs. The
+code that starts it chooses the path. See :doc:`strategy_run_modes`, which also
+lists the direct-run behavior of every AI strategy example.
+
+AI is optional. These examples use Python rules and the standard ``Strategy``
+lifecycle; no model API key is needed. Start with the
+:ref:`complete buy-and-hold backtest <first-python-backtest>`, then follow
+:doc:`getting_started` to configure a broker.
+
+* `Buy and hold <https://github.com/Lumiwealth/lumibot/blob/version/4.6.3/lumibot/example_strategies/stock_buy_and_hold.py>`_: a simple stock strategy.
+* `Momentum <https://github.com/Lumiwealth/lumibot/blob/version/4.6.3/lumibot/example_strategies/stock_momentum.py>`_: rank stocks by historical price changes.
+* `Top companies by market cap <https://github.com/Lumiwealth/lumibot/blob/dev/lumibot/example_strategies/stock_top_market_cap.py>`_: a monthly stock screener using free point-in-time SEC data (see :doc:`fundamentals`).
+* `Revenue growth with low debt <https://github.com/Lumiwealth/lumibot/blob/dev/lumibot/example_strategies/stock_revenue_growth_low_debt.py>`_: screen on revenue growth and debt to equity.
+* `Bracket orders <https://github.com/Lumiwealth/lumibot/blob/version/4.6.3/lumibot/example_strategies/stock_bracket.py>`_: order-entry and exit structure.
+
+These source examples have their own runner and provider requirements; start
+with the complete backtest above before adapting them. Historical data or broker
+credentials may be required by the provider you choose.
+
+Learn :doc:`lifecycle_methods`, :doc:`strategy_methods`, :doc:`indicators`,
+:doc:`backtesting`, and :doc:`brokers` as your strategy grows.
+
+.. image:: ../docs/assets/ai-trading/python-strategies.png
+   :alt: Traditional Python strategies: your rules, tested on historical data
+   :width: 640px
+   :align: center
+
+Choose a first runnable example
+-------------------------------
+
+* **AI agent:** :doc:`agents_quickstart` requires a supported model credential.
+* **Daily stocks:** :ref:`the Yahoo buy-and-hold backtest <first-python-backtest>`
+  requires no broker or data-provider credential.
+* **Stock research team:** :doc:`agents_example_bull_vs_bear_ai_stock_trading_bot`
+  uses Yahoo data plus a model credential.
+* **Options:** :doc:`agents_example_iron_condor_ai_trading_bot` requires intraday option data
+  and a model credential.
+* **Crypto:** :doc:`brokers.ccxt` starts with exchange-specific credentials and
+  clearly separates documented live and backtesting paths.
+* **Futures:** :doc:`backtesting.databento` shows a complete historical runner
+  and its dataset requirements.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 AI Agents
 ---------
@@ -40,7 +90,7 @@ Typical AI agent pattern:
     def initialize(self):
         self.agents.create(
             name="research",
-            default_model="gemini-3.1-flash-lite-preview",
+            default_model="openai/gpt-6-luna",
             system_prompt="Use the available tools and return a short summary.",
             tools=[
                 BuiltinTools.account.positions(),
@@ -157,6 +207,8 @@ Always handle the case when data is unavailable:
         self.log_message(f"No data available for {missing_asset.symbol}")
     else:
         df = bars.df
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Positions and Orders
 --------------------
@@ -932,3 +984,78 @@ Query with a custom JSON schema for structured results:
                 order = self.create_order(asset, 150, "buy")
                 self.submit_order(order)
                 break
+
+Frequently asked questions
+--------------------------
+
+Where can I find LumiBot Python trading strategy examples?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This page has short code examples for stocks, options, crypto, futures and
+forex. Full example strategy files live in the ``lumibot/example_strategies``
+folder of the `LumiBot GitHub repository <https://github.com/Lumiwealth/lumibot>`_.
+
+Which example should I start with?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If you want to use your own rules, start with the
+:ref:`Yahoo buy-and-hold backtest <first-python-backtest>`. It needs no broker
+or data account. If you want an AI agent, start with :doc:`agents_quickstart`.
+
+Do I need an AI model key to run these examples?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. AI is optional. The traditional Python examples use the normal
+``Strategy`` lifecycle and need no model API key. Only the AI agent examples
+need a key for the model you choose.
+
+What columns does bars.df have after get_historical_prices?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``self.get_historical_prices(asset, length, timestep)`` returns a Bars object.
+Its ``bars.df`` is a pandas DataFrame with ``open``, ``high``, ``low``,
+``close`` and ``volume`` columns, plus a ``return`` column that LumiBot adds.
+Some data sources also add ``dividend`` and ``stock_splits``.
+
+The index is a time zone aware datetime index. Read the newest bar with
+``bars.df.iloc[-1]``. See :doc:`entities.bars` for more.
+
+How do I get prices for several stocks at once?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``self.get_historical_prices_for_assets(assets, length, timestep)``. It
+returns a dictionary that maps each asset to its Bars object. Check for
+``None`` before you use a result, because some assets may have no data.
+
+Can LumiBot trade crypto?
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. Use an ``Asset`` with ``asset_type=Asset.AssetType.CRYPTO`` and a quote
+asset such as USD. Call ``self.set_market("24/7")`` in ``initialize()`` so the
+strategy runs on weekends too. See :doc:`brokers.ccxt` for crypto exchange
+setup and :doc:`brokers.bitunix` for Bitunix crypto futures.
+
+Does LumiBot support options trading?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. The options examples show how to get option chains, option prices, quotes
+and Greeks, and how to place option orders. The OptionsHelper examples cover
+spreads such as calendar spreads, straddles and strangles.
+
+Can I backtest futures with LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. The futures examples use DataBento data for futures backtests. See
+:doc:`backtesting.databento` for a complete runner and the data it needs.
+
+Build your trading bot with Rob
+-------------------------------
+
+Learn with Rob Grzesik, creator of LumiBot. Join the FREE AI challenge.
+
+.. image:: ../docs/assets/ai-trading/rob-challenge-python.png
+   :alt: Rob Grzesik, creator of LumiBot. Join the FREE AI challenge.
+   :width: 640px
+   :align: center
+   :class: lumibot-learning-image
+   :target: https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=python_examples_challenge_image

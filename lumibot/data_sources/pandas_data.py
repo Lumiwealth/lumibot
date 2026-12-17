@@ -42,6 +42,11 @@ class PandasData(DataSourceBacktesting):
         self.option_quote_fallback_allowed = allow_option_quote_fallback
         self.name = "pandas"
         self.pandas_data = self._set_pandas_data_keys(pandas_data)
+        # Supplied Data objects already specify their bar frequency. A daily
+        # strategy must not relabel their minute index as daily observations.
+        # Routed providers can still declare their own cadence policy.
+        if not hasattr(self, "_timestep_explicit"):
+            self._timestep_explicit = bool(self.pandas_data)
         self.auto_adjust = auto_adjust
         self._data_store = self.pandas_data
         self._date_index = None
@@ -336,6 +341,7 @@ class PandasData(DataSourceBacktesting):
             A Quote object with the quote information.
         """
         from lumibot.entities import Quote
+        from lumibot.entities.quote import _source_timestamp
 
         # Takes an asset and returns the last known price
         tuple_to_find = self.find_asset_in_data_store(asset, quote)
@@ -378,6 +384,8 @@ class PandasData(DataSourceBacktesting):
                 timestamp=dt,
                 bid_size=ohlcv_bid_ask_dict.get('bid_size'),
                 ask_size=ohlcv_bid_ask_dict.get('ask_size'),
+                bid_time=_source_timestamp(ohlcv_bid_ask_dict.get('last_bid_time')),
+                ask_time=_source_timestamp(ohlcv_bid_ask_dict.get('last_ask_time')),
                 raw_data=ohlcv_bid_ask_dict
             )
         else:
@@ -468,6 +476,16 @@ class PandasData(DataSourceBacktesting):
             return data_ts == requested_unit
 
         candidates = []
+
+        # Instrument prices retain their own quote currency even when a
+        # perpetual settles or the strategy reports in a different currency.
+        spec = getattr(asset_lookup, "contract_spec", None)
+        if requested_asset_type == "crypto_future" and spec is not None:
+            instrument_quote = Asset(spec.quote, "crypto")
+            if timestep is not None:
+                candidates.append((asset_lookup, instrument_quote, timestep))
+                candidates.append((asset_lookup, instrument_quote, normalized_key))
+            candidates.append((asset_lookup, instrument_quote))
 
         if timestep is not None:
             base_quote = quote_lookup if quote_lookup is not None else _USD_FOREX

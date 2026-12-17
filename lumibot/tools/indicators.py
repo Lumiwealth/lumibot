@@ -9,15 +9,43 @@ from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 import numpy as np
-import plotly.graph_objects as go
 import pytz
-import quantstats_lumi as qs
-from plotly.subplots import make_subplots
+from lumibot._lazy_imports import LazyModule, lazy_class
 
 from ..constants import LUMIBOT_DEFAULT_TIMEZONE
 from lumibot.tools import to_datetime_aware
 
-from .yahoo_helper import YahooHelper as yh
+go = LazyModule("plotly.graph_objects")
+qs = LazyModule("quantstats_lumi")
+yh = lazy_class("lumibot.tools.yahoo_helper", "YahooHelper")
+
+
+def _plotly_x_values(index):
+    """Time labels for a plotly trace, encoded once.
+
+    plotly stores a timezone-aware time index as an object array of Timestamps and deep-copies
+    it for every trace, which dominated trades.html on long minute backtests. This returns the
+    exact strings plotly would write, made by plotly's own encoder, as a numpy string array, so
+    the HTML is the same and the copies are cheap. Falls back to the index if plotly changes.
+    """
+    try:
+        import plotly.io as pio
+        from _plotly_utils.basevalidators import copy_to_readonly_numpy_array
+
+        encoded = json.loads(pio.json.to_json_plotly(copy_to_readonly_numpy_array(index)))
+        if not isinstance(encoded, list) or len(encoded) != len(index):
+            return index
+        if not all(isinstance(value, str) for value in encoded):
+            return index
+        return np.array(encoded)
+    except Exception:
+        return index
+
+
+def make_subplots(*args, **kwargs):
+    from plotly.subplots import make_subplots as implementation
+
+    return implementation(*args, **kwargs)
 
 from lumibot.tools.lumibot_logger import get_logger
 from lumibot.tools.parquet_utils import (
@@ -502,14 +530,16 @@ def max_drawdown(_df):
     The dataframe _df must include a column "return" that
     has the return for that time period (eg. daily)
     """
-    if _df.shape[0] == 1:
-        return {"drawdown": 0, "date": _df.index[0]}
     df = _df.copy()
     df = df.sort_index(ascending=True)
     df["cum_return"] = (1 + df["return"]).cumprod()
-    df["cum_return_max"] = df["cum_return"].cummax()
+    # Initial capital is the first high-water mark even when the first
+    # recorded period is a loss (for example, initial trading costs).
+    df["cum_return_max"] = df["cum_return"].cummax().clip(lower=1.0)
     df["drawdown"] = df["cum_return_max"] - df["cum_return"]
     df["drawdown_pct"] = df["drawdown"] / df["cum_return_max"]
+    if not df["drawdown_pct"].notna().any():
+        return {"drawdown": 0, "date": df.index[0]}
 
     drawdown = df["drawdown_pct"].max()
     if math.isnan(drawdown):
@@ -562,6 +592,67 @@ def performance(_df, risk_free, prefix=""):
     print(f"{prefix} Sharpe {sharpe_adj:0.2f}")
     print(f"{prefix} Max Drawdown {maxdown_adj['drawdown']*100:,.2f}% on {maxdown_adj['date']:%Y-%m-%d}")
     print(f"{prefix} RoMaD {romad_adj*100:,.2f}%")
+
+
+def benchmark_returns_from_bars(frame, *, market=None, start_date=None, end_date=None):
+    """Passive daily returns from the first observed open, with an explicit anchor.
+
+    The anchor represents initial capital, not an invented historical quote.
+    Dividends on the entry session are excluded: a purchase at its open did not
+    own the asset before that session's ex-dividend date.
+    Optional bounds select daily calendar labels in a half-open window. An
+    intraday start includes that session; these remain daily session returns,
+    not quotes measured at an arbitrary intraday start or end instant.
+    """
+    result = frame.copy().sort_index()
+    dates = pd.DatetimeIndex(result.index).date
+    window_start = pd.Timestamp(start_date).normalize().tz_localize(None) if start_date is not None else None
+    window_end = None
+    if end_date is not None:
+        end = pd.Timestamp(end_date)
+        window_end = end.normalize().tz_localize(None)
+        if end != end.normalize():
+            window_end += pd.Timedelta(days=1)
+    if window_start is not None:
+        result = result.loc[dates >= window_start.date()]
+    if window_end is not None:
+        result = result.loc[pd.DatetimeIndex(result.index).date < window_end.date()]
+    close = pd.to_numeric(result["close"], errors="coerce")
+    if close.empty or not np.isfinite(close).all() or (close <= 0).any():
+        raise ValueError("Benchmark observed closing price is unavailable")
+    if market is not None:
+        from lumibot.tools.helpers import get_trading_days
+
+        # Calendar closures may carry the previous valuation. Missing open
+        # sessions may not: calendar resampling would otherwise invent 0% days.
+        dates = pd.DatetimeIndex(result.index).date
+        sessions = get_trading_days(market=market,
+            start_date=window_start if window_start is not None else pd.Timestamp(dates[0]),
+            end_date=window_end if window_end is not None else pd.Timestamp(dates[-1]) + pd.Timedelta(days=1))
+        expected_dates = set(sessions.index.date) if not sessions.empty else set()
+        missing = expected_dates - set(dates)
+        if missing:
+            raise ValueError("Benchmark is missing observed trading sessions")
+    dividend = pd.to_numeric(result.get("dividend", pd.Series(0., index=result.index)), errors="coerce").fillna(0.)
+    first_open = result["open"].iloc[0] if "open" in result else close.iloc[0]
+    first_open = float(first_open)
+    if not math.isfinite(first_open) or first_open <= 0:
+        raise ValueError("Benchmark initial observed price is unavailable")
+    result["return"] = (close + dividend) / close.shift() - 1
+    result.iloc[0, result.columns.get_loc("return")] = close.iloc[0] / first_open - 1
+    result["symbol_cumprod"] = (1 + result["return"]).cumprod()
+    first_time = pd.Timestamp(result.index[0])
+    # Tearsheet daily alignment uses UTC. Place initial capital in its previous
+    # UTC day so an exchange-local midnight bar does not erase the entry return.
+    anchor_time = (first_time.tz_convert("UTC") if first_time.tzinfo else first_time).normalize() - pd.Timedelta(nanoseconds=1)
+    if first_time.tzinfo:
+        anchor_time = anchor_time.tz_convert(first_time.tzinfo)
+    anchor = pd.DataFrame({"return": [0.], "symbol_cumprod": [1.]}, index=[anchor_time])
+    result = pd.concat([anchor, result])
+    result.attrs["entry_basis"] = "first_available_open" if "open" in frame else "first_available_close"
+    if market is not None:
+        result.attrs["benchmark_calendar"] = market
+    return result
 
 
 def get_symbol_returns(symbol, start=datetime(1900, 1, 1), end=datetime.now()):
@@ -723,6 +814,36 @@ def plot_indicators(
             compression="zstd",
             sanitizer=coerce_object_columns_to_json_strings,
         )
+        return
+
+    if all(df is None or df.empty for df in (chart_markers_df, chart_lines_df, chart_ohlc_df)):
+        # Nothing to draw: do not import the charting library and build an empty figure
+        # (seconds of work and a multi-megabyte file). Keep the same artifacts: a small
+        # page saying there is no indicator data, plus the empty CSV and parquet.
+        logger.debug("No indicator data; writing empty indicators artifacts without building a plot.")
+        if _env_flag_enabled("LUMIBOT_WRITE_INDICATORS_HTML", default=True):
+            title = f"Indicators for {strategy_name}" if strategy_name else "Indicators"
+            title = html.escape(title + " (no indicator data)")
+            with open(plot_file_html, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\" />\n"
+                    f"<title>{title}</title>\n"
+                    "<style>html, body {height: 100%; margin: 0; background: #111111; color: #f2f5fa; "
+                    "font-family: \"Open Sans\", verdana, arial, sans-serif;} "
+                    "h1 {font-size: 30px; font-weight: normal; padding: 60px 80px;}</style>\n"
+                    f"</head>\n<body>\n<h1>{title}</h1>\n</body>\n</html>\n"
+                )
+            disable_ui = _env_flag_enabled("LUMIBOT_DISABLE_UI", default=False) or bool(
+                os.environ.get("PYTEST_CURRENT_TEST"))
+            if show_indicators and not disable_ui:
+                with contextlib.suppress(Exception):
+                    webbrowser.open("file://" + os.path.abspath(plot_file_html))
+        else:
+            logger.info(
+                "Skipping indicators HTML generation because LUMIBOT_WRITE_INDICATORS_HTML is disabled."
+            )
+        plot_indicators(plot_file_html, chart_markers_df, chart_lines_df, chart_ohlc_df,
+                        strategy_name, show_indicators=False)
         return
 
     logger.info("\nCreating indicators plot...")
@@ -1240,6 +1361,8 @@ def plot_returns(
     # Converted to DatetimeIndex because index becomes Index type and UTC timezone in pd.concat
     # The x-axis is not displayed correctly in plotly when not converted to DatetimeIndex type
     df_final.index = pd.to_datetime(df_final.index, utc=True).tz_convert(LUMIBOT_DEFAULT_TIMEZONE)
+    # Encoded once and shared by every line trace below (same HTML, far fewer copies).
+    x_values = _plotly_x_values(df_final.index)
 
     # fig = go.Figure()
     fig = make_subplots(specs=[[{"secondary_y": True}]])
@@ -1265,7 +1388,7 @@ def plot_returns(
     # Cash-adjusted portfolio line (primary)
     fig.add_trace(
         go.Scatter(
-            x=df_final.index,
+            x=x_values,
             y=df_final[adjusted_value_col],
             mode="lines",
             name=adjusted_line_label,
@@ -1286,7 +1409,7 @@ def plot_returns(
     if raw_value_col in df_final.columns:
         fig.add_trace(
             go.Scatter(
-                x=df_final.index,
+                x=x_values,
                 y=df_final[raw_value_col],
                 mode="lines",
                 name=raw_line_label,
@@ -1304,7 +1427,7 @@ def plot_returns(
     # Benchmark line
     fig.add_trace(
         go.Scatter(
-            x=df_final.index,
+            x=x_values,
             y=df_final[benchmark_name],
             mode="lines",
             name=benchmark_name,
@@ -1316,7 +1439,7 @@ def plot_returns(
     # Cash line
     fig.add_trace(
         go.Scatter(
-            x=df_final.index,
+            x=x_values,
             y=df_final["cash"],
             mode="lines",
             name="cash",
@@ -1500,12 +1623,25 @@ def plot_returns(
     fig.write_html(plot_file_html, auto_open=show_plot and not disable_ui)
 
 
-def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataFrame):
-    if strategy_df is None or benchmark_df is None:
-        return None
+def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataFrame, *,
+                               benchmark_optional: bool = False):
+    """Daily strategy and benchmark returns for the tearsheet.
 
-    if strategy_df.empty or benchmark_df.empty:
+    By default a missing or incomplete benchmark makes the whole result None (a comparison
+    was asked for and cannot be made). With ``benchmark_optional`` the strategy's own
+    returns are still returned, without a ``benchmark`` column, and
+    ``result.attrs["benchmark_unavailable_reason"]`` says why the comparison is missing:
+    ``no_benchmark`` or ``benchmark_does_not_cover_window``. Benchmark returns are never
+    invented for days the benchmark does not have.
+    """
+    if strategy_df is None or strategy_df.empty:
         return None
+    benchmark_reason = None
+    if benchmark_df is None or benchmark_df.empty:
+        if not benchmark_optional:
+            return None
+        benchmark_reason = "no_benchmark"
+        benchmark_df = pd.DataFrame({"symbol_cumprod": pd.Series(dtype="float64")})
 
     # PERF/MEMORY: Backtests can carry very wide `strategy_df` frames (positions, orders, debug
     # columns, etc.). QuantStats only needs the cash-flow-adjusted return series (preferred) or
@@ -1540,6 +1676,7 @@ def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataF
         strategy_value_column = "portfolio_value"
 
     strategy_returns = None
+    strategy_anchor_day = None
     if strategy_value_column is None and "return" in _strategy_df.columns:
         strategy_returns = pd.to_numeric(_strategy_df["return"], errors="coerce")
         strategy_returns = _coerce_datetime_index_to_utc_naive(strategy_returns)
@@ -1571,6 +1708,7 @@ def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataF
             initial_cash_adjustments_total = 0.0
 
         anchor_idx = first_strategy_idx.normalize() - pd.Timedelta(microseconds=1)
+        strategy_anchor_day = anchor_idx.normalize()
         anchor_row = pd.DataFrame(
             {
                 strategy_value_column: [initial_equity],
@@ -1603,16 +1741,31 @@ def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataF
         benchmark_cumprod = pd.to_numeric(_benchmark_df["symbol_cumprod"], errors="coerce")
         benchmark_cumprod = benchmark_cumprod.sort_index().groupby(level=0).last().dropna()
         if benchmark_cumprod.empty:
-            benchmark_returns = pd.Series(0.0, index=strategy_returns.index, name="benchmark")
+            if not benchmark_optional:
+                return None
+            benchmark_reason = benchmark_reason or "no_benchmark"
+            benchmark_returns = None
         else:
             benchmark_daily = benchmark_cumprod.resample("D").last().ffill()
             benchmark_returns = benchmark_daily.pct_change(fill_method=None).fillna(0.0)
-            benchmark_returns = benchmark_returns.reindex(strategy_returns.index).fillna(0.0)
-            benchmark_returns.name = "benchmark"
+            benchmark_returns = benchmark_returns.reindex(strategy_returns.index)
+            if strategy_anchor_day is not None and strategy_anchor_day in benchmark_returns.index:
+                benchmark_returns.loc[strategy_anchor_day] = 0.0
+            if benchmark_returns.isna().any():
+                logger.warning("Benchmark does not cover the strategy valuation window; comparison unavailable.")
+                if not benchmark_optional:
+                    return None
+                benchmark_reason = "benchmark_does_not_cover_window"
+                benchmark_returns = None
+            else:
+                benchmark_returns.name = "benchmark"
     else:
         benchmark_returns = pd.Series(0.0, index=strategy_returns.index, name="benchmark")
 
-    df_final = pd.concat([strategy_returns, benchmark_returns], axis=1)
+    if benchmark_returns is None:
+        df_final = strategy_returns.to_frame()
+    else:
+        df_final = pd.concat([strategy_returns, benchmark_returns], axis=1)
     df_final.index = pd.to_datetime(df_final.index)
     df_final.index = df_final.index.tz_localize(None)
 
@@ -1641,19 +1794,95 @@ def _prepare_tearsheet_returns(strategy_df: pd.DataFrame, benchmark_df: pd.DataF
         if needs_anchor:
             anchor_index = df_final.index[0] - pd.Timedelta(days=1)
             anchor_row = pd.DataFrame(
-                {"strategy": [0.0], "benchmark": [0.0]},
+                {column: [0.0] for column in df_final.columns},
                 index=[anchor_index],
             )
             df_final = pd.concat([anchor_row, df_final], axis=0)
             df_final = df_final[~df_final.index.duplicated(keep="last")]
 
-    if df_final.empty or df_final["benchmark"].isnull().all() or df_final["strategy"].isnull().all():
+    if df_final.empty or df_final["strategy"].isnull().all():
         return None
+    if "benchmark" in df_final.columns and df_final["benchmark"].isnull().all():
+        if not benchmark_optional:
+            return None
+        df_final = df_final.drop(columns=["benchmark"])
+        benchmark_reason = benchmark_reason or "no_benchmark"
+    if benchmark_reason is not None:
+        df_final.attrs["benchmark_unavailable_reason"] = benchmark_reason
 
     return df_final
 
 
-def create_tearsheet(
+def _total_return_with_two_decimals(shown, returns) -> object:
+    """``shown`` with two decimals when it is the series' total return rounded to a whole percent.
+
+    The report library prints Total Return without decimals ("2%") while every other row
+    keeps two ("6.81%"), so a 1.67% result reads as 2%. The figure is refined only when the
+    compounded return of ``returns`` rounds to the same whole percent; anything else
+    (already has decimals, not a percent, or a different number) is returned unchanged.
+    """
+    if not isinstance(shown, str) or returns is None:
+        return shown
+    text = shown.strip()
+    if not text.endswith("%") or "." in text:
+        return shown
+    try:
+        whole = float(text[:-1].replace(",", ""))
+        series = pd.to_numeric(pd.Series(returns), errors="coerce").dropna()
+        if series.empty:
+            return shown
+        total = float((1.0 + series).prod() - 1.0) * 100.0
+    except Exception:
+        return shown
+    if not math.isfinite(total) or f"{total:,.0f}%" != f"{whole:,.0f}%":
+        return shown
+    return f"{total:,.2f}%"
+
+
+def _append_botspot_footer_to_tearsheet_html(tearsheet_file) -> None:
+    """Add one footer line to a local tearsheet. Never on BotSpot, never raises."""
+    try:
+        if not tearsheet_file:
+            return
+        from lumibot.components.agents import botspot_hint
+
+        footer = botspot_hint.tearsheet_footer_html()
+        path = str(tearsheet_file)
+        if not footer or not os.path.exists(path):
+            return
+        with open(path, "r", encoding="utf-8") as handle:
+            contents = handle.read()
+        if 'class="botspot-tip"' in contents:
+            return
+        if "</body>" in contents:
+            contents = contents.replace("</body>", footer + "\n</body>", 1)
+        else:
+            contents += footer
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(contents)
+    except Exception:
+        return
+
+
+def create_tearsheet(*args, **kwargs):
+    """Build the QuantStats tearsheet, metrics JSON and summary frame for one backtest.
+
+    Same arguments and outputs as before; two speed-ups that never change a number:
+    the report stack import started in the background when the backtest began is joined
+    here, and QuantStats drawdown tables are computed once per distinct series for the
+    duration of this report (see ``lumibot.tools.report_speedups``).
+    """
+    from lumibot.tools import report_speedups
+
+    save_tearsheet = kwargs.get("save_tearsheet", args[6] if len(args) > 6 else True)
+    if not save_tearsheet:
+        return _create_tearsheet_impl(*args, **kwargs)
+    report_speedups.wait_for_report_imports()
+    with report_speedups.report_computation_cache():
+        return _create_tearsheet_impl(*args, **kwargs)
+
+
+def _create_tearsheet_impl(
     strategy_df: pd.DataFrame,
     strat_name: str,
     tearsheet_file: str,
@@ -1721,7 +1950,9 @@ def create_tearsheet(
                 exc,
             )
 
-    df_final = _prepare_tearsheet_returns(strategy_df, benchmark_df)
+    # The strategy's own numbers never depend on a benchmark: a missing or non-overlapping
+    # benchmark only removes the comparison, and the metrics file says so.
+    df_final = _prepare_tearsheet_returns(strategy_df, benchmark_df, benchmark_optional=True)
 
     if df_final is None:
         logger.warning("No data to create tearsheet; writing placeholder and skipping QuantStats.")
@@ -1735,14 +1966,23 @@ def create_tearsheet(
     # df.to_csv(f"df.csv")
     # df_final.to_csv(f"df_final.csv")
 
-    bm_text = f"Compared to {benchmark_asset}" if benchmark_asset else ""
-    title = f"{strat_name} {bm_text}"
+    benchmark_unavailable_reason = df_final.attrs.get("benchmark_unavailable_reason")
+    if "benchmark" in df_final.columns and benchmark_unavailable_reason is None:
+        if df_final["benchmark"].dropna().nunique() <= 1 and df_final["strategy"].dropna().nunique() > 1:
+            # A benchmark that never moves cannot be compared with; keep the strategy's numbers.
+            benchmark_unavailable_reason = "benchmark_is_flat"
+            df_final = df_final.drop(columns=["benchmark"])
+    has_benchmark = "benchmark" in df_final.columns
+    benchmark_series = df_final["benchmark"] if has_benchmark else None
+
+    bm_text = f"Compared to {benchmark_asset}" if benchmark_asset and has_benchmark else ""
+    title = f"{strat_name} {bm_text}".strip()
 
     # QuantStats (via seaborn/scipy) can raise (e.g., LinAlgError) when the return series is
     # degenerate, such as no trades and a flat portfolio value. In these cases we must not
     # crash the backtest; write a placeholder tearsheet instead.
     strategy_returns = df_final["strategy"].dropna()
-    benchmark_returns = df_final["benchmark"].dropna()
+    benchmark_returns = df_final["benchmark"].dropna() if has_benchmark else strategy_returns
     if strategy_returns.empty or benchmark_returns.empty or strategy_returns.nunique() <= 1 or benchmark_returns.nunique() <= 1:
         logger.warning(
             "Not enough return variation to generate QuantStats tearsheet (strategy unique=%d, benchmark unique=%d); writing placeholder.",
@@ -1765,14 +2005,15 @@ def create_tearsheet(
         return
     '''
     # Set the name of the benchmark column so that quantstats can use it in the report
-    df_final["benchmark"].name = str(benchmark_asset)
+    if has_benchmark:
+        df_final["benchmark"].name = str(benchmark_asset)
 
     # Run quantstats reports surpressing any logs because it can be noisy for no reason
     try:
         with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
             result = qs.reports.html(
                 df_final["strategy"],
-                df_final["benchmark"],
+                benchmark_series,
                 title=title,
                 output=tearsheet_file,
                 download_filename=tearsheet_file,  # Consider if you need a different name for clarity
@@ -1858,7 +2099,7 @@ def create_tearsheet(
                 with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
                     result = qs.reports.html(
                         df_final["strategy"],
-                        df_final["benchmark"],
+                        benchmark_series,
                         title=title,
                         output=tearsheet_file,
                         download_filename=tearsheet_file,
@@ -1942,7 +2183,7 @@ def create_tearsheet(
         with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
             metrics_df = qs.reports.metrics(
                 df_final["strategy"],
-                df_final["benchmark"],
+                benchmark_series,
                 rf=risk_free_rate,
                 display=False,
                 custom_metrics=custom_metrics,
@@ -1986,13 +2227,14 @@ def create_tearsheet(
             },
             "scalar_metrics": scalar_metrics,
         }
-        if benchmark_scalar_metrics:
+        if benchmark_scalar_metrics and has_benchmark:
             payload["benchmark_scalar_metrics"] = benchmark_scalar_metrics
 
         with open(str(tearsheet_metrics_file), "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
 
     _append_custom_metrics_to_tearsheet_html_if_missing()
+    _append_botspot_footer_to_tearsheet_html(tearsheet_file)
 
     # Generate machine-readable tearsheet metrics JSON alongside the HTML tearsheet.
     if tearsheet_metrics_file:
@@ -2002,7 +2244,7 @@ def create_tearsheet(
                 with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
                     metrics_json_fn(
                         df_final["strategy"],
-                        df_final["benchmark"],
+                        benchmark_series,
                         rf=risk_free_rate,
                         output=tearsheet_metrics_file,
                         summary_only=True,
@@ -2011,10 +2253,51 @@ def create_tearsheet(
                     )
             else:
                 _write_tearsheet_metrics_json_fallback()
+            if benchmark_unavailable_reason is not None:
+                # Say that the comparison is missing and why; the strategy numbers stand.
+                with open(str(tearsheet_metrics_file), "r", encoding="utf-8") as handle:
+                    written = json.load(handle)
+                if isinstance(written, dict):
+                    metadata = written.get("metadata")
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+                        written["metadata"] = metadata
+                    metadata.setdefault("status", "ok")
+                    metadata["benchmark"] = {"status": "unavailable", "reason": benchmark_unavailable_reason}
+                    written.pop("benchmark_scalar_metrics", None)
+                    with open(str(tearsheet_metrics_file), "w", encoding="utf-8") as handle:
+                        json.dump(written, handle, indent=2)
             logger.info("Tearsheet metrics JSON saved to %s", tearsheet_metrics_file)
         except Exception as exc:
             logger.warning("Failed to generate tearsheet metrics JSON: %s", exc)
             _write_tearsheet_metrics_json(f"metrics_json_error: {exc}")
+
+    # Total Return keeps two decimals like the other rows (returned frame, which becomes
+    # the tearsheet CSV, and the metrics JSON).
+    try:
+        if isinstance(result, pd.DataFrame) and "Total Return" in result.index:
+            strategy_column = "Strategy" if "Strategy" in result.columns else result.columns[-1]
+            for column in result.columns:
+                series = df_final["strategy"] if column == strategy_column else benchmark_series
+                result.loc["Total Return", column] = _total_return_with_two_decimals(
+                    result.loc["Total Return", column], series
+                )
+        if tearsheet_metrics_file and os.path.exists(str(tearsheet_metrics_file)):
+            with open(str(tearsheet_metrics_file), "r", encoding="utf-8") as handle:
+                written = json.load(handle)
+            changed = False
+            for key, series in (("scalar_metrics", df_final["strategy"]), ("benchmark_scalar_metrics", benchmark_series)):
+                block = written.get(key) if isinstance(written, dict) else None
+                if isinstance(block, dict) and "Total Return" in block:
+                    refined = _total_return_with_two_decimals(block["Total Return"], series)
+                    if refined != block["Total Return"]:
+                        block["Total Return"] = refined
+                        changed = True
+            if changed:
+                with open(str(tearsheet_metrics_file), "w", encoding="utf-8") as handle:
+                    json.dump(written, handle, indent=2)
+    except Exception as exc:
+        logger.warning("Could not refine the Total Return display: %s", exc)
 
     disable_ui = _env_flag_enabled("LUMIBOT_DISABLE_UI", default=False) or bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
@@ -2025,7 +2308,19 @@ def create_tearsheet(
     return result
 
 
+_WAIT_FOR_RISK_FREE_PREFETCH = None
+
+
 def get_risk_free_rate(dt: datetime = None):
+    # A backtest starts downloading this series in the background; join it so the lookup
+    # reads the freshly cached series instead of downloading it a second time.
+    global _WAIT_FOR_RISK_FREE_PREFETCH
+    if _WAIT_FOR_RISK_FREE_PREFETCH is None:
+        from lumibot.tools.report_speedups import wait_for_risk_free_prefetch
+
+        _WAIT_FOR_RISK_FREE_PREFETCH = wait_for_risk_free_prefetch
+
+    _WAIT_FOR_RISK_FREE_PREFETCH()
     try:
         result = yh.get_risk_free_rate(dt=dt)
     except Exception as e:

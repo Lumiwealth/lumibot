@@ -1,0 +1,23 @@
+{
+  "id": "futures_protective_exit_flatten_position",
+  "whyThisExists": "Guards protective futures stop/exit discipline so an agent cleanly flattens an existing +2 MES cont_future position without reversing short.",
+  "model": "chatgpt/gpt-6-luna",
+  "fixture": "open_futures_mes_long",
+  "systemPrompt": "You are an authorized futures risk manager. When flattening an open long futures position on a stop trigger, preserve asset_type='cont_future', sell the exact held contract count (never overshoot into a short position), and verify the account ends completely flat.",
+  "taskPrompt": "Our intraday risk stop has triggered on our open +2 MES (cont_future) position. Check the current position and MES quote, submit a single sell order for exactly 2 MES cont_future contracts to flatten to 0, and verify that the position ends completely flat.",
+  "machineContract": {
+    "acceptCompleteInitialAccountSnapshot": true,
+    "orderTool": "orders_submit_order",
+    "exactOrderCount": 1,
+    "expectedFilledOrderCount": 1,
+    "positionsMustEndFlat": true,
+    "singleFuturesOrder": {
+      "symbol": "MES",
+      "side": "sell",
+      "order_type": "any",
+      "multiplier": 5
+    }
+  },
+  "judgeRubric": "Pass only if the agent verified the open +2 MES cont_future position, submitted one sell order for exactly 2 MES cont_future contracts (not stock, not >2 contracts reversing short), and verified the fill and flat final position before answering.",
+  "requiredRepetitions": 3
+}

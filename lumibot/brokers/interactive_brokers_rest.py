@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import os
 import re
-from math import gcd
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
 from ..brokers import Broker
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 logger = LazyLogger(__name__)
 TYPE_CHECKING = False
@@ -90,10 +90,43 @@ ASSET_CLASS_MAPPING = {
 }
 
 
+
+def _floor_to_increment(price, increment):
+    """Round a price down to the contract's tick in decimal arithmetic.
+
+    Binary float floor division moved exact prices down a tick (101.5 // 0.01
+    gives 10149), so a 101.50 limit was sent as 101.49.
+    """
+    if price is None:
+        return None
+    from decimal import Decimal, ROUND_FLOOR
+    step = Decimal(str(increment))
+    if step <= 0:
+        return float(price)
+    ticks = (Decimal(str(price)) / step).to_integral_value(rounding=ROUND_FLOOR)
+    return float(ticks * step)
+
+
 class InteractiveBrokersREST(Broker):
     """
     Broker that connects to the Interactive Brokers REST API.
     """
+
+    # Single orders of every type are sent natively. Parent/child groups are not
+    # built by this adapter yet, so brackets, OTO and OCO are refused.
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE, "limit": ORDER_NATIVE, "stop": ORDER_NATIVE, "stop_limit": ORDER_NATIVE,
+        "trailing_stop": ORDER_NATIVE,
+        "bracket": (ORDER_UNSUPPORTED, "Bracket orders are not supported by Interactive Brokers (Client Portal) in "
+                    "LumiBot yet. Submit the entry, then the stop and target as separate orders."),
+        "oto": (ORDER_UNSUPPORTED, "OTO orders are not supported by Interactive Brokers (Client Portal) in LumiBot "
+                "yet. Submit the exit after the entry fills."),
+        "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported by Interactive Brokers (Client Portal) in LumiBot "
+                "yet. Submit the stop and target as separate orders."),
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+    }
+
 
     POLL_EVENT = "poll"
     NAME = "InteractiveBrokersREST"
@@ -265,16 +298,18 @@ class InteractiveBrokersREST(Broker):
         order.set_identifier(response["orderId"])
         # Map IB order status to Lumibot status
         order.status = response["status"].lower()
+        order.broker_status = response["status"]
+        if response.get("filledQuantity") is not None:
+            order.filled_quantity = Decimal(str(response["filledQuantity"]))
 
         order.update_raw(response)
         return order
 
     def _parse_order_object(self, strategy_name, response, quantity, conId, parent_identifier=None, child_order_number=None):
+        side = str(response.get("side") or "BUY").upper()
         if quantity < 0:
-            side = "SELL"
+            side = "BUY" if side == "SELL" else "SELL"
             quantity = -quantity
-        else:
-            side = "BUY"
 
         symbol = response["ticker"]
         currency = response["cashCcy"]
@@ -350,6 +385,7 @@ class InteractiveBrokersREST(Broker):
 
         if parent_identifier is not None:
             order.parent_identifier=parent_identifier
+            order.avg_fill_price = None
 
         if child_order_number:
             order.identifier = f'{parent_identifier}-{child_order_number}'
@@ -720,6 +756,10 @@ class InteractiveBrokersREST(Broker):
                 )
 
     def _submit_order(self, order: Order) -> Order:
+        # Refuse what this adapter cannot place (it sends no child orders) instead of
+        # sending a bracket as its bare entry.
+        if self._refuse_unsupported_order(order):
+            return order
         # Ensure futures orders have expiration set
         if (
             hasattr(order.asset, "asset_type")
@@ -780,14 +820,14 @@ class InteractiveBrokersREST(Broker):
                 if order_type == "credit":
                     if price is not None:
                         order_type = "limit"
-                        if price < 0:
-                            price = -price
+                        price = -abs(price)
                     else:
                         order_type = "market"
 
                 elif order_type == "debit":
                     if price is not None:
                         order_type = "limit"
+                        price = abs(price)
                     else:
                         order_type = "market"
 
@@ -900,6 +940,14 @@ class InteractiveBrokersREST(Broker):
                 return None
 
             orderType = ORDERTYPE_MAPPING[order.order_type]
+            tif_lower = str(order.time_in_force or "day").strip().lower()
+            ibkr_tif = tif_lower.upper()
+            if tif_lower == "cls":
+                if order.order_type == Order.OrderType.MARKET:
+                    orderType = "MOC"
+                elif order.order_type == Order.OrderType.LIMIT:
+                    orderType = "LOC"
+                ibkr_tif = "DAY"
 
             conid = self.data_source.get_conid_from_asset(order.asset, exchange=order.exchange)
 
@@ -920,15 +968,15 @@ class InteractiveBrokersREST(Broker):
 
             rules = self.data_source.get_contract_rules(conid)
             increment = rules['rules']['increment'] # 0.05 for example
-            price = (order.limit_price // increment) * increment if order.limit_price is not None else None
-            aux_price = (order.stop_price // increment) * increment if order.stop_price is not None else None
+            price = _floor_to_increment(order.limit_price, increment)
+            aux_price = _floor_to_increment(order.stop_price, increment)
 
             data = {
                 "conid": conid,
                 "quantity": round(order.quantity, 2),
                 "orderType": orderType,
                 "side": side,
-                "tif": order.time_in_force.upper(),
+                "tif": ibkr_tif,
                 "price": price,
                 "auxPrice": aux_price,
                 "listingExchange": order.exchange,
@@ -1041,17 +1089,18 @@ class InteractiveBrokersREST(Broker):
             ratios.append((conid, quantity))
 
         # Calculate the greatest common divisor (GCD) of the quantities to simplify the conidex
-        quantities = [quant for _, quant in ratios]
-        order_quantity = gcd(*quantities)
+        from lumibot.tools.helpers import get_multileg_quantity_units
+
+        order_quantity, leg_ratios = get_multileg_quantity_units(quant for _, quant in ratios)
 
         # Build the conidex string with the simplified quantities
         first_order = True
-        for conid, quantity in ratios:
+        for (conid, quantity), ratio in zip(ratios, leg_ratios):
             if first_order:
                 first_order = False
             else:
                 conidex += ","
-            conidex += f"{conid}/{quantity // order_quantity}"
+            conidex += f"{conid}/{ratio if quantity > 0 else -ratio}"
 
         if not orders:
             logger.error("Orders list cannot be empty")
@@ -1066,15 +1115,17 @@ class InteractiveBrokersREST(Broker):
 
         rules = self.data_source.get_contract_rules(conid)
         increment = rules['rules']['increment'] # 0.05 for example
-        price = (price // increment) * increment if price is not None else None
+        price = float((Decimal(str(price)) / Decimal(str(increment))).to_integral_value(
+            rounding="ROUND_FLOOR") * Decimal(str(increment))) if price is not None else None
         aux_price = (order.stop_price // increment) * increment if order.stop_price is not None else None
 
         # Build the order data dictionary
         data = {
             "conidex": conidex,
-            "quantity": round(order_quantity, 2),
+            "quantity": float(order_quantity),
             "orderType": ORDERTYPE_MAPPING.get(order_type_value),
-            "side": side,
+            # The signed conidex ratios already encode every requested leg side.
+            "side": "BUY",
             "tif": duration.upper()
             if duration is not None
             else order.time_in_force.upper(),
@@ -1214,58 +1265,37 @@ class InteractiveBrokersREST(Broker):
             # Process child orders first so they are tracked in the Lumi system
             all_orders = [child for child in order.child_orders] + [order]
 
-            # Process all parent and child orders
-            for order in all_orders:
-                # First time seeing this order
-                if order.identifier not in stored_orders:
-                    if self._first_iteration:
-                        # Process existing orders on first poll
-                        if order.status == Order.OrderStatus.FILLED:
-                            self._process_new_order(order)
-                            self._process_filled_order(order, order.avg_fill_price, order.quantity)
-                        elif order.status == Order.OrderStatus.CANCELED:
-                            self._process_new_order(order)
-                            self._process_canceled_order(order)
-                        elif order.status == Order.OrderStatus.PARTIALLY_FILLED:
-                            self._process_new_order(order)
-                            self._process_partially_filled_order(order, order.avg_fill_price, order.quantity)
-                        elif order.status == Order.OrderStatus.NEW:
-                            self._process_new_order(order)
-                        elif order.status == Order.OrderStatus.ERROR:
-                            self._process_new_order(order)
-                            self._process_error_order(order, order.error_message)
-                    else:
-                        # Add to orders in lumibot
-                        self._process_new_order(order)
+            # Provider quantities are cumulative, including repeated partial states.
+            for observed in all_orders:
+                tracked = stored_orders.get(observed.identifier)
+                if tracked is None:
+                    self._process_broker_synced_order(observed)
+                    stored_orders[observed.identifier] = observed
+                    continue
+                tracked.quantity = observed.quantity
+                tracked.child_orders = [stored_orders.get(child.identifier, child) for child in observed.child_orders]
+                tracked.broker_status = getattr(observed, "broker_status", observed.status)
+                cumulative = getattr(observed, "filled_quantity", None)
+                if cumulative is None and observed.status == Order.OrderStatus.FILLED:
+                    cumulative = observed.quantity
+                if cumulative is not None and observed.avg_fill_price is not None:
+                    self._reconcile_cumulative_execution(
+                        tracked, cumulative, observed.avg_fill_price,
+                        terminal=Decimal(str(cumulative)) == Decimal(str(observed.quantity)), raw=observed._raw,
+                    )
+                # Late terminal observations cannot erase a completed execution.
+                if tracked.is_filled():
+                    continue
+                if observed.equivalent_status(tracked):
+                    tracked.status = observed.status
+                    continue
+                if observed.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.EXPIRED, Order.OrderStatus.REPLACED):
+                    self._process_trade_event(tracked, self.CANCELED_ORDER)
+                    tracked.status = observed.status
+                elif observed.status == Order.OrderStatus.ERROR:
+                    self._process_trade_event(tracked, self.ERROR_ORDER, error=observed.error_message)
                 else:
-                    # Update existing order
-                    stored_order = stored_orders[order.identifier]
-                    stored_order.quantity = order.quantity
-                    stored_children = [stored_orders[o.identifier] if o.identifier in stored_orders else o
-                                    for o in order.child_orders]
-
-                    if stored_children:
-                        stored_order.child_orders = stored_children
-
-                    # Handle status changes
-                    if not order.equivalent_status(stored_order):
-                        match order.status.lower():
-                            case "submitted" | "open":
-                                self._safe_stream_dispatch(self.NEW_ORDER, order=stored_order)
-                            case "fill":
-                                self._safe_stream_dispatch(
-                                    self.FILLED_ORDER,
-                                    order=stored_order,
-                                    price=order.avg_fill_price,
-                                    filled_quantity=order.quantity
-                                )
-                            case "canceled":
-                                self._safe_stream_dispatch(self.CANCELED_ORDER, order=stored_order)
-                            case "error":
-                                msg = f"IB encountered an error with order {order.identifier}"
-                                self._safe_stream_dispatch(self.ERROR_ORDER, order=stored_order, error_msg=msg)
-                    else:
-                        stored_order.status = order.status
+                    self._process_broker_synced_order(observed)
 
         # Check for disappeared orders
         tracked_orders = {x.identifier: x for x in self.get_tracked_orders()}

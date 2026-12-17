@@ -6,9 +6,49 @@ from lumibot.entities import Asset, Order
 
 
 class TestOrderBasics:
+    @pytest.mark.parametrize("order_type", [None, Order.OrderType.MARKET])
+    def test_plain_market_order_has_all_optional_price_fields(self, order_type):
+        order = Order(strategy="Example", asset=Asset("SPY"), quantity=1, side="sell", order_type=order_type)
+        for field in (
+            "limit_price", "stop_price", "stop_limit_price", "trail_price", "trail_percent",
+            "secondary_limit_price", "secondary_stop_price", "secondary_stop_limit_price",
+            "secondary_trail_price", "secondary_trail_percent",
+        ):
+            assert getattr(order, field) is None
+
     def test_rejected_status_aliases_error_for_broker_rejection_compatibility(self):
         assert Order.OrderStatus.REJECTED == Order.OrderStatus.ERROR
         assert Order.OrderStatus.REJECTED.value == "error"
+
+    def test_awaiting_approval_status_is_active_and_serializable(self):
+        assert Order.OrderStatus.AWAITING_APPROVAL == "awaiting_approval"
+        assert Order.OrderStatus.AWAITING_APPROVAL in Order.ACTIVE_STATUSES
+
+        order = Order(
+            strategy="Example",
+            asset=Asset("BTC", asset_type="crypto_future"),
+            quantity=1,
+            side="buy",
+            order_type=Order.OrderType.MARKET,
+            status=Order.OrderStatus.AWAITING_APPROVAL,
+        )
+        assert order.status == Order.OrderStatus.AWAITING_APPROVAL
+        assert order.is_active() is True
+        assert order.is_canceled() is False
+        assert order.is_filled() is False
+        assert not order.equivalent_status(Order.OrderStatus.OPEN)
+        assert not order.equivalent_status(Order.OrderStatus.SUBMITTED)
+        assert Order.is_equivalent_status("pending_approval", Order.OrderStatus.AWAITING_APPROVAL)
+        assert Order.is_equivalent_status("awaiting_mfa", Order.OrderStatus.AWAITING_APPROVAL)
+
+        order.status = "pending_approval"
+        assert order.status == Order.OrderStatus.AWAITING_APPROVAL
+        order.status = "awaiting_mfa"
+        assert order.status == Order.OrderStatus.AWAITING_APPROVAL
+
+        restored = Order.from_dict(order.to_dict())
+        assert restored.status == Order.OrderStatus.AWAITING_APPROVAL
+        assert restored.is_active() is True
 
     def test_side_must_be_one_of(self):
         assert Order(asset=Asset("SPY"), quantity=10, side="buy", strategy='abc').side == 'buy'
@@ -136,6 +176,40 @@ class TestOrderBasics:
         # If Average Price is set, it should be used
         buy_order.avg_fill_price = 50.0
         assert buy_order.get_fill_price() == 50.0
+
+    @pytest.mark.parametrize(
+        "asset, price",
+        [
+            (Asset("SHIB", asset_type="crypto"), 0.0000123456),  # sub-cent coin
+            (Asset("BTC", asset_type="crypto"), 94558.7512),
+            (Asset("EUR", asset_type="forex"), 1.08765),
+            (Asset("SPY", asset_type="option", expiration=__import__("datetime").date(2026, 10, 16), strike=650, right="CALL"), 1.235),
+            (Asset("MES", asset_type="future", expiration=__import__("datetime").date(2026, 12, 18)), 6612.25),
+        ],
+    )
+    def test_avg_fill_price_setter_keeps_the_broker_precision(self, asset, price):
+        """The setter rounded every fill to 2 decimals (since 2024), while the constructor kept the
+        exact value. A sub-cent crypto fill became 0.0, forex and sub-penny option fills moved, and
+        live brokers pass order.avg_fill_price into _process_filled_order, so cash and positions
+        booked the rounded price (CodeRabbit on PR #1180)."""
+        quote = Asset("USD", asset_type="forex")
+        order = Order(strategy="abc", asset=asset, side="buy", quantity=10, quote=quote)
+        order.avg_fill_price = price
+        assert order.avg_fill_price == price
+        assert order.get_fill_price() == price
+        constructed = Order(strategy="abc", asset=asset, side="buy", quantity=10, quote=quote, avg_fill_price=price)
+        assert constructed.avg_fill_price == price
+
+    def test_avg_fill_price_setter_accepts_strings_decimals_and_none(self):
+        from decimal import Decimal
+
+        order = Order(strategy="abc", asset=Asset("SPY"), side="buy", quantity=1)
+        order.avg_fill_price = "412.3456"
+        assert order.avg_fill_price == 412.3456
+        order.avg_fill_price = Decimal("0.00012345")
+        assert order.avg_fill_price == 0.00012345
+        order.avg_fill_price = None
+        assert order.avg_fill_price is None
 
     def test_smart_limit_order_type_in_str(self):
         asset = Asset("SPY")

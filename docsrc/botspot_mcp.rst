@@ -1,191 +1,106 @@
-BotSpot MCP Integration
-=======================
+Give your LumiBot agents superpowers
+====================================
 
-BotSpot exposes a public MCP server for strategy generation, backtesting,
-deployment monitoring, artifact analysis, and chart/visual retrieval.
+.. meta::
+   :description: Connect BotSpot MCP for free: give your LumiBot AI agents research data, SEC documents, Marketplace strategies and Community knowledge.
 
-This is the piece that makes BotSpot useful even when you already use Codex,
-Claude Code, Cursor, or another coding agent. A generic agent can write Python,
-but the BotSpot MCP gives that agent Lumibot-specific tools: launch hosted
-backtests, inspect charts and artifacts, compare runs, work with strategies in
-the marketplace, and prepare deployment without leaving the coding workflow.
+Your trading agent can do more than reason about prices. **Connect BotSpot MCP
+for free** and give it research data, source documents and a community of
+strategy builders, all through one connection.
 
-This page is intentionally practical: endpoint URLs, auth, client setup,
-and verification commands.
+.. include:: _snippets/botspot_mcp_callout.rst
 
-.. image:: ../docs/assets/readme/cta_botspot_mcp.png
-   :alt: Use BotSpot MCP
-   :align: center
-   :width: 520px
-   :target: https://botspot.trade/agents?utm_source=documentation&utm_medium=mcp_guide&utm_campaign=lumibot&utm_content=mcp_primary_button
+.. _why-botspot-mcp:
 
-Last verified
--------------
+More evidence. Better-equipped agents.
+--------------------------------------
 
-- This doc was updated for the current production MCP behavior on ``March 16, 2026``.
-- Canonical host is ``https://mcp.botspot.trade``.
+* **Research without a pile of integrations.** Discover economic data, news
+  headlines and SEC filings; query datasets and read the underlying documents.
+* **Learn from the Marketplace.** Explore published strategies and inspect the
+  code and account information their owners share.
+* **Tap into the Community.** Read other builders' discussions and share
+  questions and findings when you ask your agent to do so.
 
-Canonical endpoints
--------------------
+LumiBot makes those tools available to agents inside your strategy. BotSpot
+handles the data connections; your agents decide how to use the evidence.
 
-- Production MCP root (hosted connectors): ``https://mcp.botspot.trade``
-- Production MCP path (explicit endpoint): ``https://mcp.botspot.trade/mcp``
-- Production API (non-MCP REST): ``https://api.botspot.trade``
+.. _lumibot-strategy-agents:
 
-Important transport note
-------------------------
+Ask your assistant to connect it
+--------------------------------
 
-BotSpot runs MCP over HTTP JSON-RPC (POST). ``GET /mcp`` now returns a small
-capability JSON document for connector reachability checks.
-Tool execution still uses ``POST /mcp``.
-
-Authentication modes
---------------------
-
-BotSpot supports two modes:
-
-1. **OAuth 2.1 + PKCE** (recommended for hosted connector UIs like Claude app/web and ChatGPT custom apps)
-2. **API key bearer token** (recommended for CLI/IDE clients like Claude Code, Cursor, Codex, and scripts)
-
-Create an API key
------------------
-
-1. Sign in to BotSpot.
-2. Go to **Account Settings**.
-3. In **API Keys**, click **Create New API Key**.
-4. Copy the key immediately (it begins with ``botspot_`` and is shown once).
-
-Use the key as:
+Already connected BotSpot MCP to Claude, Claude Code, Codex, Antigravity, Cursor, or another coding
+assistant? Tell it:
 
 .. code-block:: text
 
-   Authorization: Bearer botspot_YOUR_API_KEY
+   Connect this LumiBot project to BotSpot MCP. Create a LumiBot agent API key,
+   save the connection in this project's environment, and verify a research request.
 
-Client quickstarts
-------------------
+The assistant can create the key with BotSpot's ``api_keys`` tool. The default
+**LumiBot agent** preset includes research, Marketplace and Community access;
+you do not need to choose individual permissions. It saves the connection
+locally so LumiBot can attach it when your strategy creates an agent.
 
-Claude app (Desktop/Web)
-^^^^^^^^^^^^^^^^^^^^^^^^
+**Not connected yet?** `Connect your assistant free at botspot.trade/agents
+<https://botspot.trade/agents>`_, then use the prompt above. Key creation uses
+your signed-in BotSpot session. A connection authenticated only with an API key
+must sign in as the account owner to create another key.
 
-1. Open Claude.
-2. Go to **Customize -> Connectors**.
-3. Add custom connector URL ``https://mcp.botspot.trade``.
-4. Click **Connect** and finish Auth0 sign-in + consent.
+Prefer manual setup?
+---------------------
 
-Claude Code (API key)
-^^^^^^^^^^^^^^^^^^^^^
+Create an API key in BotSpot Account Settings using the **LumiBot agent**
+preset. Save these values in your project's ``.env`` file and keep it out of Git:
 
-.. code-block:: bash
+.. code-block:: text
 
-   export BOTSPOT_API_KEY="botspot_YOUR_API_KEY"
-   claude mcp add --transport http botspot https://mcp.botspot.trade/mcp \
-     --header "Authorization: Bearer $BOTSPOT_API_KEY"
-   claude mcp list
+   BOTSPOT_RESEARCH_MCP_URL=https://api.botspot.trade/research-mcp
+   BOTSPOT_RESEARCH_MCP_TOKEN=your-api-key
 
-Cursor (API key)
-^^^^^^^^^^^^^^^^
+The optional ``lumibot connect botspot`` command can also set up the connection.
+See :doc:`cli` for its options. On BotSpot-hosted strategies, the runtime
+supplies the connection automatically.
 
-Add this to your Cursor MCP config (commonly ``.cursor/mcp.json``):
+Connect your assistant to your broker
+-------------------------------------
 
-.. code-block:: json
+Use the `BotSpot setup guide <https://botspot.trade/agents#agents-setup>`_
+to connect Claude, Claude Code, Codex, Antigravity, Cursor, VS Code, or ChatGPT.
+Choose BotSpot sign-in or the API-key method supported by your client.
 
-   {
-     "mcpServers": {
-       "botspot": {
-         "url": "https://mcp.botspot.trade/mcp",
-         "headers": {
-           "Authorization": "Bearer botspot_YOUR_API_KEY"
-         }
-       }
-     }
-   }
+After setup, ask your assistant to help connect a broker, show the linked
+accounts, then review positions. An account with no holdings may return an
+empty list. Review any requested trade in BotSpot before approving submission.
+See `supported brokers and account modes <https://botspot.trade/brokers>`_.
+This is the coding assistant's connection; a LumiBot strategy's research
+connection described above uses its own key.
 
-Codex CLI (API key)
-^^^^^^^^^^^^^^^^^^^
+Your coding assistant gets superpowers too
+------------------------------------------
 
-.. code-block:: bash
+The same BotSpot MCP connection gives your coding assistant free LumiBot
+strategy-building skills, hosted backtests with charts and logs, and deployment
+tools. Ask it to build a strategy, backtest it and explain the results.
 
-   export BOTSPOT_API_KEY="botspot_YOUR_API_KEY"
-   codex mcp add botspot --url https://mcp.botspot.trade/mcp \
-     --bearer-token-env-var BOTSPOT_API_KEY
-   codex mcp list
+The connection exposes the ``skills`` tool. Your assistant lists the guides
+with ``action="list"``, loads the relevant guide with ``action="get"`` and its
+name, then loads only the references it needs. Public guides use the same
+canonical source text as BotSpot's internal guides; private guides are not
+published. Improving that source updates its public distribution through the
+normal publication process.
 
-ChatGPT custom app (OAuth)
-^^^^^^^^^^^^^^^^^^^^^^^^^^
+Connecting makes these guides discoverable; it does not automatically load
+every guide into a conversation or install native skill files in Codex or
+Claude Code. The assistant must retrieve and follow the relevant guide.
+Loading skills needs no sign-in and grants no account or trading permission.
 
-If your ChatGPT plan has custom apps/connectors enabled:
+**Connecting is free.** Hosted compute and heavier usage depend on your plan.
+Data availability depends on the source, and private Marketplace information
+requires its owner's permission. In backtests, agents use simulated time and
+explain historical-data gaps or approximations. Backtests do not guarantee
+future returns.
 
-1. Open ChatGPT settings for apps/connectors.
-2. Add BotSpot MCP URL ``https://mcp.botspot.trade``.
-3. Complete OAuth sign-in/consent when prompted.
-
-What BotSpot MCP enables
-------------------------
-
-- Generate/refine strategies
-- Start/stop/status backtests
-- List/sort/filter backtests with server-side ordering
-- Query CSV artifacts using SQL
-- Fetch strategy visuals and backtest visual artifacts
-- Fetch chart-ready time series (equity, drawdown, returns, portfolio)
-- Read account status and billing links
-
-Known chaining requirement
---------------------------
-
-``start_backtest`` and ``get_code`` workflows are revision-specific.
-In practice, call ``list_revisions`` (or use revision IDs returned by other tools)
-before calling tools that require ``revisionId``.
-
-Validation checklist (copy/paste)
----------------------------------
-
-1) Metadata endpoint must return 200:
-
-.. code-block:: bash
-
-   curl -i https://mcp.botspot.trade/.well-known/oauth-protected-resource
-
-2) Unauthenticated MCP call must return 401 with ``WWW-Authenticate``:
-
-.. code-block:: bash
-
-   curl -i -X POST https://mcp.botspot.trade/mcp \
-     -H "Content-Type: application/json" \
-     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-
-3) Authenticated MCP call (replace key) should return tool list/result:
-
-.. code-block:: bash
-
-   curl -i -X POST https://mcp.botspot.trade/mcp \
-     -H "Authorization: Bearer botspot_YOUR_API_KEY" \
-     -H "Content-Type: application/json" \
-     --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-
-Local debugging (recommended)
------------------------------
-
-- Local Node MCP endpoint: ``http://localhost:8082/mcp``
-- Tunnel endpoint example: ``https://<your-stable-ngrok-domain>/mcp``
-
-Keep one stable tunnel URL during a debugging cycle to avoid connector and callback drift.
-
-Troubleshooting
----------------
-
-- **"Error connecting to MCP server"**:
-  - Verify exact URL.
-  - Reconnect and complete OAuth consent.
-  - For OAuth clients, verify Auth0 callback/origin settings.
-- **Missing tools or stale schema in a chat session**:
-  - Start a fresh chat/session so tool metadata reloads.
-- **401 / missing scope errors**:
-  - Verify token type and scope set.
-  - Regenerate API key and re-test with a minimal tool call.
-
-More resources
---------------
-
-- BotSpot AI agent and MCP page: `https://botspot.trade/agents <https://botspot.trade/agents>`_
-- BotSpot MCP server guide: `https://github.com/Lumiwealth/botspot_node/blob/production/docs/mcp/mcp-server-guide.md <https://github.com/Lumiwealth/botspot_node/blob/production/docs/mcp/mcp-server-guide.md>`_
+LumiBot also works on its own. To disconnect, remove the project connection
+settings and revoke its API key in BotSpot Account Settings.

@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import os
-import time
 from collections import Counter
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
 from .broker import Broker
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 logger = LazyLogger(__name__)
+
+
+def index_option_root(symbol, expiration):
+    """Lazy wrapper: keeps index_option_roots (datetime, typing) out of the startup import path."""
+    from lumibot.tools.index_option_roots import index_option_root as _root
+
+    return _root(symbol, expiration)
 datetime = LazyModule("datetime")
 timezone = lazy_class("datetime", "timezone")
 mcal = LazyModule("pandas_market_calendars")
@@ -287,6 +294,49 @@ class Alpaca(Broker):
 
     """
 
+    # Alpaca holds every type; a bracket/OTO entry must be market or limit and its
+    # stop_loss leg takes a fixed stop price only (no trailing leg).
+    ORDER_SUPPORT = {
+        "market": ORDER_NATIVE, "limit": ORDER_NATIVE, "stop": ORDER_NATIVE,
+        "stop_limit": ORDER_NATIVE, "trailing_stop": ORDER_NATIVE,
+        "bracket": ORDER_NATIVE, "oto": ORDER_NATIVE, "oco": ORDER_NATIVE,
+        "trailing_leg": (ORDER_UNSUPPORTED, "A trailing stop leg on a bracket, OTO or OCO order is not supported "
+                         "by Alpaca: its stop_loss leg takes only a fixed stop price. Submit the trailing stop as "
+                         "its own order after the entry fills."),
+        "advanced_entry_types": {"market", "limit"},
+        "stop_limit_leg": ORDER_NATIVE,
+    }
+    _NO_COMPOUND_OR_MULTILEG = {
+        "bracket": ORDER_UNSUPPORTED,
+        "oto": ORDER_UNSUPPORTED,
+        "oco": ORDER_UNSUPPORTED,
+        "trailing_leg": ORDER_UNSUPPORTED,
+        "stop_limit_leg": ORDER_UNSUPPORTED,
+        "multileg": ORDER_UNSUPPORTED,
+    }
+    ORDER_SUPPORT_BY_ASSET = {
+        "stock": {
+            "multileg": (ORDER_UNSUPPORTED, "Alpaca multi-leg orders require option legs."),
+        },
+        "option": {
+            "stop": (ORDER_UNSUPPORTED, "Stop orders are not supported for options by Alpaca."),
+            "stop_limit": (ORDER_UNSUPPORTED, "Stop-limit orders are not supported for options by Alpaca."),
+            "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported for options by Alpaca."),
+            "bracket": (ORDER_UNSUPPORTED, "Bracket orders are not supported for options by Alpaca."),
+            "oto": (ORDER_UNSUPPORTED, "OTO orders are not supported for options by Alpaca."),
+            "oco": (ORDER_UNSUPPORTED, "OCO orders are not supported for options by Alpaca."),
+            "trailing_leg": ORDER_UNSUPPORTED,
+            "stop_limit_leg": ORDER_UNSUPPORTED,
+            "multileg": ORDER_NATIVE,
+        },
+        "crypto": {
+            **_NO_COMPOUND_OR_MULTILEG,
+            "stop": (ORDER_UNSUPPORTED, "Plain stop orders are not supported for crypto by Alpaca; use stop_limit instead."),
+            "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported for crypto by Alpaca."),
+        },
+    }
+
+
     ASSET_TYPE_MAP = dict(
         stock=["us_equity"],
         option=["us_option"],
@@ -374,14 +424,28 @@ class Alpaca(Broker):
         data_source=None,
         polling_interval=5.0,
         start_orders_thread=None,
+        trading_client=None,
     ):
+        """Create an adapter, optionally using a caller-owned trading client.
+
+        ``trading_client`` implements the Alpaca SDK TradingClient interface and
+        owns its authentication. Provide ``data_source`` or separate data
+        credentials for market data. Injected HTTP clients use order polling.
+        Config may also provide ``TRADING_CLIENT``; the keyword argument wins.
+        """
+        if not isinstance(config, dict):
+            config = vars(config)
         # Calling init methods
         self.api_key = ""
         self.api_secret = ""
         self.oauth_token = ""
         self.is_paper = False
         self.polling_interval = polling_interval
-        self._api = None
+        if trading_client is None:
+            trading_client = _config_value(config, "TRADING_CLIENT")
+        # A caller-owned SDK-compatible client manages its own authentication.
+        self._injected_trading_client = trading_client
+        self._api = trading_client
 
         _validate_alpaca_data_credentials_config(config)
 
@@ -391,6 +455,8 @@ class Alpaca(Broker):
 
         # Check if we have OAuth-only (no API key/secret)
         self.is_oauth_only = bool(self.oauth_token and not (self.api_key and self.api_secret))
+        # Injected HTTP clients use the existing polling lifecycle.
+        self._use_polling = trading_client is not None or self.is_oauth_only
 
         # Debug logging for OAuth detection
         logger.debug(f"Alpaca Broker Init: oauth_token={'present' if self.oauth_token else 'missing'}, api_key={'present' if self.api_key else 'missing'}, api_secret={'present' if self.api_secret else 'missing'}")
@@ -420,9 +486,9 @@ class Alpaca(Broker):
 
         # Validate authentication early, but defer TradingClient creation until the first
         # broker API call. Importing the Alpaca SDK dominates cold startup for scheduled runs.
-        if not ((self.api_key and self.api_secret) or self.oauth_token):
+        if trading_client is None and not ((self.api_key and self.api_secret) or self.oauth_token):
             raise ValueError("Either OAuth token or API key/secret must be provided for Alpaca authentication")
-        if TradingClient is not None:
+        if trading_client is None and TradingClient is not None:
             self._api = self._create_trading_client()
 
     @property
@@ -440,6 +506,8 @@ class Alpaca(Broker):
         self._api = None
 
     def _create_trading_client(self):
+        if self._injected_trading_client is not None:
+            return self._injected_trading_client
         # Initialize TradingClient based on available authentication method (API keys have precedence)
         try:
             client_cls = TradingClient
@@ -463,7 +531,7 @@ class Alpaca(Broker):
                     error_msg += (
                         "1. Check that your ALPACA_OAUTH_TOKEN environment variable is set correctly\n"
                         "2. Verify your OAuth token is valid and not expired\n"
-                        "3. Re-authenticate at: https://localhost:3000/oauth/alpaca/success\n"
+                        "3. Re-authorize through your application or broker\n"
                         "4. Or use API key/secret instead by setting ALPACA_API_KEY and ALPACA_API_SECRET\n\n"
                     )
                 else:
@@ -472,9 +540,13 @@ class Alpaca(Broker):
                         "2. Verify your API credentials are valid\n"
                         "3. Check that your account has trading permissions\n\n"
                     )
-                error_msg += f"Original error: {e}"
+                error_msg += f"Provider error type: {type(e).__name__}"
+                if "401" in error_message:
+                    error_msg += " (401 Unauthorized)"
+                elif "403" in error_message:
+                    error_msg += " (403 Forbidden)"
                 logger.error(error_msg)
-                raise ValueError(error_msg)
+                raise ValueError(error_msg) from None
             else:
                 # Re-raise the original exception for other errors
                 raise e
@@ -652,12 +724,10 @@ class Alpaca(Broker):
         timedelta : int | None
             Optional buffer in minutes before the official close to wake up.
         strategy : Strategy | None
-            The calling strategy; forwarded so pending orders can be processed
-            the same way BacktestingBroker does.
+            The calling strategy. Unused here: pending-order processing is a
+            backtesting-broker step (simulated fills); live fills arrive via the
+            trade stream.
         """
-        # First, handle any orders waiting to be processed.
-        self.process_pending_orders(strategy=strategy)
-
         # Seconds until the bell rings
         time_to_close = self.get_time_to_close()
 
@@ -670,7 +740,7 @@ class Alpaca(Broker):
             return
 
         logger.info(f"Sleeping {time_to_close:.0f} seconds until market close")
-        time.sleep(time_to_close)
+        self._sleep_unless_stopped(time_to_close, strategy)
 
     # =========Positions functions==================
 
@@ -867,20 +937,68 @@ class Alpaca(Broker):
             side_value = getattr(position_intent_value, "value", position_intent_value)
 
         # Determine order and class types
-        order_type_value = getattr(response, 'order_type', None) or resp_raw.get('type')
+        order_type_value = resp_raw.get('type') if isinstance(resp_raw, dict) else None
+        if order_type_value is None:
+            raw_type_attr = getattr(response, 'type', None)
+            if isinstance(raw_type_attr, str):
+                order_type_value = raw_type_attr
+        if order_type_value is None:
+            order_type_value = getattr(response, 'order_type', None)
+        order_type_normalized = getattr(order_type_value, 'value', order_type_value)
+        if isinstance(order_type_normalized, str):
+            order_type_normalized = order_type_normalized.strip().lower() or None
         order_class_raw = getattr(response, 'order_class', None) or resp_raw.get('order_class')
-        # Default to simple order class if none was found
-        if order_class_raw is None:
-            order_class_value = Order.OrderClass.SIMPLE
-        else:
-            order_class_value = order_class_raw if order_class_raw != "mleg" else Order.OrderClass.MULTILEG
+        order_class_normalized = getattr(order_class_raw, 'value', order_class_raw)
+        if isinstance(order_class_normalized, str):
+            order_class_normalized = order_class_normalized.strip().lower() or None
+        legs_raw = resp_raw.get("legs") if isinstance(resp_raw, dict) else None
+        if legs_raw is None:
+            legs_raw = getattr(response, "legs", None)
 
         # Prices and limits
         limit_price_value = getattr(response, 'limit_price', None) or resp_raw.get('limit_price')
         stop_price_value = getattr(response, 'stop_price', None) or resp_raw.get('stop_price')
         trail_price_value = getattr(response, 'trail_price', None) or resp_raw.get('trail_price')
         trail_percent_value = getattr(response, 'trail_percent', None) or resp_raw.get('trail_percent')
-        stop_limit_price = limit_price_value if order_type_value == Order.OrderType.STOP_LIMIT or order_type_value == "stop_limit" else None
+        stop_limit_price = limit_price_value if order_type_normalized == "stop_limit" else None
+
+        def _extract_nested_price(container, field):
+            if isinstance(container, dict):
+                return container.get(field)
+            return getattr(container, field, None)
+
+        take_profit_raw = (
+            resp_raw.get('take_profit') if isinstance(resp_raw, dict) else None
+        )
+        if take_profit_raw is None:
+            take_profit_raw = getattr(response, 'take_profit', None)
+        stop_loss_raw = (
+            resp_raw.get('stop_loss') if isinstance(resp_raw, dict) else None
+        )
+        if stop_loss_raw is None:
+            stop_loss_raw = getattr(response, 'stop_loss', None)
+        secondary_limit_price = (
+            _extract_nested_price(take_profit_raw, 'limit_price')
+            if isinstance(take_profit_raw, dict) or (take_profit_raw is not None and not isinstance(take_profit_raw, (str, bytes)))
+            else None
+        )
+        secondary_stop_price = (
+            _extract_nested_price(stop_loss_raw, 'stop_price')
+            if isinstance(stop_loss_raw, dict) or (stop_loss_raw is not None and not isinstance(stop_loss_raw, (str, bytes)))
+            else None
+        )
+        secondary_stop_limit_price = (
+            _extract_nested_price(stop_loss_raw, 'limit_price')
+            if isinstance(stop_loss_raw, dict) or (stop_loss_raw is not None and not isinstance(stop_loss_raw, (str, bytes)))
+            else None
+        )
+        # Guard against MagicMock attributes returning mock objects instead of real numeric prices.
+        if not isinstance(secondary_limit_price, (int, float, Decimal, str)):
+            secondary_limit_price = None
+        if not isinstance(secondary_stop_price, (int, float, Decimal, str)):
+            secondary_stop_price = None
+        if not isinstance(secondary_stop_limit_price, (int, float, Decimal, str)):
+            secondary_stop_limit_price = None
         # Average fill price: prefer raw dict first, support both Alpaca field names,
         # then fall back to explicit attributes on the response object
         avg_fill_price_value = (
@@ -909,24 +1027,77 @@ class Alpaca(Broker):
             )
             return None
 
+        child_orders = [
+            child for leg in legs_raw or []
+            if (child := self._parse_broker_order(leg, strategy_name, strategy_object=strategy_object)) is not None
+        ] if isinstance(legs_raw, list) else []
+
+        # Resolve order_class AFTER parsing child_orders. Alpaca labels both
+        # container orders AND individual leaf legs (or un-nested/canceled/filled
+        # historical orders without legs) with "mleg", "bracket", "oto", or "oco".
+        # Constructing an Order with BRACKET/OTO/OCO when the broker returned no
+        # linked exit legs or exit prices raises ValueError in Order.__init__.
+        has_secondary_exit = secondary_limit_price is not None or secondary_stop_price is not None
+        if order_class_normalized is None or order_class_normalized == "simple":
+            order_class_value = Order.OrderClass.SIMPLE
+        elif order_class_normalized in ("mleg", "multileg"):
+            order_class_value = Order.OrderClass.MULTILEG if child_orders else Order.OrderClass.SIMPLE
+        elif order_class_normalized == "bracket":
+            order_class_value = (
+                Order.OrderClass.BRACKET if (child_orders or has_secondary_exit)
+                else Order.OrderClass.SIMPLE
+            )
+        elif order_class_normalized == "oto":
+            if len(child_orders) == 1 or (
+                not child_orders and (secondary_limit_price is not None) != (secondary_stop_price is not None)
+            ):
+                order_class_value = Order.OrderClass.OTO
+            elif len(child_orders) > 1:
+                order_class_value = Order.OrderClass.BRACKET
+            else:
+                order_class_value = Order.OrderClass.SIMPLE
+        elif order_class_normalized == "oco":
+            if len(child_orders) == 2 or (
+                not child_orders and limit_price_value is not None and stop_price_value is not None
+            ):
+                order_class_value = Order.OrderClass.OCO
+            else:
+                order_class_value = Order.OrderClass.SIMPLE
+        else:
+            order_class_value = order_class_raw
+
+        if order_class_value == Order.OrderClass.MULTILEG:
+            underlying = child_orders[0].asset.symbol if child_orders else symbol
+            asset = Asset(underlying, asset_type=Asset.AssetType.MULTILEG)
+        elif mapped_asset_type == Asset.AssetType.OPTION:
+            asset = Asset.symbol2asset(symbol)
+        else:
+            asset = Asset(symbol=symbol, asset_type=mapped_asset_type)
+
+        use_secondary_prices = (
+            order_class_value in (Order.OrderClass.BRACKET, Order.OrderClass.OTO)
+            and not child_orders
+        )
+
         # Construct Order object
         order = Order(
             strategy_name,
-            Asset(
-                symbol=symbol,
-                asset_type=mapped_asset_type,
-            ),
-            quantity=float(Decimal(qty_value)),
+            asset,
+            quantity=Decimal(str(qty_value)),
             side=side_value,
             avg_fill_price=avg_fill_price_value,
-            limit_price=limit_price_value if order_type_value != Order.OrderType.STOP_LIMIT else None,
+            limit_price=limit_price_value if order_type_normalized != "stop_limit" else None,
             stop_price=stop_price_value,
             stop_limit_price=stop_limit_price,
             trail_price=trail_price_value if trail_price_value else None,
             trail_percent=trail_percent_value if trail_percent_value else None,
+            secondary_limit_price=secondary_limit_price if use_secondary_prices else None,
+            secondary_stop_price=secondary_stop_price if use_secondary_prices else None,
+            secondary_stop_limit_price=secondary_stop_limit_price if use_secondary_prices else None,
             time_in_force=time_in_force_value,
             order_class=order_class_value,
-            order_type=order_type_value if order_type_value != "trailing_stop" else Order.OrderType.TRAIL,
+            child_orders=child_orders,
+            order_type=Order.OrderType.TRAIL if order_type_normalized == "trailing_stop" else order_type_value,
             # Prefer raw first to avoid MagicMock traps
             date_created=(resp_raw.get('created_at') if isinstance(resp_raw, dict) else None) or getattr(response, 'created_at', None),
             # TODO: remove hardcoding in case Alpaca allows crypto to crypto trading
@@ -936,12 +1107,24 @@ class Alpaca(Broker):
         order.broker_create_date = (resp_raw.get('created_at') if isinstance(resp_raw, dict) else None) or getattr(response, 'created_at', None)
         order.broker_update_date = getattr(response, 'updated_at', None)
         order.status = status_value
+        order.broker_status = str(status_value) if status_value is not None else None
+        filled_qty = resp_raw.get("filled_qty") if "filled_qty" in resp_raw else getattr(response, "filled_qty", None)
+        if isinstance(filled_qty, (str, int, float)):
+            order.filled_quantity = Decimal(str(filled_qty))
+        from uuid import UUID
+
+        for field in ("replaces", "replaced_by"):
+            relation = resp_raw.get(field) or getattr(response, field, None)
+            if isinstance(relation, (str, UUID)):
+                setattr(order, field, str(relation))
         order.update_raw(response)
         return order
 
     def _pull_broker_order(self, identifier):
         """Get a broker order representation by its id"""
-        response = self.api.get_order_by_id(identifier)
+        from alpaca.trading.requests import GetOrderByIdRequest
+
+        response = self.api.get_order_by_id(identifier, filter=GetOrderByIdRequest(nested=True))
         return response
 
     def _pull_broker_all_orders(self):
@@ -951,8 +1134,24 @@ class Alpaca(Broker):
         from alpaca.trading.enums import QueryOrderStatus
         from alpaca.trading.requests import GetOrdersRequest
 
-        request = GetOrdersRequest(status=QueryOrderStatus.ALL, limit=100)
-        return self.api.get_orders(filter=request)
+        # Recent terminal executions are needed for callbacks, but they must not
+        # displace older working orders from a bounded recent-history response.
+        recent = self.api.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.ALL, limit=100, nested=True))
+        orders = {str(order.id): order for order in recent}
+        until = None
+        while True:
+            page = self.api.get_orders(filter=GetOrdersRequest(
+                status=QueryOrderStatus.OPEN, limit=500, until=until, nested=True,
+            ))
+            for order in page:
+                orders[str(order.id)] = order
+            if len(page) < 500:
+                break
+            cursor = min(order.submitted_at for order in page if order.submitted_at is not None)
+            if until is not None and cursor >= until:
+                raise ValueError("Alpaca open-order pagination did not advance")
+            until = cursor
+        return list(orders.values())
 
     def _flatten_order(self, order):
         """Some submitted orders may trigger other orders.
@@ -995,27 +1194,35 @@ class Alpaca(Broker):
         - Tradier uses "credit" for net credit (receive premium) and "debit" for net debit (pay premium).
         - Alpaca only supports "market" and "limit" for multi-leg orders.
         - We convert "credit", "debit", and "even" to "limit" for Alpaca, as both are limit orders in Alpaca's API.
-        - The sign of the limit price (positive/negative) is not used by Alpaca to distinguish credit/debit.
+        - Alpaca uses a positive net limit for a debit and a negative limit for a credit.
         - Alpaca requires that the leg ratio quantities are relatively prime (GCD == 1).
         """
         requested_multileg_type = order_type if order_type in ("credit", "debit", "even") else None
+        from lumibot.tools.helpers import get_multileg_quantity_units
+
+        package_quantity, leg_ratios = get_multileg_quantity_units(order.quantity for order in orders)
 
         # Convert Tradier-specific order types to Alpaca-supported types
         if requested_multileg_type is not None:
             order_type = "limit"
+        elif order_type is None and price is None and all(
+            str(getattr(o, "order_type", "")).lower() == str(Order.OrderType.MARKET).lower() for o in orders
+        ):
+            # Every leg is a plain market order and no package price was given:
+            # Alpaca accepts a market mleg package, so send it as one.
+            order_type = "market"
         # All legs must have the same underlying symbol
         symbol = orders[0].asset.symbol
-        qty = str(orders[0].quantity)
+        qty = str(package_quantity)
         # Compose legs
         legs = []
-        leg_quantities = []
-        for order in orders:
+        for order, ratio in zip(orders, leg_ratios):
             self.resolve_option_order_intent(order)
             # Format option symbol
             if order.asset.asset_type == Asset.AssetType.OPTION:
                 strike_formatted = f"{order.asset.strike:08.3f}".replace('.', '').rjust(8, '0')
                 date = order.asset.expiration.strftime("%y%m%d")
-                option_symbol = f"{order.asset.symbol}{date}{order.asset.right[0]}{strike_formatted}"
+                option_symbol = f"{index_option_root(order.asset.symbol, order.asset.expiration)}{date}{order.asset.right[0]}{strike_formatted}"
             else:
                 option_symbol = order.asset.symbol
             # Determine leg side + position intent for Alpaca's mleg payload.
@@ -1028,27 +1235,12 @@ class Alpaca(Broker):
                 leg_side = "sell"
             else:
                 raise ValueError(f"Alpaca option leg requires explicit position intent, got {raw_side}")
-            # Collect leg quantities for GCD check
-            leg_qty = int(abs(order.quantity))
-            leg_quantities.append(leg_qty)
             legs.append({
                 "symbol": option_symbol,
-                "ratio_qty": str(order.quantity),
+                "ratio_qty": str(ratio),
                 "side": leg_side,
                 "position_intent": str(raw_side)
             })
-        # Ensure leg ratio quantities are relatively prime (GCD == 1)
-        from functools import reduce
-        from math import gcd
-        if len(leg_quantities) > 1:
-            leg_gcd = reduce(gcd, leg_quantities)
-            if leg_gcd > 1:
-                # Divide all ratio_qty by GCD to make them relatively prime
-                for i, leg in enumerate(legs):
-                    orig_qty = int(leg["ratio_qty"])
-                    new_qty = int(orig_qty // leg_gcd)
-                    leg["ratio_qty"] = str(new_qty)
-                qty = str(int(qty) // leg_gcd)
         # For multi-leg orders, we need to set the primary asset info from the first leg
         first_order = orders[0]
         
@@ -1084,6 +1276,12 @@ class Alpaca(Broker):
         if price is not None:
             # Ensure limit price is at most 2 decimal places (Alpaca requirement)
             limit_price = round(float(price), 2)
+            if requested_multileg_type == "credit":
+                limit_price = -abs(limit_price)
+            elif requested_multileg_type == "debit":
+                limit_price = abs(limit_price)
+            elif requested_multileg_type == "even":
+                limit_price = 0.0
             kwargs["limit_price"] = limit_price
         # Submit order
         try:
@@ -1095,10 +1293,10 @@ class Alpaca(Broker):
                 strategy=orders[0].strategy,
                 order_class=Order.OrderClass.MULTILEG,
                 side=orders[0].side,
-                quantity=orders[0].quantity,
+                quantity=package_quantity,
                 order_type=orders[0].order_type,
                 time_in_force=duration,
-                limit_price=price,
+                limit_price=kwargs.get("limit_price"),
                 tag=tag,
                 status=Order.OrderStatus.SUBMITTED
             )
@@ -1120,8 +1318,11 @@ class Alpaca(Broker):
         # For Alpaca, only "gtc" and "ioc" orders are supported for crypto
         # TODO: change this if Alpaca allows new order types for crypto
         if order.asset.asset_type == Asset.AssetType.CRYPTO:
-            if order.time_in_force != "gtc" or "ioc":
+            tif_lower = str(order.time_in_force or "").lower()
+            if tif_lower not in ("gtc", "ioc"):
                 order.time_in_force = "gtc"
+            else:
+                order.time_in_force = tif_lower
         # For Alpaca, only "day" is supported for option orders
         elif order.asset.asset_type == Asset.AssetType.OPTION:
             order.time_in_force = "day"
@@ -1132,18 +1333,31 @@ class Alpaca(Broker):
         if order.asset.asset_type == Asset.AssetType.OPTION:
             strike_formatted = f"{order.asset.strike:08.3f}".replace('.', '').rjust(8, '0')
             date = order.asset.expiration.strftime("%y%m%d")
-            trade_symbol = f"{order.asset.symbol}{date}{order.asset.right[0]}{strike_formatted}"
+            trade_symbol = f"{index_option_root(order.asset.symbol, order.asset.expiration)}{date}{order.asset.right[0]}{strike_formatted}"
         elif order.asset.asset_type == Asset.AssetType.CRYPTO:
             trade_symbol = f"{order.asset.symbol}/{order.quote.symbol}"
         else:
             trade_symbol = self._normalize_symbol_for_broker(order.asset.symbol, asset_type=order.asset.asset_type)
 
-        # If order class is OCO, set to type limit (Alpaca wants this for OCO), Bracket becomes 'market'
+        # OCO is an exit pair and Alpaca requires type "limit" for it. A bracket/OTO
+        # entry is sent as the type the strategy asked for (market or limit); any
+        # other entry is refused rather than silently turned into a market order.
         alpaca_type = order.order_type
         if order.order_class == Order.OrderClass.OCO:
             alpaca_type = Order.OrderType.LIMIT
         elif order.order_class in [Order.OrderClass.BRACKET, Order.OrderClass.OTO]:
-            alpaca_type = Order.OrderType.MARKET
+            if order.order_type not in (Order.OrderType.MARKET, Order.OrderType.LIMIT):
+                raise ValueError(
+                    f"A {order.order_type} entry for a {order.order_class} order is not supported by Alpaca "
+                    "in LumiBot. Use a market or limit entry."
+                )
+        if order.order_class in [Order.OrderClass.OCO, Order.OrderClass.OTO, Order.OrderClass.BRACKET]:
+            if any(child.order_type == Order.OrderType.TRAIL for child in order.child_orders):
+                raise ValueError(
+                    "A trailing stop leg on a bracket, OTO or OCO order is not supported by Alpaca: its "
+                    "stop_loss leg takes only a fixed stop_price. Submit the trailing stop as its own order "
+                    "after the entry fills."
+                )
 
         # Validate stop-limit orders must have both stop and limit prices
         if order.order_type == Order.OrderType.STOP_LIMIT and (order.stop_price is None or order.stop_limit_price is None):
@@ -1177,7 +1391,10 @@ class Alpaca(Broker):
         elif side in ("sell_to_open", "sell_to_close"):
             side = "sell"
 
-        # Build kwargs with rounded values and mapped side
+        # Build kwargs with rounded values and mapped side.
+        # Alpaca rejects OCO submissions that carry top-level limit_price/stop_price
+        # alongside the nested take_profit / stop_loss legs.
+        is_oco = order.order_class == Order.OrderClass.OCO
         kwargs = {
             "symbol": trade_symbol,
             "qty": str(order.quantity),
@@ -1186,10 +1403,10 @@ class Alpaca(Broker):
             "order_class": order.order_class,
             "time_in_force": order.time_in_force,
             # Crypto can use 9 decimal places on Alpaca
-            "limit_price": str(limit_price) if limit_price is not None else None,
-            "stop_price": str(stop_price) if stop_price is not None else None,
-            "trail_price": str(trail_price) if trail_price is not None else None,
-            "trail_percent": str(trail_percent) if trail_percent is not None else None,
+            "limit_price": None if is_oco else (str(limit_price) if limit_price is not None else None),
+            "stop_price": None if is_oco else (str(stop_price) if stop_price is not None else None),
+            "trail_price": None if is_oco else (str(trail_price) if trail_price is not None else None),
+            "trail_percent": None if is_oco else (str(trail_percent) if trail_percent is not None else None),
         }
         if order.asset.asset_type == Asset.AssetType.OPTION:
             kwargs["position_intent"] = str(order.side)
@@ -1212,6 +1429,8 @@ class Alpaca(Broker):
                     "limit_price": float(round(child_limit.limit_price, 2))
                     if isinstance(child_limit.limit_price, Decimal) else child_limit.limit_price,
                 }
+            elif is_oco and limit_price is not None:
+                kwargs["take_profit"] = {"limit_price": float(limit_price)}
 
             if child_stop:
                 kwargs["stop_loss"] = {
@@ -1223,6 +1442,10 @@ class Alpaca(Broker):
                         round(child_stop.stop_limit_price, 2)
                         if isinstance(child_stop.stop_limit_price, Decimal) else child_stop.stop_limit_price
                     )
+            elif is_oco and stop_price is not None:
+                kwargs["stop_loss"] = {"stop_price": float(stop_price)}
+                if order.stop_limit_price is not None:
+                    kwargs["stop_loss"]["limit_price"] = float(_round_price(float(order.stop_limit_price)))
 
         try:
             # Conform stop/stop_limit prices for stocks to Alpaca's minimum increment (0.01)
@@ -1341,7 +1564,43 @@ class Alpaca(Broker):
         Order
             The order that was cancelled
         """
-        self.api.cancel_order_by_id(order.identifier)
+        from alpaca.common.exceptions import APIError
+
+        try:
+            self.api.cancel_order_by_id(order.identifier)
+        except APIError as cancel_error:
+            if cancel_error.status_code != 422:
+                raise
+            # A fill can win the cancellation race while stream delivery is
+            # absent/delayed. The rejection is not proof of a fill: confirm the
+            # exact order through REST before processing any terminal event.
+            try:
+                confirmed = self._pull_broker_order(order.identifier)
+            except Exception:
+                raise cancel_error from None
+            if str(getattr(confirmed, "id", "")) != str(order.identifier):
+                raise
+            status = getattr(confirmed, "status", None)
+            status = getattr(status, "value", status)
+            if status == "canceled":
+                if not order.is_canceled():
+                    self._process_trade_event(order, self.CANCELED_ORDER)
+                return
+            if status != "filled":
+                raise
+            if not self._reconcile_confirmed_fill(order, confirmed):
+                raise cancel_error
+
+    def _reconcile_confirmed_fill(self, order, confirmed):
+        """Normalize provider cumulative execution fields at the adapter boundary."""
+        if str(getattr(confirmed, "id", "")) != str(order.identifier):
+            return False
+        status = getattr(confirmed, "status", "filled")
+        terminal = str(getattr(status, "value", status)).lower() in ("filled", "fill")
+        return self._reconcile_cumulative_execution(
+            order, getattr(confirmed, "filled_qty", None), getattr(confirmed, "filled_avg_price", None),
+            terminal=terminal, raw=confirmed,
+        )
 
 
     def _modify_order(
@@ -1349,17 +1608,28 @@ class Alpaca(Broker):
             order: Order,
             limit_price: float | None = None,
             stop_price: float | None = None,
+            quantity: float | Decimal | None = None,
         ):
             """
             Modify an existing Alpaca order via TradingClient.
-            No‑ops if already filled or canceled. Only limit and/or stop price
-            can be changed—quantity changes still require cancel + new submit.
+            No-ops if already filled or canceled. Supports modifying limit_price,
+            stop_price, and/or whole-number quantity (qty) via ReplaceOrderRequest.
             """
             # Must have been submitted
             if not order.identifier:
                 raise ValueError(
                     "Order identifier is missing; cannot modify. Did you submit the order?"
                 )
+
+            qty_dec: Decimal | None = None
+            qty_int: int | None = None
+            if quantity is not None:
+                qty_dec = Decimal(str(quantity))
+                if not qty_dec.is_finite() or qty_dec <= 0:
+                    raise ValueError("Order quantity must be positive")
+                if qty_dec != qty_dec.to_integral_value():
+                    raise ValueError("Alpaca ReplaceOrderRequest requires a positive whole-number quantity")
+                qty_int = int(qty_dec)
 
             # Fetch latest order status from Alpaca
             try:
@@ -1369,13 +1639,36 @@ class Alpaca(Broker):
                 logger.error(f"Could not fetch latest order status from Alpaca: {e}")
                 return
 
-            # Skip if done
-            if str(latest_status).lower() in ("filled", "canceled", "canceled_by_user"):
+            # alpaca-py statuses are str enums: str(OrderStatus.FILLED) is
+            # "OrderStatus.FILLED", not the wire value "filled". A confirmed
+            # terminal observation must also finish local lifecycle processing,
+            # including any execution reported with a partial cancellation.
+            latest_status = str(getattr(latest_status, "value", latest_status)).lower()
+            if latest_status in ("filled", "canceled", "canceled_by_user", "expired", "rejected"):
+                if str(getattr(latest_order, "id", "")) != str(order.identifier):
+                    raise ValueError("Alpaca terminal observation does not match the requested order")
+                observed = self._parse_broker_order(latest_order, order.strategy)
+                if observed is None:
+                    raise ValueError("Cannot reconcile terminal Alpaca order observation")
+                self._apply_direct_order_observation(order, observed)
                 return
 
             # Gather only provided fields
-            update_kwargs: dict[str, float] = {}
+            update_kwargs: dict[str, int | float] = {}
+            if qty_int is not None:
+                update_kwargs["qty"] = qty_int
             if limit_price is not None:
+                if order.order_class == Order.OrderClass.MULTILEG:
+                    package_type = (getattr(order, "_smart_limit_state", None) or {}).get("multileg_order_type")
+                    if package_type == "credit":
+                        limit_price = -abs(limit_price)
+                    elif package_type == "debit":
+                        limit_price = abs(limit_price)
+                    elif getattr(latest_order, "limit_price", None) is not None:
+                        # Ordinary packages also carry Alpaca's signed net
+                        # price. Repricing a credit must not turn it into a debit.
+                        prior_limit = float(latest_order.limit_price)
+                        limit_price = -abs(limit_price) if prior_limit < 0 else abs(limit_price)
                 update_kwargs["limit_price"] = limit_price
             if stop_price is not None:
                 update_kwargs["stop_price"] = stop_price
@@ -1409,6 +1702,12 @@ class Alpaca(Broker):
                         order.update_raw(replaced)
                     except Exception:
                         pass
+                if qty_dec is not None:
+                    order.quantity = qty_dec
+                if limit_price is not None and order.order_class != Order.OrderClass.MULTILEG:
+                    order.limit_price = limit_price
+                if stop_price is not None:
+                    order.stop_price = stop_price
             except Exception as e:
                 # If error is "cannot replace order in accepted status", just log and skip
                 if hasattr(e, "args") and e.args and "cannot replace order in accepted status" in str(e.args[0]):
@@ -1638,11 +1937,11 @@ class Alpaca(Broker):
     def _get_stream_object(self):
         """
         Get the broker stream connection.
-        Returns PollingStream for OAuth-only configurations, TradingStream otherwise.
+        Returns PollingStream for OAuth or injected HTTP clients, TradingStream for API keys.
         """
-        if self.is_oauth_only:
-            # OAuth-only configurations use polling since TradingStream doesn't support OAuth tokens
-            logger.debug("Alpaca Stream: Using PollingStream for OAuth-only configuration")
+        if self._use_polling:
+            # OAuth and injected HTTP clients share the polling lifecycle.
+            logger.debug("Alpaca Stream: Using PollingStream for HTTP client configuration")
             from lumibot.trading_builtins import PollingStream
 
             return PollingStream(self.polling_interval)
@@ -1660,7 +1959,7 @@ class Alpaca(Broker):
     def _register_stream_events(self):
         """Register the function on_trade_event
         to be executed on each trade_update event"""
-        if self.is_oauth_only:
+        if self._use_polling:
             # For OAuth-only, use polling events
             logger.debug("Alpaca Stream: Registering OAuth polling events")
             broker = self
@@ -1745,80 +2044,45 @@ class Alpaca(Broker):
 
             # Get current orders from Alpaca and dispatch them to the stream for processing
             raw_orders = self._pull_broker_all_orders()
-            stored_orders = {x.identifier: x for x in self.get_all_orders()}
+            stored_orders = {str(x.identifier): x for x in self.get_all_orders()}
 
             # Only log summary, not detailed per-order processing
             logger.debug(f"OAuth Polling: Found {len(raw_orders)} raw orders from Alpaca, {len(stored_orders)} stored orders in Lumibot")
 
             for alpaca_order in raw_orders:
-                # Use strategy name if available, otherwise use a default
-                strategy_name = strategy.name if strategy else "default"
-                order = self._parse_broker_order(alpaca_order, strategy_name=strategy_name)
+                try:
+                    # Use strategy name if available, otherwise use a default
+                    strategy_name = strategy.name if strategy else "default"
+                    order = self._parse_broker_order(alpaca_order, strategy_name=strategy_name)
 
-                # Skip if parsing returned None (invalid order data)
-                if order is None:
-                    logger.warning(f"OAuth Polling: Skipping invalid order from Alpaca - _parse_broker_order returned None")
-                    continue
+                    # Skip if parsing returned None (invalid order data)
+                    if order is None:
+                        logger.warning(f"OAuth Polling: Skipping invalid order from Alpaca - _parse_broker_order returned None")
+                        continue
 
-                logger.debug(f"OAuth Polling: Processing Alpaca order {order.identifier} with status {order.status}")
+                    logger.debug(f"OAuth Polling: Processing Alpaca order {order.identifier} with status {order.status}")
 
-                # Check if this order exists in our stored orders
-                if order.identifier in stored_orders:
-                    stored_order = stored_orders[order.identifier]
+                    # Check if this order exists in our stored orders
+                    if str(order.identifier) in stored_orders:
+                        stored_order = stored_orders[str(order.identifier)]
 
-                    # Check if the status has changed
-                    if stored_order.status != order.status:
-                        logger.debug(f"OAuth Polling: Order status changed - {order.identifier}: {stored_order.status} -> {order.status}")
-
-                        # Update the stored order with new data and dispatch the event
-                        stored_order.update_raw(alpaca_order)
-
-                        # Capture and propagate average filled price from Alpaca into the stored order
-                        try:
-                            avg_price = (
-                                getattr(alpaca_order, 'filled_avg_price', None)
-                                or getattr(alpaca_order, 'avg_fill_price', None)
-                            )
-                            if avg_price is not None:
-                                stored_order.avg_fill_price = avg_price
-                        except Exception:
-                            pass
-
-                        # Dispatch the appropriate event based on the new status
-                        if order.status == "filled" or order.status == "fill": 
-                            # Get price and quantity with proper fallbacks for Alpaca API
-                            price = (getattr(alpaca_order, 'filled_avg_price', None) or
-                                   getattr(alpaca_order, 'avg_fill_price', None) or
-                                   getattr(order, 'limit_price', None))
-                            filled_qty = (getattr(alpaca_order, 'filled_qty', None) or
-                                        getattr(alpaca_order, 'qty', None) or
-                                        getattr(order, 'quantity', None))
-                            self.stream.dispatch(self.FILLED_ORDER, order=stored_order, price=price, filled_quantity=filled_qty)
-                        elif order.status == "partially_filled":
-                            # Get price and quantity with proper fallbacks for Alpaca API
-                            price = (getattr(alpaca_order, 'filled_avg_price', None) or
-                                   getattr(alpaca_order, 'avg_fill_price', None) or
-                                   getattr(order, 'limit_price', None))
-                            filled_qty = (getattr(alpaca_order, 'filled_qty', None) or
-                                        getattr(alpaca_order, 'qty', None) or
-                                        getattr(order, 'quantity', None))
-                            self.stream.dispatch(self.PARTIALLY_FILLED_ORDER, order=stored_order, price=price, filled_quantity=filled_qty)
-                        elif order.status == "canceled":
-                            self.stream.dispatch(self.CANCELED_ORDER, order=stored_order)
-                        elif order.status == "new":
-                            self.stream.dispatch(self.NEW_ORDER, order=stored_order)
-                    else:
-                        # Status hasn't changed, but update the status to match broker's
-                        stored_order.status = order.status
+                        # Quantity can advance while the status remains partial,
+                        # including an execution reported with a cancellation.
+                        self._apply_direct_order_observation(stored_order, order)
+                except (ValueError, ArithmeticError) as exc:
+                    logger.error(
+                        "OAuth Polling: Could not reconcile order %s (%s)",
+                        getattr(alpaca_order, "id", "unknown"), type(exc).__name__,
+                    )
 
             # Check for orders that are no longer in the broker's list
-            tracked_orders = {x.identifier: x for x in self.get_tracked_orders()}
-            broker_ids = [getattr(o, 'id', None) for o in raw_orders if hasattr(o, 'id')]
+            tracked_orders = {str(x.identifier): x for x in self.get_tracked_orders()}
+            broker_ids = [str(o.id) for o in raw_orders if getattr(o, 'id', None) is not None]
 
             logger.debug(f"OAuth Polling: Checking {len(tracked_orders)} tracked orders against {len(broker_ids)} broker order IDs")
 
             for order_id, order in tracked_orders.items():
-                if order_id not in broker_ids and order.is_active():
+                if order_id not in broker_ids and (order.is_active() or not order._closed_event.is_set()):
                     # Instead of assuming cancellation, verify the order individually
                     # This is much more robust than relying on timing or presence in bulk lists
                     try:
@@ -1826,40 +2090,14 @@ class Alpaca(Broker):
                         individual_order = self.api.get_order_by_id(order_id)
                         logger.debug(f"OAuth Polling: Individual lookup found order {order_id} with status {individual_order.status}")
 
-                        # Update status based on individual lookup
-                        if individual_order.status != order.status:
-                            logger.debug(f"OAuth Polling: Individual order status changed - {order_id}: {order.status} -> {individual_order.status}")
-                            order.update_raw(individual_order)
-
-                            # Capture and propagate average filled price for individual lookup
-                            try:
-                                avg_price = (
-                                    getattr(individual_order, 'filled_avg_price', None)
-                                    or getattr(individual_order, 'avg_fill_price', None)
-                                )
-                                if avg_price is not None:
-                                    order.avg_fill_price = avg_price
-                            except Exception:
-                                pass
-
-                            # Dispatch appropriate event based on new status
-                            if individual_order.status in ["filled", "fill"]:
-                                # Get price and quantity with proper fallbacks for Alpaca API
-                                price = (getattr(individual_order, 'filled_avg_price', None) or
-                                       getattr(individual_order, 'avg_fill_price', None) or
-                                       getattr(order, 'limit_price', None))
-                                filled_qty = (getattr(individual_order, 'filled_qty', None) or
-                                            getattr(individual_order, 'qty', None) or
-                                            getattr(order, 'quantity', None))
-                                self.stream.dispatch(self.FILLED_ORDER, order=order, price=price, filled_quantity=filled_qty)
-                            elif individual_order.status == "canceled":
-                                self.stream.dispatch(self.CANCELED_ORDER, order=order)
+                        observed = self._parse_broker_order(individual_order, strategy_name=order.strategy)
+                        if observed is not None:
+                            self._apply_direct_order_observation(order, observed)
 
                     except Exception as e:
                         if "404" in str(e) or "not found" in str(e).lower():
-                            # Order truly doesn't exist - it was cancelled/rejected
-                            logger.debug(f"OAuth Polling: Order {order_id} not found at broker, marking as cancelled")
-                            self.stream.dispatch(self.CANCELED_ORDER, order=order)
+                            # Missing history is not evidence of cancellation.
+                            logger.debug(f"OAuth Polling: Order {order_id} not found at broker; retaining last confirmed state")
                         else:
                             # Network/API error - don't assume anything, just log and continue
                             logger.debug(f"OAuth Polling: Could not verify order {order_id}: {e}")
@@ -1877,7 +2115,7 @@ class Alpaca(Broker):
                     error_msg += (
                         "1. Check that your ALPACA_OAUTH_TOKEN environment variable is set correctly\n"
                         "2. Verify your OAuth token is valid and not expired\n"
-                        "3. Re-authenticate at: https://localhost:3000/oauth/alpaca/success\n"
+                        "3. Re-authorize through your application or broker\n"
                         "4. Or use API key/secret instead by setting ALPACA_API_KEY and ALPACA_API_SECRET\n\n"
                     )
                 else:
@@ -1886,9 +2124,13 @@ class Alpaca(Broker):
                         "2. Verify your API credentials are valid\n"
                         "3. Check that your account has trading permissions\n\n"
                     )
-                error_msg += f"Original error: {e}"
+                error_msg += f"Provider error type: {type(e).__name__}"
+                if "401" in error_message:
+                    error_msg += " (401 Unauthorized)"
+                elif "403" in error_message:
+                    error_msg += " (403 Forbidden)"
                 logger.error(error_msg)
-                raise ValueError(error_msg)
+                raise ValueError(error_msg) from None
             else:
                 is_rate_limited = (
                     "rate limit" in error_message
@@ -1905,7 +2147,7 @@ class Alpaca(Broker):
     def _run_stream(self):
         """Run the broker stream - either polling or WebSocket streaming depending on authentication method"""
 
-        if self.is_oauth_only:
+        if self._use_polling:
             # For OAuth-only, use polling approach like Tradier
             self._stream_established()
             try:

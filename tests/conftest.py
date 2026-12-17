@@ -50,7 +50,9 @@ else:
 # This ensures environment variables are available for all tests
 project_root = Path(__file__).parent.parent
 env_file = project_root / ".env"
-if env_file.exists():
+if os.environ.get("LUMIBOT_DISABLE_DOTENV", "").lower() in {"1", "true", "yes", "on"}:
+    print("Local dotenv discovery disabled for this test process")
+elif env_file.exists():
     load_dotenv(env_file)
     print(f"Loaded .env file from: {env_file}")
 else:
@@ -59,6 +61,55 @@ else:
 # Tests should not be impacted by the user-facing BACKTESTING_DATA_SOURCE override.
 # CI enforces this via workflow env; do the same for local runs.
 os.environ["BACKTESTING_DATA_SOURCE"] = "none"
+
+# The shared history cache stays off unless a test turns it on (and isolates its
+# folder and remote store). Fake broker bars must never reach a developer's real
+# cache bucket or leak between tests.
+os.environ["LUMIBOT_SHARED_BARS"] = "false"
+
+# Tests never read or write a real remote cache. A developer's .env may point the remote
+# backtest cache at a real bucket with read/write keys; a test saving a fixture through the
+# default cache would then upload it there. Force the remote cache off before any lumibot
+# import computes CACHE_REMOTE_CONFIG. Values are blanked (not deleted) so later
+# load_dotenv() calls in test modules, which never override, cannot bring them back.
+# Real-service integration runs opt out with LUMIBOT_TEST_ALLOW_REAL_REMOTE_CACHE=1.
+_ALLOW_REAL_REMOTE_CACHE = os.environ.get("LUMIBOT_TEST_ALLOW_REAL_REMOTE_CACHE") == "1"
+if not _ALLOW_REAL_REMOTE_CACHE:
+    os.environ["LUMIBOT_CACHE_BACKEND"] = "local"
+    os.environ["LUMIBOT_CACHE_MODE"] = "disabled"
+    for _cache_secret in (
+        "LUMIBOT_CACHE_S3_BUCKET",
+        "LUMIBOT_CACHE_S3_ACCESS_KEY_ID",
+        "LUMIBOT_CACHE_S3_SECRET_ACCESS_KEY",
+        "LUMIBOT_CACHE_S3_SESSION_TOKEN",
+    ):
+        os.environ[_cache_secret] = ""
+
+
+@pytest.fixture(autouse=True)
+def _block_real_remote_cache_client(monkeypatch):
+    """Even a test that builds S3 cache settings by hand cannot get a real S3 client.
+
+    Tests that need a remote store inject a fake with ``client_factory=``, which never
+    reaches ``_create_s3_client``.
+    """
+    if _ALLOW_REAL_REMOTE_CACHE:
+        yield
+        return
+    try:
+        from lumibot.tools.backtest_cache import BacktestCacheManager
+    except Exception:
+        yield
+        return
+
+    def _refuse(self):
+        raise RuntimeError(
+            "Tests may not use a real remote cache. Inject a fake with client_factory=, "
+            "or set LUMIBOT_TEST_ALLOW_REAL_REMOTE_CACHE=1 for a real-service run."
+        )
+
+    monkeypatch.setattr(BacktestCacheManager, "_create_s3_client", _refuse)
+    yield
 
 # Many tests flip `IS_BACKTESTING` on/off via direct `os.environ[...] = ...` assignment (not using
 # pytest's monkeypatch), which can leak state across the suite and create order-dependent failures.
@@ -85,6 +136,7 @@ if os.getcwd() != str(project_root):
 
 
 def pytest_configure(config):
+    config.addinivalue_line("markers", "alpaca: requires only Alpaca test credentials, never ThetaData or Polygon")
     config.addinivalue_line("markers", "ibkr: downloader-only IBKR tests that do not require Polygon or ThetaData credentials")
     config.addinivalue_line("markers", "polymarket: Polymarket CLOB tests that do not require Polygon or ThetaData credentials")
     config.addinivalue_line("markers", "polymarket_credentials: Polymarket CLOB tests that require authenticated credentials")
@@ -241,6 +293,33 @@ def global_cleanup():
 
 
 @pytest.fixture(autouse=True)
+def _restore_lumibot_log_levels():
+    """Put LumiBot logger levels back after each test.
+
+    Quiet-log tests set every ``lumibot`` logger to ERROR. Left in place, a later test in the
+    same worker that asserts on a warning sees no records: it passes alone and fails only for
+    some shard orders. Loggers created during the test go back to inheriting their level.
+    """
+    import logging
+
+    def lumibot_loggers():
+        names = [name for name in logging.root.manager.loggerDict if name == "lumibot" or name.startswith("lumibot.")]
+        found = [logging.getLogger(name) for name in names]
+        return [logger for logger in found if isinstance(logger, logging.Logger)]
+
+    root = logging.getLogger("lumibot")
+    before = {logger: (logger.level, logger.propagate, logger.disabled) for logger in [root, *lumibot_loggers()]}
+    disabled_below = logging.root.manager.disable
+    yield
+    logging.disable(disabled_below)
+    for logger in [root, *lumibot_loggers()]:
+        level, propagate, disabled = before.get(logger, (logging.NOTSET, True, False))
+        logger.setLevel(level)
+        logger.propagate = propagate
+        logger.disabled = disabled
+
+
+@pytest.fixture(autouse=True)
 def test_cleanup():
     """Per-test cleanup to prevent scheduler leaks between tests"""
     yield
@@ -320,10 +399,13 @@ def pytest_runtest_setup(item: pytest.Item):
 
     Markers:
       - apitest: general external API usage
+      - public_http: public unauthenticated HTTP proof; requires no provider credentials
       - downloader: tests that hit remote/downloader services
       - polygon: requires Polygon credentials
       - thetadata: requires ThetaData credentials
       - ibkr: downloader-only IBKR tests; does not require Polygon/ThetaData creds
+      - kalshi: Kalshi tests; credentials are checked by the provider fixture
+      - metamask: MetaMask testnet checks; private configuration is checked by the provider fixture
       - polymarket: Polymarket CLOB tests; does not require Polygon/ThetaData creds
       - polymarket_credentials: requires Polymarket wallet/CLOB credentials
       - polymarket_live_trading: requires explicit live-trading enablement
@@ -341,15 +423,28 @@ def pytest_runtest_setup(item: pytest.Item):
         # Non-API tests are not gated
         return
 
+    requires_alpaca = item.get_closest_marker("alpaca") is not None
     requires_polygon = item.get_closest_marker("polygon") is not None
     requires_theta = item.get_closest_marker("thetadata") is not None
     requires_ibkr = item.get_closest_marker("ibkr") is not None
+    requires_webull = item.get_closest_marker("webull") is not None
+    requires_kalshi = item.get_closest_marker("kalshi") is not None
+    requires_metamask = item.get_closest_marker("metamask") is not None
     requires_polymarket = item.get_closest_marker("polymarket") is not None
     requires_polymarket_credentials = item.get_closest_marker("polymarket_credentials") is not None
     requires_polymarket_live_trading = item.get_closest_marker("polymarket_live_trading") is not None
+    requires_public_http = item.get_closest_marker("public_http") is not None
 
     # Determine which providers are required
-    if requires_ibkr or requires_polymarket:
+    if (
+        requires_public_http
+        or requires_ibkr
+        or requires_polymarket
+        or requires_webull
+        or requires_kalshi
+        or requires_metamask
+        or requires_alpaca
+    ):
         need_polygon = False
         need_theta = False
     elif requires_polygon or requires_theta:
@@ -361,6 +456,11 @@ def pytest_runtest_setup(item: pytest.Item):
         need_theta = True
 
     missing = []
+
+    if requires_alpaca:
+        for key in ("ALPACA_TEST_API_KEY", "ALPACA_TEST_API_SECRET"):
+            if _is_placeholder(os.environ.get(key)):
+                missing.append(key)
 
     # Validate only the required credentials
     if need_polygon:

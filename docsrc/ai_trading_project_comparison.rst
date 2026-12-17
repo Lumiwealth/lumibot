@@ -1,6 +1,9 @@
 AI Trading Project Comparison
 =============================
 
+.. meta::
+   :description: AI trading projects have proved that people want agentic trading workflows. Lumibot's edge is that those workflows run inside a real Python trading framework.
+
 AI trading projects have proved that people want agentic trading workflows.
 Lumibot's edge is that those workflows run inside a real Python trading
 framework. You can backtest the agent decisions, inspect artifacts, add
@@ -12,6 +15,8 @@ not a trading system. Lumibot lets you test the same agent flow against
 historical data, inspect what it would have done, tighten the rules around
 cash, positions, risk, and order submission, then move the same strategy toward
 paper or live trading when it is ready.
+
+.. include:: _snippets/botspot_competition_callout.rst
 
 Quick Comparison
 ****************
@@ -38,15 +43,15 @@ Quick Comparison
    * - TradingAgents
      - Multi-agent LLM trading research framework
      - Yes, with a specific research/debate structure
-     - Research/demo oriented
+     - Ticker/date analysis; inspect the research setup
      - Not the main focus
      - Limited
      - No
    * - ai-hedge-fund
-     - Educational AI hedge fund with named investor-style agents
+     - Investor-style agents and saved fund mandates
      - Yes, with investor-style personas
-     - Demo/backtest oriented
-     - Not the main focus
+     - Saved-fund backtest command documented
+     - Roadmap; README says no actual trades
      - Limited
      - No
    * - OpenAlice
@@ -66,15 +71,15 @@ Quick Comparison
    * - Vibe-Trading
      - Personal trading agent
      - Yes
-     - Yes
-     - Agent trading platform focus
-     - Limited
+     - Backtest tools and evidence tracking documented
+     - Broker connectors; support varies by connector
+     - Strategy artifacts documented
      - Platform-specific
    * - AI-Trader
      - Agent-native trading platform
      - Yes
-     - Platform focus
-     - Platform focus
+     - Inspect platform experiment/simulation workflow
+     - Broker-sync and simulated-trading workflows documented
      - Limited
      - Platform-specific
    * - OpenBB
@@ -103,12 +108,17 @@ Detailed Comparisons
    lumibot_vs_openalice
    lumibot_vs_quantdinger
    lumibot_vs_lean
+   lumibot_vs_freqtrade
+   lumibot_vs_backtrader
+   lumibot_vs_vectorbt
+   lumibot_vs_nautilustrader
 
 Why Lumibot Is Different
 ************************
 
-Most AI trading demos stop at research, a notebook, or a simulated agent
-conversation. Lumibot is built around the strategy lifecycle:
+Projects overlap, and several offer backtesting and execution-related workflows.
+Choose by the interface, market-data contract, supported broker operations, and
+evidence you need. LumiBot is built around the Strategy lifecycle:
 
 - **Design the agent flow you want:** single agent, research-to-trade,
   bull/bear/neutral team, specialist desk, model debate, or a hybrid flow.
@@ -132,13 +142,85 @@ does something more practical: it forces the agent, tools, prompts, Python
 guardrails, and broker-facing order logic to run through a repeatable trading
 lifecycle before you trust it with real execution.
 
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Frequently asked questions
+**************************
+
+Which AI agent backtesting platform should I use?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pick by what you need: the interface, the market data, the broker actions you
+need and the evidence you want to inspect. If you want AI agents inside a Python
+strategy that you can backtest and later connect to a broker, start with the
+:doc:`LumiBot AI agent quick start <agents_quickstart>`.
+
+Can I backtest AI agent decisions with LumiBot?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Yes. LumiBot runs the agents inside the backtest loop. Afterward you can inspect
+the orders, traces, replay cache, charts, logs and tear sheets for each
+decision. See :doc:`agents`.
+
+Which brokers does LumiBot support?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The table above lists Alpaca, Interactive Brokers, Tradier, Schwab, Tradovate,
+ProjectX, Bitunix and selected CCXT crypto exchanges. See :doc:`brokers` for
+setup guides.
+
+How is LumiBot different from TradingAgents?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+TradingAgents is a multi-agent LLM trading research framework with its own
+research and debate structure. Paper and live broker trading is not its main
+focus. LumiBot adds backtests of the agent decisions and a path to supported
+brokers. See :doc:`lumibot_vs_tradingagents`.
+
+How is LumiBot different from ai-hedge-fund?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+ai-hedge-fund uses investor-style agent personas and documents a saved-fund
+backtest command. Its README says it does not place actual trades. LumiBot
+supports paper and live trading with supported brokers. See
+:doc:`lumibot_vs_ai_hedge_fund`.
+
+How is LumiBot different from OpenAlice?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+OpenAlice is built around an end-to-end AI agent product. LumiBot is a Python
+trading framework where you control the strategy code, backtests and broker
+path. See :doc:`lumibot_vs_openalice`.
+
+Is OpenBB a trading backtester?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. OpenBB is a financial data platform for analysts, quants and AI agents. It
+is not a strategy backtester and does not include a broker execution framework.
+
+Does a good backtest mean an AI strategy will make money?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No. A backtest does not prove future results. It makes the agent, tools,
+prompts, Python guardrails and order logic run through a repeatable trading
+process before you trust them with real orders.
+
+When was this comparison last checked?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The TradingAgents, ai-hedge-fund, Vibe-Trading and AI-Trader rows were checked
+against their main repository READMEs on September 12, 2026. The other rows come
+from a July 28, 2026 review. Projects change, so check the linked sources below.
+
 Source And Verification Method
 ******************************
 
 This page compares product roles and documented capabilities, not investment
-returns. Project claims were checked against each project's public
-documentation or source repository on July 28, 2026. Capabilities can change,
-so use the linked primary sources before making a technical decision.
+returns. The TradingAgents, ai-hedge-fund, Vibe-Trading and AI-Trader rows were refreshed
+from their primary repository READMEs on September 12, 2026. These are documented
+capabilities, not integrations independently executed for this comparison.
+Other rows retain the July 28, 2026 review. Capabilities can change; check the
+linked source and the exact revision before making a technical decision.
 
 - `Lumibot documentation <https://lumibot.lumiwealth.com/>`_
 - `TradingAgents source repository <https://github.com/TauricResearch/TradingAgents>`_

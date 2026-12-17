@@ -8,8 +8,11 @@ import pandas as pd
 from lumibot.data_sources import PandasData
 from lumibot.entities import Asset, Data
 import lumibot.tools.ibkr_helper as ibkr_helper
-from lumibot.tools.helpers import parse_timestep_qty_and_unit
+from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_localize
 from lumibot.tools.data_downloader_queue_client import set_queue_client_id
+from lumibot.tools.ibkr_equity_basis import EquityBasisError, EquityBasisSnapshot, assert_same_basis, equity_basis_from_frame
+from lumibot.tools.frame_metadata import share_frame_attrs
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,36 @@ class InteractiveBrokersRESTBacktesting(PandasData):
     SOURCE = "InteractiveBrokersREST"
     PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX = True
 
+    def record_history_requirement(self, *, asset, timestep, requested_bars, bars, timeshift=None):
+        from lumibot.tools.ibkr_history_health import record_required_history
+
+        if not timeshift:
+            from lumibot.tools.ibkr_history_health import record_backtest_availability_requirement
+
+            record_backtest_availability_requirement(asset=asset, timestep=timestep, when=self.get_datetime(),
+                                                     history_as_of=getattr(self, "_history_as_of", None))
+        frame = bars.pandas_df.tail(requested_bars) if bars is not None else None
+        record_required_history(asset=asset, timestep=timestep, requested_bars=requested_bars,
+                                frame=frame, when=self.get_datetime())
+
+    def resolve_order_asset(self, order, positions):
+        from lumibot.tools.ibkr_order_contract import resolve_order_contract
+
+        return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
+                                      positions=positions, when=self.get_datetime())
+
+    def symbol_not_found(self, asset) -> bool:
+        """True when IBKR has no contract for this symbol (used to word a no-data failure)."""
+        from lumibot.tools.ibkr_helper import symbol_not_found
+
+        return symbol_not_found(asset)
+
+    def record_missing_valuation(self, asset):
+        from lumibot.tools.ibkr_history_health import record_required_history
+
+        record_required_history(asset=asset, timestep="valuation", requested_bars=1, frame=None,
+                                when=self.get_datetime(), requirement="valuation")
+
     def __init__(
         self,
         datetime_start: datetime,
@@ -44,6 +77,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         self._timestep = self.MIN_TIMESTEP
         self.exchange = exchange
         self.history_source = history_source
+        self._history_as_of = ibkr_helper._ibkr_history_now_utc()
+        self._equity_basis_snapshots: dict[str, EquityBasisSnapshot] = {}
 
         unique_id = uuid.uuid4().hex[:8]
         strategy_name = kwargs.get("name", "Backtest")
@@ -58,6 +93,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         # (e.g., `length=2` in strategy code) and then portfolio mark-to-market gets "stuck"
         # forward-filling the last available price for the rest of the run.
         self._fully_loaded_series: set[tuple] = set()
+        self._prefetch_start_by_series: dict[tuple, datetime] = {}
+        self._empty_prefetch_series: set[tuple] = set()
 
     @staticmethod
     def _normalize_exchange_key(exchange: Optional[str]) -> str:
@@ -77,6 +114,10 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if isinstance(asset, str):
             return Asset(symbol=asset, asset_type=Asset.AssetType.STOCK)
         return asset
+
+    def _is_daily_cadence(self) -> bool:
+        """True when the backtest steps once per day (for example sleeptime="1D")."""
+        return str(getattr(self, "_timestep", "") or "").strip().lower() == "day"
 
     @staticmethod
     def _ibkr_include_after_hours(asset_type: str, timestep_unit: str) -> bool:
@@ -242,17 +283,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
 
         asset_type = self._normalize_asset_type(getattr(base_asset, "asset_type", ""))
         now = self.get_datetime()
-        # Futures backtests should not look ahead into the current (incomplete) bar. Interpret
-        # "last price at dt" as the last completed bar's close by nudging dt slightly earlier.
-        #
-        # NOTE: Continuous futures stitching is responsible for ensuring the bar immediately
-        # preceding a roll boundary is present (so the last-completed-bar semantics remain valid
-        # across contract transitions).
-        if asset_type in {"future", "cont_future"}:
-            try:
-                now = now - timedelta(microseconds=1)
-            except Exception:
-                pass
+        # Final reporting may run after the executor advances to the next
+        # session. Value the configured backtest endpoint, never a future session.
+        if self.datetime_end is not None:
+            now = min(now, self.datetime_end)
+        # Data.get_last_price uses a forming bar's open and a completed bar's close.
+        # Keep the actual clock: shifting backwards at a futures session opening lands
+        # in the maintenance gap, hiding an available open and dropping position marks.
         if asset_type == "crypto" and now.hour == 0 and now.minute == 0 and now.second == 0 and now.microsecond == 0:
             day_key = (base_asset, quote_asset, "day", self._normalize_exchange_key(effective_exchange))
             if day_key not in self._fully_loaded_series:
@@ -277,10 +314,28 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 except Exception:
                     pass
 
+        # Intraday stock/index runs: when intraday bars for this asset are already loaded
+        # (the strategy or its fills requested them), mark on them. The daily series only
+        # knows one price per session, so during the session it disagreed with the
+        # intraday bars the strategy saw and filled on (a 30-minute strategy valued two
+        # holdings about $250 away from its own 10:00 bars this way).
+        # No history is fetched here: with nothing intraday loaded, the day series below
+        # is still used, so daily-cadence runs and day-only runs are unchanged.
+        if asset_type in {"stock", "index"} and not self._is_daily_cadence():
+            intraday_price = self._loaded_intraday_last_price(base_asset, quote_asset, effective_exchange, now)
+            if intraday_price is None and self._refresh_stale_minute_series_for_valuation(
+                base_asset, quote_asset, effective_exchange, now
+            ):
+                intraday_price = self._loaded_intraday_last_price(base_asset, quote_asset, effective_exchange, now)
+            if intraday_price is not None:
+                return intraday_price
+
         # If a native daily stock/index series is already loaded, prefer it over triggering a
         # separate minute fetch. This preserves daily-cadence semantics and avoids unnecessary
         # intraday index requests such as VIX/USD midpoint history during daily backtests.
-        if asset_type in {"stock", "index"}:
+        # Options follow the run cadence: daily backtests mark them on day bars, intraday
+        # backtests fall through to the minute bars that option fills also use.
+        if asset_type in {"stock", "index"} or (asset_type == "option" and self._is_daily_cadence()):
             day_key = (base_asset, quote_asset, "day", self._normalize_exchange_key(effective_exchange))
             day_data = self._data_store.get(day_key)
             if day_data is None:
@@ -294,7 +349,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                         include_after_hours=False,
                     )
                     day_data = self._data_store.get(day_key)
-                except Exception:
+                except Exception as exc:
+                    if asset_type == "option":
+                        logger.warning("IBKR option day price failed for %s: %s", getattr(base_asset, "symbol", None), exc)
                     return None
             if day_data is not None:
                 try:
@@ -325,8 +382,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 return data.get_last_price(now)
             except Exception:
                 pass
+            if asset_type in {"future", "cont_future"}:
+                closed_mark = ibkr_helper.closed_futures_mark(
+                    data.df, timestep="minute", when=now, symbol=getattr(base_asset, "symbol", None))
+                if closed_mark is not None:
+                    return closed_mark
 
-        if minute_key not in self._fully_loaded_series:
+        if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
             try:
                 self._refresh_window_around_datetime(
                     asset=base_asset,
@@ -345,7 +407,143 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 return data.get_last_price(now)
             except Exception:
                 pass
+            if asset_type in {"future", "cont_future"}:
+                return ibkr_helper.closed_futures_mark(
+                    data.df, timestep="minute", when=now, symbol=getattr(base_asset, "symbol", None),
+                    reopen_grace=ibkr_helper.QUIET_REOPEN_GRACE)
         return None
+
+    def _refresh_stale_minute_series_for_valuation(self, asset, quote_asset, exchange, now) -> bool:
+        """Top up a loaded minute series that ends before ``now``; True when a fetch ran.
+
+        Portfolio value is computed at the start of an iteration, before the strategy
+        loads that bar's minute history, so the loaded series still ends at the previous
+        iteration (local IBKR probe, 2026-10-07: a 30-minute strategy's value stayed on the
+        prior close all session). Only assets whose minute series the strategy already
+        loads are refreshed, with the same small bounded request the strategy itself makes;
+        day-only strategies never trigger a minute fetch.
+        """
+        canonical_key, _legacy = self._build_dataset_keys(asset, quote_asset, "minute", exchange)
+        if canonical_key in self._fully_loaded_series:
+            # A closed historical window cannot gain bars between calls.
+            # Pre-market valuation may have no current bar; do not refetch it.
+            return False
+        if canonical_key not in self._data_store:
+            return False
+        attempts = getattr(self, "_valuation_refresh_attempts", None)
+        if attempts is None:
+            attempts = set()
+            self._valuation_refresh_attempts = attempts
+        attempt_key = (canonical_key, now)
+        if attempt_key in attempts:
+            return False
+        attempts.add(attempt_key)
+        if len(attempts) > 10_000:
+            attempts.clear()
+            attempts.add(attempt_key)
+        try:
+            self._update_pandas_data(
+                asset,
+                quote_asset,
+                "minute",
+                start_dt=now - timedelta(minutes=15),
+                end_dt=now,
+                exchange=exchange,
+                include_after_hours=True,
+            )
+        except Exception as exc:  # valuation falls back to the day series
+            logger.debug("IBKR valuation minute refresh failed for %s: %s", getattr(asset, "symbol", asset), exc)
+            return False
+        return True
+
+    def _loaded_intraday_last_price(self, asset, quote_asset, exchange, now):
+        """Last price from an intraday series already in the data store, or None.
+
+        Uses the finest loaded intraday series ("minute", "5minute", "30minute", "hour", ...)
+        whose bar at ``now`` belongs to the same session date. Never fetches history.
+        """
+        exchange_key = self._normalize_exchange_key(exchange)
+        candidates: list[tuple[int, Data]] = []
+        for key, data in list(self._data_store.items()):
+            if not (isinstance(key, tuple) and len(key) == 4):
+                continue
+            key_asset, key_quote, dataset_key, key_exchange = key
+            if key_asset != asset or key_quote != quote_asset or key_exchange != exchange_key:
+                continue
+            try:
+                qty, unit = parse_timestep_qty_and_unit(str(dataset_key))
+            except Exception:
+                continue
+            if unit == "minute":
+                interval_minutes = int(qty)
+            elif unit == "hour":
+                interval_minutes = int(qty) * 60
+            else:
+                continue
+            candidates.append((interval_minutes, data))
+        if not candidates:
+            return None
+        # Prefer the most recent eligible bar; break ties with the finer interval.
+        best = None
+        for interval_minutes, data in candidates:
+            mark = self._intraday_mark_from_series(data, now, interval_minutes)
+            if mark is None:
+                continue
+            bar_dt, price = mark
+            rank = (bar_dt, -interval_minutes)
+            if best is None or rank > best[0]:
+                best = (rank, price)
+        return None if best is None else best[1]
+
+    @staticmethod
+    def _intraday_mark_from_series(data, now, interval_minutes):
+        """(bar_start, price) for the bar at ``now`` in a loaded intraday series, or None.
+
+        Reads the frame directly instead of ``Data.get_iter_count``: a strategy that asks
+        for the last N minute bars at 10:00 gets bars ending 09:59, so a lookup at 10:00 is
+        "after the data's end" (local IBKR probe, 2026-10-07). Rules, with no look-ahead:
+        - a bar that is still forming at ``now`` marks at its open;
+        - the bar that has just completed (it ended at most one interval before ``now``)
+          marks at its close, the price the strategy saw;
+        - a completed close remains valid across verified overnight/weekend closure;
+        - unknown gaps, a reopened market, and non-positive prices are not used.
+        """
+        df = getattr(data, "df", None)
+        if df is None or getattr(df, "empty", True) or "close" not in df.columns:
+            return None
+        try:
+            index = df.index
+            stamp = pd.Timestamp(now)
+            if index.tz is not None:
+                stamp = safe_tz_localize(stamp, index.tz)
+            position = int(index.searchsorted(stamp, side="right")) - 1
+        except Exception:
+            return None
+        if position < 0:
+            return None
+        bar_start = index[position]
+        interval = timedelta(minutes=max(int(interval_minutes), 1))
+        bar_end = bar_start + interval
+        row = df.iloc[position]
+        if stamp < bar_end:
+            price = row.get("open") if "open" in df.columns else None
+        elif stamp - bar_end <= interval and bar_start.date() == stamp.date():
+            price = row.get("close")
+        elif ibkr_helper._us_equity_closed_interval(
+            bar_end, stamp + pd.Timedelta(microseconds=1), include_after_hours=True
+        ):
+            # Preserve the final completed intraday close, rather than silently
+            # switching to a different regular-session daily mark after hours.
+            price = row.get("close")
+        else:
+            return None
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            return None
+        if price != price or price <= 0:  # NaN or non-positive
+            return None
+        return bar_start, price
 
     def get_quote(self, asset, quote=None, exchange=None, **kwargs):
         """Return the best available quote snapshot for IBKR backtests.
@@ -405,7 +603,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 except Exception:
                     pass
 
-        if asset_type in {"stock", "index"}:
+        # Options follow the run cadence: daily backtests mark them on day bars, intraday
+        # backtests fall through to the minute bars that option fills also use.
+        if asset_type in {"stock", "index"} or (asset_type == "option" and self._is_daily_cadence()):
             day_key = (base_asset, quote_asset, "day", self._normalize_exchange_key(effective_exchange))
             day_data = self._data_store.get(day_key)
             if day_data is None:
@@ -419,7 +619,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                         include_after_hours=False,
                     )
                     day_data = self._data_store.get(day_key)
-                except Exception:
+                except Exception as exc:
+                    if asset_type == "option":
+                        logger.warning("IBKR option day quote failed for %s: %s", getattr(base_asset, "symbol", None), exc)
                     return Quote(asset=base_asset)
             if day_data is not None:
                 try:
@@ -466,7 +668,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
         minute_data = self._data_store.get(minute_key)
         if minute_data is None:
-            if minute_key not in self._fully_loaded_series:
+            if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
                     self._refresh_window_around_datetime(
                         asset=base_asset,
@@ -486,7 +688,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         try:
             ohlcv_bid_ask_dict = minute_data.get_quote(now)
         except Exception:
-            if minute_key not in self._fully_loaded_series:
+            if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
                     self._refresh_window_around_datetime(
                         asset=base_asset,
@@ -540,6 +742,11 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         existing = self._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
 
+        stock_symbol = (str(asset.symbol).strip().upper()
+                        if self._normalize_asset_type(asset.asset_type) == "stock" else None)
+        frozen_basis = self._equity_basis_snapshots.get(stock_symbol) if stock_symbol else None
+        basis_kwargs = {"equity_basis": frozen_basis} if frozen_basis is not None else {}
+
         df = ibkr_helper.get_price_data(
             asset=asset,
             quote=quote,
@@ -549,12 +756,24 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             exchange=exchange,
             include_after_hours=include_after_hours,
             source=self.history_source,
+            history_as_of=self._history_as_of,
+            **basis_kwargs,
         )
 
         if df is None or df.empty:
             return
 
+        if stock_symbol:
+            returned_basis = equity_basis_from_frame(df)
+            frozen_basis = frozen_basis or returned_basis
+            if frozen_basis is not None:
+                expected = pd.DataFrame({"_ibkr_split_basis": [frozen_basis.split_fingerprint]})
+                assert_same_basis(expected, df)
+            elif "_ibkr_split_basis" in df:
+                raise EquityBasisError("IBKR equity prices lack their frozen action ledger")
+
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
+            assert_same_basis(existing_df, df)
             merged = pd.concat([existing_df, df], axis=0).sort_index()
             merged = merged[~merged.index.duplicated(keep="last")]
         else:
@@ -576,6 +795,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         qty, unit = parse_timestep_qty_and_unit(dataset_key)
         unit = str(unit)
         data_timestep = unit if unit in {"minute", "day"} else "minute"
+        # pandas deep-copies attrs on every slice, so every price lookup would rebuild the
+        # action ledger. Share the metadata before Data derives its working frames.
+        share_frame_attrs(merged)
         data = Data(asset, merged, timestep=data_timestep, quote=quote)
         data.strict_end_check = data_timestep != "day"
         data._native_timestep_quantity = int(qty)  # type: ignore[attr-defined]
@@ -597,10 +819,43 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         except Exception:
             # Fallback: if repair fails, leave data as-is (callers will treat as missing).
             pass
+        earliest_resolvable_start = (
+            (getattr(df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+            or (getattr(existing_df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+        )
+        # Validate outside the repair fallback: provenance failure must not be swallowed.
+        assert_same_basis(merged, data.df)
+        if stock_symbol and frozen_basis is not None:
+            data.df.attrs["ibkr_equity_basis"] = frozen_basis.to_dict()
+            self._equity_basis_snapshots[stock_symbol] = frozen_basis
+        if earliest_resolvable_start:
+            data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
+        share_frame_attrs(data.df)
         self._data_store[canonical_key] = data
         # Only write the legacy key for minute data to avoid collisions with daily bars.
         if dataset_key == "minute":
             self._data_store[legacy_key] = data
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
+
+    @staticmethod
+    def _explicit_future_history_end(asset, end_dt: datetime) -> datetime:
+        """Clamp a history request for a dated futures contract to its last trading day.
+
+        IBKR pages history backward from the requested end. A request that starts after a
+        contract's expiration returns an empty page, so asking for the full run window loaded
+        none of the contract's final weeks and left orders on it pending until the run ended.
+        """
+        if InteractiveBrokersRESTBacktesting._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
+            return end_dt
+        expiration = getattr(asset, "expiration", None)
+        if expiration is None:
+            return end_dt
+        if isinstance(expiration, datetime):
+            expiration = expiration.date()
+        tz = end_dt.tzinfo or LUMIBOT_DEFAULT_PYTZ
+        last_day_end = datetime.combine(expiration + timedelta(days=1), datetime.min.time())
+        last_day_end = tz.localize(last_day_end) if hasattr(tz, "localize") else last_day_end.replace(tzinfo=tz)
+        return min(end_dt, last_day_end)
 
     def _pull_source_symbol_bars(
         self,
@@ -632,6 +887,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         effective_exchange = exchange if exchange is not None else self.exchange
         exchange_key = self._normalize_exchange_key(effective_exchange)
         fully_loaded_key = (asset_separated, quote_key, dataset_key, exchange_key)
+        if fully_loaded_key in self._empty_prefetch_series:
+            return None
         if fully_loaded_key in self._fully_loaded_series:
             canonical_key, legacy_key = self._build_dataset_keys(asset_separated, quote_asset, dataset_key, effective_exchange)
             data = self._data_store.get(canonical_key)
@@ -640,10 +897,48 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             if data is None:
                 return None
             now = self.get_datetime()
+            execution_shift = (timeshift.total_seconds() < 0 if isinstance(timeshift, timedelta)
+                               else timeshift is not None and timeshift < 0)
+            bars = None
             try:
-                return data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
+                bars = data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
+                if execution_shift:
+                    return bars
+                if bars is not None and len(bars) >= length:
+                    return bars
             except ValueError:
-                return None
+                if execution_shift:
+                    return None
+                bars = None
+            loaded_start = self._prefetch_start_by_series.get(fully_loaded_key)
+            if loaded_start is not None:
+                req_start, req_unit = self.get_start_datetime_and_ts_unit(
+                    length, timestep, start_dt=now, start_buffer=timedelta(0)
+                )
+                req_unit = str(req_unit or "").strip().lower()
+                req_asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
+                if req_asset_type in {"future", "cont_future"} and req_unit == "day":
+                    req_start -= timedelta(days=5)
+                elif req_asset_type in {"future", "cont_future"} and req_unit in {"minute", "hour"}:
+                    fut_start = ibkr_helper._futures_history_start_for_bars(now, length, dataset_key)
+                    req_start = min(req_start, fut_start.astimezone(req_start.tzinfo))
+                try:
+                    req_ts = pd.Timestamp(req_start)
+                    loaded_ts = pd.Timestamp(loaded_start)
+                    if req_ts.tzinfo is not None and loaded_ts.tzinfo is not None:
+                        req_ts = req_ts.tz_convert("UTC")
+                        loaded_ts = loaded_ts.tz_convert("UTC")
+                    if req_ts >= loaded_ts:
+                        # The requested lookback already lies within the prefetched window
+                        # (e.g., before the earliest resolvable futures contract or near a
+                        # symbol's history start). Refetching cannot produce earlier bars.
+                        return bars
+                except Exception:
+                    pass
+            # A later strategy request can need a longer lookback than the
+            # initial prefetch. Full simulation coverage does not prove that
+            # every possible lookback is loaded.
+            self._fully_loaded_series.discard(fully_loaded_key)
 
         # IBKR crypto/futures trade outside equity calendars; do not add the default 5-day padding.
         start_dt, ts_unit = self.get_start_datetime_and_ts_unit(
@@ -652,6 +947,24 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         ts_unit = str(ts_unit or "").strip().lower()
         asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
         include_after_hours = self._ibkr_include_after_hours(asset_type, ts_unit)
+        if asset_type in {"stock", "index"} and ts_unit in {"day", "minute", "hour"}:
+            session_start = ibkr_helper._equity_history_start_for_bars(
+                end_dt, length, dataset_key, include_after_hours=include_after_hours and asset_type == "stock",
+            )
+            session_start = session_start.astimezone(start_dt.tzinfo)
+            # Daily session counting is exact. Keeping the generic calendar-day
+            # padding makes complete SMA history look incomplete and reload it.
+            start_dt = session_start if ts_unit == "day" else min(start_dt, session_start)
+        if asset_type in {"future", "cont_future"} and ts_unit == "day":
+            start_dt -= timedelta(days=5)
+        elif asset_type in {"future", "cont_future"} and ts_unit in {"minute", "hour"}:
+            # Count trading bars back through maintenance hours, weekends and
+            # holidays; a wall-clock window comes back short across any of them.
+            session_start = ibkr_helper._futures_history_start_for_bars(end_dt, length, dataset_key)
+            counted_start = ibkr_helper._futures_history_start_for_bars(
+                end_dt, length, dataset_key, holiday_sessions=False)
+            counted_start = min(start_dt, counted_start.astimezone(start_dt.tzinfo))
+            start_dt = min(start_dt, session_start.astimezone(start_dt.tzinfo))
         if asset_type in {"future", "cont_future"} and ts_unit in {"minute", "hour", "day"}:
             # Futures strategies frequently request very small slices (e.g., `length=2`) at the
             # beginning of the backtest window. If we only fetch the tiny requested slice, IBKR's
@@ -662,12 +975,27 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             quote_key = quote_asset if quote_asset is not None else _USD_FOREX
             key = (asset_separated, quote_key, dataset_key, exchange_key)
             if key not in self._fully_loaded_series:
-                prev_open = self._previous_us_futures_session_open(self.datetime_start)
+                # Prefetch from the run start, except for an explicit contract first used
+                # well after it (typically the new contract after a roll): that one starts a
+                # week before now. Its bars before then are never read by this request, and
+                # walking a back-month contract's minute history from the run start took
+                # 30+ minutes per roll on a 12-month MES run (2026-11-13). A later request
+                # with a longer lookback is still served: it misses the fast path above and
+                # fetches its own window.
+                anchor = self.datetime_start
+                if asset_type == "future" and getattr(asset_separated, "expiration", None) is not None:
+                    anchor = max(self.datetime_start, end_dt - timedelta(days=7))
+                prev_open = self._previous_us_futures_session_open(anchor)
                 if prev_open is not None:
                     prefetch_start = min(start_dt, prev_open)
                 else:
-                    prefetch_start = min(start_dt, self.datetime_start - timedelta(days=1))
-                prefetch_end = self.datetime_end
+                    prefetch_start = min(start_dt, anchor - timedelta(days=1))
+                # Coverage is judged without the holiday padding: a padded start
+                # that lands on a closed holiday has no bars to return.
+                coverage_start = prefetch_start
+                if ts_unit in {"minute", "hour"}:
+                    coverage_start = min(counted_start, prev_open or (anchor - timedelta(days=1)))
+                prefetch_end = self._explicit_future_history_end(asset_separated, self.datetime_end)
                 self._update_pandas_data(
                     asset_separated,
                     quote_asset,
@@ -679,14 +1007,43 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 )
                 data_prefetched = self._data_store.get(key)
                 df_prefetched = getattr(data_prefetched, "df", None) if data_prefetched is not None else None
-                if ibkr_helper.frame_covers_requested_window(
+                if df_prefetched is None or df_prefetched.empty:
+                    is_roll_wrapper_asset = bool(
+                        asset_type == "cont_future"
+                        or (
+                            asset_type == "future"
+                            and getattr(asset_separated, "expiration", None) is None
+                            and getattr(asset_separated, "auto_expiry", None)
+                        )
+                    )
+                    if is_roll_wrapper_asset:
+                        self._empty_prefetch_series.add(key)
+                elif ibkr_helper.frame_covers_requested_window(
                     df_prefetched,
                     asset=asset_separated,
                     timestep=dataset_key,
-                    start_dt=prefetch_start,
+                    start_dt=coverage_start,
                     end_dt=prefetch_end,
                 ):
                     self._fully_loaded_series.add(key)
+                    self._prefetch_start_by_series[key] = prefetch_start
+        elif asset_type in {"stock", "index"} and ts_unit in {"minute", "hour"}:
+            # Match futures/crypto reuse for historical stock strategies. Keep
+            # the endpoint fixed to the simulation, never the wall clock.
+            # The buffer supplies completed bars across weekends/holidays.
+            prefetch_start = min(start_dt, self.datetime_start) - timedelta(days=5)
+            self._update_pandas_data(
+                asset_separated, quote_asset, dataset_key,
+                start_dt=prefetch_start, end_dt=self.datetime_end,
+                exchange=effective_exchange, include_after_hours=include_after_hours,
+            )
+            data_prefetched = self._data_store.get(fully_loaded_key)
+            if ibkr_helper.frame_covers_requested_window(
+                getattr(data_prefetched, "df", None), asset=asset_separated,
+                timestep=dataset_key, start_dt=self.datetime_start, end_dt=self.datetime_end,
+            ):
+                self._fully_loaded_series.add(fully_loaded_key)
+                self._prefetch_start_by_series[fully_loaded_key] = prefetch_start
         elif asset_type in {"stock", "index"} and ts_unit == "day":
             # Equity/index daily strategies repeatedly request overlapping windows.
             # Prefetch the full backtest range once and reuse in-memory slices.
@@ -699,9 +1056,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 req_start = pd.Timestamp(start_dt)
                 base_start = pd.Timestamp(self.datetime_start - timedelta(days=lookback_days))
                 if req_start.tzinfo is None and base_start.tzinfo is not None:
-                    req_start = req_start.tz_localize(base_start.tzinfo)
+                    req_start = safe_tz_localize(req_start, base_start.tzinfo)
                 elif req_start.tzinfo is not None and base_start.tzinfo is None:
-                    base_start = base_start.tz_localize(req_start.tzinfo)
+                    base_start = safe_tz_localize(base_start, req_start.tzinfo)
                 prefetch_start = min(req_start, base_start).to_pydatetime()
                 prefetch_end = self.datetime_end
                 self._update_pandas_data(
@@ -723,6 +1080,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     end_dt=prefetch_end,
                 ):
                     self._fully_loaded_series.add(key)
+                    self._prefetch_start_by_series[key] = prefetch_start
         elif asset_type == "crypto" and ts_unit == "day":
             # Prefetch daily series for the full backtest window on first access so we do not
             # hammer the downloader once per simulated day.
@@ -749,6 +1107,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     end_dt=prefetch_end,
                 ):
                     self._fully_loaded_series.add(key)
+                    self._prefetch_start_by_series[key] = prefetch_start
         elif asset_type == "crypto" and ts_unit == "minute":
             # Crypto is 24/7 but IBKR history calls are still expensive. Intraday strategies can call
             # `get_historical_prices()` tens of thousands of times; prefetch the full window once
@@ -774,6 +1133,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     end_dt=self.datetime_end,
                 ):
                     self._fully_loaded_series.add(key)
+                    self._prefetch_start_by_series[key] = self.datetime_start
         else:
                 self._update_pandas_data(
                     asset_separated,

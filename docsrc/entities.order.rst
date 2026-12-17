@@ -1,6 +1,9 @@
 Order
 -----------------------------
 
+.. meta::
+   :description: This object represents an order. Each order belongs to a specific strategy. LumiBot documentation.
+
 This object represents an order. Each order belongs to a specific strategy.
 
 A simple market order can be constructed as follows:
@@ -73,6 +76,11 @@ To create a stop_limit order object, add the keyword parameters stop_price and l
 Trailing stop orders allow you to continuously and automatically keep updating the stop price threshold based on the stock price movement.
 
 To create trailing_stop orders, add either a trail_price or a trail_percent keyword parameter.
+In backtesting, ``trail_percent`` is a fraction: ``0.02`` means 2%.
+A buy stop follows falling prices and never rises; a sell stop follows rising
+prices and never falls. For example, a 2% buy trail observing prices 100, 90,
+and 95 retains a stop of 91.8 after the rebound. A 2% sell trail observing
+100, 110, and 109 retains a stop of 107.8 after the pullback.
 
 .. code-block:: python
 
@@ -80,9 +88,14 @@ To create trailing_stop orders, add either a trail_price or a trail_percent keyw
    order_1 = self.create_order(symbol, quantity, side, trail_price=my_trail_price)
    self.submit_order(order_1)
 
-   my_trail_percent = 2.0 # 2.0 % 
+   # Percentage trail in a backtest
+   my_trail_percent = 0.02 # 2.0 %
    order_2 = self.create_order(symbol, quantity, side, trail_percent=my_trail_percent)
    self.submit_order(order_2)
+
+Live broker adapters may pass ``trail_percent`` through in broker-native units.
+The fractional example above describes backtesting; confirm the selected
+broker's percentage convention before submitting a live trailing order.
 
 
 **smart limit order**
@@ -136,6 +149,28 @@ OTO (One-Triggers-Other) is a variant of bracket order. It takes one of the take
 
 To create an OTO order object, add either a ``take_profit_price`` or a ``stop_loss_price`` keyword parameter. A ``stop_loss_limit_price`` can also be specified in case of stop loss exit.
 
+**Trailing stop exits**
+
+The stop leg of a bracket or OTO order can be a trailing stop. Pass
+``secondary_trail_percent`` (for example ``2.0`` for 2%) or ``secondary_trail_price``
+(a fixed distance in price) with ``order_class=Order.OrderClass.BRACKET`` or
+``Order.OrderClass.OTO``. A fixed ``secondary_stop_price`` is optional.
+
+.. code-block:: python
+
+   order = self.create_order(
+      asset,
+      quantity,
+      Order.OrderSide.BUY,
+      order_class=Order.OrderClass.OTO,
+      secondary_trail_percent=2.0,
+   )
+   self.submit_order(order)
+
+Not every broker can hold a trailing leg on the exchange. A broker that cannot refuses the
+order with a plain error instead of sending a different order. See
+:doc:`brokers.order_support` for which brokers support which protective orders.
+
 Interactive Brokers requires the main or parent order to be a limit order. Add ``limit_price=my_limit_price``.
 
 
@@ -169,3 +204,12 @@ Documentation
    :members:
    :undoc-members:
    :show-inheritance:
+
+
+Partial execution observations
+------------------------------
+
+Broker partial-fill observations are cumulative. Synchronization applies only
+the newly executed quantity, preserving fractional units and previously processed
+transactions. Unknown execution quantity is not the ordered quantity. Cancellation
+requests remain active until the broker confirms their final outcome.

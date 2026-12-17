@@ -42,19 +42,15 @@ class BitUnixClient:
         qp = ''.join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
         # Prepare compact JSON body string without spaces
         body_str = json.dumps(body, separators=(',', ':'), ensure_ascii=False) if body else ""
-        # Construct digest input and log it
+        # Never log the digest input, digest, sign input, or signature: they contain or are
+        # derived from the API key and secret key, and debug logs are shipped to log sinks.
         digest_input = nonce + timestamp + self.api_key + qp + body_str
-        logger.debug("digest_input: %s", digest_input)
         # First SHA-256 hash
         digest = hashlib.sha256(digest_input.encode('utf-8')).hexdigest()
-        logger.debug("digest: %s", digest)
-        # Final signature input and log it
+        # Second SHA-256 hash over digest + secret. Bitunix's API spec requires this
+        # double SHA-256 request signature; it is not password hashing.
         sign_input = digest + self.secret_key
-        logger.debug("sign_input: %s", sign_input)
-        # Second SHA-256 hash and return
-        signature = hashlib.sha256(sign_input.encode('utf-8')).hexdigest()
-        logger.debug("signature: %s", signature)
-        return signature
+        return hashlib.sha256(sign_input.encode('utf-8')).hexdigest()
 
     def _headers(self, params: Dict[str, Any], body: Optional[Dict[str, Any]]) -> Dict[str, str]:
         nonce     = self._nonce()
@@ -168,6 +164,7 @@ class BitUnixClient:
         price: Optional[str | float | Decimal] = None,
         clientId: Optional[str] = None,
         tradeSide: Optional[str] = None,
+        position_mode: Optional[str] = None,
         **kwargs,
     ) -> Dict[str, Any]:
         """
@@ -190,6 +187,11 @@ class BitUnixClient:
             **({"slPrice": stop_loss_price} if stop_loss_price is not None else {}),
             **kwargs,
         }
+        if position_mode == "ONE_WAY":
+            # In one-way mode side is the execution direction; tradeSide and
+            # positionId are hedge-leg selectors, not net-position commands.
+            body.pop("tradeSide", None)
+            body.pop("positionId", None)
         # Normalize after kwargs so native TP/SL fields obey the same wire contract.
         # Fixed-point formatting also avoids scientific notation for small quantities.
         for field in ("qty", "price", "tpPrice", "slPrice", "tpOrderPrice", "slOrderPrice"):
@@ -310,6 +312,10 @@ class BitUnixClient:
             endpoint="/api/v1/futures/account/change_margin_mode",
             json_body=body,
         )
+
+    def get_position_mode(self) -> Dict[str, Any]:
+        """Read the account's existing futures position mode without changing it."""
+        return self._request(method="GET", endpoint="/api/v1/futures/account/position_mode")
 
     def change_position_mode(self, position_mode: str) -> Dict[str, Any]:
         """

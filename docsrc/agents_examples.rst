@@ -1,88 +1,139 @@
-AI Trading Team Examples
-========================
+AI Trading Bot Examples
+=======================
 
-LumiBot includes several copy-paste AI trading team examples. Each one keeps the
-Python simple: create agents in ``initialize()``, pass context through them in
-``on_trading_iteration()``, and let only the final portfolio-manager or trader
-agent submit orders. The same file runs with a broker by default, or backtests
-when you set ``IS_BACKTESTING = True`` in the flat runner.
+.. meta::
+   :description: Free Python AI trading bot examples: open-ended turnaround discovery, Kalshi prediction markets, fast crypto/futures decisions, vidIQ MCP, model arena, and Pelosi copy bots.
+
+Pick a bot, read how it works, and run it. Each bot is a short Python file driven
+by plain-English prompts. LumiBot supports **Regular LLM Agent Bots**
+(``self.agents.create()`` / ``.run()`` for deep multi-turn research, web/SEC/FRED
+tools, and autonomous execution), **Fast Decision AI Bots**
+(``self.agents.decide()`` for sub-second, zero-output-token trading classification
+and scoring), and **Hybrid Bots** (a fast decision gate that wakes a full
+research-and-trading team only on high-conviction alerts). Every page shows the
+full runnable code and setup steps.
+
+Every file ends the same way: with ``IS_BACKTESTING=true`` in your ``.env`` file
+it backtests, otherwise it trades with your broker. See :doc:`strategy_run_modes`.
+
+.. image:: ../docs/assets/ai-trading/example-gallery.png
+   :alt: AI trading with LumiBot: one agent, agents that debate, or AI combined with Python rules.
+   :width: 640px
+   :align: center
+   :class: lumibot-entry-hero
+
+Copy famous investors and insiders
+----------------------------------
+
+* :doc:`agents_example_nancy_pelosi_trading_bot`: owns the same stocks as Nancy Pelosi, rebuilt from her reports on the House website.
+* :doc:`agents_example_nancy_pelosi_copy_trading_bot`: copies her full Stocks & Options portfolio, sized to your account.
+* :doc:`agents_example_weekly_investor_views_vidiq`: scans weekly investor sentiment across web, financial news, and YouTube/social trends (with optional vidIQ MCP plug-in) to hold 4 to 8 diversified stocks or ETFs.
+* :doc:`agents_example_insider_trading_bot`: buys more of the stocks that CEOs and directors are buying with their own money.
+* :doc:`agents_example_warren_buffett_ai_stock_picker`: owns great companies at fair prices, the way Warren Buffett describes it.
+* :doc:`agents_example_bill_ackman_portfolio_ai_trading_bot`: holds a few high-conviction stocks, the way Bill Ackman invests.
+
+Open-ended discovery and model benchmarks
+-----------------------------------------
+
+* :doc:`agents_example_diamonds_in_the_rough`: scans the entire US stock market with zero hardcoded tickers for turnaround catalysts and builds a diversified 5 to 10 stock portfolio capped at 20% each.
+* :doc:`agents_example_model_arena`: pits GPT-6.2 Sol, Gemini 4 Neon, Claude Opus 5.5, and Grok 4.7 head-to-head with one identical prompt across stocks, ETFs, options, and crypto.
+
+.. include:: _snippets/botspot_competition_callout.rst
+
+Fast Decision AI Bots (Sub-Second ``self.agents.decide()``)
+-----------------------------------------------------------
+
+Need millisecond trading decisions over bars, indicators, option chains, or news
+without a multi-turn tool loop? See :doc:`agents_decisions` for the full API
+reference and backtest speed guide, or start with any of these seven runnable bots:
+
+* :doc:`agents_example_fast_decision_stock_momentum_bot`: computes EMA 9/21, RSI 14, and breakout/pullback pre-filters on SPY or QQQ, calls ``self.agents.decide()`` only on candidate setups, scales size by ``score``, and applies stop-loss/take-profit rules.
+* :doc:`agents_example_fast_decision_options_credit_spread_bot`: builds a delta-targeted SPY put credit spread with ``OptionsHelper`` and uses a millisecond ``self.agents.decide()`` gate (``SELL_SPREAD`` / ``SKIP``) before placing the multi-leg order.
+* :doc:`agents_example_fast_decision_news_catalyst_bot`: fetches point-in-time Alpaca/Benzinga headlines clamped to ``self.get_datetime()`` for zero look-ahead and classifies fresh catalysts in one single forward pass.
+* :doc:`agents_example_fast_decision_hybrid_agent_gate_bot`: pairs both LumiBot AI engines: ``self.agents.decide()`` screens every candidate bar in milliseconds and wakes full multi-turn ``analyst`` and ``trader`` agents only on high-conviction regime shifts.
+* :doc:`agents_example_fast_decision_kalshi_prediction_market_bot`: compares 24/7 Kalshi event-contract implied YES probabilities against calibrated ``self.agents.decide()`` probability and resolution-clarity scores with odds-move cooldowns and probability plotting.
+* :doc:`agents_example_fast_decision_crypto_futures_bot`: combines a fast Python pre-filter and bar cooldown with ``self.agents.decide()`` to trade 24/7 Alpaca crypto (BTC/USD) or TopstepX MNQ futures.
+* :doc:`agents_example_fast_decision_topstepx_futures_bot`: uses a breakout/breakdown pre-filter plus ``self.agents.decide()`` (``choice``, ``predicate``, and ``score``) with strict single-contract caps on TopstepX CME E-mini ``ES`` or ``NQ`` futures.
+
+24/7 prediction markets
+-----------------------
+
+* :doc:`agents_example_kalshi_prediction_bot`: compares live news against Kalshi implied YES/NO probabilities around the clock and places risk-capped orders on mispriced event contracts.
+
+Read the web with a real browser
+--------------------------------
+
+* :doc:`agents_example_fear_and_greed_index_trading_bot`: opens CNN's Fear & Greed Index in a browser and buys SPY on fear, sells on greed.
+
+AI agents that debate
+---------------------
+
+* :doc:`agents_example_bull_vs_bear_ai_stock_trading_bot`: a bull agent and a bear agent argue about the biggest US stocks before the trade.
+* :doc:`agents_example_tqqq_strategy_ai_trading_bot`: the same debate for leveraged ETFs like TQQQ and SQQQ.
+
+Options
+-------
+
+* :doc:`agents_example_iron_condor_ai_trading_bot`: sells a one-day SPY iron condor at 3:45 PM and closes early if SPY runs toward a strike.
+* :doc:`agents_example_put_credit_spread_ai_trading_bot`: sells a SPY put credit spread about a month out and manages the exit.
+* :doc:`agents_example_0dte_options_ai_trading_bot`: sells a same-day SPY call spread and watches it every 15 minutes.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+Day trading
+-----------
+
+* :doc:`agents_example_vwap_strategy_ai_trading_bot`: buys SPY when it bounces back above VWAP.
+* :doc:`agents_example_opening_range_breakout_ai_trading_bot`: buys the stock that breaks out above its first 15 minutes.
+
+Hedge fund style AI teams
+-------------------------
+
+* :doc:`agents_example_citadel_sector_pods`: five sector agents pitch ideas to a risk manager and a portfolio manager.
+* :doc:`agents_example_ray_dalio_idea_meritocracy`: growth, inflation, and debt agents argue before a trader builds a macro ETF basket.
+
+A backtest shows the code works for that data and those dates. It is not a
+promise of future returns. These examples are inspired by public ideas and are
+not affiliated with or endorsed by the people or firms they are named after.
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
 
-   agents_example_bull_bear_leveraged_etf
-   agents_example_bull_bear_large_cap_stocks
-   agents_example_ray_dalio_idea_meritocracy
-   agents_example_warren_buffett_value
-   agents_example_bill_ackman_concentrated
+   agents_example_nancy_pelosi_trading_bot
+   agents_example_nancy_pelosi_copy_trading_bot
+   agents_example_weekly_investor_views_vidiq
+   agents_example_insider_trading_bot
+   agents_example_warren_buffett_ai_stock_picker
+   agents_example_bill_ackman_portfolio_ai_trading_bot
+   agents_example_diamonds_in_the_rough
+   agents_example_model_arena
+   agents_example_kalshi_prediction_bot
+   agents_example_fast_decision_stock_momentum_bot
+   agents_example_fast_decision_options_credit_spread_bot
+   agents_example_fast_decision_news_catalyst_bot
+   agents_example_fast_decision_hybrid_agent_gate_bot
+   agents_example_fast_decision_kalshi_prediction_market_bot
+   agents_example_fast_decision_crypto_futures_bot
+   agents_example_fast_decision_topstepx_futures_bot
+   agents_example_fear_and_greed_index_trading_bot
+   agents_example_bull_vs_bear_ai_stock_trading_bot
+   agents_example_tqqq_strategy_ai_trading_bot
+   agents_example_iron_condor_ai_trading_bot
+   agents_example_put_credit_spread_ai_trading_bot
+   agents_example_0dte_options_ai_trading_bot
+   agents_example_vwap_strategy_ai_trading_bot
+   agents_example_opening_range_breakout_ai_trading_bot
    agents_example_citadel_sector_pods
-   agents_example_ai_iron_condor
-   agents_example_ai_opening_range_breakout
-   agents_example_ai_vwap
-   agents_example_ai_credit_spread
-   agents_example_ai_spx_zero_dte_bear_call_team
+   agents_example_ray_dalio_idea_meritocracy
 
-These examples are inspired by public investing styles and firms. They are not
-affiliated with or endorsed by the investors, firms, or companies named.
+Build your own AI trading bot
+-----------------------------
 
-Examples
---------
+Want to explore ready-to-run cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub>`_, take structured training in `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_examples_hub_courses>`_, or compete against Rob Grzesik (creator of LumiBot) in the `Free Weekly AI Trading Challenge (Win $50) <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=agents_examples_hub_challenge>`_?
 
-``ai_iron_condor.py``
-   A single-agent, AI-only options example with parameterized wing width, delta
-   targets, DTE window, profit/loss exits, and risk caps. Python creates and
-   runs the agent. The system prompt makes the agent retrieve the chain, select
-   and evaluate four contracts, size and submit the atomic multi-leg order,
-   verify fills with ``orders_get_status``, and manage the position later.
-
-``ai_opening_range_breakout.py``
-   AI-only opening-range breakout scaffold. Prefer minute bars when available.
-
-``ai_vwap.py``
-   AI-only VWAP reclaim / mean-reversion scaffold using indicator and history tools.
-
-``ai_credit_spread.py``
-   AI-only vertical credit-spread scaffold using the same generic option tools.
-
-``ai_spx_zero_dte_bear_call_team.py``
-   A two-agent SPX experiment. A read-only researcher gathers exact option
-   evidence, then a trading-enabled validator refreshes the evidence, decides,
-   submits one atomic five-point bear call spread package, and verifies the
-   resulting order and positions.
-
-``ai_trading_team_citadel_sector_pods.py``
-   Inspired by the pod-style structure associated with Ken Griffin's Citadel:
-   sector specialists pitch their best ETF ideas, a risk manager challenges the
-   setup, and a portfolio manager rotates into the strongest sector.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/0b4576c7-f78b-4477-ba3a-630758fb0168>`__.
-
-``ai_trading_team_warren_buffett_value.py``
-   A value-investing team where one agent reads for business quality and annual
-   report evidence, one agent demands valuation discipline, and the portfolio
-   manager buys only the best long-term compounder.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/bdd324e9-8026-4115-b26e-30cccf6e00e8>`__.
-
-``ai_trading_team_ray_dalio_idea_meritocracy.py``
-   A Bridgewater-style idea-meritocracy workflow where growth, inflation, and
-   liquidity agents argue, a disagreement agent stress-tests the assumptions,
-   and the trader chooses one macro ETF.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/81af73b8-7dec-4941-ba35-d5a06fee6863>`__.
-
-``ai_trading_team_bill_ackman_concentrated.py``
-   A concentrated investing workflow where a quality researcher, activist bull,
-   and short-seller bear debate whether one high-conviction large-cap position
-   deserves capital.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/d56d5bf1-293b-44d8-a18c-bdda969b82f3>`__.
-
-``ai_trading_team_bull_bear_leveraged_etf.py``
-   An aggressive bull/bear demo where agents debate leveraged long and inverse
-   ETFs before rotating into one high-conviction ETF.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/4aa43848-54d6-48bf-b2e4-b266f9fec6ad>`__.
-
-``ai_trading_team_bull_bear_large_cap_stocks.py``
-   The same bull/bear debate structure applied to familiar large-cap stocks, so
-   the reasoning is easier to inspect before using more volatile instruments.
-   `Watch it live on BotSpot <https://botspot.trade/marketplace/strategy/932f3661-c552-4723-b247-869518a5d30f>`__.
-
-``ai_trading_team.py`` remains the shortest alias for the leveraged ETF example.
-New code should prefer the descriptive filenames above.
+.. image:: ../docs/assets/ai-trading/rob-examples.png
+   :alt: Learn with Rob Grzesik, creator of LumiBot. Join the FREE challenge.
+   :width: 640px
+   :align: center
+   :class: lumibot-learning-image
+   :target: https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_trading&utm_content=examples_challenge_image

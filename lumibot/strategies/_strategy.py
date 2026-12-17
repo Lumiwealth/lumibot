@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import os
+import threading
 import time
 from collections import deque
 from importlib import import_module
@@ -205,6 +207,8 @@ def __getattr__(name):
 STATS_TABLE_NAME = "strategy_tracker"
 
 _BACKTESTING_CLASS_MODULES = {
+    "ProjectXBacktesting": "lumibot.backtesting.projectx_backtesting",
+    "KalshiBacktesting": "lumibot.backtesting.kalshi_backtesting",
     "AlpacaBacktesting": "lumibot.backtesting.alpaca_backtesting",
     "BacktestingBroker": "lumibot.backtesting.backtesting_broker",
     "CcxtBacktesting": "lumibot.backtesting.ccxt_backtesting",
@@ -216,6 +220,9 @@ _BACKTESTING_CLASS_MODULES = {
     "ThetaDataBacktesting": "lumibot.backtesting.thetadata_backtesting",
     "ThetaDataBacktestingPandas": "lumibot.backtesting.thetadata_backtesting_pandas",
     "YahooDataBacktesting": "lumibot.backtesting.yahoo_backtesting",
+    "SchwabHistoryBacktesting": "lumibot.backtesting.broker_history_backtesting",
+    "TradierHistoryBacktesting": "lumibot.backtesting.broker_history_backtesting",
+    "WebullHistoryBacktesting": "lumibot.backtesting.broker_history_backtesting",
 }
 
 AlpacaBacktesting = lazy_class("lumibot.backtesting.alpaca_backtesting", "AlpacaBacktesting")
@@ -278,6 +285,44 @@ def create_engine(*args, **kwargs):
     from sqlalchemy import create_engine as _create_engine
 
     return _create_engine(*args, **kwargs)
+
+
+def _unpriced_lookup_state(strategy):
+    """Return (negative cache, simulated datetime) for backtests, else (None, None)."""
+    if not bool(getattr(strategy, "is_backtesting", False)):
+        return None, None
+    when = getattr(getattr(strategy, "broker", None), "datetime", None)
+    cache = getattr(strategy, "__dict__", {}).get("_unpriced_lookup_cache")
+    if cache is None:
+        from lumibot.tools.unpriced_lookups import UnpricedLookupCache
+
+        cache = UnpricedLookupCache()
+        try:
+            strategy._unpriced_lookup_cache = cache
+        except Exception:
+            return None, None
+    return cache, when
+
+
+def _record_unpriced_lookup(strategy, cache, when, asset, source, exc):
+    """Remember a hard price-lookup failure for this simulated day and report it once."""
+    base_asset = asset[0] if isinstance(asset, tuple) else asset
+    symbol = getattr(base_asset, "symbol", base_asset)
+    if cache.mark_unpriced(asset, when, f"{type(exc).__name__}: {exc}"):
+        logger = getattr(strategy, "logger", None)
+        if logger is None:
+            import logging
+
+            logger = logging.getLogger(__name__)
+        logger.warning(
+            "Backtest has no usable price for %s from %s at %s (%s: %s). Valuing it from its last real "
+            "mark or fill price and skipping this lookup until the next simulated day.",
+            symbol,
+            type(source).__name__,
+            when,
+            type(exc).__name__,
+            exc,
+        )
 
 
 def create_tearsheet(*args, **kwargs):
@@ -558,6 +603,8 @@ class _Strategy:
         lumiwealth_api_key=None,
         include_cash_positions=False,
         synchronize_broker_on_start=True,
+        budget_conversion=None,
+        order_approval_handler=None,
         **kwargs,
     ):
         """Initializes a Strategy object.
@@ -805,13 +852,21 @@ class _Strategy:
                 "ALPACA_API_KEY=your_api_key\n"
                 "ALPACA_API_SECRET=your_api_secret\n"
                 "ALPACA_IS_PAPER=true\n\n"
-                "For more information, see: http://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
+                "For more information, see: https://lumibot.lumiwealth.com/deployment.html#secrets-configuration"
             )
+            from lumibot.components.agents import botspot_hint
+
+            _tip = botspot_hint.no_broker_tip_line()
+            if _tip:
+                error_message = f"{error_message}\n\n{_tip}"
             self.logger.error(colored(error_message, "red"))
             raise ValueError(error_message)
 
         if quote_asset is _DEFAULT_QUOTE_ASSET:
-            quote_asset = Asset(symbol="USD", asset_type="forex")
+            if self.broker.name == "metamask" and getattr(self.broker, "mode", "perp") == "perp":
+                quote_asset = Asset("USDC", Asset.AssetType.CRYPTO)
+            else:
+                quote_asset = Asset(symbol="USD", asset_type="forex")
 
         self._quote_asset = quote_asset if self.broker.name != "bitunix" else Asset("USDT", Asset.AssetType.CRYPTO)
 
@@ -838,6 +893,8 @@ class _Strategy:
 
         # Force start immediately if we are backtesting
         self.force_start_immediately = force_start_immediately
+        # Optional live-only order approval hook (never invoked in backtesting)
+        self.order_approval_handler = order_approval_handler
 
         # Initialize the chart markers list
         self._chart_markers_list = []
@@ -877,6 +934,7 @@ class _Strategy:
         # replace this with configured starting cash below; live strategies replace
         # it with the first broker-verified account equity snapshot.
         self._initial_budget = None
+        self._budget_conversion = None
 
         # Setting execution parameters
         self._last_on_trading_iteration_datetime = None
@@ -934,6 +992,27 @@ class _Strategy:
                             )
                         )
 
+            from lumibot.backtesting.budget import convert_backtest_budget
+
+            effective_budget, self._budget_conversion = convert_backtest_budget(
+                effective_budget, self._quote_asset, budget_conversion,
+                environment_value=os.environ.get("BACKTESTING_BUDGET_CONVERSION"),
+                start=getattr(self.broker.data_source, "datetime_start", None),
+            )
+            if self._budget_conversion is not None:
+                self.logger.info(
+                    "Starting backtest cash converted from %s %s to %s %s using a caller-supplied rate",
+                    self._budget_conversion["input_amount"], self._budget_conversion["budget_currency"],
+                    self._budget_conversion["quote_amount"], self._budget_conversion["quote_currency"],
+                )
+                relation = self._budget_conversion["time_relation"]
+                if relation != "at_start" or self._budget_conversion["source"] is None:
+                    self.logger.warning(
+                        "Budget conversion is a caller-supplied assumption; date relation=%s, source=%s. "
+                        "It is not independently verified as a simulation-start rate.",
+                        relation, self._budget_conversion["source"],
+                    )
+
             if effective_budget is None:
                 effective_budget = 100000  # Default budget
 
@@ -988,6 +1067,8 @@ class _Strategy:
         self.should_backup_variables_to_database = should_backup_variables_to_database
         self.should_send_summary_to_discord = should_send_summary_to_discord
         self._last_backup_state = None
+        self._scheduled_state_loaded_once = False
+        self._scheduled_state_lock = threading.RLock()
         self.vars = Vars()
         self.agents = _lazy_strategy_component("lumibot.components.agents", "AgentManager", self)
         self.indicators = _lazy_strategy_component("lumibot.indicators", "Indicators", self)
@@ -1048,6 +1129,23 @@ class _Strategy:
     @_executor.setter
     def _executor(self, executor):
         self._executor_instance = executor
+
+    def _apply_pending_backtest_trade_events(self):
+        """Apply fills produced inside the current backtest iteration to cash and portfolio value.
+
+        Backtest fills update positions immediately but queue the cash update, which the
+        executor otherwise drains only after ``on_trading_iteration`` returns. Without this,
+        code that fills an order and then reads cash in the same iteration sees pre-fill cash.
+        """
+        if not self.is_backtesting:
+            return
+        executor = getattr(self, "_executor_instance", None)
+        if executor is None or not hasattr(executor, "process_queue"):
+            return
+        executor.process_queue(skip_first_iteration_events=False)
+        self._portfolio_value_cache_key = None
+        self._portfolio_value_cache_value = None
+        self._update_portfolio_value()
 
     def _build_executor(self):
         from .strategy_executor import StrategyExecutor
@@ -1133,8 +1231,8 @@ class _Strategy:
             )
             return False
 
-        # Check if the order does not have a quantity of zero
-        if order.quantity == 0:
+        # Currency-sized orders get their asset quantity from the broker.
+        if order.quantity == 0 and self.broker.accepts_cash_amount_order(order) is not True:
             self.logger.error(
                 f"Order quantity cannot be zero. You entered {order.quantity}."
             )
@@ -1146,7 +1244,7 @@ class _Strategy:
         # Check if cash is in the list of positions yet
         for x in range(len(self.broker._filled_positions.get_list())):
             position = self.broker._filled_positions[x]
-            if position is not None and position.asset == self._quote_asset:
+            if position is not None and position.asset == self._quote_asset and position.strategy == self._name:
                 position.quantity = cash
                 self.broker._filled_positions[x] = position
                 self._cash_position = position
@@ -1526,6 +1624,22 @@ class _Strategy:
 
     # =============Auto updating functions=============
 
+    @staticmethod
+    def _position_fill_price(position):
+        """The price this position was opened at, or None: its own average fill price, otherwise
+        the newest filled order it holds. Used to value a position no market mark exists for yet."""
+        candidates = [getattr(position, "avg_fill_price", None)]
+        for order in reversed(getattr(position, "orders", None) or []):
+            candidates.append(getattr(order, "avg_fill_price", None))
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value) and value > 0:
+                return value
+        return None
+
     def _update_portfolio_value(self):
         """updates self.portfolio_value"""
         # Live runs don't need to recalculate portfolio value here, as the broker sync should handle it
@@ -1544,6 +1658,18 @@ class _Strategy:
             # This is used when OHLC data is missing (common for illiquid options like LEAPS).
             if not hasattr(self, '_last_known_prices'):
                 self._last_known_prices = {}
+
+            # Used for traditional brokers, for crypto this could be 0
+            portfolio_value = self.cash
+            quote_asset = self._quote_asset
+            positions = self.broker.get_tracked_positions(self._name)
+            if not positions or all(p.asset == quote_asset for p in positions):
+                # Fast-path when flat (cash/quote-only): avoid per-minute timezone conversion
+                # and option valuation setup when there are no non-quote positions to value.
+                self._portfolio_value = portfolio_value
+                self._portfolio_value_cache_key = cache_key
+                self._portfolio_value_cache_value = portfolio_value
+                return portfolio_value
 
             # Option quotes are frequently sparse/unreliable outside regular session hours.
             # For backtests, avoid ingesting off-session option marks into portfolio valuation,
@@ -1582,20 +1708,42 @@ class _Strategy:
                 raw_asset_type = getattr(raw_asset_type, "value", raw_asset_type)
                 return str(raw_asset_type).lower()
 
-            # Used for traditional brokers, for crypto this could be 0
-            portfolio_value = self.cash
-            quote_asset = self._quote_asset
             data_source = self.broker.data_source
             option_source = self.broker.option_source
-            positions = self.broker.get_tracked_positions(self._name)
 
             # Set the base currency for crypto valuations.
 
             prices = {}
             if not hasattr(self, "_forward_fill_warning_cache"):
-                # Throttle repetitive backtest forward-fill warnings (asset, day) to keep
-                # valuation logs informative without dominating runtime.
+                # Sessions already reported for last-known valuation marks (one line each).
                 self._forward_fill_warning_cache = set()
+            carried_marks = []
+
+            # Every option leg is valued for the same moment: a leg with no real price on this
+            # bar gets an estimate for now instead of a trade from an earlier bar. See
+            # BacktestingBroker.option_marks_for_valuation. Compute estimated marks first so
+            # legs that get an estimated mark skip a redundant _get_price_from_source() read.
+            estimated_marks = {}
+            option_marker = getattr(self.broker, "option_marks_for_valuation", None)
+            if callable(option_marker) and option_marking_allowed:
+                held_options = []
+                seen_opts = set()
+                for position in positions:
+                    pos_asset = position.asset
+                    if pos_asset != quote_asset and isinstance(pos_asset, Asset) and _asset_type_key(pos_asset) == "option":
+                        if pos_asset not in seen_opts:
+                            seen_opts.add(pos_asset)
+                            held_options.append(pos_asset)
+                if held_options:
+                    try:
+                        est = option_marker(held_options, quote_asset)
+                    except Exception:
+                        self.logger.debug("Option valuation estimates unavailable", exc_info=True)
+                        est = None
+                    if isinstance(est, dict):
+                        estimated_marks = est
+                        prices.update(estimated_marks)
+
             for position in positions:
                 asset = position.asset
                 if asset != quote_asset:
@@ -1605,6 +1753,8 @@ class _Strategy:
                         asset = (asset, quote_asset)
                     elif asset_type_key == "option":
                         asset_is_option = True
+                        if asset in estimated_marks:
+                            continue
 
                     if option_source is not None and asset_is_option:
                         source = option_source
@@ -1658,22 +1808,29 @@ class _Strategy:
                     self._last_known_prices[asset] = price
 
                 if self.is_backtesting and price is None:
+                    # A last-known mark may keep the ledger inspectable, but cannot
+                    # qualify an unknown current-price gap as complete IBKR data.
+                    # Provider adapters already handle verified market closures.
+                    position_source = option_source if is_option_asset and option_source is not None else data_source
+                    record_missing = getattr(position_source, "record_missing_valuation", None)
+                    if quantity != 0 and callable(record_missing) and not (is_option_asset and not option_marking_allowed):
+                        record_missing(asset)
                     # Forward-fill fallback: use last known price when current price is unavailable.
                     # This is critical for illiquid options (LEAPS) that may not trade for days.
                     if asset in self._last_known_prices:
+                        # Valuation only: the last real mark seen for this asset. No bar, trade or
+                        # fill is created. Reported once per session below, not per contract.
                         price = self._last_known_prices[asset]
                         base_asset = asset[0] if isinstance(asset, tuple) else asset
-                        asset_symbol = getattr(base_asset, 'symbol', str(base_asset))
-                        # Throttle noisy forward-fill warnings to once per contract/symbol per run.
-                        # Daily option strategies can otherwise emit thousands of lines that materially
-                        # slow long backtests and bloat logs.
-                        warn_key = str(base_asset)
-                        if warn_key not in self._forward_fill_warning_cache:
-                            self._forward_fill_warning_cache.add(warn_key)
-                            self.logger.warning(
-                                "Using forward-filled price %.4f for %s at %s (no current price available).",
-                                price, asset_symbol, self.broker.datetime,
-                            )
+                        carried_marks.append(str(base_asset))
+                    elif self._position_fill_price(position) is not None:
+                        # No market mark has ever been seen for this position (it was just opened,
+                        # before its contract printed or outside option marking hours). Its own fill
+                        # price is a known price from the moment it was opened, so every leg of a
+                        # new multi-leg position is valued from that same moment instead of some
+                        # legs being left out. Valuation only: it is not stored as a market mark,
+                        # so the first real mark replaces it.
+                        price = self._position_fill_price(position)
                     else:
                         # No price history - must skip this position
                         if isinstance(asset, Asset):
@@ -1726,10 +1883,23 @@ class _Strategy:
                     entry_price = position.avg_fill_price if (hasattr(position, 'avg_fill_price') and position.avg_fill_price) else price
                     unrealized_pnl = (float(price) - float(entry_price)) * float(quantity) * multiplier
                     portfolio_value += unrealized_pnl
+                elif self.is_backtesting and position_asset_type == "crypto_future":
+                    portfolio_value += float(self.broker._perpetuals.unrealized(
+                        self, position, price, currency=quote_asset.symbol))
                 else:
                     # All other cases (stocks, options, crypto, live trading)
                     position_value = float(quantity) * float(price) * multiplier
                     portfolio_value += position_value
+
+            if carried_marks:
+                session = getattr(option_mark_time_local, "date", lambda: None)() if option_mark_time_local else None
+                if session not in self._forward_fill_warning_cache:
+                    self._forward_fill_warning_cache.add(session)
+                    self.logger.warning(
+                        "Valuing %d position(s) at their last real mark at %s (no current price; valuation only, "
+                        "no trade or bar is created; reported once per session): %s",
+                        len(carried_marks), self.broker.datetime, ", ".join(carried_marks[:10]),
+                    )
 
             self._portfolio_value = portfolio_value
             self._portfolio_value_cache_key = cache_key
@@ -1739,6 +1909,10 @@ class _Strategy:
     def _get_price_from_source(self, source, asset):
         """Return best available price from the provided data source."""
         if source is None:
+            return None
+
+        unpriced_cache, unpriced_when = _unpriced_lookup_state(self)
+        if unpriced_cache is not None and unpriced_cache.is_unpriced(asset, unpriced_when):
             return None
 
         snapshot_price = None
@@ -1883,7 +2057,16 @@ class _Strategy:
 
         get_last_price = getattr(source, "get_last_price", None)
         if callable(get_last_price):
-            price = get_last_price(asset)
+            try:
+                price = get_last_price(asset)
+            except Exception as exc:
+                # Backtests only: a held symbol can stop being priceable (delisted, renamed,
+                # absent from the provider). Valuation must continue from the last real mark
+                # or fill price, and the failing lookup is not repeated until the next day.
+                if unpriced_cache is None:
+                    raise
+                _record_unpriced_lookup(self, unpriced_cache, unpriced_when, asset, source, exc)
+                return None
             if price is not None:
                 return price
 
@@ -2133,6 +2316,16 @@ class _Strategy:
             return self.cash # Return the updated cash by calling the property again
 
     def _update_cash_with_dividends(self):
+        if not self.is_backtesting:
+            # Live brokers natively credit cash for dividends into the brokerage account.
+            # Skipping simulated dividend lookups avoids an expensive startup historical-prices
+            # HTTP storm across all open equity positions before iteration 1 (e.g. Schwab).
+            cash_position = self._get_cash_position()
+            return (
+                float(cash_position.quantity)
+                if cash_position is not None and cash_position.quantity is not None
+                else 0.0
+            )
         with self._executor.lock:
             # IDEMPOTENCY CHECK: Track which (date, asset) combinations have already had dividends applied.
             # This prevents double/multiple dividend application when this method is called multiple times
@@ -2144,10 +2337,22 @@ class _Strategy:
 
             positions = self.broker.get_tracked_positions(self._name)
 
+            # ENTITLEMENT: only shares held when the day began earn that day's dividend. This runs
+            # before every iteration, so a position bought on the ex-date existed by the next one
+            # and used to be credited (release gate 2026-09-25: XBI bought 2026-06-22 11:31 on
+            # its ex-date got 82 x 0.138). The first call of each date snapshots the holdings.
+            if getattr(self, "_dividend_entitlement_date", None) != current_date:
+                self._dividend_entitlement_date = current_date
+                self._dividend_entitled_quantity = {
+                    getattr(p.asset, "symbol", str(p.asset)): p.quantity for p in positions
+                }
+            entitled_quantity = self._dividend_entitled_quantity
+
             assets = []
             for position in positions:
                 if position.asset != self._quote_asset and position.asset.asset_type != "option":
-                    assets.append(position.asset)
+                    if getattr(position.asset, "symbol", str(position.asset)) in entitled_quantity:
+                        assets.append(position.asset)
 
             # Early return if no assets - avoid expensive dividend API calls
             if not assets:
@@ -2161,7 +2366,9 @@ class _Strategy:
 
             for position in positions:
                 asset = position.asset
-                quantity = position.quantity
+                quantity = entitled_quantity.get(getattr(asset, "symbol", str(asset)))
+                if quantity is None:
+                    continue  # opened today: not entitled to today's dividend
                 dividend_per_share = 0 if dividends_per_share is None else dividends_per_share.get(asset, 0)
 
                 # Skip if no dividend or already applied for this (date, asset) combination
@@ -2198,6 +2405,16 @@ class _Strategy:
             return cash
 
     def _update_positions_with_splits(self):
+        """Apply raw-price splits and cancel carried orders in backtests only.
+
+        Conservative backtest policy: cancel rather than guess a broker's price,
+        quantity or rounding adjustments. This matches IBKR's GTC cancellation
+        on forward/reverse splits (interactivebrokers.com/en/trading/ordertypes.php).
+        FINRA 5330(b) also requires cancellation for reverse splits; forward-split
+        adjustment rules vary by order and venue. Split-adjusted feeds need neither
+        position changes nor order cancellation. Fractional holdings remain intact;
+        no cash-in-lieu payment is invented without actual settlement information.
+        """
         if not self.is_backtesting:
             return 0
 
@@ -2209,7 +2426,7 @@ class _Strategy:
             current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
             positions = self.broker.get_tracked_positions(self._name)
 
-            stock_positions = []
+            stock_positions = {}
             assets = []
             for position in positions:
                 asset = position.asset
@@ -2221,8 +2438,24 @@ class _Strategy:
                     continue
                 if not position.quantity:
                     continue
-                stock_positions.append(position)
+                stock_positions[asset] = position
                 assets.append(asset)
+
+            carried_orders = {}
+            for order in self.broker.get_active_tracked_orders(strategy=self._name):
+                asset = order.asset
+                asset_type = getattr(asset, "asset_type", "")
+                asset_type = getattr(asset_type, "value", asset_type)
+                if asset == self._quote_asset or str(asset_type).lower() != "stock":
+                    continue
+                created = getattr(order, "_date_created", None)
+                # Orders created this session already use the post-split units.
+                # An undated legacy order cannot safely retain pre-split prices.
+                if created is not None and created.date() >= current_date:
+                    continue
+                carried_orders.setdefault(asset, []).append(order)
+                if asset not in assets:
+                    assets.append(asset)
 
             if not assets:
                 return 0
@@ -2240,8 +2473,8 @@ class _Strategy:
 
             applied = 0
             should_apply_splits = getattr(data_source, "should_apply_stock_splits_to_positions", None)
-            for position in stock_positions:
-                asset = position.asset
+            for asset in assets:
+                position = stock_positions.get(asset)
                 if callable(should_apply_splits):
                     try:
                         if not should_apply_splits(asset, quote=self._quote_asset):
@@ -2266,6 +2499,15 @@ class _Strategy:
                 symbol = getattr(asset, 'symbol', str(asset))
                 tracker_key = (current_date, symbol, f"{split_ratio:.12g}")
                 if tracker_key in self._stock_splits_applied_tracker:
+                    continue
+
+                # Use the normal broker cancellation owner so state, events and
+                # protective children are updated consistently. Never reprice.
+                for order in carried_orders.get(asset, ()):
+                    if order.is_active():
+                        self.broker.cancel_order(order)
+                if position is None:
+                    self._stock_splits_applied_tracker.add(tracker_key)
                     continue
 
                 try:
@@ -2349,7 +2591,7 @@ class _Strategy:
         self._stats = pd.DataFrame(self._stats_list)
         if "datetime" in self._stats.columns:
             self._stats = self._stats.set_index("datetime")
-            self._stats = self._stats.sort_index()
+            self._stats = self._stats.sort_index(kind="stable")
 
         cumulative_period_columns = (
             ("cash_deposits_total", "cash_deposits_period"),
@@ -2403,7 +2645,22 @@ class _Strategy:
 
         return self._stats
 
+    def _finalize_agent_artifacts(self):
+        # Agent detail files are written incrementally during the run; this
+        # writes the complete file. Only runs when the strategy used agents, so
+        # strategies without agents never import the agent runtime here.
+        agents = self.__dict__.get("agents")
+        if isinstance(agents, _LazyStrategyComponent):
+            agents = object.__getattribute__(agents, "_instance")
+        finalize = getattr(agents, "finalize_artifacts", None)
+        if callable(finalize):
+            try:
+                finalize()
+            except Exception as exc:
+                self.logger.warning(f"Could not finalize agent artifacts: {exc}")
+
     def _dump_stats(self):
+        self._finalize_agent_artifacts()
         # Don't change logger levels - respect the configured quiet logs setting
         if len(self._stats_list) > 0:
             self._format_stats()
@@ -2434,14 +2691,122 @@ class _Strategy:
             self._strategy_returns_df = day_deduplicate(self._stats)
 
             self._analysis = stats_summary(self._strategy_returns_df, self.risk_free_rate)
+            assumptions = getattr(self.broker, "backtest_assumptions", None)
+            if assumptions:
+                self._analysis["backtest_assumptions"] = list(assumptions)
+            funding_gaps = getattr(self.broker, "perpetual_funding_unavailable", None)
+            if funding_gaps:
+                self._analysis["perpetual_funding_unavailable"] = list(funding_gaps)
+            data_sources = getattr(self.broker, "perpetual_data_sources", None)
+            if data_sources:
+                self._analysis["perpetual_data_sources"] = dict(data_sources)
+            perpetual_events = getattr(self.broker, "perpetual_events", None)
+            if perpetual_events:
+                self._analysis["perpetual_events"] = [row for row in perpetual_events if row["strategy"] == self._name]
 
             # Get performance for the benchmark asset
             self._dump_benchmark_stats()
 
 
+    def _routed_crypto_only_assets(self) -> list:
+        """Crypto assets this backtest traded or loaded, or [] when it touched anything else.
+
+        Used to keep a crypto-only backtest's benchmark off the stock data route. Quote
+        assets (USD, USDT) are not counted as traded assets.
+        """
+        seen = []
+        try:
+            for order in self.broker.get_all_orders() or []:
+                if getattr(order, "asset", None) is not None:
+                    seen.append(order.asset)
+        except Exception:
+            pass
+        try:
+            for key in list(getattr(self.broker.data_source, "_data_store", {}) or {}):
+                base = key[0] if isinstance(key, tuple) and key else key
+                if isinstance(base, Asset):
+                    seen.append(base)
+        except Exception:
+            pass
+        crypto_types = {"crypto", "crypto_future"}
+        quote_symbols = {str(getattr(self._quote_asset, "symbol", "") or "").upper()}
+        assets = [a for a in seen if str(getattr(a, "symbol", "")).upper() not in quote_symbols]
+        if not assets:
+            return []
+        if any(str(getattr(a, "asset_type", "")).lower() not in crypto_types for a in assets):
+            return []
+        unique = []
+        for a in assets:
+            if all(a.symbol != u.symbol for u in unique):
+                unique.append(a)
+        return unique
+
+    BENCHMARK_WAIT_SECONDS_DEFAULT = 120.0
+
+    @staticmethod
+    def _benchmark_wait_seconds() -> float:
+        """How long the end of a backtest waits for benchmark data (``LUMIBOT_BENCHMARK_WAIT_SECONDS``)."""
+        raw = os.environ.get("LUMIBOT_BENCHMARK_WAIT_SECONDS", "")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return _Strategy.BENCHMARK_WAIT_SECONDS_DEFAULT
+        return value if value > 0 else _Strategy.BENCHMARK_WAIT_SECONDS_DEFAULT
+
     def _dump_benchmark_stats(self):
+        """Read the benchmark comparison line without ever failing or stalling the backtest.
+
+        Why: the strategy's results are complete before this runs; the benchmark is only a
+        comparison line. A slow benchmark history read once held a finished backtest for about
+        half an hour, and a data source that raised here failed the whole run. The read runs in
+        a background thread with a bounded wait. A timeout, an error or an empty answer leaves
+        the line empty, logs why and records it in the results as ``benchmark_unavailable``.
+        A late answer after the wait is dropped.
+        """
         if not self.is_backtesting or not self._benchmark_asset:
             return
+        wait = _Strategy._benchmark_wait_seconds()
+        state = {"done": False, "error": None, "abandoned": False}
+
+        def _load():
+            try:
+                _Strategy._load_benchmark_returns(self)
+            except Exception as exc:  # noqa: BLE001 - a comparison line never fails a backtest
+                state["error"] = exc
+            finally:
+                if state["abandoned"]:
+                    self._benchmark_returns_df = None
+                state["done"] = True
+
+        worker = threading.Thread(target=_load, name="lumibot-benchmark", daemon=True)
+        worker.start()
+        worker.join(wait)
+
+        reason = None
+        if not state["done"]:
+            state["abandoned"] = True
+            reason = f"benchmark data did not arrive within {wait:g} seconds"
+        elif state["error"] is not None:
+            reason = f"benchmark data could not be read: {state['error']}"
+        else:
+            frame = self._benchmark_returns_df
+            empty = getattr(frame, "is_empty", None)
+            if frame is None or (empty() if callable(empty) else bool(getattr(frame, "empty", False))):
+                reason = "no benchmark data was returned"
+        if reason is None:
+            return
+        if state["error"] is not None or state["abandoned"]:
+            self._benchmark_returns_df = None
+        self.logger.warning(
+            "Benchmark %s unavailable: %s. The backtest results are complete; the comparison line is left empty.",
+            self._benchmark_asset,
+            reason,
+        )
+        analysis = getattr(self, "_analysis", None)
+        if isinstance(analysis, dict):
+            analysis["benchmark_unavailable"] = {"benchmark": str(self._benchmark_asset), "reason": reason}
+
+    def _load_benchmark_returns(self):
         if self._backtesting_start is not None and self._backtesting_end is not None:
             # Need to adjust the backtesting end date because the data from Yahoo
             # is at the start of the day, so the graph cuts short. This may be needed
@@ -2473,7 +2838,7 @@ class _Strategy:
                 df = bars.df
 
                 # Add returns column
-                if hasattr(df, 'select'):  # Polars DataFrame
+                if hasattr(df, 'with_columns'):  # Polars DataFrame
                     df = df.with_columns(pl.col("close").pct_change().alias("return"))
                     # Add the symbol_cumprod column for polars
                     df = df.with_columns((1 + pl.col("return")).cum_prod().alias("symbol_cumprod"))
@@ -2629,6 +2994,7 @@ class _Strategy:
                     return
 
                 benchmark_asset = self._benchmark_asset
+                crypto_assets = _Strategy._routed_crypto_only_assets(self)
                 if isinstance(benchmark_asset, str):
                     parts = [p.strip() for p in benchmark_asset.split("/") if p.strip()]
                     if len(parts) == 2:
@@ -2637,17 +3003,52 @@ class _Strategy:
                             Asset(symbol=parts[1], asset_type="forex"),
                         )
                     else:
-                        # Keep behavior consistent with Yahoo benchmarks: use daily series.
-                        benchmark_asset = Asset(symbol=benchmark_asset, asset_type="stock")
+                        crypto_match = next(
+                            (a for a in crypto_assets if a.symbol.upper() == benchmark_asset.strip().upper()), None
+                        )
+                        if crypto_match is not None:
+                            # A crypto-only backtest naming one of its own coins ("BTC") means that coin,
+                            # not a stock with the same ticker.
+                            benchmark_asset = Asset(symbol=crypto_match.symbol, asset_type="crypto")
+                        else:
+                            # Keep behavior consistent with Yahoo benchmarks: use daily series.
+                            benchmark_asset = Asset(symbol=benchmark_asset, asset_type="stock")
+
+                if (
+                    crypto_assets
+                    and isinstance(benchmark_asset, Asset)
+                    and str(getattr(benchmark_asset, "asset_type", "")).lower() in {"stock", "index"}
+                ):
+                    # A crypto-only backtest never fetches its stock benchmark through the stock route
+                    # (a broker history line that may be cold or busy). The benchmark is only a
+                    # comparison line: read it from the public daily series or leave it empty.
+                    self.logger.info(
+                        "Crypto-only backtest: reading stock benchmark %s from the public daily series, "
+                        "not the stock data route.", benchmark_asset.symbol,
+                    )
+                    try:
+                        self._benchmark_returns_df = get_symbol_returns(
+                            benchmark_asset.symbol, self._backtesting_start, backtesting_end_adjusted,
+                        )
+                    except Exception:
+                        self._benchmark_returns_df = None
+                    if self._benchmark_returns_df is None or getattr(self._benchmark_returns_df, "empty", True):
+                        self.logger.warning(
+                            "Benchmark %s unavailable for this crypto-only backtest; leaving benchmark empty.",
+                            benchmark_asset.symbol,
+                        )
+                        self._benchmark_returns_df = None
+                    return
 
                 # Use daily bars for benchmark across intraday strategies to keep tearsheet cost bounded.
                 timestep = "day"
+                benchmark_start = pd.Timestamp(self._backtesting_start).normalize()
 
                 try:
                     bars = self.broker.data_source.get_historical_prices_between_dates(
                         benchmark_asset,
                         timestep,
-                        start_date=self._backtesting_start,
+                        start_date=benchmark_start,
                         end_date=backtesting_end_adjusted,
                         quote=self._quote_asset,
                     )
@@ -2663,25 +3064,92 @@ class _Strategy:
                     self.logger.error(f"Router benchmark bars empty/invalid: {benchmark_asset}")
                     _fallback_benchmark(benchmark_asset)
                     return
-                df = df.copy()
-                df["return"] = df["close"].pct_change(fill_method=None)
-                df["symbol_cumprod"] = (1 + df["return"]).cumprod()
-                self._benchmark_returns_df = df
+                from lumibot.tools.indicators import benchmark_returns_from_bars
+
+                base_asset = benchmark_asset[0] if isinstance(benchmark_asset, tuple) else benchmark_asset
+                asset_type = str(getattr(base_asset, "asset_type", "stock")).lower()
+                market = {
+                    "crypto": "24/7", "forex": "CME_FX",
+                    "future": "us_futures", "cont_future": "us_futures",
+                }.get(asset_type, getattr(self.broker, "market", "NYSE"))
+                if asset_type in {"stock", "index"} and market in {"24/7", "CME_FX", "us_futures"}:
+                    # A non-equity strategy calendar does not change the cash
+                    # benchmark's sessions. Preserve configured equity markets.
+                    market = "NYSE"
+                try:
+                    self._benchmark_returns_df = benchmark_returns_from_bars(
+                        df, market=market, start_date=self._backtesting_start,
+                        end_date=self._backtesting_end,
+                    )
+                except (TypeError, ValueError, RuntimeError):
+                    _fallback_benchmark(benchmark_asset)
 
             elif type(self.broker.data_source) == AlpacaBacktesting:
                 benchmark_asset = self._benchmark_asset
-
-                df = self.broker.data_source.get_historical_prices_between_dates(
-                    base_asset=benchmark_asset
+                source_timestep, _ = self.broker.data_source._normalize_timestep_for_source(
+                    self.broker.data_source.get_timestep()
                 )
+                asset_type = str(getattr(benchmark_asset, "asset_type", "stock")).lower()
+                market = "24/7" if asset_type == "crypto" else self.broker.data_source.market
+                if asset_type != "crypto" and market in ("24/7", "24/5"):
+                    market = "NYSE"
+                try:
+                    df = self.broker.data_source.get_historical_prices_between_dates(
+                        base_asset=benchmark_asset,
+                        **({"market": market} if source_timestep == "day" else {}),
+                    )
+                except Exception as exc:  # noqa: BLE001 - a comparison line never fails a backtest
+                    # Alpaca has no history for some benchmarks (indexes such as SPX or VIX). The
+                    # simulation is already finished: read the public daily series or leave the
+                    # benchmark empty, never crash the run over its comparison line.
+                    self.logger.warning(
+                        "Alpaca has no bars for benchmark %s (%s); reading the public daily series.",
+                        getattr(benchmark_asset, "symbol", benchmark_asset), exc,
+                    )
+                    try:
+                        public = get_symbol_returns(
+                            getattr(benchmark_asset, "symbol", str(benchmark_asset)),
+                            self._backtesting_start, self._backtesting_end,
+                        )
+                    except Exception:  # noqa: BLE001
+                        public = None
+                    self._benchmark_returns_df = (
+                        None if public is None or getattr(public, "empty", True) else public
+                    )
+                    return
 
                 if df is None or df.empty:
                     self.logger.error(f"Couldn't get_historical_prices_between_dates: {benchmark_asset}")
                     return
+                if source_timestep == "day":
+                    from lumibot.tools.helpers import get_trading_days
+                    from lumibot.tools.indicators import benchmark_returns_from_bars
+
+                    if asset_type != "crypto":
+                        df = df.copy()
+                        index = pd.DatetimeIndex(df.index)
+                        if index.tz is not None:
+                            df.index = index.tz_convert("America/New_York")
+                        sessions = get_trading_days(
+                            market=market, start_date=pd.Timestamp(df.index.min()).normalize(),
+                            end_date=pd.Timestamp(df.index.max()).normalize() + pd.Timedelta(days=1),
+                        )
+                        df = df.loc[pd.Index(pd.DatetimeIndex(df.index).date).isin(sessions.index.date)]
+                    try:
+                        self._benchmark_returns_df = benchmark_returns_from_bars(
+                            df, market=market, start_date=self._backtesting_start,
+                            end_date=self._backtesting_end,
+                        )
+                    except (TypeError, ValueError, RuntimeError):
+                        self.logger.warning(
+                            "Alpaca daily benchmark has incomplete or invalid observations; leaving it unavailable."
+                        )
+                        self._benchmark_returns_df = None
+                    return
                 df = df.loc[self._backtesting_start:self._backtesting_end].copy()
-                if hasattr(df, 'select'):  # Polars DataFrame
+                if hasattr(df, 'with_columns'):  # Polars DataFrame
                     df = df.with_columns(pl.col("close").pct_change().alias("return"))
-                    df = df.with_columns((1 + pl.col("return")).cumprod().alias("symbol_cumprod"))
+                    df = df.with_columns((1 + pl.col("return")).cum_prod().alias("symbol_cumprod"))
                 else:  # Pandas DataFrame
                     df["return"] = df["close"].pct_change(fill_method=None)
                     df["symbol_cumprod"] = (1 + df["return"]).cumprod()
@@ -2816,6 +3284,15 @@ class _Strategy:
         base_metrics = self._default_cash_tearsheet_metrics()
         hook = getattr(self, "tearsheet_custom_metrics", None)
         if not callable(hook):
+            return base_metrics
+        # The base Strategy hook returns {}. Building its inputs (a deep stats copy, return series
+        # and a drawdown-period table) costs seconds on long minute backtests, so skip it unless a
+        # strategy overrides the hook. Same result: base_metrics merged with {}.
+        hook_function = getattr(type(self), "tearsheet_custom_metrics", None)
+        if (
+            getattr(hook_function, "__module__", None) == "lumibot.strategies.strategy"
+            and getattr(hook_function, "__qualname__", None) == "Strategy.tearsheet_custom_metrics"
+        ):
             return base_metrics
 
         stats_df = self._stats.copy(deep=True) if isinstance(self._stats, pd.DataFrame) else None
@@ -2995,6 +3472,7 @@ class _Strategy:
         trader_class = None,
         include_cash_positions=False,
         save_stats_file = True,
+        budget_conversion=None,
         **kwargs,
     ):
         """Backtest a strategy.
@@ -3030,6 +3508,14 @@ class _Strategy:
             The name of the strategy.
         budget : float
             The initial budget to use for the backtest.
+        budget_conversion : dict, optional
+            Explicit starting-capital conversion. Required fields are budget_currency,
+            quote_currency (matching quote_asset), and positive finite quote_per_budget.
+            The existing budget amount is in budget_currency and is multiplied by that
+            caller-supplied rate to initialize quote-wallet cash. Optional as_of, source,
+            note and other metadata remain visible in settings.json. No prices are fetched;
+            missing, approximate and known later dates are disclosed, not blocked.
+            BACKTESTING_BUDGET_CONVERSION JSON replaces this record when configured.
         benchmark_asset : str or Asset or None
             The benchmark asset to use for the backtest to compare to. If it is a string then it will be converted
             to a stock Asset object. If it is None, no benchmarking will occur.
@@ -3121,6 +3607,9 @@ class _Strategy:
         >>>     benchmark_asset=benchmark_asset,
         >>> )
         """
+        from lumibot.tools import backtest_telemetry
+
+        backtest_telemetry.reset()
         backtesting_credentials = _credentials()
         default_backtesting_start = getattr(backtesting_credentials, "BACKTESTING_START", BACKTESTING_START)
         default_backtesting_end = getattr(backtesting_credentials, "BACKTESTING_END", BACKTESTING_END)
@@ -3155,6 +3644,16 @@ class _Strategy:
 
         self._name = name
         self._analyze_backtest = analyze_backtest
+
+        from lumibot.tools.report_speedups import clear_report_prewarm_request, request_report_prewarm
+
+        # A request from an earlier backtest that never took a step must not carry over.
+        clear_report_prewarm_request()
+        if analyze_backtest and save_tearsheet:
+            # Import the report stack (QuantStats, scipy, matplotlib) in the background while
+            # data loads and the simulation runs, instead of after it. Same modules, same output.
+            # It must start here: started later, a short run's report raced the import (4.6.99).
+            request_report_prewarm()
 
         if quote_asset is _DEFAULT_QUOTE_ASSET:
             quote_asset = Asset(symbol="USD", asset_type="forex")
@@ -3224,6 +3723,13 @@ class _Strategy:
                     if isinstance(parsed, dict):
                         env_override_name = "router"
                         env_override_routing = parsed
+                        # A map whose default is Alpaca keeps Alpaca as the engine: its option
+                        # chains, real-trade option marks and fill rules live in AlpacaBacktesting.
+                        # The routed source inherits ThetaData's option chains, so it must not run
+                        # these maps. AlpacaBacktesting sends only the other asset types in the map
+                        # (an index, for example) to their provider.
+                        if str(parsed.get("default") or "").strip().lower() == "alpaca":
+                            env_override_name = "alpaca"
                     else:
                         env_override_name = trimmed.lower()
                 else:
@@ -3235,16 +3741,23 @@ class _Strategy:
 
         if env_override_name is not None:
             datasource_map = {
+                "projectx": "ProjectXBacktesting",
+                "topstepx": "ProjectXBacktesting",
                 "polygon": "PolygonDataBacktesting",
                 "thetadata": "ThetaDataBacktesting",
                 "yahoo": "YahooDataBacktesting",
                 "alpaca": "AlpacaBacktesting",
+                # Your own broker connection's daily history (stocks and ETFs).
+                "schwab": "SchwabHistoryBacktesting",
+                "tradier": "TradierHistoryBacktesting",
+                "webull": "WebullHistoryBacktesting",
                 "ccxt": "CcxtBacktesting",
                 "databento": "DataBentoDataBacktesting",
                 "ibkr": "InteractiveBrokersRESTBacktesting",
                 "interactivebrokersrest": "InteractiveBrokersRESTBacktesting",
                 "interactive_brokers_rest": "InteractiveBrokersRESTBacktesting",
                 "polymarket": "PolymarketBacktesting",
+                "kalshi": "KalshiBacktesting",
                 "polymarket_clob": "PolymarketBacktesting",
                 "router": "RoutedBacktestingPandas",
                 "thetadata_ibkr": "RoutedBacktestingPandas",
@@ -3382,6 +3895,13 @@ class _Strategy:
 
         backtesting_start, backtesting_end = self.verify_backtest_inputs(backtesting_start, backtesting_end)
 
+        if risk_free_rate is None:
+            # The statistics read the Treasury rate for the last simulated day; download it
+            # while the backtest runs instead of after it (same series, same value).
+            from lumibot.tools.report_speedups import prefetch_risk_free_rate
+
+            prefetch_risk_free_rate(backtesting_end)
+
         quiet_logs_env = os.environ.get("BACKTESTING_QUIET_LOGS")
         if quiet_logs_env is not None:
             quiet_logs = quiet_logs_env.strip().lower() in ("true", "1", "yes", "on")
@@ -3504,6 +4024,7 @@ class _Strategy:
                 sell_trading_slippages=sell_trading_slippages,
                 save_logfile=save_logfile,
                 include_cash_positions=include_cash_positions,
+                **({"budget_conversion": budget_conversion} if budget_conversion is not None else {}),
                 **kwargs,
             )
             self._trader.add_strategy(strategy)
@@ -3535,11 +4056,40 @@ class _Strategy:
             try:
                 from lumibot.backtesting.data_provenance import write_backtest_data_provenance
 
-                write_backtest_data_provenance(data_source, logdir)
+                write_backtest_data_provenance(
+                    data_source,
+                    logdir,
+                    fill_price_counts=getattr(strategy.broker, "_option_fill_price_counts", None),
+                    valuation_mark_counts=getattr(strategy.broker, "_option_valuation_mark_counts", None),
+                )
             except Exception as exc:
-                # Provenance is diagnostic metadata and must never make an otherwise valid
-                # trading simulation fail at the artifact-writing boundary.
+                # Diagnostics must not make an otherwise valid simulation fail.
                 self.logger.warning("Backtest data provenance artifact could not be written: %s", exc)
+
+            capture_sources = [(data_source, "")]
+            option_source = getattr(strategy.broker, "option_source", None)
+            if option_source is not None and option_source is not data_source:
+                capture_sources.append((option_source, "option_"))
+            for capture_source, prefix in capture_sources:
+                try:
+                    from lumibot.backtesting.market_input_evidence import write_market_input_evidence
+
+                    write_market_input_evidence(capture_source, logdir, prefix=prefix, finalize=True)
+                except Exception as exc:
+                    self.logger.warning("Backtest market-input artifact could not be written: %s", exc)
+
+            try:
+                # Wait for background cache uploads here (the process would wait at exit
+                # anyway) so the telemetry file can report that time as its own phase.
+                from lumibot.tools import shared_bar_cache
+
+                if shared_bar_cache.pending_shared_bar_writes():
+                    with backtest_telemetry.phase("uploads"):
+                        shared_bar_cache.flush_shared_bar_writes(120)
+                telemetry_dir = getattr(self._trader, "logdir", None) or logdir
+                backtest_telemetry.write(os.path.join(str(telemetry_dir), f"{base_filename}_telemetry.json"))
+            except Exception as exc:
+                self.logger.warning("Backtest telemetry file could not be written: %s", exc)
 
             end = datetime.datetime.now()
             backtesting_length = backtesting_end - backtesting_start
@@ -3582,12 +4132,18 @@ class _Strategy:
         if not self._analyze_backtest:
             return
 
+        try:
+            self.broker.data_source.record_runtime_milestone("reports_started_at")
+        except Exception:
+            pass
+
         if not base_filename:
             base_filename = self._name
 
         # Filename defaults
         if not logdir:
             logdir = "logs"
+        os.makedirs(logdir, exist_ok=True)
 
         if not plot_file_html:
             plot_file_html = f"{logdir}/{base_filename}_trades.html"
@@ -3625,7 +4181,7 @@ class _Strategy:
         # are disabled, in case downstream tooling reads the events-style format.
         # Note: plot_returns() now always writes the simplified trades CSV/parquet
         # regardless of show_plot, so this is a secondary export for compatibility.
-        if not show_plot:
+        if not show_plot or self._benchmark_returns_df is None or self._strategy_returns_df is None:
             backtesting_broker.export_trade_events_to_csv(trades_file)
         self.plot_returns_vs_benchmark(
             plot_file_html=plot_file_html,
@@ -3662,6 +4218,12 @@ class _Strategy:
         if tearsheet_result is not None:
             tearsheet_result.to_csv(tearsheet_csv_file)
 
+        try:
+            self.broker.data_source.record_runtime_milestone("reports_completed_at")
+            self.broker.data_source.flush_runtime_timings()
+        except Exception:
+            pass
+        self.write_backtest_settings(settings_file)
         return tearsheet_result
 
     @classmethod
@@ -3749,7 +4311,8 @@ class _Strategy:
     @staticmethod
     def _collect_cash_events_for_cloud(self) -> list[CashEvent]:
         pending_events = list(getattr(self, "_cash_event_pending_for_cloud", []) or [])
-        emit_limit = int(getattr(self, "_cash_event_cloud_emit_limit", 50) or 50)
+        emit_limit = int(getattr(self, "_cash_event_sync_emit_limit", None) or
+                         getattr(self, "_cash_event_cloud_emit_limit", 50) or 50)
         if pending_events:
             return pending_events[:emit_limit]
 
@@ -3782,9 +4345,31 @@ class _Strategy:
             )
         self._cash_event_last_poll_at = now_utc
 
+        self._cash_event_fetch_failed = False
         try:
-            fetched_events = get_cash_events(since=fetch_since, limit=fetch_limit)
+            get_sync = getattr(broker, "get_cash_event_sync", None)
+            if callable(get_sync):
+                from lumibot.entities import CashEventSync
+
+                # Receipt batches bound delivery; truncating the read would leave the window partial forever.
+                result = get_sync(since=fetch_since, limit=None)
+                if not isinstance(result, CashEventSync):
+                    raise ValueError("Broker returned invalid cash history evidence")
+                # A receipt describes a whole read, including previously seen
+                # events. Receiver event IDs make repeated windows idempotent.
+                self._cash_event_sync_producer_kind = getattr(
+                    self, "_cash_event_producer_kind",
+                    "managed_bot" if os.environ.get("BOTSPOT_DEPLOYMENT_ID") else "external_bot",
+                )
+                self._cash_event_sync_for_cloud = result
+                self._cash_event_sync_batch_index = 0
+                self._cash_event_sync_emit_limit = emit_limit
+                self._cash_event_sync_needs_delivery = True
+                fetched_events = list(result.events)
+            else:
+                fetched_events = get_cash_events(since=fetch_since, limit=fetch_limit)
         except Exception as exc:
+            self._cash_event_fetch_failed = True
             broker_name = getattr(broker, "name", None) or broker.__class__.__name__
             self.logger.warning(
                 f"Failed to load broker cash events from {broker_name} "
@@ -3792,7 +4377,9 @@ class _Strategy:
             )
             self.logger.debug(_format_exc())
             return []
-        self._cash_event_initial_history_loaded = True
+        result = getattr(self, "_cash_event_sync_for_cloud", None)
+        if result is None or result.state == "complete":
+            self._cash_event_initial_history_loaded = True
 
         sent_ids = getattr(self, "_cash_event_sent_ids", set())
         pending_ids = {
@@ -3804,7 +4391,7 @@ class _Strategy:
         for event in fetched_events or []:
             if not isinstance(event, _cash_event_class()):
                 continue
-            if event.event_id in sent_ids or event.event_id in pending_ids:
+            if (result is None and event.event_id in sent_ids) or event.event_id in pending_ids:
                 continue
             normalized_events.append(event)
 
@@ -3822,6 +4409,12 @@ class _Strategy:
 
     @staticmethod
     def _mark_cash_events_sent(self, emitted_events: list[CashEvent]) -> None:
+        if getattr(self, "_cash_event_sync_needs_delivery", False):
+            self._cash_event_sync_batch_index += 1
+            if len(getattr(self, "_cash_event_pending_for_cloud", ())) <= len(emitted_events):
+                self._cash_event_sync_needs_delivery = False
+                self._cash_event_sync_for_cloud = None
+                self._cash_event_sync_emit_limit = None
         if not emitted_events:
             return
 
@@ -3838,12 +4431,52 @@ class _Strategy:
 
         self._cash_event_pending_for_cloud = remaining_pending_events
 
+    def send_account_snapshot_to_cloud(self, *, max_batches=100):
+        """Deliver a bounded snapshot including every pending cash-event batch.
+
+        Failed batches stay pending for retry. Queue acceptance does not prove
+        listener persistence. No strategy iteration or order is executed.
+        """
+        if type(max_batches) is not int or not 1 <= max_batches <= 10000:
+            raise ValueError("max_batches must be an integer between 1 and 10000")
+        lock = self.__dict__.setdefault("_cloud_update_lock", threading.RLock())
+        with lock:
+            previous_kind = self.__dict__.get("_cash_event_producer_kind")
+            self._cash_event_producer_kind = "account_snapshot"
+            try:
+                for _ in range(max_batches):
+                    before = len(getattr(self, "_cash_event_pending_for_cloud", ()) or ())
+                    if not _Strategy.send_update_to_cloud(self):
+                        return False
+                    if getattr(self, "_cash_event_fetch_failed", False):
+                        return False
+                    after = len(getattr(self, "_cash_event_pending_for_cloud", ()) or ())
+                    if not after:
+                        return True
+                    if before and after >= before:
+                        self.logger.error("Snapshot cash-event delivery made no progress")
+                        return False
+                self.logger.error("Snapshot cash-event delivery exceeded its batch budget")
+                return False
+            finally:
+                if previous_kind is None:
+                    self.__dict__.pop("_cash_event_producer_kind", None)
+                else:
+                    self._cash_event_producer_kind = previous_kind
+
     def send_update_to_cloud(self):
         """
         Sends an update to the LumiWealth cloud server with the current portfolio value, cash, positions, and any outstanding orders.
         There is an API Key that is required to send the update to the cloud.
         The API Key is stored in the environment variable LUMIWEALTH_API_KEY.
         """
+        # Concurrent callers must not acknowledge the same batch twice or
+        # advance a receipt while another request is still using its identity.
+        lock = self.__dict__.setdefault("_cloud_update_lock", threading.RLock())
+        with lock:
+            return _Strategy._send_update_to_cloud(self)
+
+    def _send_update_to_cloud(self):
         # Check if we are in backtesting mode, if so, don't send the message
         if self.is_backtesting:
             self.logger.debug("Skipping cloud update - in backtesting mode")
@@ -3853,15 +4486,15 @@ class _Strategy:
         if not hasattr(self, "lumiwealth_api_key") or self.lumiwealth_api_key is None or self.lumiwealth_api_key == "":
             # Log that we are not sending the update to the cloud
             if not self._logged_missing_lumiwealth_api_key:
-                self.logger.warning("LUMIWEALTH_API_KEY not set. Not sending an update to the cloud because "
-                                    "lumiwealth_api_key is not set. If you would like to be able to track your bot "
-                                    "performance on www.botspot.trade, please set the lumiwealth_api_key parameter "
-                                    "in the strategy initialization or the LUMIWEALTH_API_KEY environment variable.")
+                # A tip, not a problem: the bot runs fine without it (Rob, 2026-12-05).
+                from lumibot.components.agents import botspot_hint
+
+                self.logger.info(botspot_hint.missing_cloud_key_message())
                 self._logged_missing_lumiwealth_api_key = True
             return
 
         # Log that we're starting to send data
-        self.logger.debug(f"Starting cloud update for strategy '{self._name}' with API key: {self.lumiwealth_api_key[:10]}...")
+        self.logger.debug(f"Starting authenticated cloud update for strategy '{self._name}'")
 
         # Refresh the broker account snapshot first. This prevents a failed
         # broker read from being published as stale/default account values.
@@ -3891,6 +4524,9 @@ class _Strategy:
         try:
             portfolio_value = _verified_number(self._portfolio_value, "portfolio_value")
             cash = _verified_number(self.get_cash(), "cash")
+            # Timestamp these balances before slower position/funding reads.
+            # Serialization time is not the time this account value was observed.
+            account_snapshot_checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
             self.logger.debug(f"Portfolio value: {portfolio_value}")
             self.logger.debug(f"Cash: {cash}")
         except Exception as e:
@@ -3955,10 +4591,17 @@ class _Strategy:
             "broker_name": self.broker.name,
             "account_snapshot_status": "verified",
             "account_snapshot_source": "broker_balance_refresh",
-            "account_snapshot_checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "account_snapshot_checked_at": account_snapshot_checked_at,
             "positions_snapshot_status": positions_snapshot_status,
             "positions_snapshot_source": positions_snapshot_source,
         }
+        if getattr(self, "_cash_event_sync_needs_delivery", False):
+            result = self._cash_event_sync_for_cloud
+            data["funding_sync"] = result.to_dict(
+                producer_kind=self._cash_event_sync_producer_kind,
+                batch_index=self._cash_event_sync_batch_index,
+                batch_size=self._cash_event_sync_emit_limit,
+            )
         if positions is not None:
             data["positions"] = [position.to_dict() for position in positions]
 
@@ -3986,8 +4629,7 @@ class _Strategy:
             # Send the data to the cloud
             json_data = _json_dumps(data, default=str)
             data_size_kb = len(json_data.encode('utf-8')) / 1024
-            self.logger.debug(f"Sending {data_size_kb:.2f} KB of data to {listener_url}")
-            self.logger.debug(f"Request headers: {headers}")
+            self.logger.debug(f"Sending {data_size_kb:.2f} KB of data to the configured listener")
 
             response = requests.post(
                 listener_url,
@@ -3996,20 +4638,20 @@ class _Strategy:
                 timeout=10,
             )
 
-            self.logger.debug(f"Cloud response: Status={response.status_code}, Headers={dict(response.headers)}")
+            self.logger.debug(f"Cloud response: Status={response.status_code}")
 
-        except requests.exceptions.ConnectionError as e:
-            self.logger.info(f"Connection error when sending to cloud: {e}", exc_info=True)
+        except requests.exceptions.ConnectionError:
+            self.logger.info("Connection error when sending to cloud; a later snapshot will retry.")
             return False
-        except requests.exceptions.Timeout as e:
-            self.logger.info(f"Timeout error when sending to cloud: {e}", exc_info=True)
+        except requests.exceptions.Timeout:
+            self.logger.info("Timeout error when sending to cloud; a later snapshot will retry.")
             return False
-        except requests.exceptions.RequestException as e:
-            self.logger.info(f"Request error when sending to cloud: {e}", exc_info=True)
+        except requests.exceptions.RequestException:
+            self.logger.info("Request error when sending to cloud; inspect listener status telemetry.")
             return False
         except Exception as e:
-            self.logger.error(f"Unexpected error when sending to cloud: {e}")
-            self.logger.error(_format_exc())
+            # SDK errors/response bodies can echo authentication headers or URLs.
+            self.logger.error(f"Unexpected error when sending to cloud: {type(e).__name__}")
             return False
 
         # Check if the message was sent successfully
@@ -4018,20 +4660,17 @@ class _Strategy:
             self.logger.debug(f"Portfolio update sent successfully to cloud for strategy '{self._name}'")
             return True
         elif response.status_code == 401:
-            self.logger.error(f"❌ Authentication failed - Invalid API key: {self.lumiwealth_api_key[:10]}...")
-            self.logger.error(f"Response: {response.text}")
+            self.logger.error("❌ Cloud authentication failed; check the configured listener credential.")
             return False
         elif response.status_code == 400:
             self.logger.error("❌ Bad request - Invalid data format")
-            self.logger.error(f"Response: {response.text}")
             return False
         elif response.status_code == 413:
             self.logger.error(f"❌ Payload too large ({data_size_kb:.2f} KB)")
-            self.logger.error(f"Response: {response.text}")
             return False
         else:
             self.logger.error(
-                f"❌ Failed to send update to cloud. Status: {response.status_code}, Response: {response.text}"
+                f"❌ Failed to send update to cloud. Status: {response.status_code}"
             )
             return False
 
@@ -4051,6 +4690,74 @@ class _Strategy:
             enabled=enabled,
             **kwargs,
         )
+
+    def send_email(
+        self,
+        *,
+        to,
+        subject,
+        text=None,
+        html=None,
+        attachments=None,
+        idempotency_key=None,
+        enabled=None,
+        provider="resend",
+        **kwargs,
+    ):
+        """Send an email through the configured provider, or record it during a backtest."""
+        return self.notifications.send_email(
+            to=to,
+            subject=subject,
+            text=text,
+            html=html,
+            attachments=attachments,
+            idempotency_key=idempotency_key,
+            enabled=enabled,
+            provider=provider,
+            **kwargs,
+        )
+
+    def list_sent_emails(self, **kwargs):
+        return self.notifications.list_sent_emails(**kwargs)
+
+    def get_sent_email(self, email_id):
+        return self.notifications.get_sent_email(email_id)
+
+    def list_received_emails(self, **kwargs):
+        return self.notifications.list_received_emails(**kwargs)
+
+    def get_received_email(self, email_id):
+        return self.notifications.get_received_email(email_id)
+
+    def get_email_status(self, email_id):
+        return self.notifications.get_email_status(email_id)
+
+    def list_received_email_attachments(self, email_id):
+        return self.notifications.list_received_email_attachments(email_id)
+
+    def get_received_email_attachment(self, email_id, attachment_id):
+        return self.notifications.get_received_email_attachment(email_id, attachment_id)
+
+    def send_slack_message(self, text, *, channel=None, thread_ts=None, blocks=None, enabled=None):
+        return self.notifications.send_slack_message(
+            text,
+            channel=channel,
+            thread_ts=thread_ts,
+            blocks=blocks,
+            enabled=enabled,
+        )
+
+    def list_slack_messages(self, **kwargs):
+        return self.notifications.list_slack_messages(**kwargs)
+
+    def list_slack_channels(self, **kwargs):
+        return self.notifications.list_slack_channels(**kwargs)
+
+    def get_slack_message(self, message_ts, **kwargs):
+        return self.notifications.get_slack_message(message_ts, **kwargs)
+
+    def list_slack_thread(self, thread_ts, **kwargs):
+        return self.notifications.list_slack_thread(thread_ts, **kwargs)
 
     def should_send_account_summary_to_discord(self):
         # Check if db_connection_str has been set, if not, return False
@@ -4304,12 +5011,16 @@ class _Strategy:
                     self.logger.info(f"Last price for {position.asset} is not a number: {last_price}")
                     continue
 
-                # Calculate the value of the position
-                position_value = position.quantity * last_price
-
-                # If option, multiply % of portfolio by 100
-                if position.asset.asset_type == "option":
-                    position_value = position_value * 100
+                # Calculate the value of the position. Contract assets use their own
+                # multiplier, matching the rule used for portfolio valuation.
+                raw_asset_type = getattr(position.asset, "asset_type", "")
+                asset_type_key = str(getattr(raw_asset_type, "value", raw_asset_type)).lower()
+                if asset_type_key in {"option", "future", "cont_future"}:
+                    multiplier = getattr(position.asset, "multiplier", None) or 1
+                else:
+                    multiplier = 1
+                # Quotes may be Decimal while Position.quantity is a float.
+                position_value = position.quantity * float(last_price) * multiplier
 
                 if position_value > 0 and portfolio_value > 0:
                     # Calculate the percent of the portfolio that this position represents
@@ -4483,39 +5194,111 @@ class _Strategy:
         if self.is_backtesting:
             return False
         scheduled = str(os.environ.get("LUMIBOT_SCHEDULED_EXECUTION", "")).strip().lower()
-        if scheduled not in {"1", "true", "yes", "y", "on"}:
+        persistent = str(os.environ.get("LUMIBOT_PERSISTENT_STATE_ENABLED", "")).strip().lower()
+        if scheduled not in {"1", "true", "yes", "y", "on"} and persistent not in {"1", "true", "yes", "y", "on"}:
             return False
         if str(os.environ.get("LUMIBOT_SCHEDULED_STATE_BACKEND", "")).strip().lower() == "none":
             return False
         return bool(os.environ.get("LUMIBOT_SCHEDULED_STATE_FILE"))
 
     @staticmethod
+    def _chains_cls():
+        from lumibot.entities.chains import Chains
+        return Chains
+
+    def _get_scheduled_state_lock(self):
+        lock = getattr(self, "_scheduled_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._scheduled_state_lock = lock
+        return lock
+
+    @staticmethod
     def _encode_variable_for_backup(value):
+        if isinstance(value, Asset):
+            # Plain to_dict JSON loses the type required by position/chart APIs.
+            # Tag only actual assets; user dictionaries must remain dictionaries.
+            return {"__lumibot_type__": "Asset", "value": value.to_dict()}
         if isinstance(value, datetime.datetime):
             return {"__lumibot_type__": "datetime", "value": value.isoformat()}
         if isinstance(value, datetime.date):
             return {"__lumibot_type__": "date", "value": value.isoformat()}
         if isinstance(value, dict):
-            return {key: _Strategy._encode_variable_for_backup(nested) for key, nested in value.items()}
+            items = list(value.items())
+            chains_cls = _Strategy._chains_cls()
+            if isinstance(value, chains_cls):
+                return {
+                    "__lumibot_type__": "Chains",
+                    "value": {key: _Strategy._encode_variable_for_backup(nested) for key, nested in items},
+                }
+            if any(not isinstance(key, (str, int, float, bool, type(None))) for key, _ in items):
+                # JSON object keys cannot hold typed envelopes; preserve them as pairs.
+                return {
+                    "__lumibot_type__": "dict_items",
+                    "value": [
+                        [_Strategy._encode_variable_for_backup(key), _Strategy._encode_variable_for_backup(nested)]
+                        for key, nested in items
+                    ],
+                }
+            encoded = {key: _Strategy._encode_variable_for_backup(nested) for key, nested in items}
+            if {key for key, _ in items} == {"__lumibot_type__", "value"}:
+                # Escape literal envelopes, including this escape tag itself.
+                return {"__lumibot_type__": "dict", "value": encoded}
+            return encoded
         if isinstance(value, tuple):
             return {
                 "__lumibot_type__": "tuple",
                 "value": [_Strategy._encode_variable_for_backup(nested) for nested in value],
             }
+        if isinstance(value, set):
+            # Snapshot set members to tolerate concurrent in-place mutations from async order callbacks.
+            members = list(value)
+            # Preserve existing contract for Asset sets (tested as list containers across restarts)
+            # while keeping standard identifier/primitive sets intact so .add() never crashes.
+            if any(isinstance(nested, Asset) for nested in members):
+                return [_Strategy._encode_variable_for_backup(nested) for nested in members]
+            encoded_items = [_Strategy._encode_variable_for_backup(nested) for nested in members]
+            encoded_items.sort(key=lambda item: _json_dumps(item, sort_keys=True, cls=_safe_json_encoder_class()))
+            return {
+                "__lumibot_type__": "set",
+                "value": encoded_items,
+            }
         if isinstance(value, list):
-            return [_Strategy._encode_variable_for_backup(nested) for nested in value]
+            return [_Strategy._encode_variable_for_backup(nested) for nested in list(value)]
         return value
 
     @staticmethod
     def _decode_variable_from_backup(value):
         if isinstance(value, dict):
             if set(value.keys()) == {"__lumibot_type__", "value"}:
+                if value["__lumibot_type__"] == "dict_items":
+                    return {
+                        _Strategy._decode_variable_from_backup(key): _Strategy._decode_variable_from_backup(nested)
+                        for key, nested in value["value"]
+                    }
+                if value["__lumibot_type__"] == "dict":
+                    return {
+                        key: _Strategy._decode_variable_from_backup(nested)
+                        for key, nested in value["value"].items()
+                    }
+                if value["__lumibot_type__"] == "Chains":
+                    chains_cls = _Strategy._chains_cls()
+                    return chains_cls(
+                        {
+                            key: _Strategy._decode_variable_from_backup(nested)
+                            for key, nested in value["value"].items()
+                        }
+                    )
+                if value["__lumibot_type__"] == "Asset":
+                    return Asset.from_dict(value["value"])
                 if value["__lumibot_type__"] == "datetime":
                     return datetime.datetime.fromisoformat(value["value"])
                 if value["__lumibot_type__"] == "date":
                     return datetime.datetime.strptime(value["value"], "%Y-%m-%d").date()
                 if value["__lumibot_type__"] == "tuple":
                     return tuple(_Strategy._decode_variable_from_backup(nested) for nested in value["value"])
+                if value["__lumibot_type__"] == "set":
+                    return {_Strategy._decode_variable_from_backup(nested) for nested in value["value"]}
             return {key: _Strategy._decode_variable_from_backup(nested) for key, nested in value.items()}
         if isinstance(value, list):
             return [_Strategy._decode_variable_from_backup(nested) for nested in value]
@@ -4524,65 +5307,168 @@ class _Strategy:
     @classmethod
     def _serialize_variables_for_backup(cls, variables):
         return _json_dumps(
-            cls._encode_variable_for_backup(variables),
+            {key: cls._encode_variable_for_backup(value) for key, value in variables.items()},
             sort_keys=True,
             cls=_safe_json_encoder_class(),
         )
 
     @classmethod
-    def _deserialize_variables_from_backup(cls, json_data):
+    def _deserialize_variables_from_backup(cls, json_data, initialized_variables=None):
         data = _json_loads(json_data)
         if not isinstance(data, dict):
             raise ValueError("Variables backup must contain a JSON object")
-        return {key: cls._decode_variable_from_backup(value) for key, value in data.items()}
+        decoded = {key: cls._decode_variable_from_backup(value) for key, value in data.items()}
+        return cls._restore_legacy_assets(decoded, initialized_variables)
+
+    @classmethod
+    def _restore_legacy_assets(cls, saved, initialized):
+        # The initialized type is the schema. Never guess from a ticker or from
+        # a dictionary's field names alone: user metadata can have that shape.
+        if isinstance(initialized, Asset) and isinstance(saved, dict):
+            expected_keys = set(initialized.to_dict())
+            # Historical serializers omitted either or both optional fields.
+            if not expected_keys - {"leverage", "auto_expiry"} <= set(saved) <= expected_keys:
+                raise ValueError("Legacy instrument state does not match the Asset schema")
+            return Asset.from_dict(saved)
+        if isinstance(saved, dict) and isinstance(initialized, dict):
+            return {key: cls._restore_legacy_assets(value, initialized.get(key)) for key, value in saved.items()}
+        if isinstance(initialized, set) and isinstance(saved, list):
+            return {cls._restore_legacy_assets(value, None) for value in saved}
+        if isinstance(saved, (list, tuple)) and isinstance(initialized, (list, tuple)):
+            restored = [cls._restore_legacy_assets(value, initialized[index] if index < len(initialized) else None)
+                        for index, value in enumerate(saved)]
+            return tuple(restored) if isinstance(saved, tuple) else restored
+        return saved
+
+    def _checkpoint_order_ownership(self):
+        exporter = getattr(getattr(self, "broker", None), "export_order_state", None)
+        if callable(exporter):
+            state = exporter(self._name)
+            if isinstance(state, dict):
+                # Keep typed order internals separate from user-variable
+                # walkers and legacy dictionary/date coercion.
+                self.vars.set("_lumibot_order_state", _json_dumps(state))
+
+    def _restore_order_ownership(self):
+        state = self.vars.all().get("_lumibot_order_state")
+        restorer = getattr(getattr(self, "broker", None), "restore_order_state", None)
+        if state is not None and callable(restorer):
+            # The checkpoint lives in this strategy's own variable backup. Without a
+            # launcher-set order_ownership_id it is restored when broker, account and strategy
+            # name match (a plain restart). With an id, the id must match too. Two running
+            # instances with the same name sharing one variable store are not supported.
+            account_identity = getattr(self.broker, "_order_checkpoint_account_identity", lambda: None)()
+            if account_identity is None:
+                if not getattr(self, "_unbound_order_checkpoint_logged", False):
+                    self.logger.warning("Order checkpoint not restored automatically: no stable account identity")
+                    self._unbound_order_checkpoint_logged = True
+                return
+            if isinstance(state, str):
+                state = _json_loads(state)
+            try:
+                restorer(state, self._name)
+            except ValueError as exc:
+                self.logger.warning("Order checkpoint not restored: %s", exc)
 
     def _load_variables_from_scheduled_state_file(self):
         state_file = os.environ.get("LUMIBOT_SCHEDULED_STATE_FILE")
         if not state_file:
             return
 
-        try:
-            with open(state_file, "r", encoding="utf-8") as f:
-                data = self._deserialize_variables_from_backup(f.read())
-        except FileNotFoundError:
-            self.logger.info("Scheduled state file does not exist yet. Not restoring variables.")
-            return
+        with _Strategy._get_scheduled_state_lock(self):
+            # A resident live process owns in-memory self.vars after its initial boot restore.
+            # Reloading the local disk snapshot on later iterations overwrites mutations written
+            # by async order callbacks (such as on_filled_order hedge guards) between iterations.
+            if getattr(self, "_scheduled_state_loaded_once", False):
+                return
 
-        for key, value in data.items():
-            self.vars.set(key, value)
+            try:
+                with open(state_file, "r", encoding="utf-8") as f:
+                    original_json = f.read()
+                decoded = self._deserialize_variables_from_backup(original_json)
+                data = self._restore_legacy_assets(decoded, self.vars.all())
+                if self._serialize_variables_for_backup(decoded) != self._serialize_variables_for_backup(data):
+                    # Preserve original bytes before any variable or state write.
+                    digest = hashlib.sha256(original_json.encode("utf-8")).hexdigest()
+                    backup_path = f"{state_file}.legacy-{digest}.bak"
+                    try:
+                        fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    except FileExistsError:
+                        with open(backup_path, "r", encoding="utf-8") as backup:
+                            if backup.read() != original_json:
+                                raise ValueError("Legacy state backup does not match original bytes")
+                    else:
+                        with os.fdopen(fd, "w", encoding="utf-8") as backup:
+                            backup.write(original_json)
+            except FileNotFoundError:
+                self._scheduled_state_loaded_once = True
+                self.logger.info("Scheduled state file does not exist yet. Not restoring variables.")
+                return
 
-        self._last_backup_state = self._serialize_variables_for_backup(self.vars.all())
-        self.logger.info("Variables loaded successfully from scheduled state file")
+            for key, value in data.items():
+                self.vars.set(key, value)
+
+            self._restore_order_ownership()
+            self._last_backup_state = self._serialize_variables_for_backup(self.vars.all())
+            self._scheduled_state_loaded_once = True
+            self.logger.info("Variables loaded successfully from scheduled state file")
 
     def _backup_variables_to_scheduled_state_file(self):
         state_file = os.environ.get("LUMIBOT_SCHEDULED_STATE_FILE")
         if not state_file:
             return
 
-        state_json = self._serialize_variables_for_backup(self.vars.all())
-        if state_json == self._last_backup_state:
-            self.logger.info("No variables changed. Not backing up scheduled state.")
-            return
+        with _Strategy._get_scheduled_state_lock(self):
+            vars_payload = dict(self.vars.all())
+            # Prune orphan `_agent_runtime_state` when the current strategy revision registers no
+            # AI agents (prevents stale multi-hundred-KB agent history blobs from persisting across
+            # strategy revisions after agents are removed).
+            if "_agent_runtime_state" in vars_payload:
+                agents_mgr = getattr(self, "_agents_manager", None) or getattr(self, "_agents", None)
+                registered_agents = getattr(agents_mgr, "_agents", None) if agents_mgr is not None else None
+                if not registered_agents:
+                    vars_payload.pop("_agent_runtime_state", None)
+                    try:
+                        self.vars.delete("_agent_runtime_state")
+                    except Exception:
+                        try:
+                            del self.vars._data["_agent_runtime_state"]
+                        except Exception:
+                            pass
 
-        state_dir = os.path.dirname(state_file)
-        if state_dir:
-            os.makedirs(state_dir, exist_ok=True)
-        tmp_path = f"{state_file}.{os.getpid()}.{_uuid4().hex}.tmp"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(state_json)
-            os.replace(tmp_path, state_file)
-            os.chmod(state_file, 0o600)
-        except Exception:
+            state_json = None
+            for attempt in range(5):
+                try:
+                    state_json = self._serialize_variables_for_backup(vars_payload)
+                    break
+                except RuntimeError as exc:
+                    if "changed size during iteration" in str(exc) and attempt < 4:
+                        vars_payload = dict(self.vars.all())
+                        continue
+                    raise
+            if state_json == self._last_backup_state:
+                self.logger.info("No variables changed. Not backing up scheduled state.")
+                return
+
+            state_dir = os.path.dirname(state_file)
+            if state_dir:
+                os.makedirs(state_dir, exist_ok=True)
+            tmp_path = f"{state_file}.{os.getpid()}.{_uuid4().hex}.tmp"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                os.unlink(tmp_path)
-            except FileNotFoundError:
-                pass
-            raise
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(state_json)
+                os.replace(tmp_path, state_file)
+                os.chmod(state_file, 0o600)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except FileNotFoundError:
+                    pass
+                raise
 
-        self._last_backup_state = state_json
-        self.logger.info("Variables backed up successfully to scheduled state file")
+            self._last_backup_state = state_json
+            self.logger.info("Variables backed up successfully to scheduled state file")
 
     def backup_variables_to_db(self):
         if self.is_backtesting:
@@ -4590,6 +5476,7 @@ class _Strategy:
 
         if self._scheduled_state_enabled():
             try:
+                self._checkpoint_order_ownership()
                 self._backup_variables_to_scheduled_state_file()
             except Exception as e:
                 self.logger.error(f"Error backing up variables to scheduled state file: {e}", exc_info=True)
@@ -4598,6 +5485,7 @@ class _Strategy:
         if not hasattr(self, "db_connection_str") or self.db_connection_str is None or self.db_connection_str == "" or not self.should_backup_variables_to_database:
             return
 
+        self._checkpoint_order_ownership()
         # Ensure we have a self.db_engine
         if not hasattr(self, 'db_engine') or not self.db_engine:
             self.db_engine = create_engine(self.db_connection_str)
@@ -4626,15 +5514,14 @@ class _Strategy:
             # Create the table by saving this empty DataFrame to the database
             stats_new.to_sql(self.backup_table_name, self.db_engine, if_exists='replace', index=True)
 
-        current_state = _json_dumps(self.vars.all(), sort_keys=True, cls=_safe_json_encoder_class())
-        if current_state == self._last_backup_state:
-            self.logger.info("No variables changed. Not backing up.")
-            return
-
         try:
             data_to_save = self.vars.all()
+            current_state = self._serialize_variables_for_backup(data_to_save)
+            if current_state == self._last_backup_state:
+                self.logger.info("No variables changed. Not backing up.")
+                return
             if data_to_save:
-                json_data_to_save = _json_dumps(data_to_save, cls=_safe_json_encoder_class())
+                json_data_to_save = current_state
                 with self.db_engine.connect() as connection:
                     with connection.begin():
                         # Check if the row exists
@@ -4740,15 +5627,25 @@ class _Strategy:
 
                 return v
 
-            # Decode any special types we stored using our SafeJSONEncoder,
-            # but only parse strings that actually look like ISO dates/datetimes.
-            data = _json_loads(json_data, object_hook=lambda d: {k: _coerce_value(v) for k, v in d.items()})
+            def _coerce_legacy_dates(value):
+                # Keep the database's historical date-string behavior, but only
+                # after typed entities are decoded so Asset expiration stays valid.
+                if isinstance(value, dict):
+                    return {key: _coerce_value(_coerce_legacy_dates(nested)) for key, nested in value.items()}
+                if isinstance(value, list):
+                    return [_coerce_legacy_dates(nested) for nested in value]
+                if isinstance(value, tuple):
+                    return tuple(_coerce_legacy_dates(nested) for nested in value)
+                return value
+
+            data = _coerce_legacy_dates(self._deserialize_variables_from_backup(json_data, self.vars.all()))
     
             # Update self.vars dictionary
             for key, value in data.items():
                 self.vars.set(key, value)
     
-            current_state = _json_dumps(self.vars.all(), sort_keys=True, cls=_safe_json_encoder_class())
+            self._restore_order_ownership()
+            current_state = self._serialize_variables_for_backup(self.vars.all())
             self._last_backup_state = current_state
     
             self.logger.info("Variables loaded successfully from database")

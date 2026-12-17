@@ -1,5 +1,6 @@
 import csv
 import datetime as dt
+import json
 import os
 import threading
 from abc import ABC
@@ -9,6 +10,7 @@ from datetime import datetime, timedelta
 from lumibot.data_sources import DataSource
 from lumibot.tools import print_progress_bar, to_datetime_aware
 from lumibot.tools.helpers import get_timezone_from_datetime
+from lumibot.tools.report_speedups import start_requested_report_prewarm
 
 
 class DataSourceBacktesting(DataSource, ABC):
@@ -32,6 +34,7 @@ class DataSourceBacktesting(DataSource, ABC):
         "positions_json",
         "orders_json",
         "download_status",
+        "runtime_timings",
     )
 
     def __init__(
@@ -46,6 +49,9 @@ class DataSourceBacktesting(DataSource, ABC):
             progress_csv_path: str | None = None,
             delay: int | None = None,
             pandas_data: dict | list = None,
+            funding_rates=None,
+            mark_prices=None,
+            perpetual_risk=None,
             **kwargs
     ):
         # Pass only api_key to parent class, not datetime_start and datetime_end
@@ -59,6 +65,9 @@ class DataSourceBacktesting(DataSource, ABC):
 
         # Initialize parent class
         super().__init__(api_key=api_key, delay=delay, config=config, **kwargs)
+        self.funding_rates = funding_rates
+        self.mark_prices = mark_prices
+        self.perpetual_risk = perpetual_risk
 
         if backtesting_started is None:
             _backtesting_started = dt.datetime.now()
@@ -106,9 +115,12 @@ class DataSourceBacktesting(DataSource, ABC):
         self._progress_csv_path = progress_csv_path or "logs/progress.csv"
         # Add initialization for the logging timer attribute
         self._last_logging_time = None
+
         self._portfolio_value = None
         self._progress_csv_lock = threading.Lock()
         self._progress_snapshot_lock = threading.Lock()
+        self._runtime_timings_lock = threading.Lock()
+        self._runtime_timings = {}
         self._last_progress_snapshot = {
             "percent": 0.0,
             "elapsed": timedelta(0),
@@ -143,6 +155,95 @@ class DataSourceBacktesting(DataSource, ABC):
 
         if self.log_backtest_progress_to_file and self._progress_heartbeat_enabled:
             self._start_progress_heartbeat_thread()
+
+    @staticmethod
+    def _perpetual_input(mapping, asset):
+        if mapping is None:
+            return None
+        return mapping.get(asset, mapping.get(asset.symbol))
+
+    @staticmethod
+    def _perpetual_rows(records):
+        import pandas as pd
+
+        if records is None:
+            return None
+        if isinstance(records, pd.DataFrame):
+            records = [dict(row, timestamp=row.get("timestamp", index)) for index, row in records.iterrows()]
+        rows = []
+        for original in records:
+            row = dict(original)
+            value = row["timestamp"]
+            row["timestamp"] = (pd.Timestamp(value, unit="ms", tz="UTC") if isinstance(value, (int, float))
+                                else pd.Timestamp(value))
+            if row["timestamp"].tzinfo is None:
+                row["timestamp"] = row["timestamp"].tz_localize("UTC")
+            rows.append(row)
+        return sorted(rows, key=lambda row: row["timestamp"])
+
+    def get_funding_events(self, asset, start, end):
+        """Explicit funding history; None means unavailable, [] means no events."""
+        rows = self._perpetual_rows(self._perpetual_input(getattr(self, "funding_rates", None), asset))
+        return None if rows is None else [row for row in rows if start <= row["timestamp"] <= end]
+
+    def get_perpetual_risk(self, asset):
+        """Caller-supplied maintenance and liquidation fee rates, by instrument."""
+        return self._perpetual_input(getattr(self, "perpetual_risk", None), asset)
+
+    def get_perpetual_mark(self, asset, at):
+        """Historical mark or a clearly identified closed-candle approximation."""
+        rows = self._perpetual_rows(self._perpetual_input(getattr(self, "mark_prices", None), asset))
+        if rows is not None:
+            visible = [row for row in rows if row["timestamp"] <= at]
+            if visible:
+                return visible[-1]["markPrice"], True
+        timestep = self.get_timestep()
+        bars = self.get_historical_prices(asset, 2, timestep=timestep, timeshift=self.get_datetime() - at)
+        if bars is not None and not bars.df.empty:
+            duration, _ = self.convert_timestep_str_to_timedelta(timestep)
+            closed = bars.df[bars.df.index + duration <= at]
+            if not closed.empty:
+                return closed.iloc[-1]["close"], False
+        # At the current clock, a source may expose a causal current-bar open.
+        return (self.get_last_price(asset), False) if at == self.get_datetime() else (None, False)
+
+    def record_runtime_milestone(self, name):
+        """Record bounded, per-run wall-clock observations without advancing simulation.
+
+        First observation wins. These are diagnostics, never billing or success
+        authority, and contain no strategy parameters or provider credentials.
+        """
+        if name not in {
+            "initialize_entered_at", "initialize_completed_at",
+            "first_callback_entered_at", "first_price_lookup_at",
+            "first_usable_price_at", "first_simulation_advance_at",
+            "reports_started_at", "reports_completed_at",
+        }:
+            return
+        try:
+            with self._runtime_timings_lock:
+                if name in self._runtime_timings:
+                    return
+                self._runtime_timings[name] = dt.datetime.now(dt.timezone.utc).isoformat()
+            # The existing progress writer carries the snapshot. Do not import
+            # downloader helpers or perform file I/O at callback entry merely
+            # to measure callback entry.
+        except Exception:
+            # Optional telemetry cannot change strategy execution or data validity.
+            pass
+
+    def get_runtime_timings(self):
+        with self._runtime_timings_lock:
+            return dict(self._runtime_timings)
+
+    def flush_runtime_timings(self):
+        """Publish final phases without inventing another simulation step."""
+        if not self.log_backtest_progress_to_file:
+            return False
+        with self._progress_snapshot_lock:
+            snapshot = dict(self._last_progress_snapshot)
+        self.log_backtest_progress_to_csv(**snapshot)
+        return True
 
     def shutdown(self):
         """Cleanup any background resources (thread pools, progress heartbeat)."""
@@ -188,6 +289,7 @@ class DataSourceBacktesting(DataSource, ABC):
                 "",
                 "[]",
                 "[]",
+                "{}",
                 "{}",
             ]
 
@@ -329,6 +431,10 @@ class DataSourceBacktesting(DataSource, ABC):
         """
         import json
 
+        if new_datetime > self._datetime:
+            self.record_runtime_milestone("first_simulation_advance_at")
+            # Startup is done: begin the background report import requested at backtest start.
+            start_requested_report_prewarm()
         self._datetime = new_datetime
 
         if not self._show_progress_bar and not self.log_backtest_progress_to_file:
@@ -497,7 +603,6 @@ class DataSourceBacktesting(DataSource, ABC):
             from lumibot.tools.thetadata_helper import get_download_status
             download_status = get_download_status()
             if download_status.get("active"):
-                import json
                 download_status_json = json.dumps(download_status)
         except ImportError:
             # ThetaData helper not available, skip download status
@@ -518,7 +623,8 @@ class DataSourceBacktesting(DataSource, ABC):
             f"{total_return_pct:.2f}" if total_return_pct is not None else "",
             positions_json if positions_json else "[]",
             orders_json if orders_json else "[]",
-            download_status_json
+            download_status_json,
+            json.dumps(self.get_runtime_timings()),
         ]
 
         with self._progress_csv_lock:

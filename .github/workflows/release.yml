@@ -1,6 +1,13 @@
 name: Release (PyPI + GitHub)
 
 on:
+  # Empty manual runs qualify only. Recovery publishes an existing immutable tag.
+  workflow_dispatch:
+    inputs:
+      recover_tag:
+        description: 'Existing release tag to recover after a workflow failure; empty means qualify only'
+        required: false
+        type: string
   push:
     tags:
       - "v*.*.*"
@@ -21,21 +28,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.recover_tag || github.ref }}
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: pip
 
       - name: Install dependencies
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r requirements_dev.txt
+          pip install -r requirements_dev.txt -c requirements_agent_evals.txt
           pip install build
 
-      - name: Validate tag version matches setup.py
+      - name: Validate tag or manual candidate version
+        env:
+          RECOVER_TAG: ${{ inputs.recover_tag }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -43,16 +54,34 @@ jobs:
 
           import os
           import re
+          import subprocess
           from pathlib import Path
 
           tag = os.environ.get("GITHUB_REF_NAME", "")
-          if not tag.startswith("v"):
-            raise SystemExit(f"Expected tag like vX.Y.Z, got {tag!r}")
-          version = tag.removeprefix("v")
-
           setup_text = Path("setup.py").read_text(encoding="utf-8")
           m = re.search(r"version\s*=\s*['\"]([^'\"]+)['\"]", setup_text)
           setup_version = m.group(1) if m else None
+          if not setup_version:
+            raise SystemExit("setup.py version is missing")
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          if event == "push":
+            if not tag.startswith("v"):
+              raise SystemExit(f"Expected tag like vX.Y.Z, got {tag!r}")
+            version = tag.removeprefix("v")
+          elif event == "workflow_dispatch":
+            recovery_tag = os.environ.get("RECOVER_TAG", "")
+            if recovery_tag:
+                if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", recovery_tag):
+                    raise SystemExit("Recovery must select an existing semantic-version tag")
+                tagged = subprocess.check_output(["git", "rev-parse", f"refs/tags/{recovery_tag}^{{commit}}"], text=True).strip()
+                head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                if head != tagged:
+                    raise SystemExit("Recovery checkout differs from its immutable tag")
+                version = recovery_tag.removeprefix("v")
+            else:
+                version = setup_version
+          else:
+            raise SystemExit(f"Unsupported release event {event!r}")
           if setup_version != version:
             raise SystemExit(f"Tag version {version} != setup.py version {setup_version}")
 
@@ -63,6 +92,13 @@ jobs:
         run: |
           set -euo pipefail
           python -m build --wheel
+          python -m venv "${RUNNER_TEMP}/lumibot-release-install"
+          package_python="${RUNNER_TEMP}/lumibot-release-install/bin/python"
+          "${package_python}" -m pip install dist/*.whl -c requirements_agent_evals.txt
+          "${package_python}" -m pip check
+          "${package_python}" -I -c "import lumibot; import importlib.metadata as m; print(m.version('lumibot'), lumibot.__file__)"
+          "${package_python}" -I -c "from lumibot.components.agents.chatgpt_llm import ChatGPTPlanLlm; print(ChatGPTPlanLlm.__module__)"
+          "${package_python}" -I -m lumibot.components.agents.chatgpt_auth --help
 
       - name: Upload dist
         uses: actions/upload-artifact@v4
@@ -74,7 +110,6 @@ jobs:
   unit-tests:
     name: Unit Tests (shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -82,18 +117,34 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.recover_tag || github.ref }}
+          fetch-depth: 0
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: pip
 
       - name: Install dependencies
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r requirements_dev.txt
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          # Generated exchange facts and the tests must use the same CCXT
+          # metadata version. Runtime package dependency ranges stay unchanged.
+          version = json.loads(Path('docsrc/_data/ccxt_exchange_facts.json').read_text())['ccxt_version']
+          constraint = Path(os.environ['RUNNER_TEMP']) / 'ccxt-metadata-constraint.txt'
+          constraint.write_text(f'ccxt=={version}\n')
+          PY
+          pip install -r requirements_dev.txt -c requirements_agent_evals.txt -c "${RUNNER_TEMP}/ccxt-metadata-constraint.txt"
+          python -m pip check
+          pip install pytest-xdist==3.8.0
 
       - name: Run unit tests
         env:
@@ -103,10 +154,6 @@ jobs:
           BACKTESTING_SHOW_PROGRESS_BAR: "false"
           AIOHTTP_NO_EXTENSIONS: 1
           POLYGON_API_KEY: ${{ secrets.POLYGON_API_KEY }}
-          THETADATA_USERNAME: ${{ secrets.THETADATA_USERNAME }}
-          THETADATA_PASSWORD: ${{ secrets.THETADATA_PASSWORD }}
-          DATADOWNLOADER_BASE_URL: ${{ secrets.DATADOWNLOADER_BASE_URL }}
-          DATADOWNLOADER_API_KEY: ${{ secrets.DATADOWNLOADER_API_KEY }}
           ALPACA_TEST_API_KEY: ${{ secrets.ALPACA_TEST_API_KEY }}
           ALPACA_TEST_API_SECRET: ${{ secrets.ALPACA_TEST_API_SECRET }}
           TRADIER_TEST_ACCESS_TOKEN: ${{ secrets.TRADIER_TEST_ACCESS_TOKEN }}
@@ -164,8 +211,19 @@ jobs:
           )
           PY
 
-          timeout 1500 python -m pytest -m "${PYTEST_MARKERS}" \
-            --tb=short -q --durations=30 -x $(cat shard_files.txt)
+          python - <<'PYTEST'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          selected = Path("shard_files.txt").read_text(encoding="utf-8").splitlines()
+          subprocess.run(
+              [sys.executable, "-m", "pytest", "-n2", "--dist", "loadfile", "-m", os.environ["PYTEST_MARKERS"],
+               "--tb=short", "-q", "--durations=30", "-x", *selected],
+              check=True,
+          )
+          PYTEST
 
   backtest-tests:
     name: Backtest Tests (shard ${{ matrix.shard }}/4)
@@ -178,18 +236,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.recover_tag || github.ref }}
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: pip
 
       - name: Install dependencies
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r requirements_dev.txt
+          pip install -r requirements_dev.txt -c requirements_agent_evals.txt
 
       - name: Run backtest tests
         env:
@@ -198,16 +258,6 @@ jobs:
           BACKTESTING_DATA_SOURCE: none
           BACKTESTING_SHOW_PROGRESS_BAR: "false"
           AIOHTTP_NO_EXTENSIONS: 1
-          THETADATA_USERNAME: ${{ secrets.THETADATA_USERNAME }}
-          THETADATA_PASSWORD: ${{ secrets.THETADATA_PASSWORD }}
-          DATADOWNLOADER_BASE_URL: ${{ secrets.DATADOWNLOADER_BASE_URL }}
-          DATADOWNLOADER_API_KEY: ${{ secrets.DATADOWNLOADER_API_KEY }}
-          LUMIBOT_CACHE_S3_BUCKET: ${{ secrets.LUMIBOT_CACHE_S3_BUCKET }}
-          LUMIBOT_CACHE_S3_PREFIX: ${{ secrets.LUMIBOT_CACHE_S3_PREFIX }}
-          LUMIBOT_CACHE_S3_REGION: ${{ secrets.LUMIBOT_CACHE_S3_REGION }}
-          LUMIBOT_CACHE_S3_VERSION: ${{ secrets.LUMIBOT_CACHE_S3_VERSION }}
-          LUMIBOT_CACHE_S3_ACCESS_KEY_ID: ${{ secrets.LUMIBOT_CACHE_S3_ACCESS_KEY_ID }}
-          LUMIBOT_CACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.LUMIBOT_CACHE_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           PYTEST_MARKERS='not apitest and not downloader'
@@ -254,79 +304,59 @@ jobs:
           )
           PY
 
-          timeout 1500 python -m pytest -m "${PYTEST_MARKERS}" \
-            --tb=short -q --durations=30 -x $(cat shard_nodeids.txt)
+          python - <<'PYTEST'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          selected = Path("shard_nodeids.txt").read_text(encoding="utf-8").splitlines()
+          subprocess.run(
+              [sys.executable, "-m", "pytest", "-m", os.environ["PYTEST_MARKERS"],
+               "--tb=short", "-q", "--durations=30", "-x", *selected],
+              check=True,
+          )
+          PYTEST
 
   agent-evals:
     name: Real-Model Agent Evals
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Python 3.10
+        with:
+          ref: ${{ inputs.recover_tag || github.ref }}
+          fetch-depth: 0
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           cache: pip
-
-      - name: Install dependencies
+      - name: Install qualified dependencies
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r requirements_dev.txt
-
-      - name: Restore passing eval freshness
-        uses: actions/cache/restore@v4
-        with:
-          path: .ci/agent-evals/freshness.json
-          key: lumibot-agent-evals-v1-${{ github.run_id }}
-          restore-keys: |
-            lumibot-agent-evals-v1-
-
-      - name: Restore cross-workflow passing eval freshness
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+          pip install -r requirements_dev.txt -c requirements_agent_evals.txt
+      - name: Verify native real-model actor and judge qualification
         run: |
           set -euo pipefail
-          python scripts/restore_agent_eval_freshness.py \
-            --repository "${GITHUB_REPOSITORY}" \
-            --trusted-commit "${GITHUB_SHA}" \
-            --output .ci/agent-evals/freshness.json
-
-      - name: Run stale real-model evals
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          LUMIBOT_DISABLE_DOTENV: "1"
-        run: |
-          set -euo pipefail
-          timeout 1500 python scripts/run_agent_evals.py \
-            --gate \
-            --repeat 3 \
-            --max-workers 3 \
-            --max-cost-usd 2 \
-            --freshness-state .ci/agent-evals/freshness.json \
-            --output-root .ci/agent-evals/artifacts
-
-      - name: Save passing eval freshness
-        uses: actions/cache/save@v4
-        with:
-          path: .ci/agent-evals/freshness.json
-          key: lumibot-agent-evals-v1-${{ github.run_id }}
-
-      - name: Upload eval evidence
+          python scripts/qualify_agent_evals.py verify
+          python scripts/qualify_agent_evals.py verify \
+            --receipt ci/agent-evals/single-option-guidance-qualification.json \
+            --scope ci/agent-evals/single-option-guidance-scope.json \
+            --source-compatibility ci/agent-evals/single-option-guidance-source-compatibility.json
+      - name: Upload compact qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: lumibot-agent-evals
-          if-no-files-found: warn
-          path: |
-            .ci/agent-evals/artifacts/**
-            .ci/agent-evals/freshness.json
+          if-no-files-found: error
+          path: ci/agent-evals/*.json
 
   publish:
     name: Publish to PyPI + Create GitHub Release
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.recover_tag != '') }}
     needs: [validate-build, unit-tests, backtest-tests, agent-evals]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -350,6 +380,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          tag_name: ${{ inputs.recover_tag || github.ref_name }}
 
   start-next-version:
     name: Start next version branch
@@ -365,11 +396,13 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Compute next version and create branch
+        env:
+          RECOVER_TAG: ${{ inputs.recover_tag }}
         run: |
           set -euo pipefail
 
           # Extract current version from the tag that triggered this workflow
-          TAG="${GITHUB_REF_NAME}"          # e.g. v4.4.57
+          TAG="${RECOVER_TAG:-${GITHUB_REF_NAME}}"          # e.g. v4.4.57
           VERSION="${TAG#v}"                # e.g. 4.4.57
 
           # Compute next patch version

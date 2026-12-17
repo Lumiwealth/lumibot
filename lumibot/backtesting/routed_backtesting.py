@@ -1,21 +1,33 @@
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, Optional
 
 import pandas as pd
 
+from lumibot import credentials as _credentials
 from lumibot.backtesting.thetadata_backtesting_pandas import ThetaDataBacktestingPandas
 from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
 from lumibot.credentials import ALPACA_CONFIG, COINBASE_CONFIG, KRAKEN_CONFIG, POLYGON_API_KEY
-from lumibot.entities import Asset, Data
+
+_INITIAL_ALPACA_CONFIG = ALPACA_CONFIG
+from lumibot.data_sources.data_source_backtesting import DataSourceBacktesting
+from lumibot.entities import Asset, AssetsMapping, Data
+from lumibot._lazy_imports import LazyModule
 from lumibot.tools import ibkr_helper
-from lumibot.tools import polygon_helper
-from lumibot.tools.helpers import parse_timestep_qty_and_unit
+from lumibot.tools.helpers import parse_timestep_qty_and_unit, safe_tz_floor, safe_tz_localize
+from lumibot.tools.ibkr_equity_basis import EquityBasisSnapshot, assert_same_basis, equity_basis_from_frame
+from lumibot.tools.frame_metadata import share_frame_attrs
+
+# Loaded only when a Polygon route is read; every other routed backtest skips the Polygon
+# client package (massive) at startup.
+polygon_helper = LazyModule("lumibot.tools.polygon_helper")
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +36,66 @@ _DEFAULT_QUOTE_ASSET = Asset("USD", "forex")
 
 class RoutingProviderError(ValueError):
     pass
+
+
+# Stable reason codes for PerpetualDataUnavailable. Callers (people, agents, services)
+# switch data source on these; do not rename them.
+PERPETUAL_DATA_REASONS = (
+    "source_unreachable",         # HTTP error / blocked location / no answer
+    "source_error",               # the source answered with an error code
+    "no_data_for_window",         # reachable, but no perpetual candles for the window
+    "contract_not_listed",        # the source does not list this contract
+    "coin_margined_unsupported",  # inverse contract; payoff cannot be modeled from this source
+    "ambiguous_symbol",           # the asset does not name one contract
+    "asset_class_not_served",     # the source does not serve this asset type
+)
+
+# Routing values that serve crypto_future, with what each provides. Spot-proxy routes are
+# listed honestly: they load prices but cannot fill perpetual orders.
+CRYPTO_FUTURE_ROUTE_ALTERNATIVES = (
+    {"routing": "bitunix", "kind": "perpetual",
+     "provides": "Bitunix perpetual candles, contract terms and funding (public, no key)"},
+    {"routing": "binance", "kind": "perpetual",
+     "provides": "Binance USD-M and COIN-M (coin-margined) perpetual candles, mark prices and funding from public bulk files (no key)"},
+    {"routing": "coinbase", "kind": "spot_proxy",
+     "provides": "spot candles only; perpetual orders cannot fill (no contract terms or funding)"},
+    {"routing": "ibkr", "kind": "spot_proxy",
+     "provides": "spot candles only; perpetual orders cannot fill (no contract terms or funding)"},
+)
+
+
+class PerpetualDataUnavailable(RoutingProviderError):
+    """A perpetual data source cannot serve this backtest; raised before any simulated trade.
+
+    The message is plain words for a person, followed by one machine-readable line:
+    ``PERPETUAL_DATA_UNAVAILABLE {"reason": ..., "source": ..., "asset_class": "crypto_future",
+    "symbol": ..., "alternatives": [...]}``. The same values are attributes.
+    """
+
+    MARKER = "PERPETUAL_DATA_UNAVAILABLE"
+
+    def __init__(self, message: str, *, reason: str, source: str, symbol: str | None = None,
+                 observed_request_tail: dict[str, Any] | None = None):
+        import json
+
+        self.reason = reason if reason in PERPETUAL_DATA_REASONS else "source_error"
+        self.source = source
+        self.symbol = symbol
+        self.asset_class = "crypto_future"
+        self.observed_request_tail = observed_request_tail
+        self.alternatives = [dict(item) for item in CRYPTO_FUTURE_ROUTE_ALTERNATIVES if item["routing"] != source]
+        payload = {"reason": self.reason, "source": source, "asset_class": self.asset_class,
+                   "symbol": symbol, "alternatives": self.alternatives}
+        if observed_request_tail is not None:
+            payload["observed_request_tail"] = observed_request_tail
+        others = ", ".join(f"{item['routing']} ({item['kind']})" for item in self.alternatives)
+        super().__init__(
+            f"{message} Data source: {source}. Other crypto_future data sources: {others}. "
+            "Native CCXT history may be available where the venue lists the exact contract and supplies the required data. "
+            "With automatic public routing, exchange_id selects the venue; explicit crypto_future provider routes take precedence. "
+            "Preserve contract and settlement currency.\n"
+            f"{self.MARKER} {json.dumps(payload, sort_keys=True)}"
+        )
 
 
 @dataclass(frozen=True)
@@ -127,12 +199,10 @@ def _align_timestamp_to_index_tz(ts_value: datetime, ref_index_ts: pd.Timestamp)
     """Return a comparable timestamp aligned to the timezone mode of `ref_index_ts`."""
     ts = pd.Timestamp(ts_value)
     ref = pd.Timestamp(ref_index_ts)
-    if ref.tzinfo is not None and ts.tzinfo is None:
-        ts = ts.tz_localize(ref.tzinfo)
-    elif ref.tzinfo is None and ts.tzinfo is not None:
+    if ref.tzinfo is not None:
+        ts = safe_tz_localize(ts, ref.tzinfo)
+    elif ts.tzinfo is not None:
         ts = ts.tz_localize(None)
-    elif ref.tzinfo is not None and ts.tzinfo is not None and ts.tzinfo != ref.tzinfo:
-        ts = ts.tz_convert(ref.tzinfo)
     return ts
 
 
@@ -209,6 +279,8 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
     """Base adapter for providers that return a pandas DataFrame and share the router data store."""
 
     _default_start_buffer = timedelta(days=5)
+    # Crypto futures read spot history unless the provider serves real perpetual candles.
+    uses_spot_proxy = True
 
     def __init__(self, router: "RoutedBacktestingPandas"):
         super().__init__(router)
@@ -238,13 +310,32 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
     ) -> pd.DataFrame | None:
         raise NotImplementedError
 
-    def _normalize_fetched_index(self, df: pd.DataFrame) -> pd.DataFrame:
+    def _normalize_fetched_index(self, df: pd.DataFrame, timestep: str | None = None) -> pd.DataFrame:
         if isinstance(df.index, pd.DatetimeIndex):
             if df.index.tz is None:
                 df.index = df.index.tz_localize("UTC")
-            df.index = df.index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+            # Data records a midnight daily index's source calendar before
+            # converting its storage timezone. Preserve that input provenance;
+            # otherwise UTC session labels become the prior evening locally.
+            daily_labels = timestep == "day" and (df.index == df.index.normalize()).all()
+            if not daily_labels:
+                df.index = df.index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
             df = df.sort_index()
         return df
+
+    @staticmethod
+    def _merge_fetched_frame(existing_df: pd.DataFrame | None, df: pd.DataFrame) -> pd.DataFrame:
+        if not isinstance(existing_df, pd.DataFrame) or existing_df.empty:
+            return df
+        # Stored bars use the default timezone. Restore the fetched index's
+        # timezone before merging so daily calendar labels survive refresh
+        # and concatenation keeps a DatetimeIndex instead of mixed objects.
+        previous = existing_df
+        if isinstance(previous.index, pd.DatetimeIndex) and isinstance(df.index, pd.DatetimeIndex):
+            previous = previous.copy()
+            previous.index = previous.index.tz_convert(df.index.tz)
+        merged = pd.concat([previous, df], axis=0).sort_index()
+        return merged[~merged.index.duplicated(keep="last")]
 
     def update_pandas_data(
         self,
@@ -264,9 +355,12 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         original_asset = asset
         original_quote_asset = quote_asset
-        fetch_asset, fetch_quote_asset, proxy_label = _resolve_crypto_future_spot_proxy(asset, quote_asset)
-        if proxy_label:
-            logger.info(proxy_label)
+        if self.uses_spot_proxy:
+            fetch_asset, fetch_quote_asset, proxy_label = _resolve_crypto_future_spot_proxy(asset, quote_asset)
+            if proxy_label:
+                logger.info(proxy_label)
+        else:
+            fetch_asset, fetch_quote_asset = asset, quote_asset
 
         end_dt = start_dt if isinstance(start_dt, datetime) else self._router.get_datetime()
         ts = timestep or self._router.get_timestep()
@@ -329,20 +423,19 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
         if df is None or df.empty:
             return None
 
-        df = self._normalize_fetched_index(df)
+        df = self._normalize_fetched_index(df, ts_unit)
 
-        if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
-            merged = pd.concat([existing_df, df], axis=0).sort_index()
-            merged = merged[~merged.index.duplicated(keep="last")]
-        else:
-            merged = df
+        merged = self._merge_fetched_frame(existing_df, df)
 
+        # pandas deep-copies attrs on every slice; share the metadata instead.
+        share_frame_attrs(merged)
         data = Data(original_asset, merged, timestep=ts_unit, quote=original_quote_asset)
         data.strict_end_check = ts_unit != "day"
         self._router._data_store[canonical_key] = data
         legacy_data = self._router._data_store.get(legacy_key)
         if legacy_data is None or legacy_data is existing or getattr(legacy_data, "timestep", None) == ts_unit:
             self._router._data_store[legacy_key] = data
+        self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         try:
             self._router._find_asset_in_data_store_cache.clear()
         except Exception:
@@ -353,6 +446,62 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
     provider_key = "ibkr"
     _default_start_buffer = timedelta(0)
+
+    def __init__(self, router):
+        super().__init__(router)
+        # A backtest has one data availability snapshot. Letting wall time move
+        # this boundary turns every simulated minute into a fresh tail download.
+        self._history_as_of = ibkr_helper._ibkr_history_now_utc()
+        self._prefetch_start_by_series: dict[Any, datetime] = {}
+        self._verified_fast_cover: dict[Any, tuple[int, datetime, Optional[datetime]]] = {}
+        self._equity_basis_snapshots: dict[str, EquityBasisSnapshot] = {}
+
+    def _end_at_feed_cutoff(self, asset=None, timestep=None):
+        """Stop the run where the delayed feed ends, instead of failing its last decisions.
+
+        Intraday IBKR history for stocks, indexes and futures is 20 minutes delayed and frozen
+        at ``_history_as_of``. A backtest whose window ends at (or near) the current minute
+        would otherwise make its final decisions after the feed cutoff, and each would be
+        recorded as required history unavailable ("asked for 1, got 0"), failing a run whose
+        data was complete up to the cutoff. Daily bars, forex and crypto have no such delay,
+        so a fetch for them never moves the end.
+        """
+        if not ibkr_helper.history_feed_is_delayed(getattr(asset, "asset_type", ""), timestep):
+            return
+        router = self._router
+        if getattr(router, "feed_cutoff_end", None) is not None:
+            return
+        end = getattr(router, "datetime_end", None)
+        if end is None:
+            return
+        cutoff = ibkr_helper._to_utc(self._history_as_of) - ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY
+        if ibkr_helper._to_utc(end) <= cutoff:
+            return
+        router.feed_cutoff_end = cutoff
+        router.datetime_end = cutoff.astimezone(end.tzinfo) if end.tzinfo else cutoff
+        logger.warning(
+            "Backtest end moved from %s to %s: the IBKR data feed is %s delayed, so later bars "
+            "do not exist yet.", end, router.datetime_end, ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY,
+        )
+
+    def _get_price_data(self, **kwargs):
+        self._end_at_feed_cutoff(kwargs.get("asset"), kwargs.get("timestep"))
+        asset = kwargs["asset"]
+        stock_symbol = (str(asset.symbol).strip().upper()
+                        if _normalize_asset_type(asset.asset_type) == "stock" else None)
+        frozen_basis = self._equity_basis_snapshots.get(stock_symbol) if stock_symbol else None
+        basis_kwargs = {"equity_basis": frozen_basis} if frozen_basis is not None else {}
+        df = ibkr_helper.get_price_data(history_as_of=self._history_as_of, **basis_kwargs, **kwargs)
+        if stock_symbol and df is not None and not df.empty:
+            # Validate every returned ledger, including later cadences. A frozen
+            # price basis must not disguise a corrupt provider ledger.
+            returned_basis = equity_basis_from_frame(df)
+            frozen_basis = frozen_basis or returned_basis
+            if frozen_basis is not None:
+                expected = pd.DataFrame({"_ibkr_split_basis": [frozen_basis.split_fingerprint]})
+                assert_same_basis(expected, df)
+                self._equity_basis_snapshots[stock_symbol] = frozen_basis
+        return df
 
     @staticmethod
     def _normalize_timestep_key(timestep: str) -> str:
@@ -384,7 +533,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         Key differences vs the generic DataFrame adapter:
         - Preserve the full timestep multiplier in the dataset key ("60m" -> "60minute") so it
           doesn't collide with "minute".
-        - Pass the normalized key through to `ibkr_helper.get_price_data()` so IBKR can return
+        - Pass the normalized key through to `self._get_price_data()` so IBKR can return
           native bars at that cadence (avoids per-iteration resampling).
         - Store `Data` under the normalized key and annotate `_native_timestep_*` so `Data.get_bars()`
           can fast-path slices without resampling.
@@ -401,6 +550,20 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         end_dt = start_dt if isinstance(start_dt, datetime) else self._router.get_datetime()
         ts = timestep or self._router.get_timestep()
 
+        dataset_key = self._normalize_timestep_key(ts)
+        canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, dataset_key)
+        # PERF: intraday futures/stock strategies call update_pandas_data() multiple times per bar.
+        # Once a series is verified for `(length, verified_start_end, covered_end)`, any subsequent bar
+        # with `length <= verified_len` and `verified_start <= end_dt <= covered_end` is mathematically
+        # covered without re-running futures/equity session calendar walks (9.15s -> 0.02s on 2w MES).
+        fast_cover = self._verified_fast_cover.get(canonical_key)
+        if fast_cover is not None and canonical_key in self._router._data_store:
+            verified_len, verified_start, covered_end = fast_cover
+            if int(length) <= verified_len and end_dt >= verified_start and (
+                covered_end is None or end_dt <= covered_end
+            ):
+                return None
+
         start_datetime, ts_unit = self._router.get_start_datetime_and_ts_unit(
             length,
             ts,
@@ -414,14 +577,58 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             except Exception:
                 pass
 
-        dataset_key = self._normalize_timestep_key(ts)
         qty, unit = parse_timestep_qty_and_unit(dataset_key)
         qty = int(qty)
         unit = str(unit)
 
-        canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, dataset_key)
+        # Move the run end to the delayed feed cutoff before any prefetch reads it, so the
+        # first full-window request does not ask past the cutoff either.
+        self._end_at_feed_cutoff(fetch_asset, dataset_key)
+
+        asset_type = _normalize_asset_type(getattr(fetch_asset, "asset_type", ""))
+        include_after_hours = _ibkr_include_after_hours(asset_type, unit)
+        futures_counted_start = None
+        if asset_type in {"stock", "index"} and unit in {"day", "minute", "hour"}:
+            session_start = ibkr_helper._equity_history_start_for_bars(
+                end_dt, length, dataset_key, include_after_hours=include_after_hours and asset_type == "stock",
+            )
+            session_start = session_start.astimezone(start_datetime.tzinfo)
+            # Daily session counting is exact. Keeping the generic calendar-day
+            # padding makes complete SMA history look incomplete and reload it.
+            start_datetime = session_start if unit == "day" else min(start_datetime, session_start)
+        elif asset_type in {"future", "cont_future"} and unit == "day":
+            start_datetime -= timedelta(days=5)
+        elif asset_type in {"future", "cont_future"} and unit in {"minute", "hour"}:
+            # Count trading bars back through maintenance hours, weekends and
+            # holidays; a wall-clock window comes back short across any of them.
+            session_start = ibkr_helper._futures_history_start_for_bars(end_dt, length, dataset_key)
+            futures_counted_start = min(start_datetime, ibkr_helper._futures_history_start_for_bars(
+                end_dt, length, dataset_key, holiday_sessions=False).astimezone(start_datetime.tzinfo))
+            start_datetime = min(start_datetime, session_start.astimezone(start_datetime.tzinfo))
+
         if canonical_key in self._fully_loaded_series and canonical_key in self._router._data_store:
-            return None
+            loaded_start = self._prefetch_start_by_series.get(canonical_key)
+            if loaded_start is not None:
+                try:
+                    req_ts = pd.Timestamp(start_datetime)
+                    loaded_ts = pd.Timestamp(loaded_start)
+                    if req_ts.tzinfo is not None and loaded_ts.tzinfo is not None:
+                        req_ts = req_ts.tz_convert("UTC")
+                        loaded_ts = loaded_ts.tz_convert("UTC")
+                    covered_by_prefetch = req_ts >= loaded_ts
+                except Exception:
+                    covered_by_prefetch = False
+                if covered_by_prefetch:
+                    prev = self._verified_fast_cover.get(canonical_key)
+                    if prev is None or int(length) > prev[0]:
+                        self._verified_fast_cover[canonical_key] = (int(length), end_dt, None)
+                    elif end_dt < prev[1]:
+                        self._verified_fast_cover[canonical_key] = (prev[0], end_dt, None)
+                    return None
+            # Complete simulation coverage is not complete coverage of a later,
+            # longer indicator lookback. Extend once, then reuse that window.
+            self._fully_loaded_series.discard(canonical_key)
+            self._verified_fast_cover.pop(canonical_key, None)
         if canonical_key in self._empty_prefetch_series:
             return None
         existing = self._router._data_store.get(canonical_key)
@@ -435,6 +642,21 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
+                        # Record fast-cover bounded by existing_end (aligned to end_dt tz) so
+                        # subsequent bars within the already-loaded DataFrame skip calendar walks.
+                        try:
+                            covered_end_dt = existing_end.to_pydatetime()
+                            if end_dt.tzinfo is not None and covered_end_dt.tzinfo is not None:
+                                covered_end_dt = covered_end_dt.astimezone(end_dt.tzinfo)
+                            elif end_dt.tzinfo is None and covered_end_dt.tzinfo is not None:
+                                covered_end_dt = covered_end_dt.replace(tzinfo=None)
+                            prev = self._verified_fast_cover.get(canonical_key)
+                            if prev is None or int(length) > prev[0]:
+                                self._verified_fast_cover[canonical_key] = (int(length), end_dt, covered_end_dt)
+                            elif end_dt < prev[1]:
+                                self._verified_fast_cover[canonical_key] = (prev[0], end_dt, covered_end_dt)
+                        except Exception:
+                            pass
                         return None
             except Exception:
                 pass
@@ -452,11 +674,16 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             # `get_historical_prices()` every loop iteration. Prefetch the full window once, then
             # serve slices from in-memory Data to avoid one downloader roundtrip per minute.
             try:
-                prefetch_start = min(start_datetime, self._router.datetime_start)
+                # Same five-day buffer as the IBKR-only source: completed bars from earlier
+                # sessions across weekends and holidays. The lookback start counts one bar per
+                # minute, so a short lookback at the first session open landed in that
+                # morning's pre-market, and a thinly traded stock had too few bars there
+                # (production: 20 requested, 16 returned at 09:31 on day one).
+                prefetch_start = min(start_datetime, self._router.datetime_start) - timedelta(days=5)
             except Exception:
                 prefetch_start = start_datetime
             prefetch_end = self._router.datetime_end or end_dt
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -488,20 +715,38 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 has_coarser_loaded = any(
                     isinstance(key, tuple)
                     and len(key) >= 3
-                    and key[0] is original_asset
-                    and key[1] is original_quote_asset
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
                     and isinstance(key[2], str)
                     and key[2] not in {"day", "minute"}
                     for key in self._fully_loaded_series
+                ) or any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._router._data_store
                 )
                 if has_coarser_loaded:
                     self._empty_prefetch_series.add(canonical_key)
                     return None
 
-            try:
-                from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
+            from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
 
-                prev_open = InteractiveBrokersRESTBacktesting._previous_us_futures_session_open(self._router.datetime_start)
+            # Prefetch from the run start, except for a dated contract first used well after
+            # it (typically the new contract after a roll): that one starts a week before now.
+            # Its earlier bars are never read by this request, and a later, longer lookback
+            # misses the fast path above and fetches its own window.
+            anchor = self._router.datetime_start
+            try:
+                if asset_type == "future" and getattr(fetch_asset, "expiration", None) is not None:
+                    anchor = max(anchor, end_dt - timedelta(days=7))
+            except Exception:
+                anchor = self._router.datetime_start
+            try:
+                prev_open = InteractiveBrokersRESTBacktesting._previous_us_futures_session_open(anchor)
             except Exception:
                 prev_open = None
 
@@ -509,12 +754,25 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 if prev_open is not None:
                     prefetch_start = min(start_datetime, prev_open)
                 else:
-                    prefetch_start = min(start_datetime, self._router.datetime_start - timedelta(days=1))
+                    prefetch_start = min(start_datetime, anchor - timedelta(days=1))
             except Exception:
                 prefetch_start = start_datetime
+            # Coverage is judged without the holiday padding: a padded start
+            # that lands on a closed holiday has no bars to return.
+            coverage_start = prefetch_start
+            if unit in {"minute", "hour"} and futures_counted_start is not None:
+                try:
+                    coverage_start = min(futures_counted_start,
+                                         prev_open or (anchor - timedelta(days=1)))
+                except Exception:
+                    coverage_start = prefetch_start
 
-            prefetch_end = self._router.datetime_end or end_dt
-            df = ibkr_helper.get_price_data(
+            # History pages backward from the requested end. A dated contract has no bars
+            # after its expiration, so a request ending at the run end loaded nothing and
+            # orders on that contract stayed pending. End at the contract's last trading day.
+            prefetch_end = InteractiveBrokersRESTBacktesting._explicit_future_history_end(
+                fetch_asset, self._router.datetime_end or end_dt)
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -530,17 +788,50 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 df,
                 asset=fetch_asset,
                 timestep=dataset_key,
-                start_dt=prefetch_start,
+                start_dt=coverage_start,
                 end_dt=prefetch_end,
             ):
                 self._fully_loaded_series.add(canonical_key)
-        elif asset_type == "crypto" and unit in {"minute", "hour"} and canonical_key not in self._fully_loaded_series:
+        elif (
+            asset_type in {"crypto", "forex"}
+            and unit in {"minute", "hour"}
+            and canonical_key not in self._fully_loaded_series
+        ):
+            # PERF: If a coarser non-day cadence (e.g., hour or 15minute) is already loaded for
+            # this forex pair, skip pulling 43,000+ 1-minute IBKR bars just for fill/quote
+            # valuation — `BacktestingBroker` falls back cleanly to the already-loaded coarser bars
+            # (cuts 1H Forex backtests from ~68 minutes of IBKR 1-minute paging down to seconds).
+            if asset_type == "forex" and qty == 1 and unit == "minute":
+                has_coarser_forex_loaded = any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._fully_loaded_series
+                ) or any(
+                    isinstance(key, tuple)
+                    and len(key) >= 3
+                    and key[0] == original_asset
+                    and key[1] == original_quote_asset
+                    and isinstance(key[2], str)
+                    and key[2] not in {"day", "minute"}
+                    for key in self._router._data_store
+                )
+                if has_coarser_forex_loaded:
+                    self._empty_prefetch_series.add(canonical_key)
+                    return None
+
+            # Forex and spot metals trade nearly around the clock like crypto. Without this
+            # prefetch they fell through to the per-call fetch below, which ends at the current
+            # simulated time, so every iteration asked the downloader for one more bar.
             try:
                 prefetch_start = min(start_datetime, self._router.datetime_start)
             except Exception:
                 prefetch_start = start_datetime
             prefetch_end = self._router.datetime_end or end_dt
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -567,7 +858,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             # bars and shift first signals by weeks/months.
             prefetch_start = start_datetime
             prefetch_end = self._router.datetime_end or end_dt
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -594,7 +885,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 lookback_days = 7
             prefetch_start = min(start_datetime, self._router.datetime_start - timedelta(days=lookback_days))
             prefetch_end = self._router.datetime_end or end_dt
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -615,7 +906,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             ):
                 self._fully_loaded_series.add(canonical_key)
         else:
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
                 timestep=dataset_key,
@@ -628,37 +919,51 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         if df is None or df.empty:
             return None
 
-        if isinstance(df.index, pd.DatetimeIndex):
-            if df.index.tz is None:
-                df.index = df.index.tz_localize("UTC")
-            df.index = df.index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
-            df = df.sort_index()
+        df = self._normalize_fetched_index(df, unit)
 
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
-            merged = pd.concat([existing_df, df], axis=0).sort_index()
-            merged = merged[~merged.index.duplicated(keep="last")]
-        else:
-            merged = df
+            assert_same_basis(existing_df, df)
+        merged = self._merge_fetched_frame(existing_df, df)
 
         # `Data` supports base units, but IBKR can return multi-minute datasets. Store them under
         # a separate key (e.g., "60minute") and annotate the instance so `Data.get_bars()` can
         # slice directly without resampling each iteration.
         data_timestep = unit if unit in {"minute", "hour", "day"} else "minute"
+        # pandas deep-copies attrs on every slice, so every price lookup would rebuild the
+        # action ledger. Share the metadata before Data derives its working frames.
+        share_frame_attrs(merged)
         data = Data(original_asset, merged, timestep=data_timestep, quote=original_quote_asset)
         data.strict_end_check = data_timestep != "day"
         data._native_timestep_quantity = int(qty)  # type: ignore[attr-defined]
         data._native_timestep_unit = unit  # type: ignore[attr-defined]
         try:
             if isinstance(merged.index, pd.DatetimeIndex) and len(merged.index) > 0:
-                data.repair_times_and_fill(merged.index)
+                data.repair_times_and_fill(data.df.index)
         except Exception:
             pass
 
+        earliest_resolvable_start = (
+            (getattr(df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+            or (getattr(existing_df, "attrs", None) or {}).get("ibkr_cont_future_earliest_resolvable_start")
+        )
+        # Repair may recreate the DataFrame. Check rows outside its fallback,
+        # then restore the verified ledger metadata before publishing memory.
+        assert_same_basis(merged, data.df)
+        if asset_type == "stock":
+            frozen_basis = self._equity_basis_snapshots.get(str(fetch_asset.symbol).strip().upper())
+            if frozen_basis is not None:
+                data.df.attrs["ibkr_equity_basis"] = frozen_basis.to_dict()
+        if earliest_resolvable_start:
+            data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
+        share_frame_attrs(data.df)
         self._router._data_store[canonical_key] = data
+        if canonical_key in self._fully_loaded_series:
+            self._prefetch_start_by_series[canonical_key] = prefetch_start
         # Only expose the (asset, quote) legacy key for true minute data to avoid collisions with
         # multi-minute datasets (which would otherwise satisfy minute requests incorrectly).
         if dataset_key == "minute" and legacy_key not in self._router._data_store:
             self._router._data_store[legacy_key] = data
+        self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         return None
 
     def _fetch_df(
@@ -705,7 +1010,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
 
             prefetch_end = self._router.datetime_end or end_dt
 
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=asset,
                 quote=quote_asset,
                 timestep=ts_unit,
@@ -733,7 +1038,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 prefetch_start = start_datetime
             prefetch_end = self._router.datetime_end or end_dt
 
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=asset,
                 quote=quote_asset,
                 timestep=ts_unit,
@@ -762,7 +1067,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             prefetch_start = min(start_datetime, self._router.datetime_start - timedelta(days=lookback_days))
             prefetch_end = self._router.datetime_end or end_dt
 
-            df = ibkr_helper.get_price_data(
+            df = self._get_price_data(
                 asset=asset,
                 quote=quote_asset,
                 timestep=ts_unit,
@@ -783,7 +1088,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 self._fully_loaded_series.add(canonical_key)
             return df
 
-        return ibkr_helper.get_price_data(
+        return self._get_price_data(
             asset=asset,
             quote=quote_asset,
             timestep=ts_unit,
@@ -796,6 +1101,19 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
 
 class _PolygonRoutingAdapter(_DataFrameRoutingAdapter):
     provider_key = "polygon"
+
+    def get_chains(self, asset: Asset, quote: Asset = None, exchange: str = None):
+        """Option chain for ``asset`` from Polygon as of the router's simulated date."""
+        polygon_key = (os.environ.get("POLYGON_API_KEY") or POLYGON_API_KEY or "").strip()
+        if not polygon_key:
+            raise RoutingProviderError("Routing selected Polygon for options but POLYGON_API_KEY is not configured.")
+        return polygon_helper.get_chains_cached(
+            api_key=polygon_key,
+            asset=asset,
+            quote=quote,
+            exchange=exchange,
+            current_date=self._router.get_datetime().date(),
+        )
 
     def _fetch_df(
         self,
@@ -873,6 +1191,60 @@ class _AlpacaRoutingAdapter(_DataFrameRoutingAdapter):
         super().__init__(router)
         self._source = None
 
+    def get_chains(self, asset: Asset, quote: Asset = None, exchange: str = None):
+        """Option chain for ``asset`` from Alpaca as of the router's simulated time.
+
+        The Alpaca source builds chains from its own clock and chain constraints, so both are
+        synced from the router before each lookup.
+        """
+        source = self._ensure_source()
+        source._datetime = self._router.get_datetime()
+        source._chain_constraints = getattr(self._router, "_chain_constraints", None)
+        return source.get_chains(asset, quote=quote)
+
+    @staticmethod
+    def _resolve_alpaca_config():
+        alpaca_config = ALPACA_CONFIG
+        if alpaca_config is _INITIAL_ALPACA_CONFIG and _credentials.ALPACA_CONFIG is not _INITIAL_ALPACA_CONFIG:
+            alpaca_config = _credentials.ALPACA_CONFIG
+        return alpaca_config
+
+    @staticmethod
+    def _has_alpaca_auth_or_clients(alpaca_config) -> bool:
+        if not alpaca_config:
+            return False
+        getter = (
+            alpaca_config.get
+            if isinstance(alpaca_config, dict)
+            else (lambda key, default=None: getattr(alpaca_config, key, default))
+        )
+        return bool(
+            getter("OAUTH_TOKEN")
+            or (getter("API_KEY") and getter("API_SECRET"))
+            or getter("STOCK_CLIENT")
+            or getter("CRYPTO_CLIENT")
+            or getter("OPTION_CLIENT")
+            or getter("TRADING_CLIENT")
+        )
+
+    def _ensure_source(self):
+        if self._source is None:
+            alpaca_config = self._resolve_alpaca_config()
+            if not self._has_alpaca_auth_or_clients(alpaca_config):
+                raise RoutingProviderError(
+                    "Routing selected Alpaca but Alpaca credentials are not configured. "
+                    "Set ALPACA_API_KEY/ALPACA_API_SECRET or ALPACA_OAUTH_TOKEN."
+                )
+            from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
+
+            self._source = AlpacaBacktesting(
+                datetime_start=self._router.datetime_start,
+                datetime_end=self._router.datetime_end,
+                config=alpaca_config,
+                show_progress_bar=False,
+            )
+        return self._source
+
     def _fetch_df(
         self,
         *,
@@ -887,24 +1259,7 @@ class _AlpacaRoutingAdapter(_DataFrameRoutingAdapter):
         require_quote_data: bool,
         require_ohlc_data: bool,
     ) -> pd.DataFrame | None:
-        if self._source is None:
-            if not (
-                ALPACA_CONFIG.get("OAUTH_TOKEN")
-                or (ALPACA_CONFIG.get("API_KEY") and ALPACA_CONFIG.get("API_SECRET"))
-            ):
-                raise RoutingProviderError(
-                    "Routing selected Alpaca but Alpaca credentials are not configured. "
-                    "Set ALPACA_API_KEY/ALPACA_API_SECRET or ALPACA_OAUTH_TOKEN."
-                )
-            from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
-
-            self._source = AlpacaBacktesting(
-                datetime_start=self._router.datetime_start,
-                datetime_end=self._router.datetime_end,
-                config=ALPACA_CONFIG,
-                show_progress_bar=False,
-            )
-
+        self._ensure_source()
         df = self._source.get_historical_prices_between_dates(
             base_asset=asset,
             quote_asset=quote_asset,
@@ -922,11 +1277,47 @@ class _AlpacaRoutingAdapter(_DataFrameRoutingAdapter):
 
 class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
     provider_key = "ccxt"
+    uses_spot_proxy = False
     _default_start_buffer = timedelta(0)
 
     def __init__(self, router: "RoutedBacktestingPandas"):
         super().__init__(router)
         self._cache_by_exchange: dict[str, Any] = {}
+
+    def _cache_for(self, asset, provider_spec=None):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        spec = provider_spec or self._router._provider_spec_for_asset(base)
+        exchange_id = spec.ccxt_exchange_id or _infer_default_ccxt_exchange_id()
+        if exchange_id not in self._cache_by_exchange:
+            from lumibot.tools.ccxt_data_store import CcxtCacheDB
+
+            self._cache_by_exchange[exchange_id] = CcxtCacheDB(exchange_id)
+        return self._cache_by_exchange[exchange_id]
+
+    def contract_spec(self, asset, quote_asset=None):
+        cache = self._cache_for(asset)
+        try:
+            return cache.get_contract_spec(asset, quote_asset)
+        except ValueError as exc:
+            raise ValueError(
+                f"Derivative contract terms are unavailable from CCXT {cache.exchange_id}: {exc}. "
+                "Supply Asset.contract_spec or matching provider metadata."
+            ) from exc
+
+    def funding_events(self, asset, start, end):
+        # Prefetch the run window once through the shared owner. Querying each
+        # empty simulated minute must not repeat HTTP or hide later settlements.
+        rows = self._cache_for(asset).get_funding_events(
+            asset, self._router.datetime_start, self._router.datetime_end)
+        if rows is None:
+            return None
+        return [row for row in rows if start <= row["timestamp"] <= end]
+
+    def funding_coverage(self, asset):
+        return self._cache_for(asset).get_funding_coverage(asset)
+
+    def mark_at(self, asset, at):
+        return self._cache_for(asset).get_perpetual_mark(asset, at)
 
     def _fetch_df(
         self,
@@ -942,18 +1333,7 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
         require_quote_data: bool,
         require_ohlc_data: bool,
     ) -> pd.DataFrame | None:
-        exchange_id = provider_spec.ccxt_exchange_id or _infer_default_ccxt_exchange_id()
-
-        try:
-            from lumibot.tools.ccxt_data_store import CcxtCacheDB
-        except Exception as e:
-            raise RoutingProviderError(
-                f"Routing selected CCXT ({exchange_id}) but CCXT dependencies are not available: {e}"
-            ) from e
-
-        if exchange_id not in self._cache_by_exchange:
-            self._cache_by_exchange[exchange_id] = CcxtCacheDB(exchange_id)
-        cache_db = self._cache_by_exchange[exchange_id]
+        cache_db = self._cache_for(asset, provider_spec)
 
         if ts_unit == "minute":
             timeframe = "1m"
@@ -964,17 +1344,9 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
         else:
             raise RoutingProviderError(f"CCXT routing only supports minute/hour/day timesteps, got {ts_unit!r}.")
 
-        from lumibot.tools.symbol_normalization import build_ccxt_crypto_symbol
-
-        symbol = build_ccxt_crypto_symbol(
-            getattr(asset, "symbol", asset),
-            getattr(quote_asset, "symbol", quote_asset),
-            exchange_id=exchange_id,
-        )
-        if not symbol:
-            raise RoutingProviderError(
-                f"Unable to build a CCXT crypto symbol from asset={asset!r} quote={quote_asset!r}."
-            )
+        # Native contract metadata preserves settlement and resolves exchange ids;
+        # the reporting wallet is not necessarily the instrument's price quote.
+        symbol = cache_db.get_market(asset, quote_asset)["symbol"]
         if ts_unit in {"minute", "hour"}:
             try:
                 prefetch_start = min(start_datetime, self._router.datetime_start)
@@ -1015,6 +1387,468 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
         return df.sort_index()
 
 
+class _BitunixPerpetualRoutingAdapter(_DataFrameRoutingAdapter):
+    """Real Bitunix perpetual candles, contract terms and funding (public data, no key).
+
+    Opt-in only: selected when routing maps ``crypto_future`` to ``bitunix``. It
+    never reads spot history for a perpetual and never serves other asset types.
+    """
+
+    provider_key = "bitunix"
+    _default_start_buffer = timedelta(0)
+    uses_spot_proxy = False
+
+    def __init__(self, router: "RoutedBacktestingPandas"):
+        super().__init__(router)
+        self._client = None
+
+    @property
+    def client(self):
+        if self._client is None:
+            from lumibot.tools.bitunix_market_data import BitunixMarketData
+
+            self._client = BitunixMarketData()
+        return self._client
+
+    def _unavailable(self, exc, symbol=None):
+        return PerpetualDataUnavailable(str(exc), reason=getattr(exc, "reason", "source_error"),
+                                        source="bitunix", symbol=symbol)
+
+    def symbol_for(self, asset: Asset, quote_asset: Asset | None = None) -> str:
+        from lumibot.tools.bitunix_market_data import BitunixMarketDataError, resolve_symbol
+
+        if _normalize_asset_type(getattr(asset, "asset_type", "")) != "crypto_future":
+            raise PerpetualDataUnavailable(
+                f"Bitunix routing serves crypto perpetuals only; {asset!r} is not a crypto_future asset.",
+                reason="asset_class_not_served", source="bitunix", symbol=getattr(asset, "symbol", None),
+            )
+        try:
+            return resolve_symbol(asset, quote_asset)
+        except BitunixMarketDataError as exc:
+            raise self._unavailable(exc, getattr(asset, "symbol", None)) from exc
+
+    def contract_spec(self, asset: Asset, quote_asset: Asset | None = None):
+        from lumibot.tools.bitunix_market_data import BitunixMarketDataError
+
+        symbol = self.symbol_for(asset, quote_asset)
+        try:
+            return self.client.contract_spec(symbol)
+        except BitunixMarketDataError as exc:
+            raise self._unavailable(exc, symbol) from exc
+
+    def _funding_rows(self, symbol: str):
+        from lumibot.tools.bitunix_market_data import BitunixMarketDataError
+
+        try:
+            # One download per run window (cached by the client); later calls slice it.
+            return self.client.funding_history(symbol, self._router.datetime_start, self._router.datetime_end)
+        except BitunixMarketDataError as exc:
+            raise self._unavailable(exc, symbol) from exc
+
+    def funding_events(self, asset: Asset, start, end):
+        rows = self._funding_rows(self.symbol_for(asset))
+        return [row for row in DataSourceBacktesting._perpetual_rows(rows) if start <= row["timestamp"] <= end]
+
+    def funding_coverage(self, asset: Asset) -> dict:
+        """First and last settlement Bitunix publishes in the run window, and the usual spacing.
+
+        Bitunix funding history starts on 2024-03-04, so a window before that has no rows.
+        """
+        rows = DataSourceBacktesting._perpetual_rows(self._funding_rows(self.symbol_for(asset))) or []
+        times = sorted(row["timestamp"] for row in rows)
+        steps = sorted(later - earlier for earlier, later in zip(times, times[1:]) if later > earlier)
+        return {
+            "source": "bitunix",
+            "first": times[0] if times else None,
+            "last": times[-1] if times else None,
+            "interval": steps[len(steps) // 2] if steps else None,
+        }
+
+    def _fetch_df(
+        self,
+        *,
+        asset: Asset,
+        quote_asset: Asset,
+        ts_unit: str,
+        start_datetime: datetime,
+        end_dt: datetime,
+        length: int,
+        canonical_key: Any,
+        provider_spec: ProviderSpec,
+        require_quote_data: bool,
+        require_ohlc_data: bool,
+    ) -> pd.DataFrame | None:
+        from lumibot.tools.bitunix_market_data import BitunixMarketDataError, cached_candles
+
+        if ts_unit not in {"minute", "hour", "day"}:
+            raise RoutingProviderError(f"Bitunix routing supports minute/hour/day bars, got {ts_unit!r}.")
+        symbol = self.symbol_for(asset, quote_asset)
+        # Fail before any simulated order when the contract cannot be modeled (for example a
+        # coin-margined contract) or funding cannot be read; never a silent zero-trade run.
+        self.contract_spec(asset, quote_asset)
+        self._funding_rows(symbol)
+        lookback = timedelta(0)
+        if ts_unit == "day":
+            try:
+                lookback = timedelta(days=max(7, int(length) + 5))
+            except Exception:
+                lookback = timedelta(days=7)
+        try:
+            fetch_start = min(start_datetime, self._router.datetime_start - lookback)
+        except Exception:
+            fetch_start = start_datetime
+        fetch_end = (self._router.datetime_end or end_dt) + timedelta(days=1)
+        try:
+            df = cached_candles(self.client, symbol, ts_unit, fetch_start, fetch_end)
+        except BitunixMarketDataError as exc:
+            raise self._unavailable(exc, symbol) from exc
+        if df is None or df.empty:
+            raise PerpetualDataUnavailable(
+                f"Bitunix has no {symbol} perpetual candles between {fetch_start} and {fetch_end}; "
+                "spot prices are not substituted.",
+                reason="no_data_for_window", source="bitunix", symbol=symbol,
+            )
+        self._fully_loaded_series.add(canonical_key)
+        df = df.copy()
+        df.index = df.index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+        return df.sort_index()
+
+
+class _BinanceBulkRoutingAdapter(_DataFrameRoutingAdapter):
+    """Binance public bulk files (data.binance.vision): USD-M and COIN-M perpetuals and spot.
+
+    Opt-in only, selected by routing ``crypto_future`` and/or ``crypto`` to ``binance``.
+    Bulk files only (the live Binance API refuses some cloud regions). Daily files are
+    published about a day late and funding only monthly: a window past the published
+    candles fails up front, and unpublished funding is recorded as a notice, never invented.
+    """
+
+    provider_key = "binance"
+    _default_start_buffer = timedelta(0)
+    uses_spot_proxy = False
+    _SOURCES = {"um": "binance_usdm_bulk", "cm": "binance_coinm_bulk", "spot": "binance_spot_bulk"}
+
+    def __init__(self, router: "RoutedBacktestingPandas"):
+        super().__init__(router)
+        self._client = None
+        self._funding: dict[str, list] = {}
+        self._marks: dict[str, pd.DataFrame] = {}
+        self.notices: list[dict] = []
+
+    @property
+    def client(self):
+        if self._client is None:
+            from lumibot.tools.binance_bulk_data import BinanceBulkData
+
+            self._client = BinanceBulkData()
+        return self._client
+
+    @staticmethod
+    def _market(asset: Asset) -> str:
+        asset_type = _normalize_asset_type(getattr(asset, "asset_type", ""))
+        if asset_type == "crypto_future":
+            from lumibot.tools.binance_bulk_data import is_coin_margined
+
+            return "cm" if is_coin_margined(asset) else "um"
+        if asset_type == "crypto":
+            return "spot"
+        raise RoutingProviderError(
+            f"Binance routing serves crypto (spot) and crypto_future (USD-M and COIN-M perpetuals) only; "
+            f"{asset!r} is a {asset_type or 'unknown'} asset."
+        )
+
+    def _unavailable(self, exc, symbol=None, market="um", *, observed_request_tail=None):
+        if market in ("um", "cm"):
+            return PerpetualDataUnavailable(str(exc), reason=getattr(exc, "reason", "source_error"),
+                                            source="binance", symbol=symbol,
+                                            observed_request_tail=observed_request_tail)
+        return RoutingProviderError(f"{exc} Data source: binance (spot bulk files).")
+
+    def resolve(self, asset: Asset, quote_asset: Asset | None = None) -> tuple[str, str, None]:
+        """(market, Binance symbol, None). The quote is served exactly; USD is refused."""
+        from lumibot.tools.binance_bulk_data import (
+            BinanceBulkDataError,
+            coin_margined_symbol,
+            perpetual_symbol,
+            spot_symbol,
+        )
+
+        market = self._market(asset)
+        try:
+            if market == "cm":
+                return market, coin_margined_symbol(asset, quote_asset), None
+            if market == "um":
+                return market, perpetual_symbol(asset, quote_asset), None
+            return market, spot_symbol(asset, quote_asset), None
+        except BinanceBulkDataError as exc:
+            raise self._unavailable(exc, getattr(asset, "symbol", None), market) from exc
+
+    def route_details(self, asset: Asset, quote_asset: Asset | None = None) -> dict:
+        try:
+            market, symbol, _ = self.resolve(asset, quote_asset)
+        except RoutingProviderError:
+            return {}
+        details = {"priceSource": self._SOURCES[market], "servedSymbol": symbol}
+        if market in ("um", "cm"):
+            details["fundingSource"] = self._SOURCES[market]
+            details["markSource"] = self._SOURCES[market]
+        return details
+
+    def contract_spec(self, asset: Asset, quote_asset: Asset | None = None):
+        from lumibot.entities import ContractSpec
+
+        market, symbol, _ = self.resolve(asset, quote_asset)
+        if market == "cm":
+            from lumibot.tools.binance_bulk_data import COIN_M_CONTRACT_USD, COIN_M_DEFAULT_CONTRACT_USD
+
+            base = symbol[: -len("USD_PERP")]
+            # COIN-M inverse perpetual: quantity in contracts worth a fixed USD amount, settled in the coin.
+            return ContractSpec(base, "USD", base, COIN_M_CONTRACT_USD.get(base, COIN_M_DEFAULT_CONTRACT_USD),
+                                inverse=True)
+        if market != "um":
+            raise ValueError("Derivative contract terms are unavailable; supply Asset.contract_spec or provider metadata")
+        quote = "USDT" if symbol.endswith("USDT") else "USDC"
+        # USD-M linear perpetual: quantity in the base coin (1000PEPE for 1000PEPEUSDT), settled in the quote.
+        return ContractSpec(symbol[: -len(quote)], quote, quote, quantity_unit="base")
+
+    def _funding_rows(self, symbol: str, market: str = "um") -> list:
+        from lumibot.tools.binance_bulk_data import BinanceBulkDataError
+
+        if symbol not in self._funding:
+            start, end = self._router.datetime_start, self._router.datetime_end
+            try:
+                rows, covered = self.client.funding_history(symbol, start, end, market)
+            except BinanceBulkDataError as exc:
+                raise self._unavailable(exc, symbol) from exc
+            end_ts = pd.Timestamp(end).tz_convert("UTC") if pd.Timestamp(end).tzinfo else pd.Timestamp(end, tz="UTC")
+            if covered is None or covered < end_ts:
+                through = None if covered is None else covered.isoformat()
+                notice = {"kind": "funding_not_published", "source": self._SOURCES[market], "symbol": symbol,
+                          "through": through,
+                          "message": (f"Binance publishes funding history monthly; {symbol} funding after "
+                                      f"{through or 'the start of the window'} is not published yet and was not "
+                                      "charged. Prices are unaffected.")}
+                self.notices.append(notice)
+                logger.warning("%s %s", PerpetualDataUnavailable.MARKER, notice["message"])
+            self._funding[symbol] = rows
+        return self._funding[symbol]
+
+    def funding_events(self, asset: Asset, start, end):
+        market, symbol, _ = self.resolve(asset)
+        rows = self._funding_rows(symbol, market)
+        # PERF: the perpetual account asks for funding on every simulated bar. Normalizing and
+        # scanning the whole window's rows each time was about 10% of a BTC 5-minute run. The
+        # normalized rows are kept once per loaded list and the bar's slice is found by bisection;
+        # callers still get fresh dicts in the same order (tests/test_perpetual_funding_mark_lookup.py).
+        cache = self.__dict__.setdefault("_funding_sorted", {})
+        hit = cache.get(symbol)
+        if hit is None or hit[0] is not rows:
+            normalized = DataSourceBacktesting._perpetual_rows(rows)
+            hit = (rows, normalized, [row["timestamp"] for row in normalized])
+            cache[symbol] = hit
+        _, normalized, stamps = hit
+        lo = bisect.bisect_left(stamps, pd.Timestamp(start)) if stamps else 0
+        out = []
+        for row in normalized[lo:]:
+            if not row["timestamp"] <= end:
+                break
+            if start <= row["timestamp"]:
+                out.append(dict(row))
+        return out
+
+    def mark_at(self, asset: Asset, at):
+        """Binance mark price from hourly mark-price klines: the open of the hour at or before ``at``.
+
+        Returns (mark, exact). ``exact`` is True only when ``at`` is the hour boundary itself.
+        """
+        from lumibot.tools.binance_bulk_data import BinanceBulkDataError, cached_candles
+
+        market, symbol, _ = self.resolve(asset)
+        if symbol not in self._marks:
+            try:
+                self._marks[symbol] = cached_candles(
+                    self.client, market, symbol, "hour", safe_tz_floor(pd.Timestamp(self._router.datetime_start), "h"),
+                    pd.Timestamp(self._router.datetime_end) + timedelta(hours=1), kind="markPriceKlines")
+            except BinanceBulkDataError as exc:
+                raise self._unavailable(exc, symbol) from exc
+        marks = self._marks[symbol]
+        at_ts = pd.Timestamp(at)
+        at_ts = at_ts.tz_localize("UTC") if at_ts.tzinfo is None else at_ts.tz_convert("UTC")
+        if isinstance(marks.index, pd.DatetimeIndex) and marks.index.is_monotonic_increasing:
+            # PERF: same row as the mask below, found by bisection instead of a full mask per bar.
+            position = int(marks.index.searchsorted(at_ts, side="right")) - 1
+            if position < 0:
+                return None, False
+            return Decimal(str(marks.iloc[position]["open"])), marks.index[position] == at_ts
+        visible = marks[marks.index <= at_ts]
+        if visible.empty:
+            return None, False
+        stamp = visible.index[-1]
+        return Decimal(str(visible.iloc[-1]["open"])), stamp == at_ts
+
+    def _fetch_df(
+        self,
+        *,
+        asset: Asset,
+        quote_asset: Asset,
+        ts_unit: str,
+        start_datetime: datetime,
+        end_dt: datetime,
+        length: int,
+        canonical_key: Any,
+        provider_spec: ProviderSpec,
+        require_quote_data: bool,
+        require_ohlc_data: bool,
+    ) -> pd.DataFrame | None:
+        from lumibot.tools.binance_bulk_data import BinanceBulkDataError, cached_candles
+
+        if ts_unit not in {"minute", "hour", "day"}:
+            raise RoutingProviderError(f"Binance routing supports minute/hour/day bars, got {ts_unit!r}.")
+        market, symbol, _ = self.resolve(asset, quote_asset)
+        if market in ("um", "cm"):
+            # Fail before any simulated order when the contract cannot be modeled.
+            self.contract_spec(asset, quote_asset)
+        step = {"minute": timedelta(minutes=1), "hour": timedelta(hours=1), "day": timedelta(days=1)}[ts_unit]
+        lookback = timedelta(0)
+        if ts_unit == "day":
+            try:
+                lookback = timedelta(days=max(7, int(length) + 5))
+            except Exception:
+                lookback = timedelta(days=7)
+        try:
+            fetch_start = min(start_datetime, self._router.datetime_start - lookback)
+        except Exception:
+            fetch_start = start_datetime
+        window_end = self._router.datetime_end or end_dt
+        try:
+            df = cached_candles(self.client, market, symbol, ts_unit, fetch_start, window_end + step)
+        except BinanceBulkDataError as exc:
+            raise self._unavailable(exc, symbol, market) from exc
+        if df is None or df.empty:
+            hint = "" if symbol[:1].isdigit() else (
+                f" Binance lists some low-priced coins per 1000 units (for example 1000{symbol}); "
+                "check the contract name, and note delisted or renamed contracts have no newer files.")
+            exc = BinanceBulkDataError(
+                f"Binance publishes no {({'um': 'USD-M perpetual', 'cm': 'COIN-M perpetual'}).get(market, 'spot')} {symbol} files between "
+                f"{fetch_start} and {window_end}; spot prices are not substituted.{hint}",
+                reason="contract_not_listed")
+            raise self._unavailable(exc, symbol, market)
+        last_open = df.index[-1]
+        window_end_ts = pd.Timestamp(window_end)
+        window_end_ts = window_end_ts.tz_localize("UTC") if window_end_ts.tzinfo is None else window_end_ts
+        if last_open + 2 * step < window_end_ts:
+            def utc_iso(value):
+                stamp = pd.Timestamp(value)
+                stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+                return stamp.isoformat()
+
+            observed_end = last_open + step
+            start_ts = pd.Timestamp(self._router.datetime_start)
+            start_ts = start_ts.tz_localize("UTC") if start_ts.tzinfo is None else start_ts
+            if observed_end <= start_ts:
+                # Nothing at all inside the requested window: there is no run to shorten.
+                # These are observed bars for this one fetch, including its lookback.
+                # They are not global archive bounds or proof of an interior gap-free window.
+                observed_request_tail = {
+                    "scope": "returned_request",
+                    "requested_start": utc_iso(self._router.datetime_start),
+                    "requested_end": utc_iso(window_end_ts),
+                    "requested_timezone": str(pd.Timestamp(window_end).tzinfo or "UTC"),
+                    "fetch_start": utc_iso(fetch_start),
+                    "first_bar_open": utc_iso(df.index[0]),
+                    "last_bar_open": utc_iso(last_open),
+                    "bar_duration_seconds": int(step.total_seconds()),
+                    "observed_end_exclusive": utc_iso(observed_end),
+                }
+                exc = BinanceBulkDataError(
+                    f"Binance bulk files for {symbol} end at {last_open:%Y-%m-%d %H:%M} UTC, before the backtest "
+                    f"start {start_ts.tz_convert('UTC'):%Y-%m-%d %H:%M} UTC. Binance publishes each day's file about "
+                    "one day later. Nothing is filled in.",
+                    reason="no_data_for_window")
+                raise self._unavailable(exc, symbol, market, observed_request_tail=observed_request_tail)
+            # The published files end before the requested end. Run to the last published bar and say so;
+            # never fill, repeat or invent bars after it.
+            clamped = observed_end.tz_convert(window_end_ts.tzinfo) if window_end_ts.tzinfo else observed_end
+            if pd.Timestamp(self._router.datetime_end) > clamped:
+                self._router.datetime_end = clamped.to_pydatetime()
+            if not any(n.get("kind") == "data_ends_before_requested_end" and n.get("symbol") == symbol
+                       for n in self.notices):
+                notice = {
+                    "kind": "data_ends_before_requested_end", "source": self._SOURCES[market], "symbol": symbol,
+                    "through": utc_iso(observed_end), "requested_end": utc_iso(window_end_ts),
+                    "message": (f"Data for {symbol} ends on {last_open:%Y-%m-%d %H:%M} UTC (Binance publishes each "
+                                f"day's file about one day later), so the backtest ran to that point instead of the "
+                                f"requested end {window_end_ts.tz_convert('UTC'):%Y-%m-%d %H:%M} UTC. "
+                                "Nothing was filled in after it."),
+                }
+                self.notices.append(notice)
+                logger.warning("%s %s", PerpetualDataUnavailable.MARKER, notice["message"])
+        if market in ("um", "cm"):
+            self._funding_rows(symbol, market)
+        self._fully_loaded_series.add(canonical_key)
+        df = df.copy()
+        df.index = df.index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+        return df.sort_index()
+
+
+class _PublicCryptoRoutingAdapter(_RoutingAdapter):
+    """Keyless public crypto data, chosen by the quote the strategy asked for.
+
+    Route value ``public``. Fiat pairs (BTC/USD) read Coinbase public candles; stablecoin
+    and coin-quoted pairs (BTC/USDT, BTC/USDC, BTC/FDUSD) read Binance bulk spot files;
+    perpetuals read Binance USD-M or COIN-M bulk files. No API key and no broker account. A USD
+    request is never served from a USDT pair.
+    """
+
+    provider_key = "public"
+    _COINBASE = ProviderSpec(provider="ccxt", ccxt_exchange_id="coinbase", raw="public")
+
+    def __init__(self, router: "RoutedBacktestingPandas", registry: "_ProviderRegistry"):
+        super().__init__(router)
+        self._registry = registry
+
+    @property
+    def _binance(self) -> "_BinanceBulkRoutingAdapter":
+        return self._registry._adapters["binance"]
+
+    @staticmethod
+    def _quote_symbol(asset, quote_asset) -> str:
+        raw = str(getattr(asset, "symbol", "") or "")
+        if "/" in raw:
+            return raw.split("/", 1)[1].split(":")[0].upper()
+        return str(getattr(quote_asset, "symbol", quote_asset) or "USD").upper()
+
+    def _uses_coinbase(self, asset, quote_asset) -> bool:
+        from lumibot.tools.binance_bulk_data import FIAT_QUOTES
+
+        if _normalize_asset_type(getattr(asset, "asset_type", "")) != "crypto":
+            return False
+        return self._quote_symbol(asset, quote_asset) in FIAT_QUOTES
+
+    def update_pandas_data(self, *, asset, quote_asset, provider_spec, **kwargs):
+        if self._uses_coinbase(asset, quote_asset):
+            return self._registry._adapters["ccxt"].update_pandas_data(
+                asset=asset, quote_asset=quote_asset, provider_spec=self._COINBASE, **kwargs)
+        return self._binance.update_pandas_data(asset=asset, quote_asset=quote_asset,
+                                                provider_spec=provider_spec, **kwargs)
+
+    def route_details(self, asset, quote_asset=None) -> dict:
+        if self._uses_coinbase(asset, quote_asset):
+            base = str(getattr(asset, "symbol", "")).split("/")[0].upper()
+            return {"priceSource": "coinbase_public", "exchange": "coinbase",
+                    "servedSymbol": f"{base}/{self._quote_symbol(asset, quote_asset)}"}
+        return self._binance.route_details(asset, quote_asset)
+
+    def contract_spec(self, asset, quote_asset=None):
+        return self._binance.contract_spec(asset, quote_asset)
+
+    def funding_events(self, asset, start, end):
+        return self._binance.funding_events(asset, start, end)
+
+    def mark_at(self, asset, at):
+        return self._binance.mark_at(asset, at)
+
+
 class _ProviderRegistry:
     def __init__(self, router: "RoutedBacktestingPandas"):
         self._router = router
@@ -1024,7 +1858,10 @@ class _ProviderRegistry:
             "polygon": _PolygonRoutingAdapter(router),
             "alpaca": _AlpacaRoutingAdapter(router),
             "ccxt": _CcxtRoutingAdapter(router),
+            "bitunix": _BitunixPerpetualRoutingAdapter(router),
+            "binance": _BinanceBulkRoutingAdapter(router),
         }
+        self._adapters["public"] = _PublicCryptoRoutingAdapter(router, self)
 
     def resolve_provider_spec(self, provider: Any) -> ProviderSpec:
         raw = "" if provider is None else str(provider).strip()
@@ -1046,6 +1883,15 @@ class _ProviderRegistry:
             "polygon": "polygon",
             "alpaca": "alpaca",
             "ccxt": "ccxt",
+            # Native adapter (perpetual candles + funding), resolved before any CCXT id.
+            "bitunix": "bitunix",
+            # Native Binance bulk-file adapter (spot and USD-M perpetuals), resolved before CCXT:
+            # the live Binance API that CCXT calls refuses some cloud regions.
+            "binance": "binance",
+            "binanceusdm": "binance",
+            # Keyless public crypto split by quote: fiat pairs Coinbase, stablecoin pairs and
+            # USD-M perpetuals Binance bulk files.
+            "public": "public",
         }
         if token in aliases:
             if aliases[token] == "ccxt":
@@ -1058,7 +1904,8 @@ class _ProviderRegistry:
 
         raise RoutingProviderError(
             f"Unknown backtesting routing provider {provider!r}. "
-            "Expected one of: thetadata, ibkr, polygon, alpaca, ccxt, or a CCXT exchange id (e.g., binance, kraken)."
+            "Expected one of: thetadata, ibkr, polygon, alpaca, ccxt, bitunix, binance, public, "
+            "or a CCXT exchange id (e.g., binance, kraken)."
         )
 
     def adapter_for_spec(self, spec: ProviderSpec) -> _RoutingAdapter:
@@ -1091,12 +1938,226 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
     # native daily bars so a warmed minute frame cannot satisfy a daily lookup at the wrong date.
     PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX = True
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, exchange_id=None, **kwargs):
+        # The same optional exchange_id accepted by CcxtBacktestingData is
+        # retained when a public asset-class map selects this routed source.
+        self._ccxt_exchange_id_hint = exchange_id
+        # Set when an IBKR route moved the end to its delayed-feed cutoff (see _end_at_feed_cutoff).
+        self.feed_cutoff_end = None
         super().__init__(*args, **kwargs)
         self._registry = _ProviderRegistry(self)
         self._routing = self._normalize_routing(self._extract_routing_config(getattr(self, "_config", None)))
         self._registry.validate_routing(self._routing)
         self._observed_data_routes: Dict[tuple, Dict[str, str]] = {}
+        self._strategy_supplied_keys = self._register_strategy_supplied_data()
+
+    # ------------------------------------------------------------------
+    # Data the strategy supplied itself (pandas_data)
+    # ------------------------------------------------------------------
+    STRATEGY_DATA_VENDOR = "your_own_data"
+
+    def _register_strategy_supplied_data(self) -> set:
+        """Remember the series the strategy passed in pandas_data and index them like routed series.
+
+        WHY (2026-11-27): a hosted runner sets BACKTESTING_DATA_SOURCE to a routing map, which
+        swaps the strategy's PandasDataBacktesting for this class but keeps its pandas_data. Lookups
+        for those assets still went to the routed provider, so a strategy that loaded its own CSV
+        bars got provider prices (or None, then a failed run, for symbols the provider does not
+        know). Data the strategy supplies is the strategy's decision: it wins for those assets, and
+        every other asset keeps its route.
+        """
+        supplied = set()
+        store = getattr(self, "pandas_data", None)
+        if not isinstance(store, dict):
+            return supplied
+        for key, data in list(store.items()):
+            if not (isinstance(key, tuple) and len(key) == 2):
+                continue
+            asset, quote = key
+            supplied.add((asset, quote))
+            timestep = str(getattr(data, "timestep", "") or "").strip().lower()
+            if timestep:
+                canonical_key = (asset, quote, timestep)
+                if canonical_key not in store:
+                    store[canonical_key] = data
+        if supplied:
+            cache = getattr(self, "_find_asset_in_data_store_cache", None)
+            if isinstance(cache, dict):
+                cache.clear()
+        return supplied
+
+    def _is_strategy_supplied(self, asset, quote=None) -> bool:
+        supplied = getattr(self, "_strategy_supplied_keys", None)
+        if not supplied:
+            return False
+        if isinstance(asset, tuple) and asset:
+            asset, quote = asset[0], (asset[1] if len(asset) > 1 else quote)
+        quote_asset = quote if quote is not None else _DEFAULT_QUOTE_ASSET
+        return (asset, quote_asset) in supplied
+
+    def _record_strategy_data_route(self, asset, quote_asset, timestep) -> None:
+        asset_type = _normalize_asset_type(getattr(asset, "asset_type", "")) or "unknown"
+        symbol = str(getattr(asset, "symbol", "") or "").strip()
+        route = {
+            "assetClass": asset_type,
+            "symbol": symbol,
+            "adapter": "StrategySuppliedData",
+            "vendor": self.STRATEGY_DATA_VENDOR,
+            "feedType": "ohlc",
+        }
+        if timestep:
+            route["resolution"] = str(timestep)
+        key = (asset_type, symbol, self.STRATEGY_DATA_VENDOR, None, "ohlc", str(timestep or ""))
+        if not isinstance(getattr(self, "_observed_data_routes", None), dict):
+            self._observed_data_routes = {}
+        self._observed_data_routes[key] = route
+
+    # ------------------------------------------------------------------
+    # 5, 10, 15 and 30-minute stock bars from the loaded 1-minute series
+    # ------------------------------------------------------------------
+    MINUTE_REBUILD_BAR_MINUTES = (5, 10, 15, 30)
+    _REGULAR_SESSION_OPEN_MINUTE = 9 * 60 + 30
+    _REGULAR_SESSION_CLOSE_MINUTE = 16 * 60
+
+    def _intraday_bars_from_minutes_enabled(self) -> bool:
+        configured = self.__dict__.get("_intraday_bars_from_minutes")
+        if configured is not None:
+            return bool(configured)
+        value = os.environ.get("BACKTESTING_INTRADAY_BARS_FROM_MINUTES", "true")
+        return str(value).strip().lower() not in ("0", "false", "no", "off")
+
+    def get_historical_prices(self, asset, length, timestep="minute", timeshift=None, quote=None,
+                              exchange=None, include_after_hours=True, return_polars=False):
+        if not return_polars and not timeshift:
+            try:
+                rebuilt = self._bars_from_loaded_minutes(asset, length, timestep, quote)
+            except Exception:
+                logger.debug("bars from loaded minutes skipped", exc_info=True)
+                rebuilt = None
+            if rebuilt is not None:
+                return rebuilt
+        return super().get_historical_prices(
+            asset, length, timestep=timestep, timeshift=timeshift, quote=quote, exchange=exchange,
+            include_after_hours=include_after_hours, return_polars=return_polars,
+        )
+
+    def _bars_from_loaded_minutes(self, asset, length, timestep, quote):
+        """Answer a 5, 10, 15 or 30-minute stock request from the loaded 1-minute series.
+
+        Only for the house (IBKR) route, and only when the answer equals the provider's own
+        series: every requested bar, and the bar before the oldest one, is a finished bar of
+        today's regular session (09:30 to 16:00 New York) and every minute of those bars is a
+        real traded minute in the loaded series. Outside the regular session the provider's bars are not equal to a rebuild
+        (see docs/investigations/2026-11-14_INTRADAY_BARS_FROM_MINUTE_BARS.md), so any other
+        request returns None and the provider series is loaded as before. Once that series is
+        loaded it is always used.
+        """
+        if isinstance(asset, tuple) or not timestep or not self._intraday_bars_from_minutes_enabled():
+            return None
+        quantity, unit = parse_timestep_qty_and_unit(timestep)
+        quantity = int(quantity)
+        if str(unit) != "minute" or quantity not in self.MINUTE_REBUILD_BAR_MINUTES:
+            return None
+        asset_obj = Asset(symbol=asset) if isinstance(asset, str) else asset
+        if _normalize_asset_type(getattr(asset_obj, "asset_type", "")) != "stock":
+            return None
+        provider_spec = self._provider_spec_for_asset(asset_obj)
+        if not isinstance(self._registry.adapter_for_spec(provider_spec), _IbkrRoutingAdapter):
+            return None
+        quote_asset = quote if quote is not None else _DEFAULT_QUOTE_ASSET
+
+        store = self._data_store
+        native_key, _ = self._build_dataset_keys(asset_obj, quote_asset, f"{quantity}minute")
+        if native_key in store:
+            return None
+        minute_key, _ = self._build_dataset_keys(asset_obj, quote_asset, "minute")
+        minute_data = store.get(minute_key)
+        minute_df = getattr(minute_data, "df", None)
+        if minute_df is None or minute_df.empty:
+            return None
+
+        now = pd.Timestamp(self.get_datetime())
+        if now.tzinfo is None:
+            return None
+        now = now.tz_convert("America/New_York")
+        delta = pd.Timedelta(minutes=quantity)
+        newest = safe_tz_floor(now, f"{quantity}min") - delta  # the newest finished bar
+        oldest = newest - delta * (int(length) - 1)
+        if int(length) < 1 or oldest.date() != now.date():
+            return None
+        if oldest.hour * 60 + oldest.minute < self._REGULAR_SESSION_OPEN_MINUTE \
+                or newest.hour * 60 + newest.minute + quantity > self._REGULAR_SESSION_CLOSE_MINUTE:
+            return None
+
+        cache = self.__dict__.setdefault("_minute_rebuilt_series", {})
+        known = cache.get((minute_key, quantity))
+        if known is None or known[0] is not minute_data:
+            known = (minute_data, self._build_minute_rebuilt_series(asset_obj, quote_asset, minute_df, quantity))
+            cache[(minute_key, quantity)] = known
+        rebuilt_data = known[1]
+        if rebuilt_data is None:
+            return None
+
+        # Each bar's return uses the close of the bar before it. Before the session's first bar
+        # that is a pre-market bar only the provider series has, so the bar before the oldest
+        # requested one must itself be a rebuilt bar of today's session.
+        before_oldest = (oldest - delta).tz_convert(rebuilt_data.df.index.tz)
+        if before_oldest.tz_convert("America/New_York").date() != now.date() \
+                or before_oldest not in rebuilt_data.df.index:
+            return None
+
+        response = rebuilt_data.get_bars(self.get_datetime(), length=length, timestep=timestep, timeshift=0)
+        if response is None or len(response) != int(length):
+            return None
+        labels = pd.DatetimeIndex(response.index).tz_convert("America/New_York")
+        if labels[0] != oldest or labels[-1] != newest or (len(labels) > 1 and (labels[1:] - labels[:-1] != delta).any()):
+            return None  # a bar is missing (no trades, or minutes not loaded): let the provider answer
+
+        bars = self._parse_source_symbol_bars(response, asset_obj, quote=quote, length=length, return_polars=False)
+        if bars is None:
+            return None
+        self._record_observed_route(asset_obj, provider_spec, timestep=timestep, feed_type="ohlc",
+                                    quote_asset=quote_asset)
+        from lumibot.tools import backtest_telemetry
+
+        backtest_telemetry.record_cache("hit", layer="ibkr_bars_from_minutes", source="ibkr", asset_class="stock")
+        return bars
+
+    def _build_minute_rebuilt_series(self, asset, quote_asset, minute_df, quantity):
+        """Regular-session bars of ``quantity`` minutes from complete, traded minutes only."""
+        local = pd.DatetimeIndex(minute_df.index).tz_convert("America/New_York")
+        minute_of_day = local.hour * 60 + local.minute
+        in_session = (minute_of_day >= self._REGULAR_SESSION_OPEN_MINUTE) & \
+                     (minute_of_day < self._REGULAR_SESSION_CLOSE_MINUTE)
+        session = minute_df[in_session]
+        if session.empty or not {"open", "high", "low", "close", "volume"}.issubset(session.columns):
+            return None
+        how = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+        for column in ("bid", "ask"):
+            if column in session.columns:
+                how[column] = "last"
+        ordered = {column: how[column] for column in session.columns if column in how}
+        grouped = session.groupby(safe_tz_floor(pd.DatetimeIndex(session.index), f"{quantity}min"))
+        frame = grouped.agg(ordered)
+        # A bar is kept only when every one of its minutes is loaded and traded. Anything else
+        # (a placeholder row, a minute that is not loaded) is left to the provider series.
+        complete = grouped["volume"].agg(lambda values: len(values) == quantity and bool((values > 0).all()))
+        if "missing" in session.columns:
+            complete &= ~grouped["missing"].agg(lambda values: bool(values.astype(bool).any()))
+        frame = frame[complete.to_numpy()]
+        if frame.empty:
+            return None
+        if "missing" in session.columns:
+            frame["missing"] = False
+            frame = frame[[column for column in session.columns if column in frame.columns]]
+        frame.index.name = minute_df.index.name
+        frame.attrs = dict(getattr(minute_df, "attrs", {}) or {})
+        share_frame_attrs(frame)
+        data = Data(asset, frame, timestep="minute", quote=quote_asset)
+        data.strict_end_check = True
+        data._native_timestep_quantity = int(quantity)  # type: ignore[attr-defined]
+        data._native_timestep_unit = "minute"  # type: ignore[attr-defined]
+        return data
 
     def _record_observed_route(
         self,
@@ -1105,6 +2166,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         *,
         timestep: Optional[str] = None,
         feed_type: Optional[str] = None,
+        quote_asset: Optional[Asset] = None,
     ) -> None:
         asset_type = _normalize_asset_type(getattr(asset, "asset_type", "")) or "unknown"
         symbol = str(getattr(asset, "symbol", "") or "").strip()
@@ -1117,6 +2179,9 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         }
         if provider_spec.ccxt_exchange_id:
             route["exchange"] = provider_spec.ccxt_exchange_id
+        details = getattr(self._registry.adapter_for_spec(provider_spec), "route_details", None)
+        if details is not None:
+            route.update(details(asset, quote_asset))
         if feed_type:
             route["feedType"] = feed_type
         if timestep:
@@ -1126,9 +2191,180 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             self._observed_data_routes = {}
         self._observed_data_routes[key] = route
 
+    def _finalize_day_frame(self, pandas_df, current_dt, requested_length, timeshift, asset=None):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if base is not None and self._provider_spec_for_asset(base).provider == "ibkr":
+            # IBKR native daily rows are already timestamped at completed session
+            # closes and sliced by Data. Theta's midnight/calendar-day reshaping
+            # drops a completed futures row at 18:00 and can substitute yesterday's
+            # equity open during the broker's current-session fill lookup.
+            return pandas_df
+        if self._day_bars_are_open_labeled(base, timeshift):
+            return self._finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift)
+        return super()._finalize_day_frame(pandas_df, current_dt, requested_length, timeshift, asset=asset)
+
+    def _day_bars_are_open_labeled(self, asset, timeshift=None) -> bool:
+        # 24/7 daily rows from the routed crypto sources are labeled at their UTC open, so the
+        # newest row at or before now is the day still forming; strategy reads drop it via
+        # _finished_open_labeled_day_bars. IBKR rows are close-stamped and kept as is. Order
+        # fill reads (zero or negative timeshift) keep the pre-4.6.107 path: an order fills at
+        # the next bar's open after the order time, never at a price from before it.
+        if self._is_order_execution_read(timeshift):
+            return False
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if base is None or _normalize_asset_type(getattr(base, "asset_type", "")) not in {"crypto", "crypto_future"}:
+            return False
+        return self._provider_spec_for_asset(base).provider != "ibkr"
+
+    @staticmethod
+    def _finished_open_labeled_day_bars(pandas_df, current_dt, requested_length, timeshift):
+        """Daily bars of a 24/7 market, keyed by the time each day opened (00:00 UTC for the
+        public crypto files), returned only once that day has ended.
+
+        Theta's calendar reshape keeps every row whose New York date is before today. A UTC
+        day opens at 19:00 or 20:00 New York time the evening before, so that rule handed the
+        strategy the still-forming UTC day, with its full-day high, low and close, from
+        midnight to the evening of every New York day (look-ahead), and labeled each bar one
+        day early. Here a bar is visible from its open plus one day, never before. Labels are
+        left as the open time the source published; nothing is filled in (RULE #1).
+        """
+        if pandas_df is None or pandas_df.empty:
+            return pandas_df
+        frame = pandas_df.copy()
+        if "datetime" in frame.columns:
+            frame = frame.set_index("datetime")
+        index = pd.DatetimeIndex(pd.to_datetime(frame.index))
+        if index.tz is None:
+            index = index.tz_localize("UTC")
+        frame.index = index
+        now = pd.Timestamp(current_dt)
+        now = now.tz_localize("UTC") if now.tzinfo is None else now
+        if timeshift and not isinstance(timeshift, int):
+            now = now - pd.Timedelta(timeshift)
+        frame = frame.loc[index + pd.Timedelta(days=1) <= now].sort_index()
+        if timeshift and isinstance(timeshift, int) and timeshift > 0:
+            frame = frame.iloc[:-timeshift] if len(frame) > timeshift else frame.iloc[0:0]
+        if "missing" in frame.columns:
+            frame = frame.loc[~frame["missing"].fillna(False).astype(bool)]
+        else:
+            frame["missing"] = False
+        try:
+            length = int(requested_length)
+        except (TypeError, ValueError):
+            length = 0
+        if length > 0:
+            frame = frame.tail(length)
+        frame.index.name = "datetime"
+        return frame
+
     def get_data_provenance(self) -> Dict[str, Any]:
         observed = getattr(self, "_observed_data_routes", {})
-        return {"observedRoutes": list(observed.values()) if isinstance(observed, dict) else []}
+        provenance = {"observedRoutes": list(observed.values()) if isinstance(observed, dict) else []}
+        registry = getattr(self, "_registry", None)
+        notices = [notice for adapter in getattr(registry, "_adapters", {}).values()
+                   for notice in getattr(adapter, "notices", []) or []]
+        if notices:
+            provenance["notices"] = notices
+        return provenance
+
+    def record_history_requirement(self, *, asset, timestep, requested_bars, bars, timeshift=None):
+        RoutedBacktestingPandas._record_consumed_history(self, asset=asset, timestep=timestep,
+            requested_bars=requested_bars, frame=bars.pandas_df.tail(requested_bars) if bars is not None else None,
+            timeshift=timeshift)
+
+    def record_indicator_input(self, *, asset, timestep, frame):
+        """Validate the actual observed indicator inputs, not optional cache size."""
+        RoutedBacktestingPandas._record_consumed_history(self, asset=asset, timestep=timestep,
+            requested_bars=max(1, len(frame)) if frame is not None else 1, frame=frame, timeshift=None)
+
+    def _record_consumed_history(self, *, asset, timestep, requested_bars, frame, timeshift):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if self._provider_spec_for_asset(base).provider != "ibkr":
+            return
+        from lumibot.tools.ibkr_history_health import record_required_history
+
+        if not timeshift:
+            from lumibot.tools.ibkr_history_health import record_backtest_availability_requirement
+
+            record_backtest_availability_requirement(asset=asset, timestep=timestep, when=self.get_datetime(),
+                                                     history_as_of=getattr(
+                                                         getattr(getattr(self, "_registry", None), "_adapters", {}).get("ibkr"),
+                                                         "_history_as_of", None))
+        record_required_history(asset=asset, timestep=timestep, requested_bars=requested_bars,
+                                frame=frame, when=self.get_datetime())
+
+    def resolve_order_asset(self, order, positions):
+        if self._provider_spec_for_asset(order.asset).provider != "ibkr":
+            return order.asset
+        from lumibot.tools.ibkr_order_contract import resolve_order_contract
+
+        return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
+                                      positions=positions, when=self.get_datetime())
+
+    def _perpetual_adapter(self, asset):
+        """The adapter serving real perpetual data for ``asset``, or None (spot proxy routes)."""
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if _normalize_asset_type(getattr(base, "asset_type", "")) != "crypto_future":
+            return None
+        adapter = self._registry.adapter_for_spec(self._provider_spec_for_asset(base))
+        return adapter if hasattr(adapter, "contract_spec") else None
+
+    def get_contract_spec(self, asset, quote=None):
+        """Contract terms from a routed perpetual provider.
+
+        Routes that read spot history for perpetuals have no contract terms; they keep
+        the broker's existing "terms unavailable" error unchanged.
+        """
+        adapter = self._perpetual_adapter(asset)
+        if adapter is None:
+            raise ValueError(
+                "Derivative contract terms are unavailable; supply Asset.contract_spec or provider metadata"
+            )
+        return adapter.contract_spec(asset, quote)
+
+    def get_perpetual_mark(self, asset, at):
+        """Historical mark from a routed perpetual provider that publishes marks, else the base rule."""
+        adapter = self._perpetual_adapter(asset)
+        if adapter is not None and hasattr(adapter, "mark_at"):
+            mark, exact = adapter.mark_at(asset[0] if isinstance(asset, tuple) else asset, at)
+            if mark is not None:
+                return mark, exact
+        return super().get_perpetual_mark(asset, at)
+
+    def get_funding_events(self, asset, start, end):
+        supplied = super().get_funding_events(asset, start, end)
+        if supplied is not None:
+            return supplied
+        adapter = self._perpetual_adapter(asset)
+        return None if adapter is None else adapter.funding_events(asset, start, end)
+
+    def get_funding_coverage(self, asset):
+        """Funding coverage from the routed perpetual provider, or None when it does not report one."""
+        adapter = self._perpetual_adapter(asset)
+        getter = getattr(adapter, "funding_coverage", None)
+        return getter(asset) if callable(getter) else None
+
+    def provider_for(self, asset) -> str:
+        """The provider this router uses for ``asset`` (for data-health reports)."""
+        base = asset[0] if isinstance(asset, tuple) else asset
+        return str(self._provider_spec_for_asset(base).provider)
+
+    def symbol_not_found(self, asset) -> bool:
+        """True when the provider routed for ``asset`` says it has no such symbol."""
+        if self.provider_for(asset) != "ibkr":
+            return False
+        from lumibot.tools.ibkr_helper import symbol_not_found
+
+        return symbol_not_found(asset)
+
+    def record_missing_valuation(self, asset):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if self._provider_spec_for_asset(base).provider != "ibkr":
+            return
+        from lumibot.tools.ibkr_history_health import record_required_history
+
+        record_required_history(asset=asset, timestep="valuation", requested_bars=1, frame=None,
+                                when=self.get_datetime(), requirement="valuation")
 
     @staticmethod
     def _extract_routing_config(config: Any) -> Optional[Dict[str, str]]:
@@ -1187,7 +2423,186 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             raw = self._routing.get("crypto_future") or self._routing.get("crypto") or self._routing.get("default") or "thetadata"
         else:
             raw = self._routing.get(asset_type) or self._routing.get("default") or "thetadata"
-        return self._registry.resolve_provider_spec(raw)
+        spec = self._registry.resolve_provider_spec(raw)
+        exchange_hint = getattr(self, "_ccxt_exchange_id_hint", None)
+        if spec.provider == "public" and exchange_hint and asset_type in {"crypto", "crypto_future"}:
+            exchange_id = _ccxt_exchange_id_from_token(str(exchange_hint))
+            if exchange_id is None:
+                raise RoutingProviderError(f"Unknown CCXT exchange_id {exchange_hint!r} for public crypto routing.")
+            return ProviderSpec(provider="ccxt", ccxt_exchange_id=exchange_id, raw=raw)
+        return spec
+
+    @staticmethod
+    def _frame_last_date(frame):
+        if frame is None or not len(getattr(frame, "index", [])):
+            return None
+        index = pd.DatetimeIndex(frame.index)
+        if index.tz is not None:
+            index = index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+        return index.max().date()
+
+    def get_yesterday_dividends(self, assets, quote=None):
+        """Return each asset's dividend for the current backtest date from the provider of its bars.
+
+        WHY (2026-09-25): this class inherited ThetaData's override, which asks the ThetaData
+        corporate-actions API for every stock, including stocks whose bars come from IBKR.
+        ThetaData is switched off (2026-09-23), every lookup failed quietly, and every BotSpot
+        Auto stock backtest got zero dividends: a 400 TLT + 50 SPY hold from June to August
+        2026 kept its cash flat. IBKR daily bars already carry the dividend on its ex-date
+        (`ibkr_helper._append_equity_corporate_actions_daily`), so only assets routed to
+        ThetaData still ask ThetaData.
+
+        Alpaca-routed stocks correctly get no cash dividend: the routed Alpaca source keeps
+        AlpacaBacktesting's default auto_adjust=True, which requests adjustment="all" bars, so
+        dividends are already in the price series. Crediting cash on top would count them twice.
+        Polygon bars are split-adjusted only and carry no dividend column, so Polygon-routed stocks
+        read dividends from corporate actions. Assets other than stocks pay none and are not looked up.
+        """
+        theta_assets = []
+        routed_assets = []
+        corporate_action_assets = []
+        result = {}
+        for asset in assets:
+            # Only stocks (and ETFs) pay dividends. Looking up anything else made the router
+            # download daily bars nobody asked for (futures daily bars come from hourly downloads).
+            if _normalize_asset_type(getattr(asset, "asset_type", "")) != "stock":
+                result[asset] = 0.0
+                continue
+            try:
+                provider = self._provider_spec_for_asset(asset).provider
+            except Exception:
+                provider = "thetadata"
+            if provider == "thetadata":
+                theta_assets.append(asset)
+            elif provider == "alpaca":
+                result[asset] = 0.0  # adjustment="all": dividends are already in the prices
+            elif provider == "polygon":
+                corporate_action_assets.append(asset)  # split-adjusted only, no dividend column
+            else:
+                routed_assets.append(asset)
+
+        if theta_assets:
+            result.update(dict(super().get_yesterday_dividends(theta_assets, quote=quote).items()))
+        if corporate_action_assets:
+            result.update(self._corporate_action_dividends(corporate_action_assets))
+        if not routed_assets:
+            return AssetsMapping(result)
+
+        current_date = self._datetime.date() if hasattr(self._datetime, "date") else self._datetime
+        cache = getattr(self, "_routed_dividend_cache", None)
+        if cache is None:
+            cache = self._routed_dividend_cache = {}
+        for asset in routed_assets:
+            cached = cache.get(asset)
+            # Rebuild when nothing is cached, or when the cached daily frame ended before today
+            # and it has not been refreshed today yet. Checking once per simulated day matters:
+            # an intraday strategy asks on every iteration, and a frame that stays short (IBKR has
+            # no newer daily bar yet) was rescanned in full on every call (CodeRabbit, PR #1180).
+            stale = cached is not None and (cached["last_date"] is None or current_date > cached["last_date"])
+            if cached is None or (stale and cached["checked_date"] != current_date):
+                frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
+                frame_last = self._frame_last_date(frame)
+                if frame is None or "dividend" not in frame.columns or frame_last is None or frame_last < current_date:
+                    try:
+                        # Loads or extends the native daily series; routed IBKR prefetches the
+                        # whole window, so this is a cheap no-op once the series is fully loaded.
+                        self.get_bars(
+                            [asset], self._backtest_daily_corporate_action_length(), timestep="day", quote=quote
+                        )
+                    except Exception:
+                        # This daily load enriches dividend accounting, not the
+                        # strategy's requested minute-price series. Preserve the
+                        # warning and retry later; do not invent a verified zero.
+                        from lumibot.tools.ibkr_history_health import record_optional_corporate_action_issue
+                        record_optional_corporate_action_issue(
+                            symbol=asset.symbol, when=ibkr_helper._ibkr_history_now_utc())
+                        logger.warning("Optional dividend history unavailable for %s; cash dividends "
+                                       "remain unverified.", asset.symbol)
+                        result[asset] = 0.0
+                        continue
+                    frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
+                if frame is not None and frame.attrs.get("actions_verified") is False:
+                    # Data repair may fill action NaNs numerically; its frame
+                    # marker still means unknown, never a verified zero ledger.
+                    # Try optional enrichment at most once per simulated day.
+                    attempts = getattr(self, "_routed_unverified_action_dates", None)
+                    if attempts is None:
+                        attempts = self._routed_unverified_action_dates = {}
+                    if attempts.get(asset) == current_date:
+                        result[asset] = 0.0
+                        continue
+                    attempts[asset] = current_date
+                    try:
+                        actions = ibkr_helper._get_cached_equity_actions(
+                            asset.symbol, last_needed_datetime=getattr(self, "datetime_end", self._datetime))
+                        frame, _ = ibkr_helper._append_equity_corporate_actions_daily(
+                            frame, asset, actions=actions)
+                        if frame.attrs.get("actions_verified") is False:
+                            raise ValueError("Optional action coverage remains unverified")
+                    except Exception:
+                        from lumibot.tools.ibkr_history_health import record_optional_corporate_action_issue
+                        record_optional_corporate_action_issue(
+                            symbol=asset.symbol, when=ibkr_helper._ibkr_history_now_utc())
+                        result[asset] = 0.0
+                        continue
+                by_date = {}
+                if frame is not None and "dividend" in frame.columns and len(frame.index):
+                    index = pd.DatetimeIndex(frame.index)
+                    if index.tz is not None:
+                        index = index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+                    amounts = pd.to_numeric(frame["dividend"], errors="coerce").fillna(0.0).to_numpy()
+                    for ts, amount in zip(index, amounts):
+                        if amount > 0:
+                            by_date[ts.date()] = float(amount)
+                cached = {
+                    "by_date": by_date,
+                    "last_date": self._frame_last_date(frame),
+                    "checked_date": current_date,
+                }
+                cache[asset] = cached
+            dividend = cached["by_date"].get(current_date, 0.0)
+            if dividend:
+                logger.info(
+                    "[ROUTED][DIVIDENDS] %s dividend on %s = %.6f",
+                    getattr(asset, "symbol", asset),
+                    current_date,
+                    dividend,
+                )
+            result[asset] = dividend
+        return AssetsMapping(result)
+
+    def _corporate_action_dividends(self, assets) -> dict:
+        """Dividends for assets whose bars carry none (Polygon: split-adjusted prices only).
+
+        Uses the same free corporate-actions source that enriches IBKR daily stock bars
+        (`ibkr_helper._get_cached_equity_actions`, split-adjusted cash amounts by ex-date).
+        Only the current date's amount is read, so the full table is no lookahead.
+        """
+        current_date = self._datetime.date() if hasattr(self._datetime, "date") else self._datetime
+        cache = getattr(self, "_corporate_action_dividend_cache", None)
+        if cache is None:
+            cache = self._corporate_action_dividend_cache = {}
+        out = {}
+        for asset in assets:
+            symbol = str(getattr(asset, "symbol", "") or "").upper()
+            by_date = cache.get(symbol)
+            if by_date is None:
+                by_date = {}
+                try:
+                    end = getattr(self, "datetime_end", None)
+                    actions = ibkr_helper._get_cached_equity_actions(symbol, last_needed_datetime=end)
+                    if actions is not None and not actions.empty and "Dividends" in actions.columns:
+                        index = pd.DatetimeIndex(actions.index)
+                        index = safe_tz_localize(index, LUMIBOT_DEFAULT_PYTZ)
+                        amounts = pd.to_numeric(actions["Dividends"], errors="coerce").fillna(0.0).to_numpy()
+                        for ts, amount in zip(index, amounts):
+                            if amount > 0:
+                                by_date[ts.date()] = by_date.get(ts.date(), 0.0) + float(amount)
+                except Exception as exc:
+                    raise RuntimeError(f"corporate_actions_unavailable: {symbol}") from exc
+                cache[symbol] = by_date
+            out[asset] = by_date.get(current_date, 0.0)
+        return out
 
     def _update_pandas_data(
         self,
@@ -1205,6 +2620,11 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         if isinstance(asset_separated, tuple):
             asset_separated, quote_asset = asset_separated
 
+        if self._is_strategy_supplied(asset_separated, quote_asset):
+            # The strategy supplied this series itself: never ask a provider for it.
+            self._record_strategy_data_route(asset_separated, quote_asset, timestep)
+            return None
+
         provider_spec = self._provider_spec_for_asset(asset_separated)
         adapter = self._registry.adapter_for_spec(provider_spec)
         self._record_observed_route(
@@ -1212,6 +2632,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             provider_spec,
             timestep=timestep,
             feed_type="quote" if require_quote_data and not require_ohlc_data else "ohlc",
+            quote_asset=quote_asset,
         )
         return adapter.update_pandas_data(
             asset=asset_separated,
@@ -1224,6 +2645,47 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             snapshot_only=snapshot_only,
             provider_spec=provider_spec,
         )
+
+    def _ibkr_futures_valuation_price(self, asset, quote=None):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        quote_asset = asset[1] if isinstance(asset, tuple) else (quote or _DEFAULT_QUOTE_ASSET)
+        when = min(self.get_datetime(), self.datetime_end)
+        # A daily candle describes the prior completed session, not the current
+        # futures opening price. Reuse one native minute prefetch for exact marks.
+        self._update_pandas_data(base, quote_asset, 2, "minute", start_dt=when)
+        key, _ = self._build_dataset_keys(base, quote_asset, "minute")
+        data = self._data_store.get(key)
+        if data is None:
+            return None
+        if not data.df.empty and pd.Timestamp(when) >= data.df.index.max() + pd.Timedelta(minutes=1):
+            return ibkr_helper.closed_futures_mark(
+                data.df, timestep="minute", when=when, symbol=getattr(base, "symbol", None),
+                reopen_grace=ibkr_helper.QUIET_REOPEN_GRACE)
+        try:
+            price = data.get_last_price(when)
+        except ValueError:
+            price = None
+        if price is not None:
+            return price
+        return ibkr_helper.closed_futures_mark(
+                data.df, timestep="minute", when=when, symbol=getattr(base, "symbol", None),
+                reopen_grace=ibkr_helper.QUIET_REOPEN_GRACE)
+
+    def get_price_snapshot(self, asset, quote=None, timestep="minute", **kwargs):
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if (self._provider_spec_for_asset(base).provider == "ibkr"
+                and _normalize_asset_type(getattr(base, "asset_type", "")) in {"future", "cont_future"}):
+            price = self._ibkr_futures_valuation_price(asset, quote=quote)
+            return None if price is None else {"price": price, "last_trade_price": price}
+        if (self._provider_spec_for_asset(base).provider == "ibkr"
+                and _normalize_asset_type(getattr(base, "asset_type", "")) in {"stock", "equity", "index"}
+                and getattr(self, "_timestep", None) != "day"
+                and self._has_loaded_intraday_series(base, quote)):
+            # IBKR Trades snapshots carry a forming candle's final OHLC. The
+            # point-in-time last-price reader uses its open until it completes.
+            price = self.get_last_price(asset, timestep=timestep, quote=quote)
+            return None if price is None else {"close": price, "price": price, "last_trade_price": price}
+        return super().get_price_snapshot(asset, timestep=timestep, quote=quote, **kwargs)
 
     def get_last_price(self, asset, timestep="minute", quote=None, exchange=None, **kwargs):
         """Align routed daily backtests away from minute bars for performance.
@@ -1243,6 +2705,11 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         except Exception:
             spec = ProviderSpec(provider="thetadata")
 
+        base = asset[0] if isinstance(asset, tuple) else asset
+        if (spec.provider == "ibkr"
+                and _normalize_asset_type(getattr(base, "asset_type", "")) in {"future", "cont_future"}):
+            return self._ibkr_futures_valuation_price(asset, quote=quote)
+
         if spec.provider != "thetadata" and timestep == "minute":
             asset_obj = asset if not isinstance(asset, tuple) else asset[0]
             asset_type = str(getattr(asset_obj, "asset_type", "") or "").strip().lower()
@@ -1250,9 +2717,10 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 asset_type = asset_type.split(".")[-1]
             prefer_native_day = bool(getattr(self, "PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX", False))
             source_timestep = str(getattr(self, "_timestep", "") or "").strip().lower()
-            if asset_type not in {"crypto", "crypto_future"}:
+            if asset_type not in {"crypto", "crypto_future"} and not self._has_loaded_intraday_series(asset_obj, quote):
                 if prefer_native_day and asset_type in {"stock", "equity", "index"}:
-                    timestep = "day"
+                    if not self._stock_index_runs_intraday(source_timestep):
+                        timestep = "day"
                 elif _is_day_like_timestep(source_timestep):
                     timestep = "day"
                 elif not bool(getattr(self, "_observed_intraday_cadence", False)) and bool(
@@ -1260,7 +2728,48 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 ):
                     timestep = "day"
 
-        return super().get_last_price(asset, timestep=timestep, quote=quote, exchange=exchange, **kwargs)
+        price = super().get_last_price(asset, timestep=timestep, quote=quote, exchange=exchange, **kwargs)
+        if (price is None and timestep == "minute" and not self._is_strategy_supplied(asset, quote)
+                and self._is_routed_stock_index_minute_lookup(spec, base)):
+            # The provider returned no intraday bars for this stock/index. Use the completed
+            # daily close rather than nothing, and say so once: decisions then see the previous
+            # session's close all day, not a moving price.
+            self._warn_stock_index_minute_unavailable(base)
+            price = super().get_last_price(asset, timestep="day", quote=quote, exchange=exchange, **kwargs)
+        return price
+
+    def _stock_index_runs_intraday(self, source_timestep: str) -> bool:
+        """True when this run steps intraday, so stock/index prices must move intraday.
+
+        Before 4.6.86 routed (non-Theta) stock and index point-in-time lookups were always
+        pinned to daily bars. In an intraday run the price read at 10:00 and at 15:45 was then
+        the same previous-session close all day (an index 0DTE strategy picked strikes off the
+        prior close). Daily runs, and runs that have not shown intraday cadence, keep daily bars.
+        """
+        if _is_day_like_timestep(source_timestep):
+            return False
+        return bool(getattr(self, "_observed_intraday_cadence", False))
+
+    def _is_routed_stock_index_minute_lookup(self, spec, base) -> bool:
+        if spec is None or spec.provider == "thetadata":
+            return False
+        if _normalize_asset_type(getattr(base, "asset_type", "")) not in {"stock", "equity", "index"}:
+            return False
+        if not bool(getattr(self, "PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX", False)):
+            return False
+        return self._stock_index_runs_intraday(str(getattr(self, "_timestep", "") or "").strip().lower())
+
+    def _warn_stock_index_minute_unavailable(self, base) -> None:
+        warned = self.__dict__.setdefault("_stock_index_minute_unavailable_warned", set())
+        key = (getattr(base, "symbol", None), str(getattr(base, "asset_type", "")))
+        if key in warned:
+            return
+        warned.add(key)
+        logger.warning(
+            "[ROUTED][INTRADAY_UNAVAILABLE] No intraday bars for %s; using the last completed "
+            "daily close, so this price does not move during the session.",
+            getattr(base, "symbol", base),
+        )
 
     def get_quote(self, asset, quote=None, exchange=None, timestep="minute", **kwargs):
         """Align routed quote lookups away from minute bars in daily non-Theta runs.
@@ -1287,9 +2796,10 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 asset_type = asset_type.split(".")[-1]
             prefer_native_day = bool(getattr(self, "PREFER_NATIVE_DAY_BARS_FOR_STOCK_INDEX", False))
             source_timestep = str(getattr(self, "_timestep", "") or "").strip().lower()
-            if asset_type not in {"crypto", "crypto_future"}:
+            if asset_type not in {"crypto", "crypto_future"} and not self._has_loaded_intraday_series(asset_obj, quote):
                 if prefer_native_day and asset_type in {"stock", "equity", "index"}:
-                    timestep = "day"
+                    if not self._stock_index_runs_intraday(source_timestep):
+                        timestep = "day"
                 elif _is_day_like_timestep(source_timestep):
                     timestep = "day"
                 elif not bool(getattr(self, "_observed_intraday_cadence", False)) and bool(
@@ -1297,4 +2807,41 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 ):
                     timestep = "day"
 
+        # The snapshot fast path inherited from the ThetaData source asks ThetaData directly.
+        # Intraday quotes for assets routed elsewhere use the normal routed quote path instead.
+        # (Day-aligned snapshot requests never reach ThetaData; the parent falls back itself.)
+        if spec.provider != "thetadata" and not _is_day_like_timestep(str(timestep or "")):
+            kwargs.pop("snapshot_only", None)
+
         return super().get_quote(asset, quote=quote, exchange=exchange, timestep=timestep, **kwargs)
+
+    def _option_provider_spec(self) -> ProviderSpec:
+        if getattr(self, "_registry", None) is None:
+            self._registry = _ProviderRegistry(self)
+        raw = self._routing.get("option") or self._routing.get("default") or "thetadata"
+        return self._registry.resolve_provider_spec(raw)
+
+    def get_chains(self, asset, quote=None, exchange=None):
+        """Return option chains from the provider the routing map assigns to options.
+
+        WHY (2026-11-17): this class inherited ThetaData's get_chains(), so a map routing
+        "option" to another provider still asked ThetaData for chains. Chains now follow the
+        option route. A provider that cannot supply chains raises a clear error; there is no
+        silent fallback to another provider.
+        """
+        from lumibot.entities import Chains
+
+        spec = self._option_provider_spec()
+        if spec.provider == "thetadata":
+            return super().get_chains(asset)
+        adapter = self._registry.adapter_for_spec(spec)
+        chain_fn = getattr(adapter, "get_chains", None)
+        if chain_fn is None:
+            raise RoutingProviderError(
+                f"Options are routed to provider {spec.provider!r}, which cannot supply option chains "
+                "in backtests. Route options to a provider that supports option chains."
+            )
+        chains = chain_fn(asset, quote=quote, exchange=exchange)
+        if chains is None or isinstance(chains, Chains):
+            return chains
+        return Chains(chains)

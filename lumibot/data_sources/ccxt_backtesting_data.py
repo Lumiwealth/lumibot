@@ -46,6 +46,41 @@ class CcxtBacktestingData(DataSourceBacktesting):
 
         self.cache_db = CcxtCacheDB(self.name,max_download_limit=download_limit)
 
+    def get_market(self, asset, quote=None):
+        return self.cache_db.get_market(asset, quote)
+
+    def get_contract_spec(self, asset, quote=None):
+        return self.cache_db.get_contract_spec(asset, quote)
+
+    def get_funding_events(self, asset, start, end):
+        supplied = super().get_funding_events(asset, start, end)
+        if supplied is not None:
+            return supplied
+        rows = self.cache_db.get_funding_events(asset, self.datetime_start, self.datetime_end)
+        if rows is None:
+            return None
+        return [row for row in self._perpetual_rows(rows) if start <= row["timestamp"] <= end]
+
+    def get_perpetual_mark(self, asset, at):
+        mark, exact = self.cache_db.get_perpetual_mark(asset, at)
+        if mark is not None:
+            return mark, exact
+        return super().get_perpetual_mark(asset, at)
+
+    def get_funding_coverage(self, asset):
+        return self.cache_db.get_funding_coverage(asset)
+
+    def _history_symbol(self, asset, quote=None):
+        from lumibot.tools.symbol_normalization import build_ccxt_crypto_symbol
+
+        if isinstance(asset, tuple):
+            asset, quote = asset
+        quote_symbol = getattr(quote, "symbol", quote if isinstance(quote, str) else None)
+        symbol = build_ccxt_crypto_symbol(getattr(asset, "symbol", asset), quote_symbol)
+        if getattr(asset, "asset_type", None) == "crypto_future" and ":" not in symbol:
+            return self.get_market(asset, quote)["symbol"]
+        return symbol
+
 
     def _to_utc_timezone(self, dt:datetime)->datetime:
         if dt.tzinfo is not None:
@@ -96,12 +131,7 @@ class CcxtBacktestingData(DataSourceBacktesting):
                 f"the exchange parameter is not implemented for CcxtData, but {exchange} was passed as the exchange"
             )
 
-        if isinstance(asset, tuple):
-            symbol = f"{asset[0].symbol.upper()}/{asset[1].symbol.upper()}"
-        elif quote is not None:
-            symbol = f"{asset.symbol.upper()}/{quote.symbol.upper()}"
-        else:
-            symbol = asset
+        symbol = self._history_symbol(asset, quote)
 
         parsed_timestep = self._parse_source_timestep(timestep, reverse=True)
         symbol_timestep = f"{symbol}_{parsed_timestep}"
@@ -120,7 +150,10 @@ class CcxtBacktestingData(DataSourceBacktesting):
             end = end - timeshift
 
         end = self.to_default_timezone(end)
-        result_data = data[data.index <= end]
+        # CCXT stamps candles at their OPEN. Research may consume their OHLCV
+        # only after the whole interval closes, not its future close/high/low.
+        bar_duration, _ = self.convert_timestep_str_to_timedelta(timestep)
+        result_data = data[data.index + bar_duration <= end]
 
         if length is None:
             return result_data
@@ -141,12 +174,7 @@ class CcxtBacktestingData(DataSourceBacktesting):
 
         result = {}
         for asset in assets:
-            if isinstance(asset, tuple):
-                symbol = f"{asset[0].symbol.upper()}/{asset[1].symbol.upper()}"
-            elif quote is not None:
-                symbol = f"{asset.symbol.upper()}/{quote.symbol.upper()}"
-            else:
-                symbol = asset
+            symbol = self._history_symbol(asset, quote)
 
             # convert native timezone aware
             start_dt = self._to_utc_timezone(self.datetime_start)
@@ -212,12 +240,7 @@ class CcxtBacktestingData(DataSourceBacktesting):
     )->Bars:
         parsed_timestep = self._parse_source_timestep(timestep, reverse=True)
 
-        if isinstance(asset, tuple):
-            symbol = f"{asset[0].symbol.upper()}/{asset[1].symbol.upper()}"
-        elif quote is not None:
-            symbol = f"{asset.symbol.upper()}/{quote.symbol.upper()}"
-        else:
-            symbol = asset
+        symbol = self._history_symbol(asset, quote)
 
         # convert utc timezone
         start_dt = self._to_utc_timezone(start_date)

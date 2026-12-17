@@ -35,6 +35,7 @@ class WebullData(DataSource):
         self._option_symbols = {}
         self._chains_lock = Lock()
         self._chains_cache = {}
+        self._window_chains_cache = {}
 
     @staticmethod
     def _env_float(name: str, default: float) -> float:
@@ -230,6 +231,8 @@ class WebullData(DataSource):
         )
         if not math.isfinite(window_pct) or window_pct < 0:
             raise ValueError("Webull strike window must be finite and nonnegative")
+        window_cache_key = None
+        window_spot = None
         if (
             "strike_price_gte" not in filters
             and "strike_price_lte" not in filters
@@ -247,6 +250,14 @@ class WebullData(DataSource):
                 high = round(spot_f + span, 2)
                 filters["strike_price_gte"] = f"{low:.2f}"
                 filters["strike_price_lte"] = f"{high:.2f}"
+                window_spot = spot_f
+                window_cache_key = (
+                    asset.symbol,
+                    filters.get("start_date"),
+                    filters.get("end_date"),
+                    filters.get("option_type"),
+                    round(window_pct, 6),
+                )
             elif strike_window_pct is not None:
                 raise ValueError("An explicit Webull strike window requires a positive reference price")
 
@@ -256,8 +267,14 @@ class WebullData(DataSource):
             now = self._cache_clock()
             with self._chains_lock:
                 hit = self._chains_cache.get(cache_key)
+                window_hit = self._window_chains_cache.get(window_cache_key) if window_cache_key is not None else None
             if hit is not None and 0 <= now - hit[0] < ttl:
                 return self._chain_copy(hit[1], asset.symbol)
+            if window_hit is not None and window_spot is not None and 0 <= now - window_hit[0] < ttl:
+                cached_spot, cached_chains = window_hit[1], window_hit[2]
+                max_drift = min(window_pct * 0.25, 0.02)
+                if cached_spot > 0 and abs(window_spot - cached_spot) / cached_spot <= max_drift:
+                    return self._chain_copy(cached_chains, asset.symbol)
 
         rows = self.option_contracts(asset, root_symbol=asset.symbol, **filters)
         if not rows:
@@ -319,10 +336,15 @@ class WebullData(DataSource):
             }
         )
         if ttl > 0 and result:
+            now_stored = self._cache_clock()
             with self._chains_lock:
-                self._chains_cache[cache_key] = (self._cache_clock(), result)
+                self._chains_cache[cache_key] = (now_stored, result)
                 while len(self._chains_cache) > 128:
                     self._chains_cache.pop(next(iter(self._chains_cache)))
+                if window_cache_key is not None and window_spot is not None:
+                    self._window_chains_cache[window_cache_key] = (now_stored, window_spot, result)
+                    while len(self._window_chains_cache) > 128:
+                        self._window_chains_cache.pop(next(iter(self._window_chains_cache)))
         return self._chain_copy(result, asset.symbol)
 
     def futures_contract(self, symbol):

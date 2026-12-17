@@ -1,4 +1,5 @@
 """Webull's Individual OpenAPI trading adapter."""
+import time
 from datetime import date, datetime, timedelta, timezone
 from logging import getLogger
 from threading import Lock, Thread
@@ -614,28 +615,48 @@ class Webull(Broker):
                 return None
             order._webull_cancel_pending = client_id
         try:
-            return request_json(
-                "cancellation",
-                self.trading_client.order_v3.cancel_order,
-                self._selected_account(),
-                client_id,
-            )
-        except WebullAPIError as error:
-            if error.status in (400, 409, 417) or error.code == "OPENAPI_ORDER_CAN_NOT_BE_CANCEL":
+            for attempt in range(6):
                 try:
-                    observed = self._pull_order(client_id, order.strategy)
-                except (WebullAPIError, ValueError):
-                    observed = None
-                if observed is not None and (
-                    observed.is_filled()
-                    or observed.is_canceled()
-                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.EXPIRED)
-                    or Order.is_equivalent_status(observed.status, Order.OrderStatus.ERROR)
-                ):
-                    with self._lock:
-                        self._apply_direct_order_observation(order, observed)
-                    return None
-            raise
+                    return request_json(
+                        "cancellation",
+                        self.trading_client.order_v3.cancel_order,
+                        self._selected_account(),
+                        client_id,
+                    )
+                except WebullAPIError as error:
+                    if error.status in (400, 409, 417) or (error.code or "").startswith(
+                        "OPENAPI_ORDER_CAN_NOT_BE_CANCEL"
+                    ):
+                        try:
+                            observed = self._pull_order(client_id, order.strategy)
+                        except (WebullAPIError, ValueError):
+                            observed = None
+                        if observed is not None and (
+                            observed.is_filled()
+                            or observed.is_canceled()
+                            or Order.is_equivalent_status(observed.status, Order.OrderStatus.EXPIRED)
+                            or Order.is_equivalent_status(observed.status, Order.OrderStatus.ERROR)
+                        ):
+                            with self._lock:
+                                self._apply_direct_order_observation(order, observed)
+                            return None
+                        if (
+                            (
+                                (error.code or "").startswith("OPENAPI_ORDER_CAN_NOT_BE_CANCEL_FOR_PENDING")
+                                or (
+                                    error.code == "OPENAPI_ORDER_CAN_NOT_BE_CANCEL"
+                                    and (
+                                        observed is None
+                                        or Order.is_equivalent_status(observed.status, Order.OrderStatus.SUBMITTED)
+                                        or Order.is_equivalent_status(observed.status, Order.OrderStatus.NEW)
+                                    )
+                                )
+                            )
+                            and attempt < 5
+                        ):
+                            time.sleep(min(1.5, 0.5 + 0.25 * attempt))
+                            continue
+                    raise
         finally:
             # Suppress only concurrent calls. A failed request must never
             # permanently disable an explicit cancellation of a working order.
@@ -656,8 +677,38 @@ class Webull(Broker):
             modify["limit_price"] = positive_value(limit_price, "limit price")
         if stop_price is not None:
             modify["stop_price"] = positive_value(stop_price, "stop price")
-        return request_json("replacement", self.trading_client.order_v3.replace_order,
-                            self._selected_account(), [modify])
+        for attempt in range(5):
+            try:
+                return request_json(
+                    "replacement",
+                    self.trading_client.order_v3.replace_order,
+                    self._selected_account(),
+                    [modify],
+                )
+            except WebullAPIError as error:
+                # Never retry uncertain transport/5xx writes; only retry bounded when
+                # Webull explicitly rejects with 417 PENDING_SUBMIT during live routing.
+                if (
+                    not error.write_outcome_unknown
+                    and (error.code or "").startswith("OPENAPI_ORDER_CAN_NOT_BE_REPLACE_FOR_PENDING")
+                    and attempt < 4
+                ):
+                    try:
+                        observed = self._pull_order(_client_identifier(order.identifier), order.strategy)
+                    except (WebullAPIError, ValueError):
+                        observed = None
+                    if observed is not None and (
+                        observed.is_filled()
+                        or observed.is_canceled()
+                        or Order.is_equivalent_status(observed.status, Order.OrderStatus.EXPIRED)
+                        or Order.is_equivalent_status(observed.status, Order.OrderStatus.ERROR)
+                    ):
+                        with self._lock:
+                            self._apply_direct_order_observation(order, observed)
+                        raise
+                    time.sleep(min(1.5, 0.5 + 0.25 * attempt))
+                    continue
+                raise
 
     def _option_replacement(self, order, quantity):
         # Webull assigns leg IDs after placement. The parent client ID alone

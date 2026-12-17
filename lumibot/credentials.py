@@ -58,6 +58,24 @@ def _metamask_config():
     }
 
 
+def _tastytrade_config():
+    config = {
+        key: os.environ.get("TASTYTRADE_" + key)
+        for key in ("ACCOUNT_NUMBER", "CLIENT_SECRET", "CLIENT_ID", "REFRESH_TOKEN")
+    }
+    config["IS_SANDBOX"] = os.environ.get("TASTYTRADE_IS_SANDBOX", "true")
+    return config
+
+
+def _tastytrade_data_for_broker(broker):
+    if broker is not None and broker.name.lower() == "tastytrade":
+        return broker.data_source
+
+    from .data_sources import TastytradeData
+
+    return TastytradeData(_tastytrade_config())
+
+
 def _webull_config():
     return {field: os.environ.get(f"WEBULL_{field}")
             for field in ("APP_KEY", "APP_SECRET", "ACCOUNT_ID", "PAPER", "TOKEN_DIR")}
@@ -70,6 +88,24 @@ def _webull_data_for_broker(broker):
     from .data_sources import WebullData
 
     return WebullData(_webull_config())
+
+
+def _public_config():
+    return {
+        "API_SECRET": os.environ.get("PUBLIC_API_SECRET"),
+        "ACCESS_TOKEN": os.environ.get("PUBLIC_ACCESS_TOKEN"),
+        "ACCOUNT_ID": os.environ.get("PUBLIC_ACCOUNT_ID"),
+        "BASE_URL": os.environ.get("PUBLIC_BASE_URL"),
+    }
+
+
+def _public_data_for_broker(broker):
+    if broker is not None and broker.name.lower() == "public":
+        return broker.data_source
+
+    from .data_sources import PublicData
+
+    return PublicData(_public_config())
 
 
 def _broker_class(name: str):
@@ -91,7 +127,9 @@ _BROKER_CLASS_NAMES = {
     "Polymarket",
     "MetaMask",
     "Kalshi",
+    "Tastytrade",
     "Webull",
+    "Public",
 }
 
 
@@ -720,9 +758,19 @@ def _build_default_live_credentials():
                 connect_stream=connect_stream,
                 start_orders_thread=start_orders_thread,
             )
+        elif broker_name == "tastytrade":
+            broker = _broker_class("Tastytrade")(
+                _tastytrade_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
         elif broker_name == "webull":
             broker = _broker_class("Webull")(
                 _webull_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
+        elif broker_name in ("public", "public.com", "public_com"):
+            broker = _broker_class("Public")(
+                _public_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
             )
             data_source = broker.data_source
         elif broker_name == "tradier":
@@ -885,8 +933,12 @@ def _build_default_live_credentials():
             if data_name == "alpaca":
                 from .data_sources import AlpacaData
                 data_source = AlpacaData(ALPACA_CONFIG)
+            elif data_name == "tastytrade":
+                data_source = _tastytrade_data_for_broker(broker)
             elif data_name == "webull":
                 data_source = _webull_data_for_broker(broker)
+            elif data_name in ("public", "public.com", "public_com"):
+                data_source = _public_data_for_broker(broker)
             elif data_name == "tradier":
                 from .data_sources import TradierData
                 data_source = TradierData(TRADIER_CONFIG)
@@ -1040,9 +1092,19 @@ elif not is_backtesting or is_backtesting.lower() == "false":
                 connect_stream=connect_stream,
                 start_orders_thread=start_orders_thread,
             )
+        elif trading_broker_name.lower() == "tastytrade":
+            broker = _broker_class("Tastytrade")(
+                _tastytrade_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
         elif trading_broker_name.lower() == "webull":
             broker = _broker_class("Webull")(
                 _webull_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
+            )
+            data_source = broker.data_source
+        elif trading_broker_name.lower() in ("public", "public.com", "public_com"):
+            broker = _broker_class("Public")(
+                _public_config(), connect_stream=connect_stream, start_orders_thread=start_orders_thread
             )
             data_source = broker.data_source
         elif trading_broker_name.lower() == "tradier":
@@ -1218,8 +1280,12 @@ elif not is_backtesting or is_backtesting.lower() == "false":
             if data_source_name.lower() == "alpaca":
                 from .data_sources import AlpacaData
                 data_source = AlpacaData(ALPACA_CONFIG)
+            elif data_source_name.lower() == "tastytrade":
+                data_source = _tastytrade_data_for_broker(broker)
             elif data_source_name.lower() == "webull":
                 data_source = _webull_data_for_broker(broker)
+            elif data_source_name.lower() in ("public", "public.com", "public_com"):
+                data_source = _public_data_for_broker(broker)
             elif data_source_name.lower() == "tradier":
                 from .data_sources import TradierData
                 data_source = TradierData(TRADIER_CONFIG)

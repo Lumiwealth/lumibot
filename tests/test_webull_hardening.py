@@ -635,3 +635,85 @@ def test_explicit_adapter_cancel_with_provider_id_despite_local_error(broker, ve
     order.status = Order.OrderStatus.ERROR
     broker.cancel_order(order)
     venue.order_v3.cancel_order.assert_called_once()
+
+
+def test_webull_cancel_order_retries_on_pending_submit_417(broker, venue, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_a, **_k: None)
+    order = Order("strat", Asset("AAPL"), 1, "buy", limit_price=250)
+    venue.order_v3.cancel_order.side_effect = [
+        _http_error(417, "OPENAPI_ORDER_CAN_NOT_BE_CANCEL_FOR_PENDING_SUBMIT"),
+        _http_error(417, "OPENAPI_ORDER_CAN_NOT_BE_CANCEL_FOR_PENDING_REPLACE"),
+        _reply({"client_order_id": order.identifier}),
+    ]
+    venue.order_v3.get_order_detail.return_value = _reply({
+        "client_order_id": order.identifier,
+        "orders": [{
+            "client_order_id": order.identifier,
+            "symbol": "AAPL",
+            "instrument_type": "EQUITY",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "total_quantity": "1",
+            "filled_quantity": "0",
+            "limit_price": "250.00",
+            "time_in_force": "GTC",
+            "status": "PENDING_SUBMIT",
+        }],
+    })
+    res = broker.cancel_order(order)
+    assert venue.order_v3.cancel_order.call_count == 3
+    assert res["client_order_id"] == order.identifier
+
+
+def test_webull_modify_order_retries_only_on_pending_submit_417(broker, venue, monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_a, **_k: None)
+    order = Order("strat", Asset("AAPL"), 1, "buy", limit_price=250)
+    venue.order_v3.replace_order.side_effect = [
+        _http_error(417, "OPENAPI_ORDER_CAN_NOT_BE_REPLACE_FOR_PENDING_SUBMIT"),
+        _reply({"client_order_id": order.identifier}),
+    ]
+    venue.order_v3.get_order_detail.return_value = _reply({
+        "client_order_id": order.identifier,
+        "orders": [{
+            "client_order_id": order.identifier,
+            "symbol": "AAPL",
+            "instrument_type": "EQUITY",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "total_quantity": "1",
+            "filled_quantity": "0",
+            "limit_price": "250.00",
+            "time_in_force": "GTC",
+            "status": "PENDING_SUBMIT",
+        }],
+    })
+    res = broker._modify_order(order, limit_price=251)
+    assert venue.order_v3.replace_order.call_count == 2
+    assert res["client_order_id"] == order.identifier
+
+    # Negative check: uncertain 500 error must NEVER retry replace_order.
+    venue.order_v3.replace_order.reset_mock()
+    venue.order_v3.replace_order.side_effect = _http_error(500, "INTERNAL_SERVER_ERROR")
+    with pytest.raises(WebullAPIError):
+        broker._modify_order(order, limit_price=252)
+    assert venue.order_v3.replace_order.call_count == 1
+
+
+def test_webull_get_chains_strike_window_reuses_warm_cache_across_live_ticks():
+    client = Mock()
+    prices = iter(["716.33", "716.41", "740.00"])
+    client.market_data.get_snapshot.side_effect = lambda *a, **k: _reply(
+        [{"symbol": "SPY", "price": next(prices), "bid": "716.30", "ask": "716.36", "last_trade_time": "2026-12-17T18:00:00Z"}]
+    )
+    client.instrument.list_option_contracts.return_value = _reply({"data": _sample_contracts()})
+    source = WebullData({"PAPER": True}, data_client=client)
+
+    first = source.get_chains(Asset("SPY"), strike_window_pct=0.05)
+    second = source.get_chains(Asset("SPY"), strike_window_pct=0.05)
+    assert bool(first) and bool(second)
+    assert client.instrument.list_option_contracts.call_count == 1
+
+    # A large move (>2% / >25% of window) must cleanly refresh.
+    third = source.get_chains(Asset("SPY"), strike_window_pct=0.05)
+    assert bool(third)
+    assert client.instrument.list_option_contracts.call_count == 2

@@ -116,10 +116,9 @@ class TestBitunixBroker(unittest.TestCase):
         second_order = Order("test_strategy", Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE), Decimal("0.2"))
         broker._submit_order(second_order)
 
-        # Account mode is explicitly caller-controlled. Refresh the read for
-        # each order so a manual mode change cannot leave a stale translator.
+        # Account mode is explicitly caller-controlled and cached for the broker session.
         self.mock_bitunix_client.change_position_mode.assert_not_called()
-        self.assertEqual(self.mock_bitunix_client.get_position_mode.call_count, 2)
+        self.assertEqual(self.mock_bitunix_client.get_position_mode.call_count, 1)
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")
     @patch("lumibot.brokers.bitunix.BitunixData")
@@ -178,7 +177,7 @@ class TestBitunixBroker(unittest.TestCase):
         client._request.assert_called_once_with(
             method="POST",
             endpoint="/api/v1/futures/trade/cancel_orders",
-            json_body={"symbol": "BTCUSDT", "orderList": ["2048802184602955776"]},
+            json_body={"symbol": "BTCUSDT", "orderList": [{"orderId": "2048802184602955776"}]},
         )
 
     def test_client_sign_never_logs_secret_or_api_key(self):
@@ -244,7 +243,7 @@ class TestBitunixBroker(unittest.TestCase):
         client._request.assert_called_once_with(
             method="POST",
             endpoint="/api/v1/futures/trade/cancel_orders",
-            json_body={"symbol": "ETHUSDT", "orderList": ["abc123"]},
+            json_body={"symbol": "ETHUSDT", "orderList": [{"orderId": "abc123"}]},
         )
 
     @patch("lumibot.brokers.bitunix.BitUnixClient")

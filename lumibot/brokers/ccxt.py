@@ -51,7 +51,41 @@ _CCXT_ORDER_INFO_KEEP_KEYS = frozenset({
     "takeProfit",
     "triggerPrice",
     "clientOrderId",
+    "algo_order_id",
+    "algoOrderId",
+    "root_algo_order_id",
+    "rootAlgoOrderId",
+    "trigger_price",
+    "algo_status",
+    "root_algo_status",
+    "algoStatus",
+    "rootAlgoStatus",
+    "algo_type",
+    "algoType",
 })
+
+# Major USD-pegged stablecoins valued 1:1 against USD only when the exchange
+# lists no market conversion path (e.g. USDC-collateral perpetual venues).
+_USD_STABLECOINS = frozenset({"USDC", "USDT", "DAI", "FDUSD", "USDP", "TUSD", "PYUSD"})
+
+# Raw algo/stop status values returned inside ``response["info"]`` (e.g. Mode Trade / Orderly).
+_ALGO_STATUS_TO_UNIFIED = {
+    "NEW": "open",
+    "OPEN": "open",
+    "PENDING": "open",
+    "INCOMPLETE": "open",
+    "PARTIAL_FILLED": "open",
+    "PARTIALLY_FILLED": "open",
+    "EDIT_SENT": "open",
+    "FILLED": "closed",
+    "COMPLETED": "closed",
+    "CANCELLED": "canceled",
+    "CANCELED": "canceled",
+    "CANCEL_SENT": "canceled",
+    "CANCEL_ALL_SENT": "canceled",
+    "REJECTED": "rejected",
+    "EXPIRED": "expired",
+}
 
 
 def _slim_ccxt_order_row(response):
@@ -125,6 +159,7 @@ class Ccxt(Broker):
         self._rest_order_buffer = None
         self._order_read_markets = None
         self._closed_order_read_days = None
+        self._applied_leverage = {}
         super().__init__(name="ccxt", config=config, data_source=data_source, max_workers=max_workers, **kwargs)
 
         # Override default market setting for crypto to be 24/7, but still respect config/env if set
@@ -177,11 +212,13 @@ class Ccxt(Broker):
             elif mode == ccxt.DECIMAL_PLACES:
                 step = Decimal(1).scaleb(-int(precision))
         minimum = ((market.get("limits") or {}).get("amount") or {}).get("min")
+        min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min")
         contract = bool(market.get("contract"))
         size = market.get("contractSize")
         return {
             "min_quantity": Decimal(str(minimum)) if minimum is not None else step,
             "quantity_step": step,
+            "min_notional": Decimal(str(min_cost)) if min_cost is not None else None,
             "contract_size": Decimal(str(size)) if contract and size is not None else None,
             "quantity_unit": "contracts" if contract else "base",
         }
@@ -298,7 +335,14 @@ class Ccxt(Broker):
         return self.api.set_position_mode(hedged, market["symbol"], params or {})
 
     def set_leverage(self, leverage, asset, params=None):
-        return self.api.set_leverage(leverage, self.get_market(asset)["symbol"], params or {})
+        pair = self.get_market(asset)["symbol"]
+        applied = self.__dict__.setdefault("_applied_leverage", {})
+        if not params and applied.get(pair) == leverage:
+            return None
+        result = self.api.set_leverage(leverage, pair, params or {})
+        if not params:
+            applied[pair] = leverage
+        return result
 
     def set_margin_mode(self, margin_mode, asset, params=None):
         return self.api.set_margin_mode(margin_mode, self.get_market(asset)["symbol"], params or {})
@@ -417,6 +461,13 @@ class Ccxt(Broker):
             return units
         path = self._currency_conversion_path(currency, quote_asset.symbol)
         if path is None:
+            curr_upper = str(currency or "").upper()
+            quote_upper = str(getattr(quote_asset, "symbol", quote_asset) or "").upper()
+            if (
+                (curr_upper in _USD_STABLECOINS and (quote_upper == "USD" or quote_upper in _USD_STABLECOINS))
+                or (curr_upper == "USD" and quote_upper in _USD_STABLECOINS)
+            ):
+                return units
             logger.warning("No %s valuation market for %s; excluded from CCXT equity", quote_asset, currency)
             return Decimal("0")
         value = units
@@ -577,10 +628,86 @@ class Ccxt(Broker):
         response = self._pull_broker_position(asset, position_side=position_side)
         return self._parse_broker_position(response, getattr(strategy, "name", strategy)) if response else None
 
+    @staticmethod
+    def _normalize_ccxt_order_response(response):
+        """Fill unified order fields from raw ``info`` when an exchange omits them (e.g. Mode Trade algo orders)."""
+        if not isinstance(response, dict):
+            return response
+        info = response.get("info")
+        if not isinstance(info, dict) or not info:
+            return response
+
+        needs_id = response.get("id") in (None, "")
+        needs_trigger = response.get("triggerPrice") is None and response.get("stopPrice") is None
+        needs_status = response.get("status") in (None, "")
+        needs_amount = response.get("amount") is None
+        needs_filled = response.get("filled") is None
+        needs_avg = response.get("average") is None
+        if not (needs_id or needs_trigger or needs_status or needs_amount or needs_filled or needs_avg):
+            return response
+
+        normalized = dict(response)
+        if needs_id:
+            for key in ("algo_order_id", "algoOrderId", "root_algo_order_id", "rootAlgoOrderId", "order_id", "orderId"):
+                raw_id = info.get(key)
+                if raw_id not in (None, "", 0, "0"):
+                    normalized["id"] = str(raw_id)
+                    break
+        if needs_trigger:
+            raw_trigger = info.get("trigger_price")
+            if raw_trigger in (None, ""):
+                raw_trigger = info.get("triggerPrice")
+            if raw_trigger not in (None, ""):
+                normalized["triggerPrice"] = raw_trigger
+        if needs_status:
+            raw_status = (
+                info.get("algo_status")
+                or info.get("root_algo_status")
+                or info.get("algoStatus")
+                or info.get("rootAlgoStatus")
+                or info.get("status")
+            )
+            if raw_status not in (None, ""):
+                key = str(raw_status).upper().strip()
+                normalized["status"] = _ALGO_STATUS_TO_UNIFIED.get(key, str(raw_status).lower())
+        if needs_amount and info.get("quantity") not in (None, ""):
+            normalized["amount"] = info["quantity"]
+        if needs_filled and info.get("total_executed_quantity") not in (None, ""):
+            normalized["filled"] = info["total_executed_quantity"]
+        if needs_avg and info.get("average_executed_price") not in (None, "", "0", 0):
+            normalized["average"] = info["average_executed_price"]
+        return normalized
+
+    @staticmethod
+    def _is_trigger_order(order) -> bool:
+        """Return True when ``order`` is a stop / trigger / algo order."""
+        if order is None:
+            return False
+        order_type = str(getattr(order, "order_type", "") or "").lower()
+        if order_type in ("stop", "stop_limit", "trailing_stop"):
+            return True
+        if getattr(order, "stop_price", None) is not None:
+            return True
+        custom_params = getattr(order, "custom_params", None) or {}
+        if custom_params.get("trigger") or custom_params.get("stop") or custom_params.get("triggerPrice") is not None:
+            return True
+        raw = getattr(order, "_raw", None)
+        if isinstance(raw, dict):
+            if raw.get("triggerPrice") is not None or raw.get("stopPrice") is not None:
+                return True
+            info = raw.get("info")
+            if isinstance(info, dict) and any(
+                info.get(k) not in (None, "", 0, "0")
+                for k in ("algo_order_id", "algoOrderId", "root_algo_order_id", "rootAlgoOrderId", "algo_type", "algoType")
+            ):
+                return True
+        return False
+
     # =======Orders and assets functions=========
     def _parse_broker_order(self, response, strategy_name, strategy_object=None):
         """parse a broker order representation
         to an order object"""
+        response = self._normalize_ccxt_order_response(response)
         market = self.get_market(response["symbol"])
         asset = self.get_asset(market["symbol"])
         quote = market["quote"]
@@ -657,13 +784,17 @@ class Ccxt(Broker):
         if order is not None and self.api.has.get("fetchOrder"):
             pair = self.get_market(order.pair or order.asset, order.quote)["symbol"]
             params = self._position_request_params(order)
-            return self.api.fetch_order(identifier, pair, **({"params": params} if params else {}))
+            if self.api.id == "modetrade" and self._is_trigger_order(order):
+                params["trigger"] = True
+            return self._normalize_ccxt_order_response(
+                self.api.fetch_order(identifier, pair, **({"params": params} if params else {}))
+            )
         if str(identifier) in self._stream_orders:
             return self._stream_orders[str(identifier)]
         if self.api.id == "phemex":
             raise ValueError("Phemex order lookup requires a known order market")
         orders = self._pull_broker_all_orders() + self._pull_broker_closed_orders()
-        return next((item for item in orders if str(item["id"]) == str(identifier)), None)
+        return next((item for item in orders if str(item.get("id")) == str(identifier)), None)
 
     @staticmethod
     def _trades_to_closed_order_rows(trades):
@@ -974,7 +1105,7 @@ class Ccxt(Broker):
                     symbol or "all",
                     exc,
                 )
-        return rows
+        return [self._normalize_ccxt_order_response(r) for r in rows]
 
     def _fetch_generic_open_orders(self, base_params):
         """Fetch open (and conditional/trigger) orders across any CCXT exchange.
@@ -1169,14 +1300,14 @@ class Ccxt(Broker):
             params.update(order.custom_params or {})
             if self.api.id == "phemex":
                 params.setdefault("clientOrderId", str(order.identifier))
-            if market.get("contract") and not market.get("option") and not params.get("reduceOnly"):
+            if market.get("contract") and not market.get("option") and not getattr(order, "reduce_only", False) and not params.get("reduceOnly"):
                 self._apply_asset_leverage(order.asset, pair)
             client_id = params.get("clientOrderId")
             if client_id:
                 self._pending_client_orders[str(client_id)] = order
             args = self.create_order_args(order)
             submission_started = True
-            response = self.api.create_order(*args, params=params)
+            response = self._normalize_ccxt_order_response(self.api.create_order(*args, params=params))
             accepted_response = response
             with self._lock:
                 if response.get("id") is None:
@@ -1212,13 +1343,15 @@ class Ccxt(Broker):
             logger.error("CCXT order submission for %s: %s", order.pair, type(exc).__name__)
         return order
 
-    def _apply_asset_leverage(self, asset, pair):
+    def _apply_asset_leverage(self, asset, pair, reduce_only=False):
         """Set ``asset.leverage`` on opening contract orders, as the Bitunix broker does.
 
         Only a leverage above 1 is applied: ``Asset`` defaults to 1, and treating that
         default as an instruction would reset leverage a user set with ``set_leverage``.
         A failure is logged and the order still goes, matching Bitunix.
         """
+        if reduce_only:
+            return
         leverage = getattr(asset, "leverage", 1) or 1
         if leverage <= 1:
             return
@@ -1256,9 +1389,13 @@ class Ccxt(Broker):
         """Cancel using the unified market identity; only confirm terminal responses."""
         pair = self.get_market(order.pair or order.asset, order.quote)["symbol"]
         params = self._position_request_params(order)
-        response = self._with_position_mode_retry(
-            order, params,
-            lambda attempt: self.api.cancel_order(order.identifier, pair, **({"params": attempt} if attempt else {})),
+        if self.api.id == "modetrade" and self._is_trigger_order(order):
+            params["trigger"] = True
+        response = self._normalize_ccxt_order_response(
+            self._with_position_mode_retry(
+                order, params,
+                lambda attempt: self.api.cancel_order(order.identifier, pair, **({"params": attempt} if attempt else {})),
+            )
         )
         if str(response.get("id")) == str(order.identifier) and response.get("status") in ("canceled", "cancelled", "expired"):
             with self._lock:
@@ -1335,16 +1472,22 @@ class Ccxt(Broker):
             params["reduceOnly"] = True
         if trigger is not None:
             params["triggerPrice"] = self.api.price_to_precision(pair, trigger)
+        if self.api.id == "modetrade" and (self._is_trigger_order(order) or trigger is not None):
+            params["trigger"] = True
+            if trigger is not None:
+                params["trigger_price"] = params["triggerPrice"]
         # SMART_LIMIT is LumiBot's controller around a native limit order, not
         # an exchange order type. Preserve stop/stop-limit and quantity modes.
         order_type = {"stop": "market", "stop_limit": "limit", "smart_limit": "limit"}.get(
             order.order_type, order.order_type,
         )
         amount = self.api.amount_to_precision(pair, qty_dec)
-        response = self._with_position_mode_retry(
-            order, params,
-            lambda attempt: self.api.edit_order(order.identifier, pair, order_type, order.side, amount, price,
-                                                params=attempt),
+        response = self._normalize_ccxt_order_response(
+            self._with_position_mode_retry(
+                order, params,
+                lambda attempt: self.api.edit_order(order.identifier, pair, order_type, order.side, amount, price,
+                                                    params=attempt),
+            )
         )
         if quantity is not None:
             order.quantity = Decimal(str(amount))
@@ -1400,6 +1543,9 @@ class Ccxt(Broker):
                         del self._stream_orders[identifier]
                         self._stream_order_scopes.pop(identifier, None)
             for response in orders:
+                response = self._normalize_ccxt_order_response(response)
+                if response.get("id") is None:
+                    continue
                 identifier = str(response["id"])
                 local = self.get_tracked_order(identifier) or self._submitted_orders.get(identifier)
                 if local is None and response.get("clientOrderId"):

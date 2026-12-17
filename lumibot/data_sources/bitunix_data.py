@@ -73,6 +73,30 @@ class BitunixData(DataSource):
         # Track symbols we're interested in for WebSocket subscriptions
         self.client_symbols = set()
 
+    @property
+    def session(self):
+        """Share the pooled requests.Session owned by BitUnixClient."""
+        return self.client.session
+
+    @staticmethod
+    def _normalize_futures_symbol(symbol: str, quote: Optional[str] = None) -> str:
+        """Normalize futures/perpetual symbol spellings to Bitunix's compact symbol (e.g. BTCUSDT)."""
+        text = str(symbol or "").strip().upper()
+        if ":" in text:
+            text = text.split(":", 1)[0]
+        compact = text.replace("/", "").replace("-", "")
+        if quote:
+            q = str(quote).strip().upper()
+            if q and not (len(compact) > len(q) and compact.endswith(q)):
+                return f"{compact}{q}"
+        return compact
+
+    def _resolve_symbol(self, asset: Asset, quote: Optional[Asset] = None) -> str:
+        if asset.asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CRYPTO_FUTURE):
+            return self._normalize_futures_symbol(asset.symbol)
+        quote_sym = quote.symbol if quote is not None else "USDT"
+        return self._spot_pair_symbol(asset.symbol, quote_sym)
+
     def _sanitize_base_and_quote_asset(self, base_asset, quote_asset) -> tuple[Asset, Asset]:
         """Ensure base and quote are Asset and set defaults for spot/futures."""
         if isinstance(base_asset, tuple):
@@ -85,7 +109,7 @@ class BitunixData(DataSource):
         if quote and not isinstance(quote, Asset):
             quote = Asset(symbol=str(quote), asset_type=Asset.AssetType.CRYPTO)
 
-        if asset.asset_type == Asset.AssetType.FUTURE:
+        if asset.asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CRYPTO_FUTURE):
             # futures do not need explicit quote asset
             quote = None
         elif asset.asset_type == Asset.AssetType.CRYPTO and quote is None:
@@ -95,22 +119,95 @@ class BitunixData(DataSource):
 
     def get_last_price(self, asset: Asset, quote: Asset = None, **kwargs) -> Optional[float]:
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
-        if asset.asset_type == Asset.AssetType.FUTURE:
-            symbol = asset.symbol
-        else:
-            symbol = f"{asset.symbol}USDT"
+        symbol = self._resolve_symbol(asset, quote)
 
         # For futures, use mark price
         try:
             resp = self.client.get_funding_rate(symbol)
             if resp and resp.get("code") == 0:
-                price_str = resp.get("data", {}).get("markPrice")
+                data = resp.get("data") or {}
+                price_str = data.get("markPrice") or data.get("lastPrice")
                 return float(price_str) if price_str else None
         except Exception as e:
             print(e)
             return None
 
         return None
+
+    def get_quote(self, asset: Asset, quote: Asset = None, exchange: str = None, **kwargs):
+        """Return a live Quote for a Bitunix futures or crypto asset using normalized symbol."""
+        from lumibot.entities import Quote
+
+        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
+        symbol = self._resolve_symbol(asset, quote)
+
+        price = None
+        bid = None
+        ask = None
+        bid_size = None
+        ask_size = None
+        volume = None
+        raw_data = {}
+
+        try:
+            ticker_resp = self.client.get_tickers(symbols=symbol)
+            if isinstance(ticker_resp, dict) and ticker_resp.get("code") == 0:
+                rows = ticker_resp.get("data") or []
+                ticker = None
+                if isinstance(rows, list):
+                    ticker = next(
+                        (r for r in rows if isinstance(r, dict) and self._normalize_futures_symbol(r.get("symbol", "")) == symbol),
+                        rows[0] if rows and isinstance(rows[0], dict) else None,
+                    )
+                elif isinstance(rows, dict):
+                    ticker = rows
+                if isinstance(ticker, dict):
+                    raw_data["ticker"] = ticker
+                    raw_price = ticker.get("lastPrice") or ticker.get("last") or ticker.get("markPrice")
+                    if raw_price not in (None, ""):
+                        price = float(raw_price)
+                    raw_vol = ticker.get("baseVol") or ticker.get("volume")
+                    if raw_vol not in (None, ""):
+                        volume = float(raw_vol)
+                    if ticker.get("bid") not in (None, ""):
+                        bid = float(ticker["bid"])
+                    if ticker.get("ask") not in (None, ""):
+                        ask = float(ticker["ask"])
+        except Exception:
+            pass
+
+        try:
+            depth_resp = self.client.get_depth(symbol, limit="1")
+            if isinstance(depth_resp, dict) and depth_resp.get("code") == 0:
+                depth = depth_resp.get("data") or {}
+                if isinstance(depth, dict):
+                    raw_data["depth"] = depth
+                    bids = depth.get("bids") or []
+                    asks = depth.get("asks") or []
+                    if bids and len(bids[0]) >= 1:
+                        bid = float(bids[0][0])
+                        if len(bids[0]) >= 2:
+                            bid_size = float(bids[0][1])
+                    if asks and len(asks[0]) >= 1:
+                        ask = float(asks[0][0])
+                        if len(asks[0]) >= 2:
+                            ask_size = float(asks[0][1])
+        except Exception:
+            pass
+
+        if price is None:
+            price = self.get_last_price(asset, quote=quote)
+
+        return Quote(
+            asset,
+            price=price,
+            bid=bid,
+            ask=ask,
+            bid_size=bid_size,
+            ask_size=ask_size,
+            volume=volume,
+            raw_data=raw_data or None,
+        )
 
     @staticmethod
     def _spot_pair_symbol(base: str, quote: str) -> str:
@@ -174,10 +271,7 @@ class BitunixData(DataSource):
             timestep = self.get_timestep()
 
         # Determine symbol format based on asset type
-        if asset.asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CRYPTO_FUTURE):
-            symbol = asset.symbol
-        else:
-            symbol = self._spot_pair_symbol(asset.symbol, quote.symbol)
+        symbol = self._resolve_symbol(asset, quote)
 
         # Add to tracked symbols
         self.client_symbols.add(symbol)

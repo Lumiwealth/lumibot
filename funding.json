@@ -21,14 +21,13 @@
       },
       "repositoryUrl": {
         "url": "https://github.com/Lumiwealth/lumibot",
-        "wellKnown": "https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/.well-known/funding-manifest-urls"
+        "wellKnown": "https://github.com/Lumiwealth/lumibot/blob/dev/.well-known/funding-manifest-urls"
       },
       "licenses": [
         "spdx:GPL-3.0"
       ],
       "tags": [
         "python",
-        "trading",
         "backtesting",
         "algorithmic-trading",
         "fintech",
@@ -58,7 +57,10 @@
         "description": "Twelve months of funded maintainer time on the public repository. Deliverables: keep the nine broker and venue adapters plus CCXT current as those APIs change, with regression tests per adapter; grow the real-model agent evaluation suite from 11 cases to cover the options, futures, and research skills; land Kalshi and finish the Interactive Brokers and Binance adapters already in progress; and bring documentation and contributor onboarding up to date. Everything funded is public and usable without any commercial service.",
         "amount": 100000,
         "currency": "USD",
-        "frequency": "one-time"
+        "frequency": "one-time",
+        "channels": [
+          "github-sponsors"
+        ]
       }
     ],
     "history": []

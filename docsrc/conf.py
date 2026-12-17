@@ -116,7 +116,7 @@ html_favicon = "_html/lumibot_favicon_192.png"
 html_static_path = ["_html", "../docs/assets/community"]
 html_css_files = ["custom.css"]
 html_js_files = ["posthog.js"]
-html_extra_path = ["_extra"]
+html_extra_path = ["_extra", "../funding.json"]
 
 
 def _source_lastmod(source: Path, repository_root: Path | None = None) -> str:

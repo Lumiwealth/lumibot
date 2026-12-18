@@ -340,6 +340,13 @@ def test_send_result_text_to_discord_tolerates_decimal_quantity_none_portfolio_a
     assert "SPY" in msg
     assert "Custom Footer" in msg
 
+    # Non-finite NaN/inf balances must display N/A, never "$nan".
+    _Strategy.send_result_text_to_discord(strategy, "", portfolio_value=float("nan"), cash=float("inf"))
+    nan_msg = strategy.discord_messages[-1][0]
+    assert "**Account Value:** $N/A" in nan_msg
+    assert "**Cash:** $N/A" in nan_msg
+    assert "$nan" not in nan_msg.lower()
+
 
 def test_send_result_text_to_discord_hide_positions_and_non_numeric_price():
     strategy = _DummyLiveStrategy()
@@ -405,7 +412,7 @@ def test_send_result_text_to_discord_hide_positions_and_non_numeric_price():
             pd.DataFrame(
                 {
                     "datetime": pd.date_range("2026-06-01", periods=2, freq="D", tz="America/New_York"),
-                    "portfolio_value": [10_000.0, 9_500.0],
+                    "portfolio_value": [10_000.0, Decimal("9500.00")],
                     "cash": [5_000.0, 4_500.0],
                 }
             ),
@@ -436,6 +443,14 @@ def test_send_account_summary_to_discord_catches_errors_and_never_crashes_live_i
     combined = " ".join(r.getMessage() for r in caplog.records)
     assert "do-not-log-this-secret" not in combined
     assert "RuntimeError" in combined
+
+    # Chart rendering failure must still allow the text summary to be delivered.
+    text_sent = []
+    strategy.calculate_returns = lambda: ("**24 hour Return:** +1.00%\n", pd.DataFrame())
+    strategy.send_spark_chart_to_discord = MagicMock(side_effect=ValueError("chart boom"))
+    strategy.send_result_text_to_discord = lambda txt, pv, cash: text_sent.append((txt, pv, cash))
+    _Strategy.send_account_summary_to_discord(strategy)
+    assert len(text_sent) == 1
 
 
 def test_should_send_account_summary_to_discord_gates_and_24h_throttle():

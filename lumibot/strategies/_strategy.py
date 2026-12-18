@@ -4901,6 +4901,9 @@ class _Strategy:
             # Drop the cash column because it's not needed
             stats_df = stats_df.drop(columns=["cash"], errors="ignore")
 
+            # Coerce Decimal/object portfolio values to float before dropna/plotting
+            stats_df["portfolio_value"] = pd.to_numeric(stats_df["portfolio_value"], errors="coerce")
+
             # Remove nan values
             stats_df = stats_df.dropna(subset=["datetime", "portfolio_value"])
 
@@ -4996,12 +4999,24 @@ class _Strategy:
         if self.is_backtesting:
             return
 
+        portfolio_value_display = None
         try:
-            portfolio_value_f = float(portfolio_value) if portfolio_value is not None else 0.0
-            if not math.isfinite(portfolio_value_f):
-                portfolio_value_f = 0.0
+            if portfolio_value is not None:
+                parsed_pv = float(portfolio_value)
+                if math.isfinite(parsed_pv):
+                    portfolio_value_display = parsed_pv
         except (TypeError, ValueError):
-            portfolio_value_f = 0.0
+            portfolio_value_display = None
+        portfolio_value_f = portfolio_value_display if portfolio_value_display is not None else 0.0
+
+        cash_display = None
+        try:
+            if cash is not None:
+                parsed_cash = float(cash)
+                if math.isfinite(parsed_cash):
+                    cash_display = parsed_cash
+        except (TypeError, ValueError):
+            cash_display = None
 
         # Check if we should hide positions
         if self.hide_positions:
@@ -5075,8 +5090,8 @@ class _Strategy:
                 )
 
         # Create a message to send to Discord (round the values to 2 decimal places)
-        cash_str = f"{float(cash):,.2f}" if cash is not None else "N/A"
-        portfolio_value_str = f"{float(portfolio_value):,.2f}" if portfolio_value is not None else "N/A"
+        cash_str = f"{cash_display:,.2f}" if cash_display is not None else "N/A"
+        portfolio_value_str = f"{portfolio_value_display:,.2f}" if portfolio_value_display is not None else "N/A"
         message = f"""
                 **Update for {self._name}**
                 **Account Value:** ${portfolio_value_str}
@@ -5136,8 +5151,11 @@ class _Strategy:
             # Get the returns
             returns_text, stats_df = self.calculate_returns()
 
-            # Send a spark chart to Discord
-            self.send_spark_chart_to_discord(stats_df, portfolio_value, now)
+            # Send a spark chart to Discord; isolate chart failures so text summary still delivers
+            try:
+                self.send_spark_chart_to_discord(stats_df, portfolio_value, now)
+            except Exception as chart_exc:
+                self.logger.warning(f"Failed to send Discord spark chart ({type(chart_exc).__name__}).")
 
             # Send the results text to Discord
             self.send_result_text_to_discord(returns_text, portfolio_value, cash)

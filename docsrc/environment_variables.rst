@@ -1584,3 +1584,13 @@ Public.com Trading API
 
 See :doc:`brokers.public` for setup steps, supported order classes, and live
 account notes.
+
+Quant platform extension settings
+---------------------------------
+
+The separate ``quant_lab`` package uses ``TRADING_MODE=paper``,
+``ENABLE_LIVE_TRADING=false`` and ``ALPACA_IS_PAPER=true``. Other values for these
+safety settings are rejected. It reads ``ALPACA_API_KEY``, ``ALPACA_API_SECRET``
+and ``DATABENTO_API_KEY`` only when the corresponding provider is selected.
+``LOG_LEVEL`` defaults to ``INFO``. Dotenv files must be selected explicitly.
+See ``docs/quant_platform/FOUNDATION.md`` for the custom installation and tests.

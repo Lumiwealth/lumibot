@@ -97,6 +97,37 @@ context*.json
 !context7.json
 /tests/backtest/_manual_runs
 
+# Quant platform: secrets, local state and downloaded market data
+.bootstrap-tools/
+.docs-tools/
+.docs-build/
+.docs-build.log
+.python/
+.venv-bootstrap/
+.uv-cache/
+.matplotlib/
+.env.*
+!.env.example
+!.env.*.example
+*.db
+*.db-*
+*.sqlite*
+*.duckdb*
+*.parquet
+*.arrow
+*.feather
+*.dbn
+*.dbn.zst
+/market_data/
+/datasets/
+/quant_lab/data/local/
+/quant_lab/data/storage/local/
+!AGENTS.md
+!quant_lab/AGENTS.md
+!.vscode/
+.vscode/*
+!.vscode/settings.json
+
 # Local scratch / diagnostics (never commit)
 tmp/
 

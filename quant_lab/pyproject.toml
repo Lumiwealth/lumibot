@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-platform-lab"
+version = "0.1.0"
+description = "Paper-only quantitative research extensions for LumiBot"
+requires-python = ">=3.11"
+dependencies = ["python-dotenv", "alpaca-py>=0.42.0", "databento>=0.42.0"]
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["quant_lab", "quant_lab.*"]
+exclude = ["quant_lab.tests", "quant_lab.tests.*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

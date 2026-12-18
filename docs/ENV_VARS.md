@@ -564,3 +564,12 @@ bound to one deployment or backtest.
 - `SCHWAB_ACCOUNT_SNAPSHOT_SECONDS` (default 1.0, `0` disables): one `get_account(POSITIONS)` answer shared by balances and positions within an iteration; dropped on every order/fill reconciliation, submit and cancel (`Schwab._account_with_positions`).
 - `SCHWAB_ORDER_RESERVED_REQUESTS_PER_MINUTE` (default 20): headroom only order traffic may use.
 - `SCHWAB_MARKET_DATA_MAX_WAIT_SECONDS` (default 2): market-data wait for budget before `RateLimitedError`.
+
+## Quant platform extension
+
+The independent `quant_lab` package requires `TRADING_MODE=paper`,
+`ENABLE_LIVE_TRADING=false`, and `ALPACA_IS_PAPER=true`. Provider selection
+requires `ALPACA_API_KEY`/`ALPACA_API_SECRET` or `DATABENTO_API_KEY`; offline
+research permits missing keys. `LOG_LEVEL` defaults to `INFO`. Dotenv files
+are explicit, and process variables take precedence. See
+`quant_platform/FOUNDATION.md` for the full custom configuration contract.

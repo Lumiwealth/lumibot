@@ -1,3 +1,31 @@
+# Quant Platform Phase 1 conventions
+
+This fork adds a paper-only research foundation in `quant_lab/`. The user's
+explicit Phase 1 scope takes precedence over upstream release/agent conventions
+below. Do not publish upstream releases or implement strategies, dashboards,
+agents or live trading as part of foundation maintenance.
+
+- Keep LumiBot core and its README unchanged; use extensions and adapters.
+- Use `.venv`, `requirements-quant.txt` and the recorded upstream SHA in
+  `docs/quant_platform/UPSTREAM.json`. The local branch is `quant-platform`.
+- Read `docs/quant_platform/FOUNDATION.md` before changing custom code.
+- Keep configuration explicit, immutable and paper-only. Never expose secrets
+  in repr, errors, fixtures, logs or tracked files. No implicit dotenv search.
+- Every future execution path requires deterministic risk approval. AI cannot
+  override limits. Phase 1 submission is disabled and risk defaults to deny.
+- Future options packages use native combined Alpaca `mleg` orders; never fall
+  back to individual legs. Verify broker capabilities and account permissions.
+- Importing custom modules must not connect, subscribe, fetch data or place orders.
+- Automated tests mock APIs and block network. Run:
+  `PYTHON_DOTENV_DISABLED=1 LUMIBOT_DISABLE_DOTENV=1 LUMIBOT_CACHE_FOLDER=.cache/lumibot .venv/bin/python -m pytest -c quant_lab/pyproject.toml quant_lab/tests`
+  and `.venv/bin/ruff check --config quant_lab/pyproject.toml quant_lab` plus
+  `.venv/bin/python -m pip check` before considering changes validated.
+- Preserve event and availability timestamps and as-of cutoffs. Reproducible
+  backtests must include costs, spreads, slippage, realistic fills and seeds.
+- Ask before remote changes, system software installation or paid API use.
+- Keep research, models, signals, risk, execution and monitoring independent.
+  Add only dependencies required by the current phase; record tested versions.
+
 # Mandatory Agent-Eval Gate for Skill, Prompt & Runtime Changes (Rob, 2026-11-30, ABSOLUTE)
 
 - Never edit `lumibot/components/agents/skills/*/SKILL.md`, agent prompts, `runtime.py`, `builtins.py`, `decisions.py`, or `manager.py` without running real evals. Changing agent skills or prompts without running evals is the exact same failure as changing Python code without running unit tests.

@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/Lumiwealth/lumibot",
+  "commit": "2b85b6a5df062ff3ed220540a1dd16a69562a533",
+  "version": "4.6.132",
+  "license": "GPL-3.0",
+  "source_branch": "dev",
+  "recorded_date": "2026-12-18",
+  "python": "3.12.16",
+  "platform": "Darwin",
+  "architecture": "arm64"
+}

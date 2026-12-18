@@ -1,0 +1,8 @@
+# Upstream supplies most initial dependencies; keep its declarations authoritative.
+-e .
+-e ./quant_lab
+alpaca-py>=0.42.0
+databento>=0.42.0
+python-dotenv
+pytest
+ruff

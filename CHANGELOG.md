@@ -1,6 +1,22 @@
 # Changelog
 
-## 4.6.133 - Unreleased
+## 4.6.133 - 2026-12-18
+
+### Fixed
+- **Live Discord Messaging & Account Summary Resilience (`_Strategy.send_discord_message`, `send_spark_chart_to_discord`, `send_result_text_to_discord`, `send_account_summary_to_discord`, `calculate_returns`):**
+  - Added a bounded `timeout=10` and exception isolation to `send_discord_message` and `send_account_summary_to_discord` so Discord transport failures or timeouts can never hang or crash a live trading iteration, while logging only the exception class name so webhook URLs/tokens are never exposed in logs.
+  - Fixed `send_result_text_to_discord` `TypeError` crashes when live broker position quantities are `Decimal` or `portfolio_value` is `None`, and guarded `None` positions/assets.
+  - Fixed `send_spark_chart_to_discord` `KeyError` (missing `"cash"` column), `IndexError` (empty frame after `dropna`), `ZeroDivisionError` (`portfolio_value_start == 0`), `TypeError` (`None`/`Decimal` portfolio values), and matplotlib figure memory leaks (`plt.close(fig)` in `finally`).
+  - Fixed `calculate_returns` `ZeroDivisionError` on zero inception portfolio value (including fresh database tables initialized with `0.0`), `KeyError` on missing `"id"` column, and `TypeError` on `None`/`Decimal`/`NaN` balances across 24h, 7d, 30d, and since-inception windows.
+- **Live `StrategyExecutor` Sync, Trigger, Cloud Telemetry & Exit Hardening (`sync_broker`, `calculate_strategy_trigger`, `gracefully_exit`, `_run_trading_session`):**
+  - Fixed `sync_broker` `TypeError` when a live broker returns `None` for `cash_balance` or `portfolio_value` (preserving prior known balances and formatting `"N/A"` safely in debug logs).
+  - Fixed `calculate_strategy_trigger` `ValueError` when market open time has `second >= 55` by applying `timedelta(seconds=5)` rollover before constructing `CronTrigger`.
+  - Hardened `gracefully_exit` so broker disconnect errors never prevent `check_queue` thread shutdown or `backup_variables_to_db()`, and isolated periodic `send_update_to_cloud()` errors in the live main loop.
+- **Live Broker Order & Option Lifecycle Null-Safety (`Broker._process_partially_filled_order`, `_process_option_lifecycle_event`, `_on_new_order`, `_on_canceled_order`):**
+  - Guarded `order.asset` in `_process_partially_filled_order` (matching `_process_filled_order`) and `_process_option_lifecycle_event` (`CASH_SETTLED`, `ASSIGNED`, `EXERCISED`, `EXPIRED_OPTION`), and normalized `getattr(subscriber, "name", None)` in `_on_new_order` and `_on_canceled_order` (matching fill callbacks).
+
+### Added
+- **Live-Only Lifecycle & Event Coverage Test Suite (`tests/test_live_only_lifecycle_and_event_coverage.py`):** Added 31 unit tests exercising live-only (`IS_BACKTESTING_BROKER=False`) Discord reporting, `calculate_returns`, `sync_broker`, `calculate_strategy_trigger`, `gracefully_exit`, broker option lifecycle/partial/full fill processing, foreign-order isolation, and an all-order-class (`SIMPLE`, `MULTILEG`, `BRACKET`, `OCO`, `OTO`) event matrix, raising statement coverage across those 25 live-path methods from 41.1% to 89.9%.
 
 ## 4.6.132 - 2026-12-18
 

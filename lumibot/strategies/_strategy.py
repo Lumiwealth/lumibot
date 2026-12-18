@@ -4856,15 +4856,20 @@ class _Strategy:
             payload["flags"] = [4096]
 
         # Check if we have an image
-        if image_buf is not None:
-            # The files that you want to send
-            files = {"file": ("results.png", image_buf, "image/png")}
+        try:
+            if image_buf is not None:
+                # The files that you want to send
+                files = {"file": ("results.png", image_buf, "image/png")}
 
-            # Make a POST request to the webhook URL with the payload and file
-            response = requests.post(webhook_url, data=payload, files=files)
-        else:
-            # Make a POST request to the webhook URL with the payload
-            response = requests.post(webhook_url, data=payload)
+                # Make a POST request to the webhook URL with a bounded timeout so live bots never hang
+                response = requests.post(webhook_url, data=payload, files=files, timeout=10)
+            else:
+                # Make a POST request to the webhook URL with a bounded timeout so live bots never hang
+                response = requests.post(webhook_url, data=payload, timeout=10)
+        except Exception as exc:
+            # Log only the exception class name so transport errors never expose webhook URLs or tokens.
+            self.logger.warning(f"Failed to send message to Discord ({type(exc).__name__}).")
+            return
 
         # Check if the message was sent successfully
         if response.status_code == 200 or response.status_code == 204:
@@ -4879,99 +4884,109 @@ class _Strategy:
         if self.is_backtesting:
             return
 
+        if stats_df is None or stats_df.empty or "datetime" not in stats_df.columns or "portfolio_value" not in stats_df.columns:
+            return
+
         # Only keep the stats for the past X days
         stats_df = stats_df.loc[stats_df["datetime"] >= (now - pd.Timedelta(days=days))]
 
         # Set the default color
         color = "black"
 
-        # Check what return we made over the past week
+        # Check what return we made over the past window
         if stats_df.shape[0] > 0:
-            # Resanple the stats dataframe to daily but keep the datetime column
+            # Resample the stats dataframe to daily but keep the datetime column
             stats_df = stats_df.resample("D", on="datetime").last().reset_index()
 
             # Drop the cash column because it's not needed
-            stats_df = stats_df.drop(columns=["cash"])
+            stats_df = stats_df.drop(columns=["cash"], errors="ignore")
 
             # Remove nan values
-            stats_df = stats_df.dropna()
+            stats_df = stats_df.dropna(subset=["datetime", "portfolio_value"])
 
-            # Get the portfolio value at the beginning of the dataframe
-            portfolio_value_start = stats_df.iloc[0]["portfolio_value"]
+        if stats_df.empty:
+            return
 
-            # Calculate the return over the past 7 days
-            total_return = ((portfolio_value / portfolio_value_start) - 1) * 100
+        try:
+            portfolio_value_start = float(stats_df.iloc[0]["portfolio_value"])
+            portfolio_value_cur = float(portfolio_value) if portfolio_value is not None else None
+        except (TypeError, ValueError):
+            portfolio_value_start = 0.0
+            portfolio_value_cur = None
 
-            # Check if we made a positive return, if so, set the color to green, otherwise set it to red
+        if (
+            portfolio_value_cur is not None
+            and math.isfinite(portfolio_value_cur)
+            and math.isfinite(portfolio_value_start)
+            and portfolio_value_start != 0.0
+        ):
+            total_return = ((portfolio_value_cur / portfolio_value_start) - 1) * 100
             if total_return > 0:
                 color = "green"
             else:
                 color = "red"
 
         # Plotting the DataFrame
-        plt.figure()
+        fig = plt.figure()
+        try:
+            # Create an axes instance, setting the facecolor to white
+            ax = fig.add_subplot(111, facecolor="white")
 
-        # Create an axes instance, setting the facecolor to white
-        ax = plt.axes(facecolor="white")
+            # Convert 'datetime' to Matplotlib's numeric format right after cleaning
+            stats_df = stats_df.copy()
+            stats_df['mpl_datetime'] = mdates.date2num(stats_df['datetime'])
 
-        # Convert 'datetime' to Matplotlib's numeric format right after cleaning
-        stats_df['mpl_datetime'] = mdates.date2num(stats_df['datetime'])
+            # Plotting with a thicker line
+            ax = stats_df.plot(
+                x="mpl_datetime",
+                y="portfolio_value",
+                kind="line",
+                linewidth=5,
+                color=color,
+                # label="Account Value",
+                ax=ax,
+                legend=False,
+            )
+            ax.set_title(f"{self._name} Account Value", fontsize=32, pad=60)
+            ax.set_xlabel("")
+            ax.set_ylabel("")
 
-        # Plotting with a thicker line
-        ax = stats_df.plot(
-            x="mpl_datetime",
-            y="portfolio_value",
-            kind="line",
-            linewidth=5,
-            color=color,
-            # label="Account Value",
-            ax=ax,
-            legend=False,
-        )
-        plt.title(f"{self._name} Account Value", fontsize=32, pad=60)
-        plt.xlabel("")
-        plt.ylabel("")
+            # Use a custom formatter for currency
+            formatter = ticker.FuncFormatter(lambda x, pos: f"${int(x):1,}")
+            ax.yaxis.set_major_formatter(formatter)
 
-        # # Increase the font size of the tick labels
-        # ax.tick_params(axis="both", which="major", labelsize=18)
+            # Custom formatter function
+            def custom_date_formatter(x, pos):
+                try:
+                    date = mdates.num2date(x)
+                    if pos % 2 == 0:  # Every second tick
+                        return date.strftime("%d\n%b\n%Y")
+                    else:  # Other ticks
+                        return date.strftime("%d")
+                except Exception:
+                    return ""
 
-        # Use a custom formatter for currency
-        formatter = ticker.FuncFormatter(lambda x, pos: f"${int(x):1,}")
-        ax.yaxis.set_major_formatter(formatter)
+            # Set the locator for the x-axis to automatically find the dates
+            locator = mdates.AutoDateLocator(minticks=3, maxticks=7)
+            ax.xaxis.set_major_locator(locator)
 
-        # Custom formatter function
-        def custom_date_formatter(x, pos):
-            try:
-                date = mdates.num2date(x)
-                if pos % 2 == 0:  # Every second tick
-                    return date.strftime("%d\n%b\n%Y")
-                else:  # Other ticks
-                    return date.strftime("%d")
-            except Exception:
-                return ""
+            # Use custom formatter for the x-axis
+            ax.xaxis.set_major_formatter(ticker.FuncFormatter(custom_date_formatter))
 
-        # Set the locator for the x-axis to automatically find the dates
-        locator = mdates.AutoDateLocator(minticks=3, maxticks=7)
-        ax.xaxis.set_major_locator(locator)
+            # Increase the font size of the tick labels
+            ax.tick_params(axis="x", which="major", labelsize=18, rotation=0)  # For x-axis
+            ax.tick_params(axis="y", which="major", labelsize=18)  # For y-axis
 
-        # Use custom formatter for the x-axis
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(custom_date_formatter))
+            # Center align x-axis labels
+            for label in ax.get_xticklabels():
+                label.set_horizontalalignment("center")
 
-        # Use the ConciseDateFormatter to format the x-axis dates
-        formatter = mdates.ConciseDateFormatter(locator)
-
-        # Increase the font size of the tick labels
-        ax.tick_params(axis="x", which="major", labelsize=18, rotation=0)  # For x-axis
-        ax.tick_params(axis="y", which="major", labelsize=18)  # For y-axis
-
-        # Center align x-axis labels
-        for label in ax.get_xticklabels():
-            label.set_horizontalalignment("center")
-
-        # Save the plot to an in-memory file
-        buf = io.BytesIO()
-        plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0.25)
-        buf.seek(0)
+            # Save the plot to an in-memory file
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", bbox_inches="tight", pad_inches=0.25)
+            buf.seek(0)
+        finally:
+            plt.close(fig)
 
         # Send the image to Discord
         self.send_discord_message("-----------\n", buf)
@@ -4980,6 +4995,13 @@ class _Strategy:
         # Check if we are in backtesting mode, if so, don't send the message
         if self.is_backtesting:
             return
+
+        try:
+            portfolio_value_f = float(portfolio_value) if portfolio_value is not None else 0.0
+            if not math.isfinite(portfolio_value_f):
+                portfolio_value_f = 0.0
+        except (TypeError, ValueError):
+            portfolio_value_f = 0.0
 
         # Check if we should hide positions
         if self.hide_positions:
@@ -4990,7 +5012,7 @@ class _Strategy:
             positions_text = "Positions are hidden"
         else:
             # Get the current positions
-            positions = self.get_positions()
+            positions = self.get_positions() or []
 
             # Log the positions
             self.logger.info(f"Positions for send_result_text_to_discord: {positions}")
@@ -4998,8 +5020,10 @@ class _Strategy:
             # Create the positions text
             positions_details_list = []
             for position in positions:
-                # Check if the position asset is the quote asset
+                if position is None or getattr(position, "asset", None) is None:
+                    continue
 
+                # Check if the position asset is the quote asset
                 if position.asset == self._quote_asset:
                     last_price = 1
                 else:
@@ -5019,12 +5043,13 @@ class _Strategy:
                     multiplier = getattr(position.asset, "multiplier", None) or 1
                 else:
                     multiplier = 1
-                # Quotes may be Decimal while Position.quantity is a float.
-                position_value = position.quantity * float(last_price) * multiplier
+                # Quotes and broker quantities may be Decimal or float.
+                quantity_f = float(position.quantity) if position.quantity is not None else 0.0
+                position_value = quantity_f * float(last_price) * float(multiplier)
 
-                if position_value > 0 and portfolio_value > 0:
+                if position_value > 0 and portfolio_value_f > 0:
                     # Calculate the percent of the portfolio that this position represents
-                    percent_of_portfolio = position_value / portfolio_value
+                    percent_of_portfolio = position_value / portfolio_value_f
                 else:
                     percent_of_portfolio = 0
 
@@ -5032,7 +5057,7 @@ class _Strategy:
                 positions_details_list.append(
                     {
                         "asset": position.asset,
-                        "quantity": position.quantity,
+                        "quantity": quantity_f,
                         "value": position_value,
                         "percent_of_portfolio": percent_of_portfolio,
                     }
@@ -5050,8 +5075,8 @@ class _Strategy:
                 )
 
         # Create a message to send to Discord (round the values to 2 decimal places)
-        cash_str = f"{cash:,.2f}" if cash is not None else "N/A"
-        portfolio_value_str = f"{portfolio_value:,.2f}" if portfolio_value is not None else "N/A"
+        cash_str = f"{float(cash):,.2f}" if cash is not None else "N/A"
+        portfolio_value_str = f"{float(portfolio_value):,.2f}" if portfolio_value is not None else "N/A"
         message = f"""
                 **Update for {self._name}**
                 **Account Value:** ${portfolio_value_str}
@@ -5095,26 +5120,31 @@ class _Strategy:
             # Log that we are not sending the account summary to Discord
             return
 
-        # Log that we are sending the account summary to Discord
-        self.logger.info("Sending account summary to Discord")
+        try:
+            # Log that we are sending the account summary to Discord
+            self.logger.info("Sending account summary to Discord")
 
-        # Get the current portfolio value
-        portfolio_value = self.get_portfolio_value()
+            # Get the current portfolio value
+            portfolio_value = self.get_portfolio_value()
 
-        # Get the current cash
-        cash = self.get_cash()
+            # Get the current cash
+            cash = self.get_cash()
 
-        # # Get the datetime
-        now = pd.Timestamp(datetime.datetime.now()).tz_localize(_default_pytz())
+            # Get the datetime
+            now = pd.Timestamp(datetime.datetime.now()).tz_localize(_default_pytz())
 
-        # Get the returns
-        returns_text, stats_df = self.calculate_returns()
+            # Get the returns
+            returns_text, stats_df = self.calculate_returns()
 
-        # Send a spark chart to Discord
-        self.send_spark_chart_to_discord(stats_df, portfolio_value, now)
+            # Send a spark chart to Discord
+            self.send_spark_chart_to_discord(stats_df, portfolio_value, now)
 
-        # Send the results text to Discord
-        self.send_result_text_to_discord(returns_text, portfolio_value, cash)
+            # Send the results text to Discord
+            self.send_result_text_to_discord(returns_text, portfolio_value, cash)
+        except Exception as exc:
+            # Discord summary reporting must never crash a live trading iteration.
+            # Log only the exception type so transport errors never expose webhook URLs or tokens.
+            self.logger.warning(f"Failed to send account summary to Discord ({type(exc).__name__}).")
 
     def get_stats_from_database(self, stats_table_name, retries=5, delay=5):
         from sqlalchemy.exc import OperationalError
@@ -5714,12 +5744,25 @@ class _Strategy:
         stats_df["strategy_id"] = self.strategy_id
 
         # Index should be a uuid, fill the index with uuids
-        stats_df.loc[pd.isna(stats_df["id"]), "id"] = [
-            str(_uuid4()) for _ in range(len(stats_df.loc[pd.isna(stats_df["id"])]))
-        ]
+        if "id" not in stats_df.columns:
+            stats_df["id"] = [str(_uuid4()) for _ in range(len(stats_df))]
+        else:
+            stats_df.loc[pd.isna(stats_df["id"]), "id"] = [
+                str(_uuid4()) for _ in range(len(stats_df.loc[pd.isna(stats_df["id"])]))
+            ]
 
         # Set id as the index
         stats_df = stats_df.set_index("id")
+
+        def _safe_return_and_delta(current_val, base_val):
+            try:
+                cur_f = float(current_val)
+                base_f = float(base_val)
+            except (TypeError, ValueError):
+                return None, None, None
+            if not (math.isfinite(cur_f) and math.isfinite(base_f)) or base_f == 0.0:
+                return None, None, None
+            return ((cur_f / base_f) - 1.0) * 100.0, cur_f - base_f, base_f
 
         # Check that the stats dataframe has at least 1 row and contains the portfolio_value column
         if stats_df.shape[0] > 0 and "portfolio_value" in stats_df.columns:
@@ -5741,11 +5784,12 @@ class _Strategy:
             if stats_past_24_hours.shape[0] > 0:
                 # Get the portfolio value 24 hours ago
                 portfolio_value_24_hours_ago = stats_past_24_hours.iloc[0]["portfolio_value"]
-                if float(portfolio_value_24_hours_ago) != 0.0:
-                    # Calculate the return over the past 24 hours
-                    return_24_hours = ((portfolio_value / portfolio_value_24_hours_ago) - 1) * 100
+                return_24_hours, delta_24_hours, _ = _safe_return_and_delta(
+                    portfolio_value, portfolio_value_24_hours_ago
+                )
+                if return_24_hours is not None:
                     # Add the return to the results
-                    results_text += f"**24 hour Return:** {return_24_hours:,.2f}% (${(portfolio_value - portfolio_value_24_hours_ago):,.2f} change)\n"
+                    results_text += f"**24 hour Return:** {return_24_hours:,.2f}% (${delta_24_hours:,.2f} change)\n"
 
             # Add results for the past 7 days
             # Get the datetime 7 days ago
@@ -5758,12 +5802,12 @@ class _Strategy:
                 if stats_past_7_days.shape[0] > 0:
                     # Get the portfolio value 7 days ago
                     portfolio_value_7_days_ago = stats_past_7_days.iloc[0]["portfolio_value"]
-                    return_7_days = None
-                    if float(portfolio_value_7_days_ago) != 0.0:
-                        # Calculate the return over the past 7 days
-                        return_7_days = ((portfolio_value / portfolio_value_7_days_ago) - 1) * 100
+                    return_7_days, delta_7_days, _ = _safe_return_and_delta(
+                        portfolio_value, portfolio_value_7_days_ago
+                    )
+                    if return_7_days is not None:
                         # Add the return to the results
-                        results_text += f"**7 day Return:** {return_7_days:,.2f}% (${(portfolio_value - portfolio_value_7_days_ago):,.2f} change)\n"
+                        results_text += f"**7 day Return:** {return_7_days:,.2f}% (${delta_7_days:,.2f} change)\n"
 
                     # If we are up more than pct_up_threshold over the past 7 days, send a message to Discord
                     PERCENT_UP_THRESHOLD = 3
@@ -5791,11 +5835,12 @@ class _Strategy:
                 if stats_past_30_days.shape[0] > 0:
                     # Get the portfolio value 30 days ago
                     portfolio_value_30_days_ago = stats_past_30_days.iloc[0]["portfolio_value"]
-                    if float(portfolio_value_30_days_ago) != 0.0:
-                        # Calculate the return over the past 30 days
-                        return_30_days = ((portfolio_value / portfolio_value_30_days_ago) - 1) * 100
+                    return_30_days, delta_30_days, _ = _safe_return_and_delta(
+                        portfolio_value, portfolio_value_30_days_ago
+                    )
+                    if return_30_days is not None:
                         # Add the return to the results
-                        results_text += f"**30 day Return:** {return_30_days:,.2f}% (${(portfolio_value - portfolio_value_30_days_ago):,.2f} change)\n"
+                        results_text += f"**30 day Return:** {return_30_days:,.2f}% (${delta_30_days:,.2f} change)\n"
 
             # Get inception date
             inception_date = stats_df["datetime"].min()
@@ -5806,10 +5851,12 @@ class _Strategy:
             # Add results since inception
             # Get the portfolio value at inception
             portfolio_value_inception = stats_df.iloc[0]["portfolio_value"]
-            # Calculate the return since inception
-            return_since_inception = ((portfolio_value / portfolio_value_inception) - 1) * 100
-            # Add the return to the results
-            results_text += f"**Since Inception ({inception_date_text}):** {return_since_inception:,.2f}% (started at ${portfolio_value_inception:,.2f}, now ${portfolio_value - portfolio_value_inception:,.2f} change)\n"
+            return_since_inception, delta_inception, base_inception = _safe_return_and_delta(
+                portfolio_value, portfolio_value_inception
+            )
+            if return_since_inception is not None:
+                # Add the return to the results
+                results_text += f"**Since Inception ({inception_date_text}):** {return_since_inception:,.2f}% (started at ${base_inception:,.2f}, now ${delta_inception:,.2f} change)\n"
 
             return results_text, stats_df
 

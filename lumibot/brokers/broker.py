@@ -2656,7 +2656,7 @@ class Broker(ABC):
             # Add the order to the already existing position
             position.add_order(order)
 
-        if "crypto" == order.asset.asset_type:
+        if order.asset and "crypto" == order.asset.asset_type:
             self._process_crypto_quote(order, quantity, price)
 
         return order, position
@@ -2705,9 +2705,10 @@ class Broker(ABC):
         price_value = 0.0 if price is None else float(price)
         quantity_value = 0.0 if quantity is None else float(quantity)
 
+        asset_symbol = getattr(getattr(order, "asset", None), "symbol", None) or "unknown asset"
         self.logger.info(
             colored(
-                f"{lifecycle_label}: {order.side} {quantity_value} of {order.asset.symbol} at {price_value:,.8f} USD per share",
+                f"{lifecycle_label}: {order.side} {quantity_value} of {asset_symbol} at {price_value:,.8f} USD per share",
                 color="green",
             )
         )
@@ -4602,7 +4603,7 @@ class Broker(ABC):
 
         payload = dict(order=order)
         subscriber = self._resolve_subscriber(order.strategy)
-        if subscriber and not self.IS_BACKTESTING_BROKER and self.order_is_foreign_to_local_strategy(order, subscriber.name):
+        if subscriber and not self.IS_BACKTESTING_BROKER and self.order_is_foreign_to_local_strategy(order, getattr(subscriber, "name", None)):
             self._record_foreign_callback()
             return
         if subscriber:
@@ -4627,7 +4628,7 @@ class Broker(ABC):
 
         payload = dict(order=order)
         subscriber = self._resolve_subscriber(order.strategy)
-        if subscriber and not self.IS_BACKTESTING_BROKER and self.order_is_foreign_to_local_strategy(order, subscriber.name):
+        if subscriber and not self.IS_BACKTESTING_BROKER and self.order_is_foreign_to_local_strategy(order, getattr(subscriber, "name", None)):
             self._record_foreign_callback()
             return
         if subscriber:

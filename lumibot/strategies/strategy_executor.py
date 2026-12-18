@@ -719,9 +719,13 @@ class StrategyExecutor(Thread):
                 else:
                     cash_balance = broker_balances[0]
                     portfolio_value = broker_balances[2]
-                    self.strategy._set_cash_position(cash_balance)
-                    self.strategy.portfolio_value = portfolio_value
-                    self.strategy.logger.debug(f"Got Cash Balance: ${cash_balance:.2f}, Portfolio: ${portfolio_value:.2f}")
+                    if cash_balance is not None:
+                        self.strategy._set_cash_position(cash_balance)
+                    if portfolio_value is not None:
+                        self.strategy.portfolio_value = portfolio_value
+                    cash_str = f"${float(cash_balance):.2f}" if cash_balance is not None else "N/A"
+                    portfolio_str = f"${float(portfolio_value):.2f}" if portfolio_value is not None else "N/A"
+                    self.strategy.logger.debug(f"Got Cash Balance: {cash_str}, Portfolio: {portfolio_str}")
 
 
                 held_trades_len = len(self.broker._held_trades)
@@ -1844,7 +1848,12 @@ class StrategyExecutor(Thread):
                 self.strategy._dump_stats()
 
             if self.strategy.broker is not None and hasattr(self.strategy.broker, '_close_connection'):
-                self.strategy.broker._close_connection()
+                try:
+                    self.strategy.broker._close_connection()
+                except Exception as exc:
+                    strategy_logger = getattr(self.strategy, "logger", None)
+                    if strategy_logger is not None:
+                        strategy_logger.warning(f"Error closing broker connection during graceful exit: {exc}")
 
             # Stop and cleanup check_queue thread
             self.check_queue_stop_event.set()
@@ -2244,8 +2253,11 @@ class StrategyExecutor(Thread):
 
             # Start at the market open time
             else:
-                # Get the market hours for the strategy
-                open_time_this_day = self.broker.utc_to_local(self.broker.market_hours(close=False, next=False))
+                # Get the market hours for the strategy and add 5 seconds with proper rollover
+                # so we don't start trading before market open or emit second >= 60.
+                open_time_this_day = self.broker.utc_to_local(
+                    self.broker.market_hours(close=False, next=False)
+                ) + timedelta(seconds=5)
 
                 # Get the hour
                 hour = open_time_this_day.hour
@@ -2253,8 +2265,8 @@ class StrategyExecutor(Thread):
                 # Get the minute
                 minute = open_time_this_day.minute
 
-                # Add 5 seconds to make sure we don't start trading before the market opens
-                second = open_time_this_day.second + 5
+                # Get the second
+                second = open_time_this_day.second
 
                 # Hour with 0 in front if less than 10
                 kwargs["hour"] = f"0{hour}" if hour < 10 else str(hour)
@@ -2714,7 +2726,10 @@ class StrategyExecutor(Thread):
                 if should_send_cloud_update:
                     time_since_last = "never" if not hasattr(self, '_last_updated_cloud') else str(datetime.now() - self._last_updated_cloud)
                     self.strategy.logger.debug(f"Sending cloud update (last update: {time_since_last} ago)")
-                    self.strategy.send_update_to_cloud()
+                    try:
+                        self.strategy.send_update_to_cloud()
+                    except Exception as exc:
+                        self.strategy.logger.warning(f"Could not send periodic cloud update: {exc}")
                     self._last_updated_cloud = datetime.now()
 
                 # Get the current jobs from the scheduler (may be None if gracefully exited previously)

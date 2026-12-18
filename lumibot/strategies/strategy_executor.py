@@ -2008,39 +2008,90 @@ class StrategyExecutor(Thread):
         except Exception:
             portfolio_value = 0.0
 
-        # Calculate the value of the position
-        order_value = price * float(quantity)
+        try:
+            price_value = float(price) if price is not None else 0.0
+            quantity_value = float(quantity) if quantity is not None else 0.0
+            multiplier_value = float(multiplier) if multiplier is not None else 1.0
 
-        # If option, multiply % of portfolio by multiplier
-        if order.asset.asset_type == Asset.AssetType.OPTION:
-            order_value = order_value * multiplier
+            order_asset = getattr(order, "asset", None)
+            child_orders = getattr(order, "child_orders", None) or []
+            is_multileg = getattr(order, "order_class", None) == Order.OrderClass.MULTILEG
 
-        # Calculate the percent of the portfolio that this position represents
-        percent_of_portfolio = (order_value / portfolio_value) if portfolio_value else 0.0
+            # Calculate the value of the position
+            order_value = price_value * quantity_value
 
-        # Capitalize the side
-        side = order.side.capitalize()
+            # If option (or a multileg option package whose parent asset is the underlying stock),
+            # multiply by the option contract multiplier.
+            if getattr(order_asset, "asset_type", None) == Asset.AssetType.OPTION:
+                order_value = order_value * multiplier_value
+            elif is_multileg and child_orders:
+                option_children = [
+                    child
+                    for child in child_orders
+                    if getattr(getattr(child, "asset", None), "asset_type", None) == Asset.AssetType.OPTION
+                ]
+                if option_children:
+                    effective_multiplier = (
+                        multiplier_value
+                        if multiplier_value != 1.0
+                        else float(getattr(option_children[0].asset, "multiplier", None) or 100.0)
+                    )
+                    order_value = order_value * effective_multiplier
 
-        # Check if we are buying or selling
-        if order.is_buy_order():
-            emoji = "🟢📈 "
-        else:
-            emoji = "🔴📉 "
+            # Calculate the percent of the portfolio that this position represents
+            percent_of_portfolio = (order_value / portfolio_value) if portfolio_value else 0.0
 
-        # Create a message to send to Discord
-        message = f"""
-                {emoji} {side} {quantity:,.2f} {position.asset} @ ${price:,.2f} ({percent_of_portfolio:,.0%} of the account)
+            # Capitalize the side safely (multileg or broker-synthesized parent orders may omit side)
+            raw_side = getattr(order, "side", None)
+            side_value = getattr(raw_side, "value", raw_side)
+            side = str(side_value).capitalize() if side_value else "Filled"
+
+            # Check if we are buying or selling
+            is_buy_fn = getattr(order, "is_buy_order", None)
+            if callable(is_buy_fn) and is_buy_fn():
+                emoji = "🟢📈 "
+            else:
+                emoji = "🔴📉 "
+
+            # Multileg parent fills intentionally pass position=None from Broker._process_filled_order
+            # because legs map to multiple positions rather than a single Position object.
+            position_asset = getattr(position, "asset", None) if position is not None else None
+            if position_asset is not None:
+                asset_label = str(position_asset)
+            elif order_asset is not None:
+                asset_label = (
+                    f"{order_asset} multileg ({len(child_orders)} legs)"
+                    if (is_multileg and child_orders)
+                    else str(order_asset)
+                )
+            elif is_multileg and child_orders:
+                asset_label = f"multileg ({len(child_orders)} legs)"
+            else:
+                asset_label = "unknown asset"
+
+            # Create a message to send to Discord
+            message = f"""
+                {emoji} {side} {quantity_value:,.2f} {asset_label} @ ${price_value:,.2f} ({percent_of_portfolio:,.0%} of the account)
                 Trade Total = ${order_value:,.2f}
                 Account Value = ${portfolio_value:,.0f}
                 """
 
-        # Check if we should hide trades
-        if self.strategy.hide_trades:
-            message = f"Trade executed but hidden due to hide_trades setting. Account Value = ${portfolio_value:,.0f}"
-            self.strategy.send_discord_message(message, silent=False)
-        else:
-            # Send the message to Discord
-            self.strategy.send_discord_message(message, silent=False)
+            # Check if we should hide trades
+            if self.strategy.hide_trades:
+                message = f"Trade executed but hidden due to hide_trades setting. Account Value = ${portfolio_value:,.0f}"
+                self.strategy.send_discord_message(message, silent=False)
+            else:
+                # Send the message to Discord
+                self.strategy.send_discord_message(message, silent=False)
+        except Exception as exc:
+            # Live notification formatting or Discord delivery must never crash a strategy
+            # after a fill or skip `_filled_order_callback`.
+            strategy_logger = getattr(self.strategy, "logger", None)
+            if strategy_logger is not None:
+                strategy_logger.warning(
+                    f"Failed to send filled-order notification for order {getattr(order, 'identifier', None)}: {exc}",
+                    exc_info=True,
+                )
 
         # Let our listener know that an order has been filled (set in the callback)
         if hasattr(self.strategy, "_filled_order_callback") and callable(self.strategy._filled_order_callback):

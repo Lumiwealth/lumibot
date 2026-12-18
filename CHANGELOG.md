@@ -1,6 +1,10 @@
 # Changelog
 
-## 4.6.132 - Unreleased
+## 4.6.132 - 2026-12-18
+
+### Fixed
+- **Live Multileg Fill Notification Crash (`StrategyExecutor._on_filled_order`):** Fixed an unhandled `AttributeError: 'NoneType' object has no attribute 'asset'` crash on live `Order.OrderClass.MULTILEG` fills where `Broker._process_filled_order` intentionally passes `position=None` because legs map to multiple positions. Live fill notifications now fall back cleanly to `order.asset` / multileg leg count, apply the option multiplier from option child legs when the multileg parent asset is the underlying stock, safely handle `None`/`Decimal` price, quantity, multiplier, and side values, and isolate notification formatting or Discord delivery errors so they can never crash a live strategy or skip `_filled_order_callback`.
+- **Multileg `SMART_LIMIT` Submission Log (`OptionsHelper.execute_orders`):** Logged `"Submitting multileg SMART_LIMIT orders."` (or `"Submitting multileg limit orders."` for explicit limit legs) instead of `"Submitting orders without a limit price."` when orders already carry `smart_limit` or `limit_price` without a `limit_type` argument.
 
 ## 4.6.131 - 2026-12-17
 

@@ -4377,7 +4377,18 @@ class OptionsHelper:
                 price=abs(limit_price)
             )
         else:
-            self.strategy.log_message("Submitting orders without a limit price.", color="blue")
+            has_smart_limit = any(
+                getattr(order, "smart_limit", None) is not None
+                or getattr(order, "order_type", None) == Order.OrderType.SMART_LIMIT
+                for order in validated_orders
+            )
+            has_limit_price = any(getattr(order, "limit_price", None) is not None for order in validated_orders)
+            if has_smart_limit:
+                self.strategy.log_message("Submitting multileg SMART_LIMIT orders.", color="blue")
+            elif has_limit_price:
+                self.strategy.log_message("Submitting multileg limit orders.", color="blue")
+            else:
+                self.strategy.log_message("Submitting orders without a limit price.", color="blue")
             self.strategy.submit_orders(validated_orders, is_multileg=True)
         return True
 

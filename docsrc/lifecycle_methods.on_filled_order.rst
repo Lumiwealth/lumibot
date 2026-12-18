@@ -20,7 +20,7 @@ share the same cumulative idempotency state with this full-fill callback.
 
 Parameters:
 
-position (Position): The updated position object related to the order symbol. If the strategy already holds 200 shares of SPY and 300 has just been filled, then position.quantity will be 500 shares otherwise if it is a new position, a new position object will be created and passed to this method.
+position (Optional[Position]): The updated position object related to the order symbol. If the strategy already holds 200 shares of SPY and 300 has just been filled, then position.quantity will be 500 shares; otherwise if it is a new position, a new position object will be created and passed to this method. For ``Order.OrderClass.MULTILEG`` parent fills, ``position`` is ``None`` because the filled package maps to multiple leg positions rather than a single ``Position`` object; guard ``position is not None`` or inspect ``order.asset`` and ``order.child_orders`` when handling multileg fills.
 order (Order): The corresponding order object that has been filled
 price (float): The filled price
 quantity (int): The filled quantity

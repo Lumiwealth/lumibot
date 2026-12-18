@@ -3522,6 +3522,37 @@ class Broker(ABC):
             self._cache_result(self._tracked_orders_filter_cache, filter_key, result)
             return list(result)
 
+    @staticmethod
+    def _checkpoint_bool(value: object, *, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in ("1", "true", "yes", "on"):
+                return True
+            if lowered in ("0", "false", "no", "off"):
+                return False
+            return default
+        return bool(value)
+
+    @staticmethod
+    def _checkpoint_identity_fingerprint(namespace: str, *parts: object) -> str | None:
+        """Return a deterministic, non-secret keyed digest for checkpoint account scoping.
+
+        Used by broker adapters whose API does not expose an explicit account number or
+        account ID so raw key material is never persisted into order checkpoint JSON.
+        """
+        import hashlib
+        import hmac
+
+        cleaned = [str(part).strip() for part in parts if part is not None and str(part).strip()]
+        if not cleaned:
+            return None
+        payload = "\x1f".join([str(namespace).strip().lower(), *cleaned]).encode("utf-8")
+        return hmac.new(b"lumibot-order-checkpoint-account-identity-v1", payload, hashlib.sha256).hexdigest()[:32]
+
     def _order_checkpoint_account_identity(self):
         return getattr(self, "account_number", None)
 

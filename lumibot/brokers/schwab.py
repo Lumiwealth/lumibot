@@ -3779,8 +3779,8 @@ class Schwab(Broker):
             elif side == Order.OrderSide.BUY_TO_COVER:
                 order_builder = equity_buy_to_cover_market(symbol, quantity)
 
-        # Limit orders
-        elif order.order_type == Order.OrderType.LIMIT:
+        # Limit orders (including SMART_LIMIT, which submits/reprices as LIMIT at the broker)
+        elif order.order_type in (Order.OrderType.LIMIT, Order.OrderType.SMART_LIMIT):
             if limit_price is None:
                 logger.error(colored("Limit price is required for limit orders", "red"))
                 return None
@@ -3944,7 +3944,7 @@ class Schwab(Broker):
                 elif not is_buy and not is_opening:
                     order_builder = option_sell_to_close_market(option_symbol, quantity)
 
-            elif order.order_type == Order.OrderType.LIMIT:
+            elif order.order_type in (Order.OrderType.LIMIT, Order.OrderType.SMART_LIMIT):
                 if limit_price is None:
                     logger.error(colored("Limit price is required for limit orders", "red"))
                     return None
@@ -4282,7 +4282,7 @@ class Schwab(Broker):
             # Set order type
             if order.order_type == Order.OrderType.MARKET:
                 order_spec["orderType"] = "MARKET"
-            elif order.order_type == Order.OrderType.LIMIT:
+            elif order.order_type in (Order.OrderType.LIMIT, Order.OrderType.SMART_LIMIT):
                 order_spec["orderType"] = "LIMIT"
                 order_spec["price"] = float(order.limit_price)
             elif order.order_type == Order.OrderType.STOP:

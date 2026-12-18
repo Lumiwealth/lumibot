@@ -697,6 +697,20 @@ class Tradier(Broker):
         self._telemetry_events_dispatched_total = 0
         self._telemetry_orders_seen_max = 0
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for Tradier order checkpoints across restarts."""
+        account_number = getattr(self, "_tradier_account_number", None) or getattr(self, "account_number", None)
+        if not isinstance(account_number, (str, int)) or not str(account_number).strip():
+            return None
+        is_paper = self._checkpoint_bool(
+            getattr(self, "_tradier_paper", getattr(self, "is_paper", False)),
+            default=False,
+        )
+        return {
+            "account_number": str(account_number).strip(),
+            "environment": "paper" if is_paper else "live",
+        }
+
     def _safe_stream_dispatch(self, event, **kwargs):
         """Dispatch an event to the stream if it exists.
 
@@ -883,6 +897,9 @@ class Tradier(Broker):
             price=price,
             tag=tag,
         )
+        err_detail = self._validate_tradier_order_response(order_response)
+        if err_detail is not None:
+            raise LumibotBrokerAPIError(err_detail)
 
         # Each leg uses a different option asset, just use the base symbol. This matches later Tradier API response.
         parent_asset = Asset(
@@ -909,6 +926,42 @@ class Tradier(Broker):
         self._unprocessed_orders.append(parent_order)
         self._safe_stream_dispatch(self.NEW_ORDER, order=parent_order)
         return parent_order
+
+    @staticmethod
+    def _validate_tradier_order_response(order_response) -> str | None:
+        """Return an error message if Tradier returned an error payload or missing/null order id."""
+        if not isinstance(order_response, dict):
+            return f"Tradier returned invalid order response: {order_response!r}"
+        raw_errors = order_response.get("errors") or order_response.get("error")
+        if raw_errors:
+            if isinstance(raw_errors, dict) and "error" in raw_errors:
+                raw_errors = raw_errors["error"]
+            if isinstance(raw_errors, list):
+                raw_errors = " | ".join(str(item) for item in raw_errors)
+            return f"Tradier rejected order: {raw_errors}"
+        raw_status = str(order_response.get("status") or "").strip().lower()
+        if raw_status in ("error", "rejected"):
+            reason = (
+                order_response.get("reason")
+                or order_response.get("reason_description")
+                or order_response.get("message")
+                or order_response
+            )
+            return f"Tradier order {raw_status}: {reason}"
+        broker_id = order_response.get("id")
+        if broker_id is None or str(broker_id).strip() in ("", "null", "None"):
+            return f"Tradier returned no broker order ID: {order_response!r}"
+        return None
+
+    def _fail_order_submission(self, order: Order, err_text: str, raw_response=None) -> Order:
+        """Synchronously mark an order ERROR so callers never observe a stuck 'unprocessed' state."""
+        if isinstance(raw_response, dict):
+            order.update_raw(raw_response)
+        order.set_error(LumibotBrokerAPIError(err_text))
+        order.status = Order.OrderStatus.ERROR
+        msg = colored(f"Error submitting order {order}: {err_text}", color="red")
+        self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=msg)
+        return order
 
     def _submit_order(self, order: Order):
         """
@@ -1004,19 +1057,14 @@ class Tradier(Broker):
                     legs.append(leg)
 
                 # Place the Advanced order
-                try:
-                    # Tradier calls parent Bracket orders an OTOCO. OCO/OTO names still match
-                    tradier_class = 'otoco' if order.order_class == Order.OrderClass.BRACKET else order.order_class
-                    order_response = self.tradier.orders.advanced_order(
-                        duration=order.time_in_force,
-                        order_class=tradier_class,
-                        legs=legs,
-                        tag=tag,
-                    )
-                except _get_tradier_api_error_class() as e:
-                    msg = colored(f"Error submitting order {order}: {e}", color="red")
-                    self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=msg)
-                    return None
+                # Tradier calls parent Bracket orders an OTOCO. OCO/OTO names still match
+                tradier_class = 'otoco' if order.order_class == Order.OrderClass.BRACKET else order.order_class
+                order_response = self.tradier.orders.advanced_order(
+                    duration=order.time_in_force,
+                    order_class=tradier_class,
+                    legs=legs,
+                    tag=tag,
+                )
 
             elif order.asset is not None and order.asset.asset_type == Asset.AssetType.STOCK:
                 symbol = self._normalize_symbol_for_broker(order.asset.symbol, asset_type=order.asset.asset_type)
@@ -1041,8 +1089,7 @@ class Tradier(Broker):
                 )
 
                 if not tradier_side or not option_symbol:
-                    logger.error(f"Unable to parse order {order} for Tradier.")
-                    return None
+                    return self._fail_order_submission(order, f"Unable to parse order {order} for Tradier.")
 
                 order_response = self.tradier.orders.order_option(
                     stock_symbol,
@@ -1056,9 +1103,11 @@ class Tradier(Broker):
                     tag=tag,
                 )
             else:
-                # Log the error and return None
-                logger.error(f"Asset {order.asset} not supported by Tradier.")
-                return None
+                return self._fail_order_submission(order, f"Asset {order.asset} not supported by Tradier.")
+
+            err_detail = self._validate_tradier_order_response(order_response)
+            if err_detail is not None:
+                return self._fail_order_submission(order, err_detail, raw_response=order_response)
 
             order.identifier = order_response["id"]
             order.status = Order.OrderStatus.SUBMITTED
@@ -1067,8 +1116,9 @@ class Tradier(Broker):
             self._safe_stream_dispatch(self.NEW_ORDER, order=order)
 
         except _get_tradier_api_error_class() as e:
-            msg = colored(f"Error submitting order {order}: {e}", color="red")
-            self._safe_stream_dispatch(self.ERROR_ORDER, order=order, error_msg=msg)
+            return self._fail_order_submission(order, str(e))
+        except (KeyError, TypeError, ValueError) as e:
+            return self._fail_order_submission(order, f"Tradier returned invalid order response: {e}")
 
         return order
 

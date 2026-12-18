@@ -93,6 +93,29 @@ class MetaMask(Broker):
         )
         self.market = config.get("MARKET") or os.environ.get("MARKET") or "24/7"
 
+    def _order_checkpoint_account_identity(self):
+        """Stable non-secret wallet binding for MetaMask order checkpoints across restarts."""
+        client = getattr(self, "client", None)
+        cfg = getattr(client, "config", None)
+        if not isinstance(cfg, dict):
+            cfg = getattr(self, "config", None)
+        if not isinstance(cfg, dict):
+            cfg = {}
+        wallet = cfg.get("WALLET_ADDRESS")
+        network = getattr(client, "network", None) or cfg.get("NETWORK")
+        if not (isinstance(wallet, str) and wallet.strip() and isinstance(network, str) and network.strip()):
+            return None
+        mode = getattr(self, "mode", None) or cfg.get("MODE", "perp")
+        identity = {
+            "wallet_address": wallet.strip().lower(),
+            "network": network.strip().lower(),
+            "mode": str(mode).strip().lower(),
+        }
+        agent_id = cfg.get("AGENT_ID")
+        if isinstance(agent_id, str) and agent_id.strip():
+            identity["agent_id"] = agent_id.strip()
+        return identity
+
     @property
     def polling_interval(self) -> float:
         return self._poll_interval

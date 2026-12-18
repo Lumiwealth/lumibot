@@ -47,6 +47,8 @@ Trade US stocks, ETFs and options from a LumiBot strategy or AI agent with one o
    Interactive Brokers (legacy TWS) <brokers.interactive_brokers_legacy>
    Tradier <brokers.tradier>
    Webull <brokers.webull>
+   tastytrade <brokers.tastytrade>
+   Public.com <brokers.public>
 
 Frequently asked questions
 --------------------------

@@ -30,6 +30,7 @@ _SUPPORTS_QTY_MODIFY = frozenset({
     "alpaca",
     "schwab",
     "webull",
+    "public",
     "bitunix",
     "projectx",
     "kalshi",
@@ -178,11 +179,12 @@ def test_stateful_order_lifecycle_fuzz_invariants(
                     else round(rng.uniform(92.0, 108.0), 2)
                 )
                 replace_seq += 1
-                new_id = (
-                    f"00000000-0000-0000-0000-{replace_seq:012d}"
-                    if adapter.name == "alpaca"
-                    else f"fuzz-rep-{seed}-{replace_seq}"
-                )
+                if adapter.name == "alpaca":
+                    new_id = f"00000000-0000-0000-0000-{replace_seq:012d}"
+                elif adapter.name == "tastytrade":
+                    new_id = f"{seed}{replace_seq:04d}"
+                else:
+                    new_id = f"fuzz-rep-{seed}-{replace_seq}"
                 adapter.setup_replace_response(ctx, order, new_limit_price=new_px, new_identifier=new_id)
                 before_mod = adapter.count_modify_calls(ctx)
                 modify_kwargs = {"limit_price": new_px}

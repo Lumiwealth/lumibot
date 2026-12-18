@@ -110,6 +110,28 @@ class InteractiveBrokers(Broker):
 
         self.start_ib()
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for Interactive Brokers TWS/Gateway order checkpoints."""
+        account_id = getattr(self, "subaccount", None) or getattr(self, "account_number", None)
+        if not account_id:
+            ib_app = getattr(self, "ib", None)
+            accounts = getattr(ib_app, "accounts", None)
+            if isinstance(accounts, list):
+                unique_accounts = {
+                    str(row.get("Account")).strip()
+                    for row in accounts
+                    if isinstance(row, dict) and row.get("Account") and str(row.get("Account")).strip()
+                }
+                if len(unique_accounts) == 1:
+                    account_id = next(iter(unique_accounts))
+        if not isinstance(account_id, (str, int)) or not str(account_id).strip():
+            return None
+        identity = {"account_id": str(account_id).strip()}
+        socket_port = getattr(self, "socket_port", None)
+        if isinstance(socket_port, int):
+            identity["socket_port"] = socket_port
+        return identity
+
     def start_ib(self):
         # Connect to interactive brokers.
         if not self.ib:

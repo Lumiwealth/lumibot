@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.6.131 - 2026-12-17
+
+### Added
+- **tastytrade Broker & Data Source (`lumibot.brokers.Tastytrade`, `lumibot.data_sources.TastytradeData`):** Full OAuth2 production and Certification Sandbox integration supporting equities, options, multi-leg spreads, futures, DXLink quotes/chains/bars, native `OCO`/`OTO`/`OTOCO` complex orders, `SMART_LIMIT` repricing, restart successor-ID recovery, and bounded live-routing `422 cannot_update_order` retries on in-flight cancels and deterministic replaces (verified 8/8 live during US regular trading hours on Certification Sandbox).
+- **Public.com Broker & Data Source (`lumibot.brokers.Public`, `lumibot.data_sources.PublicData`):** Zero-SDK-bloat direct REST integration for equities, options, multi-leg option packages, crypto, native `BRACKET`/`OTO`/`OCO` orders, extended/24h sessions, 30-day order history fallback, and strict refusal of `PAPER=True` (since Public.com does not offer a paper sandbox).
+- **Universal 12-Invariant x 16-Broker Conformance Suite:** Enrolled `tastytrade` and `public` alongside all 14 existing broker adapters (`16` total) with `429` rate-limit, `SMART_LIMIT`, and native `OCO`/`OTO`/`BRACKET` lifecycle invariants plus multi-seed stateful order-lifecycle fuzzing.
+
+### Fixed
+- **Live Market-Hours In-Flight Routing Resilience (tastytrade & Webull):** Bounded retries for live-routing `422 cannot_update_order` (tastytrade) and `417 OPENAPI_ORDER_CAN_NOT_BE_CANCEL_FOR_PENDING_*` / `OPENAPI_ORDER_CAN_NOT_BE_REPLACE_FOR_PENDING_*` / in-flight bracket cancel (Webull), while strictly never retrying uncertain 5xx/timeout write calls.
+- **Webull Option Chain Live-Tick Cache (`WebullData.get_chains`):** Preserved warm TTL cache hits for `strike_window_pct` across live penny price ticks (eliminating ~14s live-market chain refetches on every quote tick while still refreshing cleanly on large underlying moves).
+- **Bitunix, CCXT/Mode Trade, Alpaca Replace & Tradier Hardening:** Fixed Bitunix `_modify_order` signature/qty mismatch, `cancel_order` payload formatting & error raising, `BitunixData` `CRYPTO_FUTURE` symbol doubling, cold leverage reset, and hedge-mode close legs; hardened CCXT order sizing & capability truthfulness, Alpaca order replacement, and Tradier error paths.
+- **Core `Asset` & Schwab `SMART_LIMIT`:** Fixed `Asset` futures-option dictionary key collision across distinct futures months and mapped `OrderType.SMART_LIMIT` cleanly in Schwab and Public.
+- **Cross-Broker Stable Order Checkpoint Account Identity:** All live broker adapters now provide a stable, non-secret account identity from `_order_checkpoint_account_identity()` (explicit account/wallet ID + environment on Alpaca, Tradier, Schwab, Tastytrade, Public, Webull, ProjectX, Tradovate, Interactive Brokers REST/TWS, MetaMask, and Polymarket; domain-separated HMAC-SHA256 `key_fingerprint` with zero raw credential leakage on API-key-scoped brokers such as Bitunix, CCXT, and Kalshi), eliminating `"Order checkpoint not restored automatically: no stable account identity"` warnings across restarts and scheduled runs. Also fixed `Kalshi._process_broker_synced_order()` to safely restore checkpointed orders whose `raw_broker_payload` was pruned during serialization while preserving saved `_kalshi` fill ledgers.
+
 ## 4.6.130 - 2026-12-16
 
 ### Fixed

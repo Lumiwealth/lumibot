@@ -505,6 +505,33 @@ class Alpaca(Broker):
     def api(self):
         self._api = None
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for order checkpoints across scheduled restarts.
+
+        Alpaca's account id (or account number) does not change between runs, so a
+        checkpoint saved by one run can be restored by the next one on the same
+        account. A failed read returns None (restore is skipped) and is retried later.
+        """
+        cached = getattr(self, "_checkpoint_account_identity", None)
+        if cached is not None:
+            return cached
+        try:
+            account = self.api.get_account()
+        except Exception as exc:
+            logger.debug("Alpaca account identity unavailable for order checkpoint: %s", type(exc).__name__)
+            return None
+        if isinstance(account, dict):
+            account_id = account.get("id") or account.get("account_number")
+        else:
+            account_id = getattr(account, "id", None) or getattr(account, "account_number", None)
+        if not account_id:
+            return None
+        self._checkpoint_account_identity = {
+            "account_id": str(account_id),
+            "environment": "paper" if self.is_paper else "live",
+        }
+        return self._checkpoint_account_identity
+
     def _create_trading_client(self):
         if self._injected_trading_client is not None:
             return self._injected_trading_client
@@ -1684,30 +1711,44 @@ class Alpaca(Broker):
 
             # Try to replace the order on Alpaca, handle APIError for accepted status
             try:
+                old_id = str(order.identifier)
                 replaced = self.api.replace_order_by_id(
                     order_id=order.identifier,
                     order_data=replace_req,
                 )
-                # Alpaca can return a *new* order id when replacing. Keep LumiBot's order object
-                # aligned so SMART_LIMIT can continue repricing/canceling reliably.
-                new_id = getattr(replaced, "id", None)
-                if new_id:
-                    order.identifier = new_id
-                    try:
-                        for child in getattr(order, "child_orders", []) or []:
-                            child.parent_identifier = new_id
-                    except Exception:
-                        pass
-                    try:
-                        order.update_raw(replaced)
-                    except Exception:
-                        pass
+                # Alpaca issues a new replacement order id. Always propagate the
+                # stringified successor id (and preserve the replaced id) so callers
+                # and caches track the live replacement order rather than the dead id.
+                raw_new_id = replaced.get("id") if isinstance(replaced, dict) else getattr(replaced, "id", None)
+                if raw_new_id is not None:
+                    new_id = str(raw_new_id)
+                    if new_id and new_id != old_id:
+                        if not isinstance(getattr(order, "custom_params", None), dict):
+                            order.custom_params = {}
+                        order.custom_params["replaced_order_id"] = old_id
+                    if new_id:
+                        order.identifier = new_id
+                        try:
+                            for child in getattr(order, "child_orders", []) or []:
+                                child.parent_identifier = new_id
+                        except Exception:
+                            pass
+                        try:
+                            order.update_raw(replaced)
+                        except Exception:
+                            pass
+                        if hasattr(self, "_invalidate_order_caches"):
+                            try:
+                                self._invalidate_order_caches()
+                            except Exception:
+                                pass
                 if qty_dec is not None:
                     order.quantity = qty_dec
                 if limit_price is not None and order.order_class != Order.OrderClass.MULTILEG:
                     order.limit_price = limit_price
                 if stop_price is not None:
                     order.stop_price = stop_price
+                return order
             except Exception as e:
                 # If error is "cannot replace order in accepted status", just log and skip
                 if hasattr(e, "args") and e.args and "cannot replace order in accepted status" in str(e.args[0]):

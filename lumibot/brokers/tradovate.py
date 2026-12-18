@@ -150,6 +150,25 @@ class Tradovate(Broker):
         if self._connect_on_init:
             self._ensure_connected()
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for Tradovate order checkpoints across restarts."""
+        account_id = getattr(self, "account_id", None)
+        if account_id is None:
+            try:
+                self._ensure_connected()
+            except Exception as exc:
+                logger.debug("Tradovate account identity unavailable for order checkpoint: %s", type(exc).__name__)
+                return None
+            account_id = getattr(self, "account_id", None)
+        if account_id is None or not str(account_id).strip():
+            return None
+        api_url = str(getattr(self, "trading_api_url", "") or "").lower()
+        environment = "paper" if "demo" in api_url else "live"
+        return {
+            "account_id": str(account_id).strip(),
+            "environment": environment,
+        }
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------

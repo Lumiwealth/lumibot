@@ -52,7 +52,7 @@ def hedged():
     client.get_positions = MagicMock(return_value={"code": 0, "data": [dict(item) for item in BOTH_LEGS]})
     with patch("lumibot.brokers.bitunix.BitUnixClient", return_value=client), patch(
         "lumibot.brokers.bitunix.BitunixData"
-    ), patch("requests.request") as request:
+    ), patch.object(client.session, "request") as request:
         request.return_value.json.return_value = {"code": 0, "data": {"orderId": "test-order"}}
         broker = Bitunix({"API_KEY": "test-key", "API_SECRET": "test-secret"}, connect_stream=False)
         broker._safe_stream_dispatch = MagicMock()

@@ -46,7 +46,7 @@ theta_jar_path = PROJECT_ROOT / "lumibot" / "resources" / "ThetaTerminal.jar"
 
 setuptools.setup(
     name="lumibot",
-    version="4.6.130",
+    version="4.6.131",
     author="Robert Grzesik",
     author_email="rob@botspot.trade",
     description="Python framework for algorithmic trading: backtesting and live deployment for stocks, options, crypto, futures, and forex. Same code for backtest and live trading.",
@@ -135,6 +135,7 @@ setuptools.setup(
         ] + (["resources/ThetaTerminal.jar"] if theta_jar_path.exists() else []),
     },
     extras_require={
+        "tastytrade": ["requests>=2.31", "websockets>=15.0.1"],
         "webull": ["webull-openapi-python-sdk==3.1.0"],
         "metamask": [
             "hyperliquid-python-sdk==0.24.0",

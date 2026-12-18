@@ -19,6 +19,9 @@ class _FakeKalshiClient:
     """In-memory fake matching Kalshi REST v2 prediction-market wire schemas."""
 
     def __init__(self):
+        self.is_demo = True
+        self.base_url = "https://external-api.demo.kalshi.co"
+        self.api_key_id = "conformance-kalshi-key-id"
         self.calls: list[tuple[str, str, Any]] = []
         self.submit_count = 0
         self.cancel_count = 0

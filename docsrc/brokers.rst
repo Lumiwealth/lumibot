@@ -172,6 +172,20 @@ Many brokers trade more than one asset class. In the menu each broker appears un
      - Yes
      -
      -
+   * - :doc:`tastytrade <brokers.tastytrade>`
+     - Yes
+     - Yes
+     - Yes
+     -
+     -
+     -
+   * - :doc:`Public.com <brokers.public>`
+     - Yes
+     - Yes
+     -
+     - Yes
+     -
+     -
 
 Broker setup is easier on `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=brokers&utm_campaign=lumibot&utm_content=broker_setup_text&sample=lumibot_deploy_sample>`_ because the broker connection, strategy runtime, account checks, monitoring, alerts, audit history, and kill-switch controls live in one platform.
 

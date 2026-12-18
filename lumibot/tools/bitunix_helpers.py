@@ -32,7 +32,7 @@ class BitUnixClient:
     def _timestamp(self) -> str:
         return str(int(time.time() * 1000))
 
-    def _sign(self, params: Dict[str, Any], body: Optional[Dict[str, Any]], nonce: str, timestamp: str) -> str:
+    def _sign(self, params: Dict[str, Any], body: Optional[Dict[str, Any] | str], nonce: str, timestamp: str) -> str:
         """
         Generate signature per BitUnix API docs:
         digest = SHA256(nonce + timestamp + apiKey + queryParams + bodyJson)
@@ -40,8 +40,8 @@ class BitUnixClient:
         """
         # Prepare sorted query string: concatenated key and value, sorted by key
         qp = ''.join(f"{k}{params[k]}" for k in sorted(params)) if params else ""
-        # Prepare compact JSON body string without spaces
-        body_str = json.dumps(body, separators=(',', ':'), ensure_ascii=False) if body else ""
+        # Prepare compact JSON body string without spaces; empty dict `{}` serializes as "{}"
+        body_str = self._serialize_body(body)
         # Never log the digest input, digest, sign input, or signature: they contain or are
         # derived from the API key and secret key, and debug logs are shipped to log sinks.
         digest_input = nonce + timestamp + self.api_key + qp + body_str
@@ -52,72 +52,97 @@ class BitUnixClient:
         sign_input = digest + self.secret_key
         return hashlib.sha256(sign_input.encode('utf-8')).hexdigest()
 
-    def _headers(self, params: Dict[str, Any], body: Optional[Dict[str, Any]]) -> Dict[str, str]:
-        nonce     = self._nonce()
+    def _headers(
+        self,
+        params: Dict[str, Any],
+        body: Optional[Dict[str, Any] | str],
+    ) -> Dict[str, str]:
+        nonce = self._nonce()
         timestamp = self._timestamp()
-        sign      = self._sign(params, body, nonce, timestamp)
+        sign = self._sign(params, body, nonce, timestamp)
 
         return {
             **self.DEFAULT_HEADERS,
-            "api-key":   self.api_key,
-            "nonce":     nonce,
+            "api-key": self.api_key,
+            "nonce": nonce,
             "timestamp": timestamp,
-            "sign":      sign,
+            "sign": sign,
         }
+
+    @property
+    def session(self):
+        sess = getattr(self, "_session", None)
+        if sess is None:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            self._session = sess
+        return sess
+
+    @session.setter
+    def session(self, value: Any) -> None:
+        self._session = value
+
+    @staticmethod
+    def _serialize_body(body: Optional[Dict[str, Any] | str]) -> str:
+        if isinstance(body, str):
+            return body
+        if body is None:
+            return ""
+        return json.dumps(body, separators=(",", ":"), ensure_ascii=False)
 
     def _request(
         self,
         method: str,
         endpoint: str,
         params: Optional[Dict[str, Any]] = None,
-        json_body:   Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
     ) -> Any:
         """
         Generic request to BitUnix.
 
         Args:
-            method:   "GET", "POST", etc.
-            endpoint: e.g. "/api/v1/futures/account"
-            params:   Query parameters
-            json_body:     JSON body for POST/PUT
+            method:    "GET", "POST", etc.
+            endpoint:  e.g. "/api/v1/futures/account"
+            params:    Query parameters
+            json_body: JSON body for POST/PUT
         """
         params = params or {}
-        headers = self._headers(params, json_body)
+        method_upper = method.upper()
         url = self.BASE_URL + endpoint
-        import requests
 
-        # Use custom serialization for POST bodies so that the sent JSON matches the signature body exactly
-        if method.upper() == "GET":
-            resp = requests.request(
-                method=method.upper(),
+        if method_upper == "GET":
+            headers = self._headers(params, None)
+            resp = self.session.request(
+                method=method_upper,
                 url=url,
                 headers=headers,
                 params=params,
                 timeout=self.timeout,
             )
         else:
-            # Serialize body without spaces to match signature
-            body_str = json.dumps(json_body, separators=(',', ':'), ensure_ascii=False) if json_body is not None else ""
-            resp = requests.request(
-                method=method.upper(),
+            # Serialize once and pass the exact same string to both signing and HTTP body.
+            body_str = self._serialize_body(json_body)
+            headers = self._headers(params, body_str)
+            resp = self.session.request(
+                method=method_upper,
                 url=url,
                 headers=headers,
                 data=body_str,
                 timeout=self.timeout,
             )
         resp.raise_for_status()
-        # If the business code is non‑zero, emit a debug log with details
-        try:
-            payload = resp.json()
-            if isinstance(payload, dict) and payload.get("code") not in (0, None):
-                logger.debug(
-                    "BitUnix business error %s on %s %s: %s",
-                    payload.get("code"), method.upper(), endpoint, payload
-                )
-        except Exception:
-            # Wasn't JSON or other error – ignore, will be caught by caller if needed
-            pass
-        return resp.json()
+        payload = resp.json()
+        if isinstance(payload, dict) and payload.get("code") not in (0, None):
+            logger.debug(
+                "BitUnix business error %s on %s %s: %s",
+                payload.get("code"), method_upper, endpoint, payload,
+            )
+        return payload
 
     # ——— Example wrappers ———
 
@@ -203,17 +228,48 @@ class BitUnixClient:
             json_body=body,
         )
 
+    @staticmethod
+    def _validate_cancel_response(resp: Any, symbol: str, order_ids: list[str]) -> Dict[str, Any]:
+        if not isinstance(resp, dict) or resp.get("code") != 0:
+            raise RuntimeError(f"Bitunix cancel_orders failed for {symbol} ({order_ids}): {resp}")
+        data = resp.get("data")
+        if isinstance(data, dict):
+            failures = data.get("failureList") or []
+            if failures:
+                wanted = {str(oid) for oid in order_ids}
+                matched = []
+                for item in failures:
+                    if isinstance(item, dict):
+                        failed_id = str(item.get("orderId", ""))
+                        if not wanted or failed_id in wanted:
+                            matched.append(item)
+                    elif str(item) in wanted:
+                        matched.append(item)
+                if matched:
+                    raise RuntimeError(
+                        f"Bitunix cancel_orders rejected {symbol} order(s) {order_ids}: {matched}"
+                    )
+        return resp
+
     def cancel_order(
         self,
         order=None,
+        order_id_pos: Optional[str] = None,
         *,
         order_id: Optional[str] = None,
         symbol: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Cancel a single FUTURES order.
+
+        Accepts ``cancel_order(symbol, order_id)``, ``cancel_order(order_id=..., symbol=...)``,
+        or ``cancel_order(order_obj)``.
         """
-        if order is not None:
+        if isinstance(order, str):
+            symbol = symbol or order
+            if order_id_pos is not None:
+                order_id = order_id or str(order_id_pos)
+        elif order is not None:
             order_id = order_id or getattr(order, "identifier", None) or getattr(order, "id", None)
             symbol = symbol or getattr(order, "symbol", None)
             asset = getattr(order, "asset", None)
@@ -225,11 +281,13 @@ class BitUnixClient:
         if not symbol:
             raise ValueError("BitUnixClient.cancel_order requires a symbol")
 
-        return self._request(
+        order_id_str = str(order_id)
+        resp = self._request(
             method="POST",
             endpoint="/api/v1/futures/trade/cancel_orders",
-            json_body={"symbol": symbol, "orderList": [str(order_id)]},
+            json_body={"symbol": symbol, "orderList": [{"orderId": order_id_str}]},
         )
+        return self._validate_cancel_response(resp, symbol, [order_id_str])
 
     def adjust_position_margin(
         self,
@@ -709,18 +767,24 @@ class BitUnixClient:
             json_body={"orders": orders},
         )
 
-    def cancel_orders(self, order_ids: list[str]) -> Dict[str, Any]:
+    def cancel_orders(self, symbol: str, order_ids: list[str]) -> Dict[str, Any]:
         """
-        Cancel multiple orders by id.
+        Cancel multiple orders for ``symbol`` by id using Bitunix's Futures OpenAPI schema.
 
         Returns:
-            Dict[str, Any]: ``{"code": int, "msg": str, "data": {"cancelled": [...], "failed": [...]}}``
+            Dict[str, Any]: ``{"code": int, "msg": str, "data": {"successList": [...], "failureList": [...]}}``
         """
-        return self._request(
+        if not symbol:
+            raise ValueError("BitUnixClient.cancel_orders requires a symbol")
+        if not order_ids:
+            raise ValueError("BitUnixClient.cancel_orders requires at least one order id")
+        normalized_ids = [str(i) for i in order_ids]
+        resp = self._request(
             method="POST",
             endpoint="/api/v1/futures/trade/cancel_orders",
-            json_body={"orderIds": ",".join(order_ids)},
+            json_body={"symbol": symbol, "orderList": [{"orderId": i} for i in normalized_ids]},
         )
+        return self._validate_cancel_response(resp, symbol, normalized_ids)
 
     def cancel_all_orders(self, symbol: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -735,6 +799,37 @@ class BitUnixClient:
             json_body=({"symbol": symbol} if symbol else {}),
         )
 
+    def get_pending_tpsl_orders(
+        self,
+        symbol: Optional[str] = None,
+        position_id: Optional[str] = None,
+        side: Optional[str] = None,
+        skip: Optional[int] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        List pending TP/SL conditional orders.
+
+        Returns:
+            Dict[str, Any]: ``{"code": int, "msg": str, "data": [...]}``
+        """
+        params: Dict[str, Any] = {}
+        if symbol is not None:
+            params["symbol"] = symbol
+        if position_id is not None:
+            params["positionId"] = position_id
+        if side is not None:
+            params["side"] = side
+        if skip is not None:
+            params["skip"] = skip
+        if limit is not None:
+            params["limit"] = limit
+        return self._request(
+            method="GET",
+            endpoint="/api/v1/futures/tpsl/get_pending_orders",
+            params=params,
+        )
+
     def modify_order(
         self,
         order_id: str,
@@ -742,14 +837,26 @@ class BitUnixClient:
         **changes: Any,
     ) -> Dict[str, Any]:
         """
-        Amend a pending order (price / quantity / TP‑SL).
+        Amend a pending order (price / qty / TP-SL).
 
-        `changes` are the fields allowed by the BitUnix docs.
+        Accepts ``qty`` (and maps ``quantity`` -> ``qty``) formatted as plain fixed-point
+        decimal strings per Bitunix's Futures OpenAPI specification.
 
         Returns:
             Dict[str, Any]: ``{"code": int, "msg": str, "data": {"orderId": str, "status": str}}``
         """
-        body = {"orderId": order_id, "symbol": symbol, **changes}
+        normalized = dict(changes)
+        if "quantity" in normalized:
+            qty_alias = normalized.pop("quantity")
+            if "qty" in normalized and normalized["qty"] is not None and qty_alias is not None:
+                if Decimal(str(normalized["qty"])) != Decimal(str(qty_alias)):
+                    raise ValueError("Conflicting 'qty' and 'quantity' arguments in modify_order")
+            if qty_alias is not None:
+                normalized["qty"] = qty_alias
+        body: Dict[str, Any] = {"orderId": str(order_id), "symbol": symbol, **normalized}
+        for field in ("qty", "price", "tpPrice", "slPrice", "tpOrderPrice", "slOrderPrice"):
+            if field in body and body[field] is not None:
+                body[field] = format(Decimal(str(body[field])), "f")
         return self._request(
             method="POST",
             endpoint="/api/v1/futures/trade/modify_order",

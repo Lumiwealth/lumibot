@@ -2531,21 +2531,33 @@ class StrategyExecutor(Thread):
         min_before_open = timedelta(minutes=self.strategy.minutes_before_opening)
         min_after_close = timedelta(minutes=self.strategy.minutes_after_closing)
 
+        market_close_time = self.broker.market_close_time()
+        market_open_time = self.broker.market_open_time()
+
         # After market closes
-        if (current_datetime >= self.broker.market_close_time() + min_after_close and
-                current_date != self.lifecycle_last_date['after_market_closes']):
+        if (
+            market_close_time is not None
+            and current_datetime >= market_close_time + min_after_close
+            and current_date != self.lifecycle_last_date['after_market_closes']
+        ):
             self._after_market_closes()
             self.lifecycle_last_date['after_market_closes'] = current_date
 
         # Before market closes
-        elif (current_datetime >= self.broker.market_close_time() - min_before_closing and
-                current_date != self.lifecycle_last_date['before_market_closes']):
+        elif (
+            market_close_time is not None
+            and current_datetime >= market_close_time - min_before_closing
+            and current_date != self.lifecycle_last_date['before_market_closes']
+        ):
             self._before_market_closes()
             self.lifecycle_last_date['before_market_closes'] = current_date
 
         # Before market opens
-        elif (current_datetime >= self.broker.market_open_time() - min_before_open and
-                current_date != self.lifecycle_last_date['before_market_opens']):
+        elif (
+            market_open_time is not None
+            and current_datetime >= market_open_time - min_before_open
+            and current_date != self.lifecycle_last_date['before_market_opens']
+        ):
             self._before_market_opens()
             self.lifecycle_last_date['before_market_opens'] = current_date
 

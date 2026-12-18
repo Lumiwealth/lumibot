@@ -923,6 +923,7 @@ class Tradier(Broker):
 
         parent_order.child_orders = orders
         parent_order.update_raw(order_response)  # This marks order as 'transmitted'
+        Broker._mark_local_order_ownership(parent_order)
         self._unprocessed_orders.append(parent_order)
         self._safe_stream_dispatch(self.NEW_ORDER, order=parent_order)
         return parent_order

@@ -1291,6 +1291,8 @@ class Broker(ABC):
             for position in list(self._filled_positions.get_list()):
                 found = False
                 for position_broker in positions_broker:
+                    if position_broker is None:
+                        continue
                     if self._same_position(position_broker, position):
                         found = True
                         break
@@ -1896,11 +1898,15 @@ class Broker(ABC):
                 continue
 
             if order_lumi.is_active():
-                if hasattr(order_lumi, 'created_at') and order_lumi.created_at:
-                    age = datetime.now() - order_lumi.created_at.replace(tzinfo=None)
+                created_at = getattr(order_lumi, "created_at", None)
+                if isinstance(created_at, datetime):
+                    if created_at.tzinfo is not None:
+                        age = datetime.now(timezone.utc) - created_at.astimezone(timezone.utc)
+                    else:
+                        age = datetime.now() - created_at
                     if age < timedelta(seconds=10):
                         logger.debug(
-                            f"Order {order_lumi} (id={order_lumi.identifier}) is only {age.seconds}s old, "
+                            f"Order {order_lumi} (id={order_lumi.identifier}) is only {int(age.total_seconds())}s old, "
                             f"skipping auto-cancel (might be filling)"
                         )
                         continue
@@ -3214,6 +3220,8 @@ class Broker(ABC):
     # =========Positions functions==================
     @staticmethod
     def _same_position(left, right):
+        if left is None or right is None:
+            return False
         # A missing side or id is unknown, not a different leg: a position tracked
         # before its broker reported a side (an earlier fill or snapshot) must be
         # updated in place, keeping its strategy owner, rather than replaced.
@@ -4033,6 +4041,19 @@ class Broker(ABC):
                 return OrderSupport(wanted, " ".join(matching))
         return OrderSupport(ORDER_NATIVE, " ".join(reason for _, reason in results) or f"Held by {name}.")
 
+    @staticmethod
+    def _mark_local_order_ownership(order) -> None:
+        """Mark a locally created/submitted order (and any child legs) as locally owned."""
+        if order is None:
+            return
+        try:
+            order._local_order_ownership = True
+        except Exception:
+            pass
+        for child in getattr(order, "child_orders", None) or ():
+            if child is not None:
+                Broker._mark_local_order_ownership(child)
+
     def _refuse_unsupported_order(self, order) -> bool:
         """Mark an order the broker declares unsupported as an error; True if refused."""
         if self.ORDER_SUPPORT is None and type(self).supports_order is Broker.supports_order:
@@ -4045,6 +4066,7 @@ class Broker(ABC):
             return False
         error = LumibotBrokerAPIError(support.reason)
         logger.error(f"Order refused, nothing was sent: {support.reason}")
+        Broker._mark_local_order_ownership(order)
         order.set_error(error)
         try:
             self._process_trade_event(order, self.ERROR_ORDER, error=error)
@@ -4064,6 +4086,7 @@ class Broker(ABC):
         """
         if order is None:
             raise ValueError("Cannot submit a null order")
+        Broker._mark_local_order_ownership(order)
         if self._refuse_unsupported_order(order):
             return order
         self.resolve_option_order_intent(order)
@@ -4219,6 +4242,7 @@ class Broker(ABC):
         for order in orders:
             if order is None:
                 raise ValueError("Cannot submit a null order")
+            Broker._mark_local_order_ownership(order)
         if not kwargs.get('is_multileg'):
             # Independent orders: refuse only the ones this broker cannot hold.
             refused = [order for order in orders if self._refuse_unsupported_order(order)]
@@ -4229,7 +4253,13 @@ class Broker(ABC):
             self.resolve_option_order_intent(order, additional_active_orders=resolved_orders)
             resolved_orders.append(order)
         if hasattr(self, '_submit_orders'):
-            return self._submit_orders(orders, **kwargs)
+            result = self._submit_orders(orders, **kwargs)
+            if isinstance(result, (list, tuple)):
+                for item in result:
+                    Broker._mark_local_order_ownership(item)
+            elif result is not None:
+                Broker._mark_local_order_ownership(result)
+            return result
         else:
             # Atomic packages must never degrade into independent leg submissions.
             # A partial fill would change the intended risk and can leave an orphan leg.
@@ -4841,10 +4871,21 @@ class Broker(ABC):
             )
             return
 
-        # for fill and partial_fill events, price and filled_quantity must be specified
-        if (type_event in (self.FILLED_ORDER, self.PARTIALLY_FILLED_ORDER) and
-                stored_order.order_class != Order.OrderClass.OCO and
-                (price is None or filled_quantity is None)):
+        # for fill and partial_fill events (including live broker status aliases),
+        # price and filled_quantity must be specified
+        is_fill_or_partial = (
+            type_event in (self.FILLED_ORDER, self.PARTIALLY_FILLED_ORDER)
+            if is_backtesting
+            else (
+                Order.is_equivalent_status(type_event, self.FILLED_ORDER)
+                or Order.is_equivalent_status(type_event, self.PARTIALLY_FILLED_ORDER)
+            )
+        )
+        if (
+            is_fill_or_partial
+            and stored_order.order_class != Order.OrderClass.OCO
+            and (price is None or filled_quantity is None)
+        ):
             raise ValueError(
                 f"""For filled_order and partially_filled_order event,
                 price and filled_quantity must be specified.
@@ -4862,7 +4903,7 @@ class Broker(ABC):
         if price is not None and not isinstance(price, float):
             try:
                 price = float(price)
-            except ValueError:
+            except (TypeError, ValueError):
                 raise ValueError(f"price must be a positive float, received {price} instead") from None
 
         # PERF: Backtesting emits the canonical event types from Broker constants, so we can avoid
@@ -4924,11 +4965,28 @@ class Broker(ABC):
                 if order:
                     self._on_canceled_order(order)
             elif Order.is_equivalent_status(type_event, self.ERROR_ORDER):
-                order = self._process_error_order(stored_order, error or LumibotBrokerAPIError("Unknown order error"))
-                if order:
-                    # Notify subscriber about the error event
-                    subscriber = self._resolve_subscriber(order.strategy)
-                    if subscriber:
+                # Evaluate ownership BEFORE _process_error_order appends to _error_orders;
+                # otherwise an untracked foreign order would look tracked during the check.
+                # Locally submitted/refused orders keep _local_order_ownership=True even
+                # before tracking and even when Order.tag is a custom label (e.g. "entry").
+                subscriber = self._resolve_subscriber(getattr(stored_order, "strategy", None))
+                local_name = getattr(subscriber, "name", None) if subscriber else None
+                order_strategy = getattr(stored_order, "strategy", None)
+                is_verified_local_origin = bool(getattr(stored_order, "_local_order_ownership", False)) and (
+                    not order_strategy or not local_name or order_strategy == local_name
+                )
+                if (
+                    subscriber
+                    and not is_verified_local_origin
+                    and self.order_is_foreign_to_local_strategy(stored_order, local_name)
+                ):
+                    self._record_foreign_callback()
+                else:
+                    order = self._process_error_order(
+                        stored_order,
+                        error or LumibotBrokerAPIError("Unknown order error"),
+                    )
+                    if order and subscriber:
                         payload = dict(order=order, error=error)
                         subscriber.add_event(subscriber.ERROR_ORDER, payload)
             elif Order.is_equivalent_status(type_event, self.MODIFIED_ORDER):

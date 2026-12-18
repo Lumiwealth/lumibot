@@ -667,6 +667,7 @@ class Tastytrade(Broker):
         )
         if external_identifier:
             parent.identifier = str(external_identifier)
+        Broker._mark_local_order_ownership(parent)
 
         body: dict[str, Any] = {
             "time-in-force": tif,

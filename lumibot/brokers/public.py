@@ -477,6 +477,7 @@ class Public(Broker):
         asset_type = str(getattr(getattr(order, "asset", None), "asset_type", "") or "").lower()
         if asset_type in (Asset.AssetType.FUTURE, Asset.AssetType.CONT_FUTURE):
             error = PublicAPIError("order validation", detail=self._NO_FUTURES_REASON, uncertain=False)
+            Broker._mark_local_order_ownership(order)
             order.set_error(error)
             try:
                 self._process_trade_event(order, self.ERROR_ORDER, error=error)
@@ -960,6 +961,7 @@ class Public(Broker):
         )
         custom_key = kwargs.get("client_order_id") or kwargs.get("orderId")
         parent.identifier = ensure_uuid(custom_key or parent.identifier)
+        Broker._mark_local_order_ownership(parent)
 
         expiration = self._build_expiration(parent)
         payload = {

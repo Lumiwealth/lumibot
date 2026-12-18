@@ -530,6 +530,7 @@ class Webull(Broker):
         parent = Order(orders[0].strategy, Asset(orders[0].asset.symbol, asset_type="multileg"),
                        package_quantity, side, order_type="limit", order_class="multileg",
                        child_orders=orders, limit_price=limit, time_in_force=duration, tag=orders[0].tag)
+        Broker._mark_local_order_ownership(parent)
         keys = {(leg.custom_params or {}).get("client_order_id") for leg in orders}
         package_key = kwargs.get("client_order_id") or (keys.pop() if len(keys) == 1 else None)
         if package_key:

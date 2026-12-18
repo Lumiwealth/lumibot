@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.6.134 - 2026-12-18
+
+### Fixed
+- **Live Position Sync Null-Safety (`Broker.sync_positions`, `Broker._same_position`):** Guarded `None` entries returned by `_pull_positions` inside the stale-position pruning loop and `_same_position`, fixing an `AttributeError: 'NoneType' object has no attribute 'asset'` crash whenever a live broker adapter yields an unparseable/`None` position alongside open positions.
+- **Live Missing-Order Age Timezone Bug (`Broker.sync_orders`):** Fixed UTC-aware `order.created_at` age calculation that previously stripped `tzinfo` without converting to local time (causing missing live orders on US-Eastern/west-of-UTC hosts to appear negative-aged and skip broker reconciliation for up to 5 hours).
+- **Live Trade-Event Validation & Foreign Error Isolation (`Broker._process_trade_event`, `Broker.submit_order`, `Public._refuse_unsupported_order`):** Extended `price`/`filled_quantity` validation to live broker status aliases (e.g., `"filled"`, `"partially_filled"`), caught `TypeError` alongside `ValueError` during `price` coercion, evaluated order ownership before tracking `ERROR_ORDER` events so unknown foreign rejections on shared live accounts never reach `on_error_order` or pollute `_error_orders`, and marked locally submitted/refused orders with local ownership so custom `Order.tag` values still receive refusal callbacks.
+- **Live Cloud Telemetry Sanitization & Null-Safety (`_Strategy._send_update_to_cloud`):** Replaced all non-finite floats (`NaN`, `+inf`, `-inf`) recursively across dicts, lists, and tuples with JSON `null` so listeners never reject payloads with HTTP 400 on bare `Infinity`, guarded optional `pos.symbol` in debug logging so missing attributes never drop the positions snapshot, and skipped `None` order/position entries before `to_dict()`.
+- **Live Lifecycle Hook `None` Market-Hours Safety (`StrategyExecutor._handle_lifecycle_methods`):** Guarded `None` return values from `broker.market_open_time()` and `broker.market_close_time()` (e.g., 24/7 crypto markets or holiday calendars) against `TypeError` on `timedelta` arithmetic.
+
+### Added
+- **Live Cloud Telemetry, Broker Sync & Trade-Event Coverage Suite (`tests/test_live_cloud_sync_and_trade_event_coverage.py`):** Added 11 deep live-path and live/backtest parity tests, raising statement coverage across 33 live-critical methods (`1,021` executable statements across `_strategy.py`, `strategy_executor.py`, and `broker.py`) to **94.5%** (`965/1,021`).
+
 ## 4.6.133 - 2026-12-18
 
 ### Fixed

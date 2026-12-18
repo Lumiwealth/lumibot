@@ -357,6 +357,7 @@ class InteractiveBrokers(Broker):
             multileg_order.order_class = OrderLum.OrderClass.MULTILEG
             multileg_order.child_orders = orders
             multileg_order.time_in_force = duration
+            Broker._mark_local_order_ownership(multileg_order)
 
             if kwargs.get("order_type") == "credit" and price is not None:
                 price = -abs(price)

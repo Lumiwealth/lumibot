@@ -879,6 +879,7 @@ class InteractiveBrokersREST(Broker):
                     child_order.parent_identifier = order.identifier
                     order.status=Order.OrderStatus.SUBMITTED
 
+                Broker._mark_local_order_ownership(order)
                 self._unprocessed_orders.append(order)
                 self._safe_stream_dispatch(self.NEW_ORDER, order=order)
                 self._log_order_status(order, "executed", success=True)
@@ -899,6 +900,7 @@ class InteractiveBrokersREST(Broker):
                 order_id = 0
                 for order in orders:
                     order.identifier = response[order_id]["order_id"]
+                    Broker._mark_local_order_ownership(order)
                     self._unprocessed_orders.append(order)
                     self._safe_stream_dispatch(self.NEW_ORDER, order=order)
                     self._log_order_status(order, "executed", success=True)

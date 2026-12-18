@@ -4066,7 +4066,7 @@ class Broker(ABC):
             return False
         error = LumibotBrokerAPIError(support.reason)
         logger.error(f"Order refused, nothing was sent: {support.reason}")
-        self._mark_local_order_ownership(order)
+        Broker._mark_local_order_ownership(order)
         order.set_error(error)
         try:
             self._process_trade_event(order, self.ERROR_ORDER, error=error)
@@ -4086,7 +4086,7 @@ class Broker(ABC):
         """
         if order is None:
             raise ValueError("Cannot submit a null order")
-        self._mark_local_order_ownership(order)
+        Broker._mark_local_order_ownership(order)
         if self._refuse_unsupported_order(order):
             return order
         self.resolve_option_order_intent(order)
@@ -4242,7 +4242,7 @@ class Broker(ABC):
         for order in orders:
             if order is None:
                 raise ValueError("Cannot submit a null order")
-            self._mark_local_order_ownership(order)
+            Broker._mark_local_order_ownership(order)
         if not kwargs.get('is_multileg'):
             # Independent orders: refuse only the ones this broker cannot hold.
             refused = [order for order in orders if self._refuse_unsupported_order(order)]
@@ -4253,7 +4253,13 @@ class Broker(ABC):
             self.resolve_option_order_intent(order, additional_active_orders=resolved_orders)
             resolved_orders.append(order)
         if hasattr(self, '_submit_orders'):
-            return self._submit_orders(orders, **kwargs)
+            result = self._submit_orders(orders, **kwargs)
+            if isinstance(result, (list, tuple)):
+                for item in result:
+                    Broker._mark_local_order_ownership(item)
+            elif result is not None:
+                Broker._mark_local_order_ownership(result)
+            return result
         else:
             # Atomic packages must never degrade into independent leg submissions.
             # A partial fill would change the intended risk and can leave an orphan leg.

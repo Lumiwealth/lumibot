@@ -4617,23 +4617,53 @@ class _Strategy:
             f"orders={len(orders)}, cash_events={len(cash_events)}"
         )
 
-        # Helper function to recursively replace non-finite floats (NaN, +/-Infinity)
-        # so json.dumps always produces strict RFC 8259 JSON accepted by HTTP listeners.
-        def replace_nan(value):
-            if isinstance(value, float) and not math.isfinite(value):
-                return None
-            elif isinstance(value, dict):
-                return {k: replace_nan(v) for k, v in value.items()}
-            elif isinstance(value, (list, tuple)):
-                return [replace_nan(v) for v in value]
-            else:
-                return value
+        # Iteratively replace non-finite floats (NaN, +/-Infinity) across dicts, lists, and tuples
+        # so json.dumps always produces strict RFC 8259 JSON without hitting RecursionError on deep nesting.
+        def replace_nan(root):
+            if isinstance(root, float):
+                return None if not math.isfinite(root) else root
+            if not isinstance(root, (dict, list, tuple)):
+                return root
 
-        # Apply to your data dictionary
-        data = replace_nan(data)
+            out = {} if isinstance(root, dict) else []
+            active_ids = set()
+            stack = [(False, root, out)]
+            while stack:
+                is_exit, src, dst = stack.pop()
+                if is_exit:
+                    active_ids.discard(src)
+                    continue
+                src_id = id(src)
+                if src_id in active_ids:
+                    raise ValueError("Circular reference detected")
+                active_ids.add(src_id)
+                stack.append((True, src_id, None))
+                if isinstance(src, dict):
+                    for k, v in src.items():
+                        if isinstance(v, float) and not math.isfinite(v):
+                            dst[k] = None
+                        elif isinstance(v, (dict, list, tuple)):
+                            child = {} if isinstance(v, dict) else []
+                            dst[k] = child
+                            stack.append((False, v, child))
+                        else:
+                            dst[k] = v
+                else:
+                    for v in src:
+                        if isinstance(v, float) and not math.isfinite(v):
+                            dst.append(None)
+                        elif isinstance(v, (dict, list, tuple)):
+                            child = {} if isinstance(v, dict) else []
+                            dst.append(child)
+                            stack.append((False, v, child))
+                        else:
+                            dst.append(v)
+            return out
 
         try:
-            # Send the data to the cloud
+            # Sanitize and serialize inside the delivery error handler so malformed nested payloads
+            # cannot crash the live trading loop.
+            data = replace_nan(data)
             json_data = _json_dumps(data, default=str)
             data_size_kb = len(json_data.encode('utf-8')) / 1024
             self.logger.debug(f"Sending {data_size_kb:.2f} KB of data to the configured listener")

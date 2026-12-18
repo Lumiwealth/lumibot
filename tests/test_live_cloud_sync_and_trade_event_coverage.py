@@ -527,6 +527,40 @@ def test_send_update_to_cloud_sanitizes_infinity_and_survives_malformed_position
     assert parsed["orders"][0]["limit_price"] is None
     assert parsed["orders"][0]["custom_params"]["bounds"] == [None, None, None, 1.5]
 
+    # Deeply nested tuples (500 levels) with a non-finite leaf must sanitize iteratively without RecursionError
+    deep_tuple = (float("inf"),)
+    for _ in range(500):
+        deep_tuple = (deep_tuple,)
+
+    class _DeepTupleOrder:
+        def to_dict(self):
+            return {"id": "o-deep", "custom_params": {"nested": deep_tuple}}
+
+    captured_deep = []
+    strategy._orders = [_DeepTupleOrder()]
+    with patch(
+        "lumibot.strategies._strategy.requests.post",
+        side_effect=lambda url, headers=None, data=None, timeout=None: (
+            captured_deep.append(data),
+            SimpleNamespace(status_code=200),
+        )[1],
+    ):
+        assert _Strategy.send_update_to_cloud(strategy) is True
+    assert len(captured_deep) == 1
+    assert "Infinity" not in captured_deep[0]
+
+    # Circular reference inside custom_params must be caught cleanly inside the delivery handler (return False)
+    cyclic = []
+    cyclic.append(cyclic)
+
+    class _CyclicOrder:
+        def to_dict(self):
+            return {"id": "o-cycle", "custom_params": {"loop": cyclic}}
+
+    strategy._orders = [_CyclicOrder()]
+    assert _Strategy.send_update_to_cloud(strategy) is False
+    strategy._orders = [_GoodOrder(), None]
+
     # Exercise all HTTP error codes and transport exceptions cleanly
     for side_effect in [
         SimpleNamespace(status_code=401),
@@ -748,3 +782,105 @@ def test_startup_and_final_cloud_update_and_remaining_executor_guards():
     broker._get_balances_at_broker = MagicMock(return_value=None)
     executor.sync_broker()
     assert broker._get_balances_at_broker.call_count >= 2
+
+
+def test_tagged_multileg_package_rejection_preserves_local_error_callback_on_public_and_webull():
+    """Locally submitted multileg packages with custom Order.tag must retain local ownership on refusal."""
+    from lumibot.brokers.public import Public, PublicAPIError
+    from lumibot.brokers.webull import Webull
+
+    exp = date(2027, 6, 18)
+    long_call = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=exp, strike=500.0, right="call")
+    short_call = Asset("SPY", asset_type=Asset.AssetType.OPTION, expiration=exp, strike=520.0, right="call")
+
+    def _make_legs(strategy_name: str):
+        return [
+            Order(strategy_name, long_call, 1, Order.OrderSide.BUY_TO_OPEN, tag="entry"),
+            Order(strategy_name, short_call, 1, Order.OrderSide.SELL_TO_OPEN, tag="entry"),
+        ]
+
+    # 1) Public.com multileg package with custom tag="entry" definitely rejected by venue
+    import threading
+
+    pub = Public.__new__(Public)
+    Broker.__init__(
+        pub,
+        name="Public",
+        connect_stream=False,
+        data_source=SimpleNamespace(
+            SOURCE="PUBLIC",
+            market="NASDAQ",
+            is_backtesting=False,
+            get_datetime=lambda: datetime(2026, 6, 15, 15, 0, tzinfo=timezone.utc),
+        ),
+        start_orders_thread=False,
+    )
+    pub.logger = logging.getLogger("test_public_multileg_err")
+    pub._strategy_name = "CloudSyncStrategy"
+    pub._account_id = "acct-pub-1"
+    pub._selected_account = lambda: "acct-pub-1"
+    pub._foreign_callback_count = 0
+    pub._record_foreign_callback = lambda: setattr(pub, "_foreign_callback_count", pub._foreign_callback_count + 1)
+    pub._client_lock = threading.Lock()
+    pub._client = SimpleNamespace(
+        place_multileg_order=MagicMock(
+            side_effect=PublicAPIError("place_multileg_order", detail="rejected", uncertain=False)
+        )
+    )
+    pub_events = []
+    pub_sub = SimpleNamespace(
+        name="CloudSyncStrategy",
+        ERROR_ORDER=pub.ERROR_ORDER,
+        add_event=lambda ev, payload: pub_events.append((ev, payload)),
+    )
+    pub._subscribers.append(pub_sub)
+
+    pub_result = pub.submit_orders(_make_legs("CloudSyncStrategy"), is_multileg=True, order_type="debit", price=1.5)
+    assert len(pub_result) == 1
+    assert pub_result[0].status == pub.ERROR_ORDER
+    assert getattr(pub_result[0], "_local_order_ownership", False) is True
+    assert pub._foreign_callback_count == 0
+    assert any(ev == pub.ERROR_ORDER and payload["order"] is pub_result[0] for ev, payload in pub_events)
+
+    # 2) Webull multileg package with custom tag="entry" definitely rejected by venue
+    wb = Webull.__new__(Webull)
+    Broker.__init__(
+        wb,
+        name="Webull",
+        connect_stream=False,
+        data_source=SimpleNamespace(
+            SOURCE="WEBULL",
+            market="NASDAQ",
+            is_backtesting=False,
+            get_datetime=lambda: datetime(2026, 6, 15, 15, 0, tzinfo=timezone.utc),
+        ),
+        start_orders_thread=False,
+    )
+    wb.logger = logging.getLogger("test_webull_multileg_err")
+    wb._strategy_name = "CloudSyncStrategy"
+    wb._selected_account = lambda: "acct-wb-1"
+    wb._foreign_callback_count = 0
+    wb._record_foreign_callback = lambda: setattr(wb, "_foreign_callback_count", wb._foreign_callback_count + 1)
+    wb._client_lock = threading.Lock()
+    wb_resp = requests.Response()
+    wb_resp.status_code = 400
+    wb_resp._content = b'{"error_code": "ORDER_REJECTED"}'
+    wb._client = SimpleNamespace(
+        order_v3=SimpleNamespace(
+            place_order=MagicMock(return_value=wb_resp)
+        )
+    )
+    wb_events = []
+    wb_sub = SimpleNamespace(
+        name="CloudSyncStrategy",
+        ERROR_ORDER=wb.ERROR_ORDER,
+        add_event=lambda ev, payload: wb_events.append((ev, payload)),
+    )
+    wb._subscribers.append(wb_sub)
+
+    wb_result = wb.submit_orders(_make_legs("CloudSyncStrategy"), is_multileg=True, order_type="debit", price=1.5)
+    assert len(wb_result) == 1
+    assert wb_result[0].status == wb.ERROR_ORDER
+    assert getattr(wb_result[0], "_local_order_ownership", False) is True
+    assert wb._foreign_callback_count == 0
+    assert any(ev == wb.ERROR_ORDER and payload["order"] is wb_result[0] for ev, payload in wb_events)

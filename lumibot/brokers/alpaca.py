@@ -1331,6 +1331,7 @@ class Alpaca(Broker):
                 o.parent_identifier = parent_order.identifier
             parent_order.child_orders = orders
             parent_order.update_raw(response)
+            Broker._mark_local_order_ownership(parent_order)
             self._unprocessed_orders.append(parent_order)
             return parent_order
         except Exception as e:

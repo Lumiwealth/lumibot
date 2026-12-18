@@ -20,17 +20,9 @@ class BitUnixClient:
         "language": "en-US",
         "Content-Type": "application/json",
     }
-    GET_RETRY_BACKOFFS: tuple[float, ...] = (0.2, 0.5)
 
-    def __init__(
-        self,
-        api_key: str,
-        secret_key: str,
-        timeout: float = 10.0,
-        get_retry_backoffs: Optional[tuple[float, ...]] = None,
-    ):
-        self.api_key = api_key
-        self.secret_key = secret_key
+    def __init__(self, api_key: str, secret_key: str, timeout: float = 10.0, get_retry_backoffs: Optional[tuple[float, ...]] = None):
+        self.api_key, self.secret_key = api_key, secret_key
         self.timeout = timeout
         self._get_retry_backoffs = tuple(get_retry_backoffs) if get_retry_backoffs is not None else None
 
@@ -94,6 +86,8 @@ class BitUnixClient:
     @session.setter
     def session(self, value: Any) -> None:
         self._session = value
+
+    GET_RETRY_BACKOFFS: tuple[float, ...] = (0.2, 0.5)
 
     def _reset_session(self, failed_session: Any = None) -> None:
         """Close and drop a stale HTTP session so broken keep-alive TLS sockets are not reused."""

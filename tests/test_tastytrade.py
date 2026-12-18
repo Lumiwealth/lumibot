@@ -1038,3 +1038,40 @@ def test_refresh_tracked_order_discards_stale_poll_after_concurrent_replace():
 
     assert broker._refresh_tracked_order(order) is False
     assert str(order.identifier) == "6102"
+
+
+def test_tastytrade_account_events_default_connector_configures_quiet_ws_logger(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    captured = {}
+
+    class FakeWS:
+        def send(self, msg):
+            events.close()
+
+        def recv(self, timeout=None):
+            raise TimeoutError()
+
+        def close(self):
+            pass
+
+    def fake_connect(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return FakeWS()
+
+    ws_sync_client = ModuleType("websockets.sync.client")
+    ws_sync_client.connect = fake_connect  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "websockets.sync.client", ws_sync_client)
+
+    events = TastytradeAccountEvents(
+        "wss://streamer.cert.tastyworks.com",
+        "5WT-SYNTHETIC",
+        lambda: "tok-abc",
+    )
+    events.run(lambda _msg: None, lambda _state: None)
+
+    assert captured["url"] == "wss://streamer.cert.tastyworks.com"
+    assert "logger" in captured["kwargs"]
+    assert captured["kwargs"]["logger"].level >= 30  # logging.WARNING

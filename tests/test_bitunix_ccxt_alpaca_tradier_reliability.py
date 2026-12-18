@@ -387,6 +387,313 @@ def test_bitunix_parse_order_guards_decimal_or_empty_leverage_and_helpers_work()
     assert broker.get_pending_tpsl_orders(symbol="BTC/USDT:USDT") == [{"id": "tpsl-1", "symbol": "BTCUSDT"}]
 
 
+@pytest.mark.parametrize(
+    "transient_errors, expected_sleeps",
+    [
+        (
+            [
+                requests.exceptions.SSLError("EOF occurred in violation of protocol"),
+                requests.exceptions.ConnectionError("remote end closed connection"),
+            ],
+            [0.2, 0.5],
+        ),
+        (
+            [requests.exceptions.Timeout("read timed out")],
+            [0.2],
+        ),
+        (
+            [ConnectionError("connection reset by peer"), TimeoutError("socket timed out")],
+            [0.2, 0.5],
+        ),
+    ],
+)
+def test_bitunix_client_get_retries_transient_transport_errors_with_fresh_session_and_signature(
+    transient_errors, expected_sleeps
+):
+    client = BitUnixClient(api_key="pub-key-retry", secret_key="sec-key-retry")
+    real_session_cls = requests.Session
+    created_sessions = []
+    attempt_headers = []
+    timestamps = iter(["1700000000001", "1700000000002", "1700000000003"])
+    outcomes = iter(
+        [
+            *transient_errors,
+            _json_response({"code": 0, "data": [{"symbol": "BTCUSDT", "qty": "0.1", "side": "LONG"}]}),
+        ]
+    )
+
+    def make_session():
+        sess = MagicMock(spec=real_session_cls)
+        created_sessions.append(sess)
+
+        def _req(method, url, headers=None, params=None, data=None, timeout=None):
+            attempt_headers.append(dict(headers or {}))
+            outcome = next(outcomes)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        sess.request.side_effect = _req
+        return sess
+
+    with (
+        patch("requests.Session", side_effect=make_session),
+        patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep,
+        patch.object(client, "_timestamp", side_effect=lambda: next(timestamps)),
+    ):
+        result = client.get_positions()
+
+    expected_attempts = len(transient_errors) + 1
+    assert result == {"code": 0, "data": [{"symbol": "BTCUSDT", "qty": "0.1", "side": "LONG"}]}
+    assert len(created_sessions) == expected_attempts
+    assert len(attempt_headers) == expected_attempts
+
+    # Every failed session must be closed and replaced by a brand-new Session instance.
+    for failed_sess in created_sessions[:-1]:
+        failed_sess.close.assert_called_once()
+    created_sessions[-1].close.assert_not_called()
+    assert client.session is created_sessions[-1]
+
+    # Each retry must re-sign with a fresh nonce and timestamp.
+    nonces = [h["nonce"] for h in attempt_headers]
+    ts_values = [h["timestamp"] for h in attempt_headers]
+    assert len(set(nonces)) == expected_attempts
+    assert len(set(ts_values)) == expected_attempts
+    for hdr in attempt_headers:
+        expected_sig = _expected_bitunix_sign(
+            client_id="pub-key-retry",
+            signing_tag="sec-key-retry",
+            nonce=hdr["nonce"],
+            timestamp=hdr["timestamp"],
+            params={},
+            body_str="",
+        )
+        assert hdr["sign"] == expected_sig
+
+    assert [c.args[0] for c in mock_sleep.call_args_list] == expected_sleeps
+
+
+def test_bitunix_client_get_stops_after_max_retries_on_persistent_ssl_error():
+    client = BitUnixClient(api_key="pub-key-fail", secret_key="sec-key-fail")
+    real_session_cls = requests.Session
+    created_sessions = []
+
+    def make_session():
+        sess = MagicMock(spec=real_session_cls)
+        sess.request.side_effect = requests.exceptions.SSLError("TLS handshake failed")
+        created_sessions.append(sess)
+        return sess
+
+    with (
+        patch("requests.Session", side_effect=make_session),
+        patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep,
+    ):
+        with pytest.raises(requests.exceptions.SSLError, match="TLS handshake failed"):
+            client.get_positions()
+
+    # Initial attempt + 2 retries = 3 bounded attempts total; final stale session is also cleared.
+    assert len(created_sessions) == 3
+    for sess in created_sessions:
+        sess.request.assert_called_once()
+        sess.close.assert_called_once()
+    assert getattr(client, "_session", None) is None
+    assert [c.args[0] for c in mock_sleep.call_args_list] == [0.2, 0.5]
+
+
+@pytest.mark.parametrize(
+    "transport_error",
+    [
+        requests.exceptions.SSLError("ssl write failed"),
+        requests.exceptions.ConnectionError("connection dropped"),
+        requests.exceptions.Timeout("read timed out"),
+        ConnectionError("os connection reset"),
+        TimeoutError("os timeout"),
+    ],
+)
+def test_bitunix_client_post_never_retries_on_transport_errors(transport_error):
+    client = BitUnixClient(api_key="pub-key-post", secret_key="sec-key-post")
+    mock_session = MagicMock(spec=requests.Session)
+    mock_session.request.side_effect = transport_error
+    client.session = mock_session
+
+    with patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep:
+        with pytest.raises(type(transport_error)):
+            client.place_order(symbol="BTCUSDT", side="BUY", orderType="MARKET", qty="0.01")
+
+    assert mock_session.request.call_count == 1
+    mock_sleep.assert_not_called()
+
+    # Non-GET mutating verbs (PUT/DELETE) must also never retry.
+    mock_session.request.reset_mock()
+    for method in ("PUT", "DELETE"):
+        with patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep:
+            with pytest.raises(type(transport_error)):
+                client._request(method, "/api/v1/futures/trade/place_order", json_body={"symbol": "BTCUSDT"})
+        mock_sleep.assert_not_called()
+    assert mock_session.request.call_count == 2
+
+
+def test_bitunix_client_get_retry_backoffs_are_configurable():
+    client = BitUnixClient(
+        api_key="pub-key-cfg",
+        secret_key="sec-key-cfg",
+    )
+    client.get_retry_backoffs = (0.05, 0.1)
+    real_session_cls = requests.Session
+    outcomes = iter(
+        [
+            requests.exceptions.SSLError("eof"),
+            _json_response({"code": 0, "data": []}),
+        ]
+    )
+
+    def make_session():
+        sess = MagicMock(spec=real_session_cls)
+
+        def _req(*args, **kwargs):
+            outcome = next(outcomes)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        sess.request.side_effect = _req
+        return sess
+
+    with (
+        patch("requests.Session", side_effect=make_session),
+        patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep,
+    ):
+        assert client.get_positions() == {"code": 0, "data": []}
+
+    assert [c.args[0] for c in mock_sleep.call_args_list] == [0.05]
+
+
+def test_bitunix_submit_order_ssl_error_does_not_retry_and_marks_order_unknown():
+    place_calls = []
+
+    def handler(method, url, headers=None, params=None, data=None, timeout=None):
+        if url.endswith("/trading_pairs"):
+            return _json_response(
+                {
+                    "code": 0,
+                    "data": [{"symbol": "BTCUSDT", "basePrecision": 4, "quotePrecision": 1, "minTradeVolume": "0.001"}],
+                }
+            )
+        if url.endswith("/position_mode"):
+            return _json_response({"code": 0, "data": {"positionMode": "HEDGE"}})
+        if url.endswith("/place_order"):
+            place_calls.append(json.loads(data))
+            raise requests.exceptions.SSLError("TLS record layer failure")
+        raise AssertionError(f"Unexpected call {method} {url}")
+
+    broker, _, _ = _make_wired_bitunix_broker(handler)
+    order = Order("strat", Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE), Decimal("0.01"), side="buy")
+
+    with patch("lumibot.tools.bitunix_helpers.time.sleep") as mock_sleep:
+        result = broker._submit_order(order)
+
+    assert len(place_calls) == 1
+    mock_sleep.assert_not_called()
+    assert result.status == Order.OrderStatus.UNKNOWN
+    assert "SSLError" in str(result.error_message)
+    assert order in broker._unprocessed_orders
+
+
+def test_bitunix_parse_broker_order_avg_fill_price_guards_zero_and_uses_fallbacks():
+    broker, _, _ = _make_wired_bitunix_broker(lambda *a, **kw: _json_response({"code": 0, "data": []}))
+
+    def _base(**overrides):
+        row = {
+            "orderId": "ord-avg-1",
+            "symbol": "BTCUSDT",
+            "status": "FILLED",
+            "side": "BUY",
+            "orderType": "MARKET",
+            "qty": "0.5",
+            "tradeQty": "0.5",
+            "leverage": "5",
+        }
+        row.update(overrides)
+        return row
+
+    # Zero / non-positive / non-finite avgPrice must NEVER become Decimal("0") or poison tracking.
+    for row in (
+        _base(status="NEW", orderType="LIMIT", tradeQty="0", price="60000", avgPrice="0"),
+        _base(status="NEW", orderType="LIMIT", tradeQty="0", price="60000", avgPrice="0.0000"),
+        _base(status="NEW", orderType="LIMIT", tradeQty="0", price="60000", avgPrice=0),
+        _base(status="CANCELED", orderType="LIMIT", tradeQty="0", price="60000", avgPrice="0"),
+        _base(status="CANCELED", orderType="LIMIT", tradeQty="0.5", price="60000", avgPrice="0"),
+        _base(status="FILLED", orderType="LIMIT", tradeQty="0", price="60000", avgPrice="0"),
+        _base(status="FILLED", orderType="MARKET", tradeQty="0.5", price="0", avgPrice="0"),
+        _base(status="FILLED", orderType="MARKET", tradeQty="0.5", price="0.00", avgPrice="0.00"),
+        _base(status="FILLED", orderType="MARKET", tradeQty="0.5", price="NaN", avgPrice="-100"),
+        _base(status="FILLED", orderType="MARKET", tradeQty="0.5", avgPrice="Infinity"),
+    ):
+        parsed = broker._parse_broker_order(row, "strat")
+        assert parsed is not None
+        assert parsed.avg_fill_price is None, f"Expected None for row={row}, got {parsed.avg_fill_price!r}"
+
+    # Positive avgPrice wins over all fallbacks.
+    parsed = broker._parse_broker_order(
+        _base(avgPrice="64100.25", avgFillPrice="64000", dealPrice="63900", quoteQty="31000", price="63800"),
+        "strat",
+    )
+    assert parsed.avg_fill_price == Decimal("64100.25")
+
+    # Fallback order when avgPrice is zero/missing: avgFillPrice -> dealPrice -> quoteQty/dealAmount/tradeAmount -> price.
+    parsed = broker._parse_broker_order(_base(avgPrice="0", avgFillPrice="64200.50", dealPrice="64100"), "strat")
+    assert parsed.avg_fill_price == Decimal("64200.50")
+
+    parsed = broker._parse_broker_order(_base(avgPrice="0.00", avgFillPrice="0", dealPrice="64300.75"), "strat")
+    assert parsed.avg_fill_price == Decimal("64300.75")
+
+    # Derived from quoteQty / tradeQty (takes precedence over limit price when filled with improvement).
+    parsed = broker._parse_broker_order(
+        _base(orderType="LIMIT", avgPrice="0", quoteQty="32250.00", price="64000"),
+        "strat",
+    )
+    assert parsed.avg_fill_price == Decimal("64500.00")
+
+    # Derived from dealAmount / tradeQty on PARTIALLY_FILLED.
+    parsed = broker._parse_broker_order(
+        _base(status="PARTIALLY_FILLED", qty="1.0", tradeQty="0.25", avgPrice="", dealAmount="16125"),
+        "strat",
+    )
+    assert parsed.avg_fill_price == Decimal("64500")
+
+    # Derived from tradeAmount / tradeQty on FILLED.
+    parsed = broker._parse_broker_order(
+        _base(qty="2", tradeQty="2", avgPrice=None, tradeAmount="129200"),
+        "strat",
+    )
+    assert parsed.avg_fill_price == Decimal("64600")
+
+    # Fallback to positive price when filled/partially filled and no avg/notional fields exist.
+    parsed = broker._parse_broker_order(
+        _base(status="FILLED", orderType="LIMIT", avgPrice="0", price="64700.10"),
+        "strat",
+    )
+    assert Decimal(str(parsed.avg_fill_price)) == Decimal("64700.10")
+
+    parsed = broker._parse_broker_order(
+        _base(status="PARTIALLY_FILLED", orderType="LIMIT", qty="1.0", tradeQty="0.25", avgPrice="0", price="64800.20"),
+        "strat",
+    )
+    assert Decimal(str(parsed.avg_fill_price)) == Decimal("64800.20")
+
+    # Zero avgPrice on a subsequent poll update must NOT clobber an already tracked fill price.
+    tracked = Order("strat", Asset("BTCUSDT", Asset.AssetType.CRYPTO_FUTURE), Decimal("1.0"), side="buy", identifier="ord-keep")
+    tracked.avg_fill_price = 64500.5
+    broker._strategy_name = "strat"
+    broker.sync_positions = MagicMock()
+    broker._process_new_order(tracked)
+    broker._pull_broker_all_orders = lambda: [
+        _base(orderId="ord-keep", status="NEW", orderType="LIMIT", qty="1.0", tradeQty="0", price="64500", avgPrice="0")
+    ]
+    broker.do_polling()
+    assert tracked.avg_fill_price == 64500.5
+
+
 def test_bitunix_data_get_last_price_and_get_quote_normalize_crypto_future_symbols():
     seen_calls = []
 

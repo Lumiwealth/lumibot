@@ -2,6 +2,9 @@
 
 ## 4.6.132 - Unreleased
 
+### Fixed
+- **Bitunix Transport Resilience & Fill-Price Parsing (`BitUnixClient._request`, `Bitunix._parse_broker_order`):** Bounded retries (up to 2 retries / 3 attempts with `0.2s`, `0.5s` backoff, stale TLS session reset, and fresh nonce/timestamp re-signing) for idempotent `GET` requests on transient `SSLError`, `ConnectionError`, and `Timeout` failures while strictly never retrying `POST`/mutating requests; guarded `_parse_broker_order` against `"0"`/`"0.00"`/non-positive/non-finite `avgPrice` values poisoning `avg_fill_price` with `0`, with strictly positive fallbacks (`avgPrice` -> `avgFillPrice` -> `dealPrice` -> `quoteQty`/`dealAmount`/`tradeAmount` divided by `tradeQty` -> positive `price` for filled/partially filled orders).
+
 ## 4.6.131 - 2026-12-17
 
 ### Added

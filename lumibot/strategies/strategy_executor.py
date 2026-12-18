@@ -1861,12 +1861,7 @@ class StrategyExecutor(Thread):
                 if self.check_queue_thread.is_alive():
                     self.check_queue_thread.join(timeout=5.0)
 
-            try:
-                self.strategy.backup_variables_to_db()
-            except Exception as exc:
-                strategy_logger = getattr(self.strategy, "logger", None)
-                if strategy_logger is not None:
-                    strategy_logger.warning(f"Error backing up variables during graceful exit: {exc}")
+            self.strategy.backup_variables_to_db()
         finally:
             # Signal stop_event AFTER broker disconnect & variable backup finish so
             # StrategyExecutor.run() never exits before graceful cleanup completes.

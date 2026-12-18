@@ -616,6 +616,14 @@ def test_gracefully_exit_still_stops_queue_and_backs_up_vars_when_broker_close_r
     assert strategy.backup_calls == 1
     assert executor.stop_event.is_set() is True
 
+    # Conversely, if the final DB checkpoint itself fails, stop_event still signals
+    # in finally while the failure propagates so Trader does not report clean exit.
+    executor2 = StrategyExecutor(strategy)
+    strategy.backup_variables_to_db = MagicMock(side_effect=RuntimeError("checkpoint write failed"))
+    with pytest.raises(RuntimeError, match="checkpoint write failed"):
+        executor2.gracefully_exit()
+    assert executor2.stop_event.is_set() is True
+
 
 # ===========================================================================
 # 4. Live Broker order processing, option lifecycle, and subscriber edge cases

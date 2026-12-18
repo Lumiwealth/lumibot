@@ -955,6 +955,18 @@ class Bitunix(Broker):
             return Order.OrderStatus.UNKNOWN
         return mapped_status
 
+    @staticmethod
+    def _parse_positive_decimal(raw_value: Any) -> Decimal | None:
+        if raw_value in (None, "") or isinstance(raw_value, bool):
+            return None
+        try:
+            value = Decimal(str(raw_value).strip())
+        except Exception:
+            return None
+        if not value.is_finite() or value <= 0:
+            return None
+        return value
+
     def _parse_broker_order(
         self, response: dict, strategy_name: str, strategy_object: Any = None
     ) -> Order | None:
@@ -970,6 +982,9 @@ class Bitunix(Broker):
             side_raw = response.get("side", "")
             order_type = response.get("orderType", "")
 
+            # Map order status before resolving fill-price fallbacks
+            order_status = self._map_status_from_bitunix(status)
+
             # Extract quantities and prices
             # fields use 'qty'/'tradeQty' for BitUnix
             qty_original = Decimal(str(response.get("qty",     "0")))
@@ -979,11 +994,30 @@ class Bitunix(Broker):
             ps = response.get("price")
             if ps and isinstance(ps, str) and order_type != "MARKET":
                 price_limit = Decimal(ps)
-            # parse average price
+
+            # Parse strictly positive finite average fill price.
+            # Bitunix frequently sends "0" / "0.00" for avgPrice on open or newly filled
+            # orders, which must never become Decimal("0") and poison fill tracking.
             price_avg = None
-            ap = response.get("avgPrice")
-            if ap:
-                price_avg = Decimal(str(ap))
+            for field in ("avgPrice", "avgFillPrice", "dealPrice"):
+                price_avg = self._parse_positive_decimal(response.get(field))
+                if price_avg is not None:
+                    break
+            if (
+                price_avg is None
+                and qty_executed.is_finite()
+                and qty_executed > 0
+                and order_status in (Order.OrderStatus.FILLED, Order.OrderStatus.PARTIALLY_FILLED)
+            ):
+                for notional_field in ("quoteQty", "dealAmount", "tradeAmount"):
+                    notional = self._parse_positive_decimal(response.get(notional_field))
+                    if notional is not None:
+                        derived = notional / qty_executed
+                        if derived.is_finite() and derived > 0:
+                            price_avg = derived
+                            break
+                if price_avg is None:
+                    price_avg = self._parse_positive_decimal(response.get("price"))
 
             raw_lev = response.get("leverage")
             try:
@@ -1017,9 +1051,6 @@ class Bitunix(Broker):
                 order_type_enum = Order.OrderType.STOP_LIMIT
             else:
                 order_type_enum = Order.OrderType.MARKET  # Default
-
-            # Map order status
-            order_status = self._map_status_from_bitunix(status)
 
             # Create Lumibot Order object (use keywords to avoid duplicate positional limit_price)
             order = Order(

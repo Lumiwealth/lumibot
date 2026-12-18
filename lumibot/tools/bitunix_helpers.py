@@ -20,11 +20,19 @@ class BitUnixClient:
         "language": "en-US",
         "Content-Type": "application/json",
     }
+    GET_RETRY_BACKOFFS: tuple[float, ...] = (0.2, 0.5)
 
-    def __init__(self, api_key: str, secret_key: str, timeout: float = 10.0):
+    def __init__(
+        self,
+        api_key: str,
+        secret_key: str,
+        timeout: float = 10.0,
+        get_retry_backoffs: Optional[tuple[float, ...]] = None,
+    ):
         self.api_key = api_key
         self.secret_key = secret_key
         self.timeout = timeout
+        self._get_retry_backoffs = tuple(get_retry_backoffs) if get_retry_backoffs is not None else None
 
     def _nonce(self) -> str:
         return os.urandom(16).hex()
@@ -87,6 +95,22 @@ class BitUnixClient:
     def session(self, value: Any) -> None:
         self._session = value
 
+    def _reset_session(self, failed_session: Any = None) -> None:
+        """Close and drop a stale HTTP session so broken keep-alive TLS sockets are not reused."""
+        sess = getattr(self, "_session", None)
+        if failed_session is not None and sess is not failed_session:
+            target = failed_session
+        else:
+            self._session = None
+            target = sess
+        if target is not None:
+            close = getattr(target, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
     @staticmethod
     def _serialize_body(body: Optional[Dict[str, Any] | str]) -> str:
         if isinstance(body, str):
@@ -116,15 +140,55 @@ class BitUnixClient:
         url = self.BASE_URL + endpoint
 
         if method_upper == "GET":
-            headers = self._headers(params, None)
-            resp = self.session.request(
-                method=method_upper,
-                url=url,
-                headers=headers,
-                params=params,
-                timeout=self.timeout,
+            import ssl
+
+            import requests
+
+            transient_errors = (
+                requests.exceptions.SSLError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                ssl.SSLError,
+                ConnectionError,
+                TimeoutError,
             )
+            configured_backoffs = getattr(self, "_get_retry_backoffs", None)
+            backoffs = (
+                tuple(configured_backoffs)
+                if configured_backoffs is not None
+                else tuple(self.GET_RETRY_BACKOFFS)
+            )
+            max_attempts = 1 + len(backoffs)
+            for attempt in range(max_attempts):
+                headers = self._headers(params, None)
+                sess = self.session
+                try:
+                    resp = sess.request(
+                        method=method_upper,
+                        url=url,
+                        headers=headers,
+                        params=params,
+                        timeout=self.timeout,
+                    )
+                    break
+                except transient_errors as exc:
+                    self._reset_session(sess)
+                    if attempt >= len(backoffs):
+                        raise
+                    delay = backoffs[attempt]
+                    logger.warning(
+                        "BitUnix transient %s on GET %s (attempt %d/%d); resetting session and retrying in %.2fs: %s",
+                        type(exc).__name__,
+                        endpoint,
+                        attempt + 1,
+                        max_attempts,
+                        delay,
+                        exc,
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
         else:
+            # Never retry non-GET (mutating) requests so we never risk duplicate orders.
             # Serialize once and pass the exact same string to both signing and HTTP body.
             body_str = self._serialize_body(json_body)
             headers = self._headers(params, body_str)

@@ -115,6 +115,51 @@ class Kalshi(Broker):
             max_workers=max_workers,
         )
 
+    def _order_checkpoint_account_identity(self):
+        """Stable non-secret account binding for Kalshi order checkpoints across restarts."""
+        client = getattr(self, "_client", None)
+        raw_base_url = getattr(client, "base_url", None)
+        base_url = (
+            raw_base_url.strip().rstrip("/")
+            if isinstance(raw_base_url, str) and raw_base_url.strip()
+            else None
+        )
+        raw_is_demo = getattr(client, "is_demo", None)
+        if isinstance(raw_is_demo, bool):
+            is_demo = raw_is_demo
+        elif base_url:
+            is_demo = "demo" in base_url.lower()
+        else:
+            is_demo = False
+        environment = "demo" if is_demo else "live"
+
+        explicit_account = (
+            getattr(self, "account_number", None)
+            or getattr(self, "account_id", None)
+            or getattr(client, "account_id", None)
+        )
+        identity = {"environment": environment}
+        if base_url:
+            identity["base_url"] = base_url
+
+        if isinstance(explicit_account, (str, int)) and str(explicit_account).strip():
+            identity["account_id"] = str(explicit_account).strip()
+        else:
+            key_id = getattr(client, "api_key_id", None)
+            if not isinstance(key_id, str) or not key_id.strip():
+                return None
+            fingerprint = self._checkpoint_identity_fingerprint("kalshi", environment, base_url or "", key_id)
+            if not fingerprint:
+                return None
+            identity["key_fingerprint"] = fingerprint
+
+        account_params = getattr(self, "_account_params", None) or {}
+        if account_params.get("subaccount") is not None:
+            identity["subaccount"] = str(account_params["subaccount"]).strip()
+        if account_params.get("exchange_index") is not None:
+            identity["exchange_index"] = str(account_params["exchange_index"]).strip()
+        return identity
+
     def _get_balances_at_broker(self, quote_asset, strategy):
         if quote_asset is not None and (quote_asset.symbol != "USD" or quote_asset.asset_type != "forex"):
             raise ValueError("Kalshi account balances are denominated in USD")
@@ -708,22 +753,45 @@ class Kalshi(Broker):
         return count, notional, fees
 
     def _process_broker_synced_order(self, order):
-        pending = self._pending_submissions.pop(order._raw.get("client_order_id"), None)
+        raw = order._raw if isinstance(order._raw, dict) else None
+        if raw is None:
+            # Checkpoint-restored orders omit raw broker payloads; preserve their
+            # saved _kalshi checkpoint state without querying the venue.
+            status = order.status
+            state = self._state(order)
+            filled = Decimal(str(getattr(order, "filled_quantity", None) or 0))
+            avg_price = getattr(order, "avg_fill_price", None)
+            default_notional = filled * Decimal(str(avg_price)) if filled and avg_price is not None else Decimal(0)
+            state.setdefault("fill_count", str(filled))
+            state.setdefault("fill_notional", str(default_notional))
+            self._process_new_order(order)
+            self._new_orders.remove(order.identifier, key="identifier")
+            order.status = status
+            bucket = {
+                Order.OrderStatus.FILLED: self._filled_orders,
+                Order.OrderStatus.CANCELED: self._canceled_orders,
+                Order.OrderStatus.ERROR: self._error_orders,
+                Order.OrderStatus.PARTIALLY_FILLED: self._partially_filled_orders,
+            }.get(status, self._new_orders)
+            bucket.append(order)
+            self._invalidate_order_caches()
+            return order
+        pending = self._pending_submissions.pop(raw.get("client_order_id"), None)
         if pending is not None:
             pending.identifier = order.identifier
-            pending.update_raw(order._raw)
+            pending.update_raw(raw)
             self._unprocessed_orders.append(pending)
             self._process_trade_event(pending, self.NEW_ORDER)
-            return self._apply_snapshot(pending, order._raw)
+            return self._apply_snapshot(pending, raw)
         # Import existing account history without replaying historical fills.
         status = order.status
         count, notional, fees = (
-            self._fill_totals(order._raw, order.asset.outcome)
-            if self._counts(order._raw)[0]
+            self._fill_totals(raw, order.asset.outcome)
+            if self._counts(raw)[0]
             else (Decimal(0), Decimal(0), Decimal(0))
         )
         self._state(order).update(
-            client_order_id=order._raw.get("client_order_id"), fill_count=str(count), fill_notional=str(notional)
+            client_order_id=raw.get("client_order_id"), fill_count=str(count), fill_notional=str(notional)
         )
         order.trade_cost = float(fees)
         if count:

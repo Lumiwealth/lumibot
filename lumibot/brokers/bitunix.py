@@ -123,7 +123,8 @@ class Bitunix(Broker):
             trading_mode = config.get("TRADING_MODE", "FUTURES")
         else:
             trading_mode = getattr(config, "TRADING_MODE", "FUTURES")
-        if str(trading_mode).upper() != "FUTURES":
+        self._trading_mode = str(trading_mode or "FUTURES").strip().upper() or "FUTURES"
+        if self._trading_mode != "FUTURES":
             print(
                 f"Bitunix TRADING_MODE '{trading_mode}' is not supported yet. "
                 "Please use another broker for spot trading."
@@ -134,9 +135,11 @@ class Bitunix(Broker):
         if isinstance(config, dict):
             api_key = config.get("API_KEY")
             api_secret = config.get("API_SECRET")
+            explicit_account_id = config.get("ACCOUNT_ID") or config.get("ACCOUNT_NUMBER")
         else:
             api_key = getattr(config, "API_KEY", None)
             api_secret = getattr(config, "API_SECRET", None)
+            explicit_account_id = getattr(config, "ACCOUNT_ID", None) or getattr(config, "ACCOUNT_NUMBER", None)
 
         # Track current leverage per symbol to avoid redundant API calls
         self.current_leverage: dict[str, int] = {}
@@ -148,9 +151,26 @@ class Bitunix(Broker):
         if not api_key or not api_secret:
             raise ValueError("API_KEY and API_SECRET must be provided in config")
 
+        self._explicit_account_id = (
+            str(explicit_account_id).strip()
+            if isinstance(explicit_account_id, (str, int)) and str(explicit_account_id).strip()
+            else None
+        )
+
         # Initialize API client and WS attributes BEFORE calling super().__init__
         self.api = _get_bitunix_client_class()(api_key=api_key, secret_key=api_secret)
         self.api_secret = api_secret  # needed for signing
+        raw_base_url = getattr(self.api, "BASE_URL", None)
+        base_url = (
+            raw_base_url.strip().rstrip("/")
+            if isinstance(raw_base_url, str) and raw_base_url.strip()
+            else "https://fapi.bitunix.com"
+        )
+        self._checkpoint_key_fingerprint = (
+            self._checkpoint_identity_fingerprint("bitunix", self._trading_mode, base_url, api_key)
+            if isinstance(api_key, str) and api_key.strip()
+            else None
+        )
         # Private-channel URL per BitUnix docs (used for authenticated account streams)
         self.ws_url = "wss://fapi.bitunix.com/private/"
         """Private websocket endpoint for authenticated Bitunix futures streams."""
@@ -171,6 +191,39 @@ class Bitunix(Broker):
             config=config,
             max_workers=max_workers,
         )
+
+    def _order_checkpoint_account_identity(self):
+        """Stable non-secret account binding for Bitunix order checkpoints across restarts."""
+        trading_mode = str(getattr(self, "_trading_mode", None) or "FUTURES").strip().upper() or "FUTURES"
+        raw_base_url = getattr(getattr(self, "api", None), "BASE_URL", None)
+        base_url = (
+            raw_base_url.strip().rstrip("/")
+            if isinstance(raw_base_url, str) and raw_base_url.strip()
+            else "https://fapi.bitunix.com"
+        )
+        explicit_account = (
+            getattr(self, "account_number", None)
+            or getattr(self, "account_id", None)
+            or getattr(self, "_explicit_account_id", None)
+        )
+        if isinstance(explicit_account, (str, int)) and str(explicit_account).strip():
+            return {
+                "account_id": str(explicit_account).strip(),
+                "trading_mode": trading_mode,
+                "base_url": base_url,
+            }
+        raw_key = getattr(getattr(self, "api", None), "api_key", None)
+        if isinstance(raw_key, str) and raw_key.strip():
+            fingerprint = self._checkpoint_identity_fingerprint("bitunix", trading_mode, base_url, raw_key)
+        else:
+            fingerprint = getattr(self, "_checkpoint_key_fingerprint", None)
+        if not fingerprint:
+            return None
+        return {
+            "key_fingerprint": fingerprint,
+            "trading_mode": trading_mode,
+            "base_url": base_url,
+        }
 
     @staticmethod
     def _normalize_symbol(symbol_or_asset) -> str:

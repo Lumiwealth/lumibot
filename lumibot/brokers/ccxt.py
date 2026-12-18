@@ -170,6 +170,81 @@ class Ccxt(Broker):
             raise ValueError(f"Ccxt Broker's Data Source must be of type {CcxtData}")
         self.api = self.data_source.api
 
+    def _order_checkpoint_account_identity(self):
+        """Stable non-secret account binding for CCXT order checkpoints across restarts."""
+        config = getattr(self, "config", None)
+        if not isinstance(config, dict):
+            config = getattr(getattr(self, "data_source", None), "config", None)
+        if not isinstance(config, dict):
+            config = {}
+
+        api = getattr(self, "api", None)
+        raw_exchange_id = config.get("exchange_id") or getattr(api, "id", None)
+        if not isinstance(raw_exchange_id, str) or not raw_exchange_id.strip():
+            return None
+        exchange_id = raw_exchange_id.strip().lower()
+
+        if "sandbox" in config:
+            sandbox = self._checkpoint_bool(config.get("sandbox"), default=True)
+        else:
+            raw_sandbox = getattr(api, "isSandboxModeEnabled", None)
+            sandbox = raw_sandbox if isinstance(raw_sandbox, bool) else True
+        environment = "sandbox" if sandbox else "live"
+
+        options = config.get("options") if isinstance(config.get("options"), dict) else {}
+        raw_subaccount = (
+            config.get("subaccount")
+            or config.get("SUBACCOUNT")
+            or options.get("subaccount")
+            or options.get("SUBACCOUNT")
+        )
+        subaccount = (
+            str(raw_subaccount).strip()
+            if isinstance(raw_subaccount, (str, int)) and str(raw_subaccount).strip()
+            else None
+        )
+
+        identity = {
+            "exchange_id": exchange_id,
+            "environment": environment,
+        }
+        if subaccount:
+            identity["subaccount"] = subaccount
+
+        explicit_account = (
+            getattr(self, "account_number", None)
+            or getattr(self, "account_id", None)
+            or config.get("account_id")
+            or config.get("ACCOUNT_ID")
+            or config.get("account_number")
+            or config.get("ACCOUNT_NUMBER")
+        )
+        if isinstance(explicit_account, (str, int)) and str(explicit_account).strip():
+            identity["account_id"] = str(explicit_account).strip()
+            return identity
+
+        raw_wallet = config.get("walletAddress") or getattr(api, "walletAddress", None)
+        if isinstance(raw_wallet, str) and raw_wallet.strip():
+            identity["wallet_address"] = raw_wallet.strip().lower()
+            return identity
+
+        raw_key = config.get("apiKey") or getattr(api, "apiKey", None)
+        raw_uid = config.get("uid") or getattr(api, "uid", None)
+        key_parts = [
+            str(part).strip()
+            for part in (raw_key, raw_uid)
+            if isinstance(part, (str, int)) and str(part).strip()
+        ]
+        if not key_parts:
+            return None
+        fingerprint = self._checkpoint_identity_fingerprint(
+            "ccxt", exchange_id, environment, subaccount or "", *key_parts
+        )
+        if not fingerprint:
+            return None
+        identity["key_fingerprint"] = fingerprint
+        return identity
+
     def _ensure_markets_loaded(self):
         ensure = getattr(self.data_source, "_ensure_markets_loaded", None)
         if callable(ensure):

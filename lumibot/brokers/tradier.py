@@ -697,6 +697,20 @@ class Tradier(Broker):
         self._telemetry_events_dispatched_total = 0
         self._telemetry_orders_seen_max = 0
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for Tradier order checkpoints across restarts."""
+        account_number = getattr(self, "_tradier_account_number", None) or getattr(self, "account_number", None)
+        if not isinstance(account_number, (str, int)) or not str(account_number).strip():
+            return None
+        is_paper = self._checkpoint_bool(
+            getattr(self, "_tradier_paper", getattr(self, "is_paper", False)),
+            default=False,
+        )
+        return {
+            "account_number": str(account_number).strip(),
+            "environment": "paper" if is_paper else "live",
+        }
+
     def _safe_stream_dispatch(self, event, **kwargs):
         """Dispatch an event to the stream if it exists.
 

@@ -148,6 +148,26 @@ class InteractiveBrokersREST(Broker):
         # The default market is NYSE.
         self.market = (config.get("MARKET") if config else None) or os.environ.get("MARKET") or "NYSE"
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for Interactive Brokers REST order checkpoints across restarts."""
+        data_source = getattr(self, "data_source", None)
+        account_id = getattr(self, "account_number", None) or getattr(data_source, "account_id", None)
+        if not account_id and data_source is not None:
+            fetcher = getattr(data_source, "fetch_account_id", None)
+            if callable(fetcher):
+                try:
+                    fetcher()
+                except Exception as exc:
+                    logger.debug(
+                        "InteractiveBrokersREST account identity unavailable for order checkpoint: %s",
+                        type(exc).__name__,
+                    )
+                    return None
+                account_id = getattr(data_source, "account_id", None)
+        if not isinstance(account_id, (str, int)) or not str(account_id).strip():
+            return None
+        return {"account_id": str(account_id).strip()}
+
     def _safe_stream_dispatch(self, event, **kwargs):
         stream = getattr(self, "stream", None)
         if stream is not None and hasattr(stream, "dispatch"):

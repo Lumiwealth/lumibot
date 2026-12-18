@@ -30,6 +30,8 @@ class _FakeAlpacaTradingClient:
         self._seq = 100
         self._orders: dict[str, ProviderOrder] = {}
         self._account = SimpleNamespace(
+            id="7c1e2f4a-0000-4000-8000-000000000001",
+            account_number="PA0000CONF1",
             cash="25000.00",
             long_market_value="10000.00",
             short_market_value="2000.00",

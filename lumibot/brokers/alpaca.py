@@ -520,7 +520,10 @@ class Alpaca(Broker):
         except Exception as exc:
             logger.debug("Alpaca account identity unavailable for order checkpoint: %s", type(exc).__name__)
             return None
-        account_id = getattr(account, "id", None) or getattr(account, "account_number", None)
+        if isinstance(account, dict):
+            account_id = account.get("id") or account.get("account_number")
+        else:
+            account_id = getattr(account, "id", None) or getattr(account, "account_number", None)
         if not account_id:
             return None
         self._checkpoint_account_identity = {

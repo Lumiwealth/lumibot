@@ -341,6 +341,34 @@ class ProjectX(Broker):
         if not self.account_id:
             self.logger.debug("Account ID not set, will connect when needed")
 
+    def _order_checkpoint_account_identity(self):
+        """Stable account binding for ProjectX order checkpoints across restarts."""
+        account_id = getattr(self, "account_id", None)
+        if not account_id:
+            account_id = getattr(self, "_checkpoint_resolved_account_id", None)
+        if not account_id:
+            client = getattr(self, "client", None)
+            getter = getattr(client, "get_preferred_account_id", None)
+            if callable(getter):
+                try:
+                    account_id = getter()
+                except Exception as exc:
+                    self.logger.debug(
+                        "ProjectX account identity unavailable for order checkpoint: %s",
+                        type(exc).__name__,
+                    )
+                    return None
+                if account_id:
+                    self._checkpoint_resolved_account_id = account_id
+        if not account_id:
+            return None
+        raw_firm = getattr(self, "firm", None) or (getattr(self, "config", None) or {}).get("firm") or "projectx"
+        firm = str(raw_firm).strip().lower() or "projectx"
+        return {
+            "firm": firm,
+            "account_id": str(account_id).strip(),
+        }
+
     # (dedupe set will be lazily created in _on_new_order override)
 
     def connect(self):

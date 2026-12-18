@@ -372,6 +372,41 @@ class Polymarket(Broker):
             max_workers=max_workers,
         )
 
+    def _order_checkpoint_account_identity(self):
+        """Stable non-secret account binding for Polymarket order checkpoints across restarts."""
+        creds = getattr(self, "credentials", None)
+        cfg = getattr(self, "config", None) or {}
+        chain_id = str(cfg.get("CHAIN_ID", 137)).strip()
+        clob_url = str(cfg.get("CLOB_URL", PolymarketData.CLOB_URL)).strip().rstrip("/")
+
+        wallet = getattr(creds, "wallet_address", None) or getattr(creds, "owner_address", None)
+        if isinstance(wallet, str) and wallet.strip():
+            return {
+                "wallet_address": wallet.strip().lower(),
+                "chain_id": chain_id,
+                "clob_url": clob_url,
+            }
+
+        clob_key = getattr(creds, "clob_api_key", None)
+        if not (isinstance(clob_key, str) and clob_key.strip()):
+            raw_json = getattr(creds, "api_credentials_json", None)
+            if isinstance(raw_json, str) and raw_json.strip():
+                try:
+                    parsed = json.loads(raw_json)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    clob_key = parsed.get("api_key") or parsed.get("key")
+        if isinstance(clob_key, str) and clob_key.strip():
+            fingerprint = self._checkpoint_identity_fingerprint("polymarket", chain_id, clob_url, clob_key)
+            if fingerprint:
+                return {
+                    "key_fingerprint": fingerprint,
+                    "chain_id": chain_id,
+                    "clob_url": clob_url,
+                }
+        return None
+
     def cleanup_streams(self):
         try:
             if self._owns_data_api_client and hasattr(self._data_api_client, "close"):

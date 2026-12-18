@@ -86,7 +86,7 @@ Quick diagnosis checklist
 
 1. **Is the backtest downloading a lot of data?**
 
-   - Look for many “Submitted to queue” log lines (ThetaData) or repeated API calls (Polygon).
+   - Look for repeated API calls or queue-wait log lines (Alpaca, Polygon, or IBKR).
    - If yes, you are hydration-bound: fix request fanout or cache coverage first.
 
 2. **Is the backtest slow even with near-zero downloads?**
@@ -153,8 +153,8 @@ Common performance-related flags:
 - ``SHOW_TEARSHEET`` / ``SHOW_PLOT`` / ``SHOW_INDICATORS``: disables heavy artifact generation when you only need core results
 - ``BACKTESTING_PROFILE``: enable profiling (yappi)
 
-ThetaData options: common performance pitfalls
-----------------------------------------------
+Options backtesting: common performance pitfalls
+------------------------------------------------
 
 Options backtests can be slower than stock backtests because they may need:
 
@@ -171,8 +171,6 @@ The fastest options backtests are those that:
 In practice, the easiest way to get this right is to use :doc:`options_helper` for strike/expiry selection (for example ``OptionsHelper.find_strike_for_delta(...)``) instead of manually scanning chains and calling ``get_greeks()`` per strike.
 
 On Alpaca data, ``find_strike_for_delta`` asks for all of its candidate strikes in one batched request (up to 100 contracts per request) and loads each contract's trade prints only up to the current backtest day. The rest of a contract's window is loaded once, the first time the strategy reads that contract on a later day. Prices and the chosen strike are the same as loading each contract on its own; the backtest makes far fewer requests. Data sources can offer the same through a ``prefetch_option_bars(assets, until=None)`` method.
-
-For ThetaData details, see :doc:`backtesting.thetadata`.
 
 IBKR history and reuse
 ----------------------

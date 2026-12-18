@@ -7,15 +7,20 @@ Polygon.io Backtesting
    :description: Configure Polygon.io stock, option, forex, and crypto backtesting with LumiBot, including API keys, historical data, caching, and runnable Python examples.
 
 Choosing a data source? Compare :doc:`free daily stock data <backtesting.yahoo>`,
-:doc:`ThetaData for stocks and options <backtesting.thetadata>`, and
+:doc:`Alpaca for stocks, options, and crypto <backtesting.alpaca>`, and
 :doc:`Databento for market-data schemas <backtesting.databento>` before setting
 up Polygon.io. Availability, history, and pricing vary by provider and account.
 
-.. include:: _snippets/botspot_mcp_callout.rst
+.. note::
 
-.. important::
-   
-   **ThetaData is our preferred data partner and the service we recommend to most LumiBot users—sign up at** `ThetaData <https://www.thetadata.net/>`_ **and use the promo code ``BotSpot10`` for 10% off the first order.** This section remains for teams that still need Polygon.io. If you require Polygon access you can create an account at `polygon.io <https://polygon.io/>`_.
+   **Quick Facts**
+
+   - **Asset classes:** Stocks, options, forex, and crypto (minute, hour, and daily bars).
+   - **Free plan:** Up to 2 years of historical data (5 API calls per minute); paid tiers unlock deeper history and faster downloads.
+   - **Local cache:** Downloaded bars cache automatically under ``LUMIBOT_CACHE_FOLDER/polygon`` so repeat runs are much faster.
+   - **Options rate-limit tip:** Set ``LUMIBOT_OPTION_CHAIN_MAX_DAYS=21`` to keep option chain requests compact under free limits.
+
+.. include:: _snippets/botspot_mcp_callout.rst
 
 Polygon.io backtester allows for flexible and robust backtesting. It uses the polygon.io API to fetch pricing data for stocks, options, forex, and cryptocurrencies. This backtester simplifies the process of getting pricing data; simply use the PolygonDataSource and it will automatically fetch pricing data when you call `get_last_price()` or `get_historical_prices()`.
 
@@ -112,10 +117,6 @@ Here's the full code (with explicit dates):
             benchmark_asset="SPY"
         )
 
-.. important::
-   
-   **ThetaData remains our recommended vendor (promo code ``BotSpot10`` at `thetadata.net <https://www.thetadata.net/>`_). These Polygon instructions are provided for existing workflows that still rely on Polygon’s API.**
-
 Optional: Environment Variables
 -------------------------------
 Instead of specifying `backtesting_start` and `backtesting_end` in your code, you can set these environment variables (along with `IS_BACKTESTING`). LumiBot will automatically detect them if they are present:
@@ -203,10 +204,10 @@ Which assets can I backtest with Polygon?
 
 The Polygon backtester fetches prices for stocks, options, forex and crypto. What you can download depends on your Polygon plan.
 
-Should I use Polygon or ThetaData?
-----------------------------------
+Should I use Polygon, Alpaca, or Yahoo Finance?
+-----------------------------------------------
 
-ThetaData is LumiBot's preferred data partner and the one we recommend to most users, see :doc:`backtesting.thetadata`. This page stays for teams that already use Polygon. For simple daily stock tests, :doc:`Yahoo <backtesting.yahoo>` needs no API key.
+Use :doc:`Yahoo Finance <backtesting.yahoo>` for simple daily stock and ETF backtests with no API key. Use :doc:`Alpaca <backtesting.alpaca>` when you want US stock, options, and crypto backtesting aligned directly with an Alpaca paper or live brokerage account. Use Polygon.io when you already have a Polygon key or need forex alongside stocks, options, and crypto.
 
 Can I set the backtest dates without changing code?
 ---------------------------------------------------

@@ -312,18 +312,18 @@ Negative conid markers prevent long backtests from repeatedly retrying permanent
 defunct equities returned by an external universe API. These lookup failures are treated as terminal no-data
 conditions for the affected request window, not as synthetic price data.
 
-Multi-provider routing (Theta + IBKR)
--------------------------------------
+Multi-provider routing (Alpaca / Polygon + IBKR)
+------------------------------------------------
 
-To use multiple providers in a single backtest (example: ThetaData for options/stocks/indexes and IBKR for futures/crypto), set a JSON mapping in ``BACKTESTING_DATA_SOURCE``:
+To use multiple providers in a single backtest (example: Alpaca or Polygon for stocks and options, and IBKR for futures and crypto), set a JSON mapping in ``BACKTESTING_DATA_SOURCE``:
 
 .. code-block:: bash
 
-   export BACKTESTING_DATA_SOURCE='{"default":"thetadata","stock":"thetadata","option":"thetadata","index":"thetadata","future":"ibkr","cont_future":"ibkr","crypto":"ibkr","crypto_future":"ibkr"}'
+   export BACKTESTING_DATA_SOURCE='{"default":"alpaca","stock":"alpaca","option":"alpaca","future":"ibkr","cont_future":"ibkr","crypto":"ibkr","crypto_future":"ibkr"}'
 
-Routing values are case/whitespace/_/- insensitive. For crypto, you may also route to documented CCXT backtesting paths by using either ``"ccxt"`` (auto-select exchange) or a supported CCXT backtesting exchange id directly (for example: ``"kraken"`` or ``"binance"``).
+Routing values are case/whitespace/_/- insensitive. Replace ``"alpaca"`` with ``"polygon"`` if your stocks and options history comes from Polygon.io. For crypto, you may also route to documented CCXT backtesting paths by using either ``"ccxt"`` (auto-select exchange) or a supported CCXT backtesting exchange id directly (for example: ``"kraken"`` or ``"binance"``).
 
-Option lookups follow the ``"option"`` route (or ``"default"`` when no option route is set): option chains (``get_chains()``), quotes and prices all come from that one provider. Chains are available from ``thetadata``, ``alpaca`` and ``polygon``; routing options to a provider without option chains raises a clear error naming that provider instead of silently using another one.
+Option lookups follow the ``"option"`` route (or ``"default"`` when no option route is set): option chains (``get_chains()``), quotes and prices all come from that one provider. Chains are available from ``alpaca`` and ``polygon``; routing options to a provider without option chains raises a clear error naming that provider instead of silently using another one.
 
 Crypto futures and perpetuals
 -----------------------------
@@ -387,7 +387,7 @@ Yes, with limits. Set ``BACKTESTING_DATA_SOURCE=ibkr``. LumiBot reads IBKR histo
 What IBKR data can I backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-US futures on CME, CBOT, COMEX and NYMEX with minute, hour and day bars, plus spot crypto bars where IBKR offers them. Daily stock and index bars work in routed backtests, for example ThetaData plus IBKR. Second and tick level history is not yet a fully supported workflow.
+US futures on CME, CBOT, COMEX and NYMEX with minute, hour and day bars, plus spot crypto bars where IBKR offers them. Daily stock and index bars work in routed backtests, for example Alpaca or Polygon plus IBKR. Second and tick level history is not yet a fully supported workflow.
 
 Do I need IBKR market data subscriptions?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -399,10 +399,10 @@ What is a conid, and why do expired futures need one?
 
 A conid is IBKR's contract ID. IBKR needs it to return futures history, but Client Portal cannot reliably find conids for expired contracts. LumiBot keeps a registry at ``LUMIBOT_CACHE_FOLDER/ibkr/conids.json`` that grows as backtests run, so known expired contracts can still be tested.
 
-How do I use ThetaData and IBKR in the same backtest?
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+How do I use Alpaca or Polygon with IBKR in the same backtest?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set ``BACKTESTING_DATA_SOURCE`` to a JSON map that names a source per asset type, as shown in Multi-provider routing above. For example, route stocks, options and indexes to ``thetadata`` and futures and crypto to ``ibkr``.
+Set ``BACKTESTING_DATA_SOURCE`` to a JSON map that names a source per asset type, as shown in Multi-provider routing above. For example, route stocks and options to ``alpaca`` or ``polygon`` and route futures and crypto to ``ibkr``.
 
 Does IBKR history include dividends and splits?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

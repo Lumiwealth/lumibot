@@ -4,7 +4,17 @@ How to Backtest a Python Trading Strategy with LumiBot
 .. meta::
    :description: Run a Python trading strategy backtest with LumiBot, choose a historical data source, and inspect trades, logs, charts, and tear sheets.
 
-Backtesting is a vital step in validating your trading strategies using historical data. With LumiBot, you can backtest strategies across various data sources such as **ThetaData** (our recommended vendor), **Polygon.io**, **Yahoo Finance**, **Polymarket CLOB prediction-contract history**, or even your own custom **CSV** files. This guide will walk you through each step of backtesting, explain the data sources, and introduce the files that LumiBot generates during backtesting.
+Backtesting is a vital step in validating your trading strategies using historical data. With LumiBot, you can backtest strategies across **Alpaca**, **Polygon.io**, **Yahoo Finance**, **Interactive Brokers (IBKR)**, **Databento**, **Polymarket CLOB**, **Kalshi**, or your own custom **Pandas/CSV** datasets. This guide covers how to choose the right data source, run your first backtest, and inspect the generated tearsheet, trade log, and indicator charts.
+
+.. note::
+
+   **Quick Facts**
+
+   - **Install:** ``pip install lumibot`` (Python 3.10+).
+   - **Broker-independent history:** Set ``BACKTESTING_DATA_SOURCE`` (for example ``alpaca``, ``polygon``, ``yahoo``, ``ibkr``, ``databento``, ``kalshi``, or a multi-provider JSON map) without rewriting strategy code.
+   - **Realistic execution timing:** Backtest orders fill at the next available price after submission using completed historical bars to prevent same-bar look-ahead bias.
+   - **Automatic artifacts:** Every run exports an interactive tearsheet HTML report, trade log CSV, and indicator chart HTML.
+   - **Live walkthrough:** Watch strategies built, backtested, and connected to brokers live in the `free weekly AI Trading Challenge <https://botspot.trade/challenges?utm_source=lumibot_docs&utm_content=how_to_backtest>`_.
 
 .. note::
 
@@ -56,33 +66,71 @@ your strategy. **This setting overrides a data-source class passed in Python.**
 See :ref:`Choose your backtest data <backtest-data-source-selection>` for the
 selection rules and setup examples.
 
-LumiBot supports several data sources for backtesting, each suited for different asset types and backtesting needs. Here's an overview of the available sources:
+LumiBot supports multiple historical data providers so you can match data granularity and asset coverage to your strategy:
 
-**1. ThetaData (Recommended)**
+.. list-table:: LumiBot Backtesting Data Source Comparison
+   :header-rows: 1
+   :widths: 18 26 16 14 26
 
-- Deep historical coverage for U.S. equities and options with SIP-quality filtering.
-- Offers free tiers plus paid plans with higher rate limits and multi-year history.
+   * - **Provider**
+     - **Asset Classes**
+     - **Granularity**
+     - **API Key**
+     - **Best Use Case**
+   * - :doc:`Alpaca <backtesting.alpaca>`
+     - US Stocks, ETFs, Options, Crypto
+     - Minute, Hour, Day
+     - Yes (Free paper keys)
+     - Stocks, options, and crypto with live-parity broker testing
+   * - :doc:`Polygon.io <backtesting.polygon>`
+     - Stocks, Options, Forex, Crypto
+     - Minute, Hour, Day
+     - Yes (Free tier: 2 yrs)
+     - Multi-asset intraday and end-of-day backtests with local caching
+   * - :doc:`Yahoo Finance <backtesting.yahoo>`
+     - Stocks, ETFs, Indexes
+     - Daily
+     - No
+     - Fast zero-setup daily equity and ETF strategy tests
+   * - :doc:`IBKR <backtesting.ibkr>`
+     - US Futures (CME/CBOT/NYMEX/COMEX), Spot Crypto, Stocks
+     - Minute, Hour, Day
+     - IBKR account + entitlements
+     - Futures and multi-provider routed backtests
+   * - :doc:`Databento <backtesting.databento>`
+     - Futures, Equities, Market-Data Schemas
+     - Minute, Hour, Day
+     - Yes
+     - Institutional-grade futures and equity history
+   * - :doc:`Polymarket <brokers.polymarket>` / Kalshi
+     - Prediction Contracts (``Yes``/``No``)
+     - Minute, Hour, Day
+     - Public reads: No
+     - Event-contract and prediction-market strategies
+   * - :doc:`Pandas / CSV <backtesting.pandas>`
+     - Any custom asset
+     - Custom
+     - No
+     - Offline replay and proprietary datasets
 
-.. important::
+**1. Alpaca**
 
-   **Get Your ThetaData Account**
+- Covers US stocks, ETFs, options, and crypto with free paper API keys and completed-bar history.
+- Pairs directly with Alpaca paper and live execution so backtest symbols and option chains match live runs.
 
-   Sign up at `ThetaData <https://www.thetadata.net/>`_. Use the promo code ``BotSpot10`` for 10% off the first order—ThetaData uses this code to credit BotSpot for the referral.
-
-For more details, see the :ref:`ThetaData Backtesting <backtesting.thetadata>` section.
+For more details, see the :doc:`Alpaca Backtesting <backtesting.alpaca>` section.
 
 **2. Yahoo Finance**
 
-- Free stock and ETF data for daily trading backtests.
-- Suitable for longer-term strategies but not ideal for intraday backtesting.
+- Free stock and ETF data for daily trading backtests with no API key required.
+- Suitable for longer-term daily strategies; use Alpaca, Polygon.io, IBKR, or Databento for intraday bars.
 
 For more details, see the :ref:`Yahoo Backtesting <backtesting.yahoo>` section.
 
 **3. Polygon.io**
 
 - Offers intraday and end-of-day data for stocks, options, forex, and cryptocurrency.
-- Provides up to two years of free data; paid plans offer more advanced features and faster data retrieval.
-- Best suited for existing workflows; new LumiBot users should consider ThetaData first for the BotSpot10 promo and deeper coverage.
+- Provides up to two years of free data with automatic local caching in ``LUMIBOT_CACHE_FOLDER``.
 
 For more details, see the :ref:`Polygon.io Backtesting <backtesting.polygon>` section.
 
@@ -141,7 +189,7 @@ Running a Backtest with Polygon.io
 
 Once you've selected your data source and built your strategy, you can run your backtest using the `run_backtest` function. This function requires:
 
-- **Data source**: (e.g., Yahoo, Polygon.io, ThetaData, or Pandas)
+- **Data source**: (e.g., Alpaca, Polygon.io, Yahoo, IBKR, Databento, or Pandas)
 - **Start and end dates**: The period you want to test.
 - **Additional parameters**: Strategy-specific parameters.
 
@@ -318,31 +366,33 @@ Polygon.io example above shows a complete script.
 Which data source should I use for backtesting?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-ThetaData is the recommended vendor for U.S. stocks and options. Yahoo Finance
-is free and works well for daily stock and ETF backtests. Polygon.io covers
-stocks, options, forex, and crypto. Pandas lets you load your own CSV files,
-and Polymarket CLOB covers prediction contracts.
+Use :doc:`Yahoo Finance <backtesting.yahoo>` for zero-setup daily stock and ETF backtests. Use :doc:`Alpaca <backtesting.alpaca>` or :doc:`Polygon.io <backtesting.polygon>` for intraday US stocks, options, and crypto. Use :doc:`IBKR <backtesting.ibkr>` or :doc:`Databento <backtesting.databento>` for US futures, :doc:`Pandas <backtesting.pandas>` for custom CSV datasets, and Polymarket or Kalshi for prediction contracts.
 
-Is there a ThetaData promo code?
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+How do I route stocks, options, futures, and crypto to different providers in one backtest?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use the promo code ``BotSpot10`` when you sign up at
-`ThetaData <https://www.thetadata.net/>`_ to get 10% off your first order.
-ThetaData uses the code to credit BotSpot for the referral.
+Set ``BACKTESTING_DATA_SOURCE`` to a JSON map keyed by asset class. For example, route stocks and options to ``alpaca`` (or ``polygon``) and futures and crypto to ``ibkr``:
+
+.. code-block:: bash
+
+   export BACKTESTING_DATA_SOURCE='{"default":"alpaca","stock":"alpaca","option":"alpaca","future":"ibkr","cont_future":"ibkr","crypto":"ibkr"}'
+
+Why do LumiBot backtest orders fill at the next available price instead of the signal bar close?
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In live brokerage trading, a strategy cannot read a completed bar close until after that bar finishes, so the order reaches the market afterward. Filling on the next available price prevents look-ahead bias and keeps simulated trades aligned with live broker behavior.
 
 Can I backtest for free?
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Yahoo Finance data is free and works for daily stock and ETF backtests.
-Polygon.io offers up to two years of free data, and ThetaData has free tiers.
-You can also backtest with your own CSV files through Pandas.
+Yes. Yahoo Finance data is free with no API key for daily stock and ETF backtests. Alpaca paper keys and Polygon.io free tiers cover intraday stocks, options, and crypto, and Pandas lets you backtest with your own CSV files.
 
 Can I use Yahoo Finance for intraday backtests?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Yahoo Finance suits longer term strategies that trade on daily bars. It is not
 a good fit for intraday backtests. For intraday stock or options data, use a
-provider such as ThetaData or Polygon.io.
+provider such as Alpaca, Polygon.io, or Databento.
 
 Do I need a Polygon.io API key to backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

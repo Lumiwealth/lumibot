@@ -537,8 +537,8 @@ def test_bitunix_client_get_retry_backoffs_are_configurable():
     client = BitUnixClient(
         api_key="pub-key-cfg",
         secret_key="sec-key-cfg",
-        get_retry_backoffs=(0.05, 0.1),
     )
+    client.get_retry_backoffs = (0.05, 0.1)
     real_session_cls = requests.Session
     outcomes = iter(
         [

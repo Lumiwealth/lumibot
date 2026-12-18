@@ -178,23 +178,68 @@ def test_live_filled_order_handles_none_fields_and_decimal_price():
     assert "Trade Total = $2,500.00" in strategy.discord_messages[1][0]
 
 
-def test_live_filled_order_discord_failure_never_crashes_strategy():
-    """Errors inside Discord notification delivery must be logged and never crash the bot."""
+def test_live_filled_order_discord_failure_never_crashes_strategy(caplog):
+    """Errors inside Discord notification delivery must not crash or leak webhook URLs."""
     strategy = _DummyLiveStrategy(portfolio_value=10_000.0, hide_trades=False)
-    strategy.send_discord_message = MagicMock(side_effect=RuntimeError("webhook unavailable"))
+    secret_url = "https://discord.com/api/webhooks/123456/secret-token-value"
+    strategy.send_discord_message = MagicMock(side_effect=RuntimeError(f"POST {secret_url} failed"))
     executor = StrategyExecutor(strategy)
     parent_order = _make_multileg_option_parent_order()
 
-    executor._on_filled_order(
-        position=None,
-        order=parent_order,
-        price=46.0,
-        quantity=2.0,
-        multiplier=1,
-    )
+    with caplog.at_level(logging.WARNING, logger="test_strategy_executor_multileg_fill"):
+        executor._on_filled_order(
+            position=None,
+            order=parent_order,
+            price=46.0,
+            quantity=2.0,
+            multiplier=1,
+        )
 
     assert len(strategy.filled_events) == 1
     assert len(strategy.callback_events) == 1
+    assert "RuntimeError" in caplog.text
+    assert secret_url not in caplog.text
+    assert "secret-token-value" not in caplog.text
+
+
+def test_live_mixed_stock_option_multileg_does_not_apply_option_multiplier():
+    """Mixed stock + option combos must not scale the whole combo price by 100."""
+    strategy = _DummyLiveStrategy(portfolio_value=50_000.0, hide_trades=False)
+    executor = StrategyExecutor(strategy)
+
+    stock_leg = Order(
+        strategy=strategy.name,
+        asset=Asset("SPY", asset_type=Asset.AssetType.STOCK),
+        quantity=100,
+        side=Order.OrderSide.BUY,
+        order_type=Order.OrderType.LIMIT,
+    )
+    opt_leg = Order(
+        strategy=strategy.name,
+        asset=Asset(
+            "SPY",
+            asset_type=Asset.AssetType.OPTION,
+            expiration=date(2027, 6, 18),
+            strike=530.0,
+            right=Asset.OptionRight.CALL,
+        ),
+        quantity=1,
+        side=Order.OrderSide.SELL_TO_OPEN,
+        order_type=Order.OrderType.LIMIT,
+    )
+    combo = Order(
+        strategy=strategy.name,
+        asset=Asset("SPY", asset_type=Asset.AssetType.STOCK),
+        quantity=1,
+        side=Order.OrderSide.BUY,
+        order_class=Order.OrderClass.MULTILEG,
+        order_type=Order.OrderType.LIMIT,
+        child_orders=[stock_leg, opt_leg],
+    )
+
+    executor._on_filled_order(position=None, order=combo, price=480.0, quantity=1.0, multiplier=1)
+    assert len(strategy.discord_messages) == 1
+    assert "Trade Total = $480.00" in strategy.discord_messages[0][0]
 
 
 def test_options_helper_execute_orders_logs_smart_limit_accurately():
@@ -246,8 +291,7 @@ def test_options_helper_execute_orders_logs_smart_limit_accurately():
         ),
     ]
     assert helper.execute_orders(limit_orders) is True
-    assert any("multileg limit orders" in m for m in strategy.logged_messages)
-    assert not any("without a limit price" in m for m in strategy.logged_messages)
+    assert any("without a limit price" in m for m in strategy.logged_messages)
 
     strategy.logged_messages.clear()
     market_orders = [

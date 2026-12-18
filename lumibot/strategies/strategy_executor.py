@@ -2020,23 +2020,20 @@ class StrategyExecutor(Thread):
             # Calculate the value of the position
             order_value = price_value * quantity_value
 
-            # If option (or a multileg option package whose parent asset is the underlying stock),
-            # multiply by the option contract multiplier.
+            # If option (or an all-option multileg package whose parent asset is the underlying stock),
+            # multiply by the option contract multiplier. Mixed stock+option combos keep combo pricing.
             if getattr(order_asset, "asset_type", None) == Asset.AssetType.OPTION:
                 order_value = order_value * multiplier_value
-            elif is_multileg and child_orders:
-                option_children = [
-                    child
-                    for child in child_orders
-                    if getattr(getattr(child, "asset", None), "asset_type", None) == Asset.AssetType.OPTION
-                ]
-                if option_children:
-                    effective_multiplier = (
-                        multiplier_value
-                        if multiplier_value != 1.0
-                        else float(getattr(option_children[0].asset, "multiplier", None) or 100.0)
-                    )
-                    order_value = order_value * effective_multiplier
+            elif is_multileg and child_orders and all(
+                getattr(getattr(child, "asset", None), "asset_type", None) == Asset.AssetType.OPTION
+                for child in child_orders
+            ):
+                effective_multiplier = (
+                    multiplier_value
+                    if multiplier_value != 1.0
+                    else float(getattr(child_orders[0].asset, "multiplier", None) or 100.0)
+                )
+                order_value = order_value * effective_multiplier
 
             # Calculate the percent of the portfolio that this position represents
             percent_of_portfolio = (order_value / portfolio_value) if portfolio_value else 0.0
@@ -2085,12 +2082,12 @@ class StrategyExecutor(Thread):
                 self.strategy.send_discord_message(message, silent=False)
         except Exception as exc:
             # Live notification formatting or Discord delivery must never crash a strategy
-            # after a fill or skip `_filled_order_callback`.
+            # after a fill or skip `_filled_order_callback`. Log only the exception type so
+            # transport errors never expose webhook URLs or tokens in logs.
             strategy_logger = getattr(self.strategy, "logger", None)
             if strategy_logger is not None:
                 strategy_logger.warning(
-                    f"Failed to send filled-order notification for order {getattr(order, 'identifier', None)}: {exc}",
-                    exc_info=True,
+                    f"Failed to send filled-order notification for order {getattr(order, 'identifier', None)} ({type(exc).__name__})."
                 )
 
         # Let our listener know that an order has been filled (set in the callback)

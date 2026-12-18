@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "dc2afd251bfa4fa76e56a3217219966b5f1bbc7328276cda7e8486140e90e1aa",
+    "candidate_runtime_fingerprint": "fe56d798390635a3c1b467e231f7d9429952fdd9c293b49e8d3176780db1120e",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],

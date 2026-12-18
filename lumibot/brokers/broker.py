@@ -4041,6 +4041,19 @@ class Broker(ABC):
                 return OrderSupport(wanted, " ".join(matching))
         return OrderSupport(ORDER_NATIVE, " ".join(reason for _, reason in results) or f"Held by {name}.")
 
+    @staticmethod
+    def _mark_local_order_ownership(order) -> None:
+        """Mark a locally created/submitted order (and any child legs) as locally owned."""
+        if order is None:
+            return
+        try:
+            order._local_order_ownership = True
+        except Exception:
+            pass
+        for child in getattr(order, "child_orders", None) or ():
+            if child is not None:
+                Broker._mark_local_order_ownership(child)
+
     def _refuse_unsupported_order(self, order) -> bool:
         """Mark an order the broker declares unsupported as an error; True if refused."""
         if self.ORDER_SUPPORT is None and type(self).supports_order is Broker.supports_order:
@@ -4053,6 +4066,7 @@ class Broker(ABC):
             return False
         error = LumibotBrokerAPIError(support.reason)
         logger.error(f"Order refused, nothing was sent: {support.reason}")
+        self._mark_local_order_ownership(order)
         order.set_error(error)
         try:
             self._process_trade_event(order, self.ERROR_ORDER, error=error)
@@ -4072,6 +4086,7 @@ class Broker(ABC):
         """
         if order is None:
             raise ValueError("Cannot submit a null order")
+        self._mark_local_order_ownership(order)
         if self._refuse_unsupported_order(order):
             return order
         self.resolve_option_order_intent(order)
@@ -4227,6 +4242,7 @@ class Broker(ABC):
         for order in orders:
             if order is None:
                 raise ValueError("Cannot submit a null order")
+            self._mark_local_order_ownership(order)
         if not kwargs.get('is_multileg'):
             # Independent orders: refuse only the ones this broker cannot hold.
             refused = [order for order in orders if self._refuse_unsupported_order(order)]
@@ -4943,13 +4959,28 @@ class Broker(ABC):
                 if order:
                     self._on_canceled_order(order)
             elif Order.is_equivalent_status(type_event, self.ERROR_ORDER):
-                order = self._process_error_order(stored_order, error or LumibotBrokerAPIError("Unknown order error"))
-                if order:
-                    # Notify subscriber about the error event (never deliver foreign errors on shared accounts)
-                    subscriber = self._resolve_subscriber(order.strategy)
-                    if subscriber and self.order_is_foreign_to_local_strategy(order, getattr(subscriber, "name", None)):
-                        self._record_foreign_callback()
-                    elif subscriber:
+                # Evaluate ownership BEFORE _process_error_order appends to _error_orders;
+                # otherwise an untracked foreign order would look tracked during the check.
+                # Locally submitted/refused orders keep _local_order_ownership=True even
+                # before tracking and even when Order.tag is a custom label (e.g. "entry").
+                subscriber = self._resolve_subscriber(getattr(stored_order, "strategy", None))
+                local_name = getattr(subscriber, "name", None) if subscriber else None
+                order_strategy = getattr(stored_order, "strategy", None)
+                is_verified_local_origin = bool(getattr(stored_order, "_local_order_ownership", False)) and (
+                    not order_strategy or not local_name or order_strategy == local_name
+                )
+                if (
+                    subscriber
+                    and not is_verified_local_origin
+                    and self.order_is_foreign_to_local_strategy(stored_order, local_name)
+                ):
+                    self._record_foreign_callback()
+                else:
+                    order = self._process_error_order(
+                        stored_order,
+                        error or LumibotBrokerAPIError("Unknown order error"),
+                    )
+                    if order and subscriber:
                         payload = dict(order=order, error=error)
                         subscriber.add_event(subscriber.ERROR_ORDER, payload)
             elif Order.is_equivalent_status(type_event, self.MODIFIED_ORDER):

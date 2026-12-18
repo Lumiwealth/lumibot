@@ -4624,7 +4624,7 @@ class _Strategy:
                 return None
             elif isinstance(value, dict):
                 return {k: replace_nan(v) for k, v in value.items()}
-            elif isinstance(value, list):
+            elif isinstance(value, (list, tuple)):
                 return [replace_nan(v) for v in value]
             else:
                 return value

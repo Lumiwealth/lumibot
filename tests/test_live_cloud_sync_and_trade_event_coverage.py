@@ -130,12 +130,6 @@ class _FakeCloudAndSyncBroker(Broker):
     def _speed_summary(self):
         return MagicMock()
 
-    def order_belongs_to_local_strategy(self, order, local_strategy_name):
-        order_strat = getattr(order, "strategy", None)
-        if not order_strat:
-            return True
-        return order_strat == local_strategy_name
-
 
 class _CloudSyncStrategy:
     def __init__(self, broker: _FakeCloudAndSyncBroker | None = None):
@@ -368,7 +362,8 @@ def test_process_trade_event_live_handles_all_event_types_aliases_and_foreign_er
     with pytest.raises(ValueError, match="filled_quantity must be"):
         broker._process_trade_event(o_bad, broker.FILLED_ORDER, price=100.0, filled_quantity={"bad": 1})
 
-    # 3) Foreign ERROR_ORDER on a shared live account must NOT be delivered to local subscriber
+    # 3) Foreign ERROR_ORDER on a shared live account must NOT be delivered to local subscriber,
+    #    including unknown orders whose parser defaulted order.strategy to the local strategy name.
     foreign_err = Order("OtherStrategy", spy, 1, Order.OrderSide.BUY)
     foreign_err.identifier = "evt-foreign-err"
     added_events = []
@@ -376,10 +371,65 @@ def test_process_trade_event_live_handles_all_event_types_aliases_and_foreign_er
     broker._process_trade_event(foreign_err, broker.ERROR_ORDER, error="insufficient buying power")
     assert added_events == []
     assert broker._foreign_callback_count == 1
+    assert broker.get_tracked_order(foreign_err.identifier) is None
+
+    # Unknown untracked order with matching local strategy name and no tag (e.g. broad account poll)
+    # must still be rejected BEFORE _process_error_order can append it to _error_orders.
+    untracked_same_name_err = Order(strategy.name, spy, 1, Order.OrderSide.BUY)
+    untracked_same_name_err.identifier = "evt-untracked-same-name-err"
+    broker._process_trade_event(untracked_same_name_err, broker.ERROR_ORDER, error="other bot rejected")
+    assert added_events == []
+    assert broker._foreign_callback_count == 2
+    assert broker.get_tracked_order(untracked_same_name_err.identifier) is None
+
+    # 3b) Locally submitted order with a custom user tag (different from strategy name) that is
+    #     immediately refused before tracking MUST retain local provenance and deliver ERROR_ORDER.
+    broker.ORDER_SUPPORT = {"market": "native", "trailing_stop": "unsupported"}
+    refused_tagged_order = Order(
+        strategy.name,
+        spy,
+        1,
+        Order.OrderSide.BUY,
+        order_type=Order.OrderType.TRAIL,
+        trail_percent=2.0,
+        tag="entry",
+    )
+    broker.submit_order(refused_tagged_order)
+    assert refused_tagged_order.status == broker.ERROR_ORDER
+    assert broker._foreign_callback_count == 2
+    assert any(ev == executor.ERROR_ORDER and payload["order"] is refused_tagged_order for ev, payload in added_events)
+
+    # Also test direct _refuse_unsupported_order with custom tag (without going through submit_order)
+    direct_refused_order = Order(
+        strategy.name,
+        spy,
+        1,
+        Order.OrderSide.BUY,
+        order_type=Order.OrderType.TRAIL,
+        trail_percent=2.0,
+        tag="custom-leg",
+    )
+    assert broker._refuse_unsupported_order(direct_refused_order) is True
+    assert direct_refused_order.status == broker.ERROR_ORDER
+    assert broker._foreign_callback_count == 2
+    assert any(ev == executor.ERROR_ORDER and payload["order"] is direct_refused_order for ev, payload in added_events)
+    broker.ORDER_SUPPORT = None
+
+    # Also test Public._refuse_unsupported_order with custom tag on an unsupported futures order
+    from lumibot.brokers.public import Public
+
+    broker._NO_FUTURES_REASON = Public._NO_FUTURES_REASON
+    public_future = Asset("ES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 6, 18))
+    public_refused = Order(strategy.name, public_future, 1, Order.OrderSide.BUY, tag="entry")
+    assert Public._refuse_unsupported_order(broker, public_refused) is True
+    assert public_refused.status == broker.ERROR_ORDER
+    assert broker._foreign_callback_count == 2
+    assert any(ev == executor.ERROR_ORDER and payload["order"] is public_refused for ev, payload in added_events)
 
     # 4) Local ERROR_ORDER, NEW, PLACEHOLDER, MODIFIED, CANCELED, PARTIAL, FILLED, option lifecycle, unknown
     local_order = Order(strategy.name, spy, 2, Order.OrderSide.BUY)
     local_order.identifier = "evt-local-1"
+    broker._mark_local_order_ownership(local_order)
     broker._process_trade_event(local_order, broker.NEW_ORDER)
     broker._process_trade_event(local_order, broker.PLACEHOLDER_ORDER)
     broker._process_trade_event(local_order, broker.MODIFIED_ORDER)
@@ -444,7 +494,11 @@ def test_send_update_to_cloud_sanitizes_infinity_and_survives_malformed_position
 
     class _GoodOrder:
         def to_dict(self):
-            return {"id": "o1", "limit_price": float("inf")}
+            return {
+                "id": "o1",
+                "limit_price": float("inf"),
+                "custom_params": {"bounds": (float("inf"), float("-inf"), float("nan"), 1.5)},
+            }
 
     strategy._positions = [_WeirdPos(), None]
     strategy._orders = [_GoodOrder(), None]
@@ -471,6 +525,7 @@ def test_send_update_to_cloud_sanitizes_infinity_and_survives_malformed_position
     assert parsed["positions"][0]["gamma"] is None
     assert len(parsed["orders"]) == 1
     assert parsed["orders"][0]["limit_price"] is None
+    assert parsed["orders"][0]["custom_params"]["bounds"] == [None, None, None, 1.5]
 
     # Exercise all HTTP error codes and transport exceptions cleanly
     for side_effect in [

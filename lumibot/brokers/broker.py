@@ -1291,6 +1291,8 @@ class Broker(ABC):
             for position in list(self._filled_positions.get_list()):
                 found = False
                 for position_broker in positions_broker:
+                    if position_broker is None:
+                        continue
                     if self._same_position(position_broker, position):
                         found = True
                         break
@@ -1896,11 +1898,15 @@ class Broker(ABC):
                 continue
 
             if order_lumi.is_active():
-                if hasattr(order_lumi, 'created_at') and order_lumi.created_at:
-                    age = datetime.now() - order_lumi.created_at.replace(tzinfo=None)
+                created_at = getattr(order_lumi, "created_at", None)
+                if isinstance(created_at, datetime):
+                    if created_at.tzinfo is not None:
+                        age = datetime.now(timezone.utc) - created_at.astimezone(timezone.utc)
+                    else:
+                        age = datetime.now() - created_at
                     if age < timedelta(seconds=10):
                         logger.debug(
-                            f"Order {order_lumi} (id={order_lumi.identifier}) is only {age.seconds}s old, "
+                            f"Order {order_lumi} (id={order_lumi.identifier}) is only {int(age.total_seconds())}s old, "
                             f"skipping auto-cancel (might be filling)"
                         )
                         continue
@@ -3214,6 +3220,8 @@ class Broker(ABC):
     # =========Positions functions==================
     @staticmethod
     def _same_position(left, right):
+        if left is None or right is None:
+            return False
         # A missing side or id is unknown, not a different leg: a position tracked
         # before its broker reported a side (an earlier fill or snapshot) must be
         # updated in place, keeping its strategy owner, rather than replaced.
@@ -4841,10 +4849,21 @@ class Broker(ABC):
             )
             return
 
-        # for fill and partial_fill events, price and filled_quantity must be specified
-        if (type_event in (self.FILLED_ORDER, self.PARTIALLY_FILLED_ORDER) and
-                stored_order.order_class != Order.OrderClass.OCO and
-                (price is None or filled_quantity is None)):
+        # for fill and partial_fill events (including live broker status aliases),
+        # price and filled_quantity must be specified
+        is_fill_or_partial = (
+            type_event in (self.FILLED_ORDER, self.PARTIALLY_FILLED_ORDER)
+            if is_backtesting
+            else (
+                Order.is_equivalent_status(type_event, self.FILLED_ORDER)
+                or Order.is_equivalent_status(type_event, self.PARTIALLY_FILLED_ORDER)
+            )
+        )
+        if (
+            is_fill_or_partial
+            and stored_order.order_class != Order.OrderClass.OCO
+            and (price is None or filled_quantity is None)
+        ):
             raise ValueError(
                 f"""For filled_order and partially_filled_order event,
                 price and filled_quantity must be specified.
@@ -4862,7 +4881,7 @@ class Broker(ABC):
         if price is not None and not isinstance(price, float):
             try:
                 price = float(price)
-            except ValueError:
+            except (TypeError, ValueError):
                 raise ValueError(f"price must be a positive float, received {price} instead") from None
 
         # PERF: Backtesting emits the canonical event types from Broker constants, so we can avoid
@@ -4926,9 +4945,11 @@ class Broker(ABC):
             elif Order.is_equivalent_status(type_event, self.ERROR_ORDER):
                 order = self._process_error_order(stored_order, error or LumibotBrokerAPIError("Unknown order error"))
                 if order:
-                    # Notify subscriber about the error event
+                    # Notify subscriber about the error event (never deliver foreign errors on shared accounts)
                     subscriber = self._resolve_subscriber(order.strategy)
-                    if subscriber:
+                    if subscriber and self.order_is_foreign_to_local_strategy(order, getattr(subscriber, "name", None)):
+                        self._record_foreign_callback()
+                    elif subscriber:
                         payload = dict(order=order, error=error)
                         subscriber.add_event(subscriber.ERROR_ORDER, payload)
             elif Order.is_equivalent_status(type_event, self.MODIFIED_ORDER):

@@ -4547,12 +4547,16 @@ class _Strategy:
                 positions_snapshot_source = "broker_positions_refresh"
             positions = self.get_positions()
             self.logger.debug(f"Number of positions: {len(positions)}")
-            # DEBUG: Log position details
+            # DEBUG: Log position details safely so a missing optional attribute never drops the snapshot
             for pos in positions:
-                self.logger.debug(f"[DEBUG] Position: {pos.symbol}, qty: {pos.quantity}, has_price: {hasattr(pos, 'current_price')}")
+                if pos is None:
+                    continue
+                pos_symbol = getattr(pos, "symbol", getattr(getattr(pos, "asset", None), "symbol", "unknown"))
+                pos_qty = getattr(pos, "quantity", None)
+                self.logger.debug(f"[DEBUG] Position: {pos_symbol}, qty: {pos_qty}, has_price: {hasattr(pos, 'current_price')}")
                 if hasattr(pos, '__dict__'):
                     attrs = {k: v for k, v in pos.__dict__.items() if not k.startswith('_')}
-                    self.logger.debug(f"[DEBUG] Position attrs for {pos.symbol}: {list(attrs.keys())}")
+                    self.logger.debug(f"[DEBUG] Position attrs for {pos_symbol}: {list(attrs.keys())}")
         except Exception as e:
             positions_snapshot_status = "unverified"
             positions_snapshot_source = "positions_refresh_failed"
@@ -4585,8 +4589,8 @@ class _Strategy:
             "data_type": "portfolio_event",
             "portfolio_value": portfolio_value,
             "cash": cash,
-            "orders": [order.to_dict() for order in orders],
-            "cash_events": [event.to_dict() for event in cash_events],
+            "orders": [order.to_dict() for order in orders if order is not None and hasattr(order, "to_dict")],
+            "cash_events": [event.to_dict() for event in cash_events if event is not None and hasattr(event, "to_dict")],
             "strategy_name": self._name,
             "broker_name": self.broker.name,
             "account_snapshot_status": "verified",
@@ -4603,7 +4607,9 @@ class _Strategy:
                 batch_size=self._cash_event_sync_emit_limit,
             )
         if positions is not None:
-            data["positions"] = [position.to_dict() for position in positions]
+            data["positions"] = [
+                position.to_dict() for position in positions if position is not None and hasattr(position, "to_dict")
+            ]
 
         self.logger.debug(
             f"Preparing to send portfolio update: value={portfolio_value}, cash={cash}, "
@@ -4611,10 +4617,11 @@ class _Strategy:
             f"orders={len(orders)}, cash_events={len(cash_events)}"
         )
 
-        # Helper function to recursively replace NaN in dictionaries
+        # Helper function to recursively replace non-finite floats (NaN, +/-Infinity)
+        # so json.dumps always produces strict RFC 8259 JSON accepted by HTTP listeners.
         def replace_nan(value):
-            if isinstance(value, float) and math.isnan(value):
-                return None  # or 0 if you prefer
+            if isinstance(value, float) and not math.isfinite(value):
+                return None
             elif isinstance(value, dict):
                 return {k: replace_nan(v) for k, v in value.items()}
             elif isinstance(value, list):

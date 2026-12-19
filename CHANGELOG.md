@@ -1,6 +1,10 @@
 # Changelog
 
-## 4.6.135 - Unreleased
+## 4.6.135 - 2026-12-19
+
+### Added
+- **FLOSS/fund Funding Manifest (`funding.json`, `.well-known/funding-manifest-urls`, `docsrc/conf.py`):** Published a `funding.json` v1.0.0 schema-validated manifest and `.well-known/funding-manifest-urls` ownership proof at `https://lumibot.lumiwealth.com/funding.json` (consolidating PR #1166).
+- **Recommended Market Data Providers in `README.md`:** Restored the ThetaData (`BotSpot10` 10% first-order discount) native backtesting callout and added disclosed partner links for MarketData.app and EODHD REST APIs, with refreshed localized README source hashes.
 
 ## 4.6.134 - 2026-12-18
 

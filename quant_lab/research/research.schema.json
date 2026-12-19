@@ -1,0 +1,150 @@
+{
+  "$defs": {
+    "ResearchSource": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "publication_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publication Date"
+        },
+        "accessed_date": {
+          "format": "date",
+          "title": "Accessed Date",
+          "type": "string"
+        },
+        "date_basis": {
+          "enum": [
+            "publisher",
+            "estimated",
+            "unknown"
+          ],
+          "title": "Date Basis",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "url",
+        "accessed_date",
+        "date_basis"
+      ],
+      "title": "ResearchSource",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "research_id": {
+      "minLength": 1,
+      "title": "Research Id",
+      "type": "string"
+    },
+    "topic": {
+      "title": "Topic",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "experiment",
+        "validated",
+        "rejected"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/ResearchSource"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "hypothesis": {
+      "title": "Hypothesis",
+      "type": "string"
+    },
+    "methods": {
+      "title": "Methods",
+      "type": "string"
+    },
+    "data_versions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Data Versions",
+      "type": "array"
+    },
+    "point_in_time_policy": {
+      "title": "Point In Time Policy",
+      "type": "string"
+    },
+    "costs_and_fill_assumptions": {
+      "title": "Costs And Fill Assumptions",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "results": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Results"
+    },
+    "experiment_artifacts": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Experiment Artifacts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "research_id",
+    "topic",
+    "status",
+    "sources",
+    "hypothesis",
+    "methods",
+    "data_versions",
+    "point_in_time_policy",
+    "costs_and_fill_assumptions",
+    "limitations"
+  ],
+  "title": "ResearchRecord",
+  "type": "object"
+}

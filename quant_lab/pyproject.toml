@@ -4,10 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-platform-lab"
-version = "0.1.0"
+version = "0.2.0"
 description = "Paper-only quantitative research extensions for LumiBot"
 requires-python = ">=3.11"
-dependencies = ["python-dotenv", "alpaca-py>=0.42.0", "databento>=0.42.0"]
+dependencies = ["python-dotenv", "alpaca-py>=0.42.0,<0.46", "pydantic>=2,<3",
+                "duckdb>=2,<3", "pyarrow>=26,<27", "requests>=2,<3"]
+
+[project.optional-dependencies]
+databento = ["databento>=0.42.0"]
+
+[tool.setuptools.package-data]
+"quant_lab.strategies" = ["catalog.json", "strategy.schema.json"]
+"quant_lab.research" = ["research.schema.json", "RESEARCH_TEMPLATE.json", "README.md"]
 
 [tool.setuptools.packages.find]
 where = [".."]

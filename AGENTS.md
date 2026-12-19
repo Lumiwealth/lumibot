@@ -1,9 +1,20 @@
-# Quant Platform Phase 1 conventions
+# Quant Platform conventions
 
-This fork adds a paper-only research foundation in `quant_lab/`. The user's
-explicit Phase 1 scope takes precedence over upstream release/agent conventions
-below. Do not publish upstream releases or implement strategies, dashboards,
-agents or live trading as part of foundation maintenance.
+This fork adds a paper-only research platform in `quant_lab/`. The user's
+explicit sprint scope takes precedence over upstream release/agent conventions
+below. Sprint 2 adds read-only Alpaca Basic data, scanning, local storage and
+draft strategy metadata. Do not publish upstream releases or implement executable
+strategies, dashboards, agents or live trading as part of this work.
+
+- Read `docs/quant_platform/SPRINT_2.md` for the current data and registry runbook.
+- Always explicitly request IEX stocks and indicative options. Never label
+  indicative quotes as exchange NBBO or silently upgrade to a paid feed.
+- Preserve missing analytics as null; latest trade size is not daily volume.
+- Every registry definition remains draft/research and execution-ineligible;
+  schema validation is not strategy, broker or risk qualification.
+- Local market data persistence requires explicit retention within licensing
+  terms; exports and local databases stay ignored. Preserve observation times
+  and corrections instead of treating today's history as historical knowledge.
 
 - Keep LumiBot core and its README unchanged; use extensions and adapters.
 - Use `.venv`, `requirements-quant.txt` and the recorded upstream SHA in

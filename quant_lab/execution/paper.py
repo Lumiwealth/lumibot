@@ -3,12 +3,13 @@
 from quant_lab.config.settings import Settings
 
 
-def paper_account_client(settings: Settings):
+def paper_account_client(settings: Settings, *, raw_data: bool = False):
     settings.require_alpaca()
     from alpaca.trading.client import TradingClient
 
     # The endpoint cannot be overridden by configuration or caller kwargs.
-    return TradingClient(settings.alpaca_api_key, settings.alpaca_api_secret, paper=True)
+    kwargs = {"raw_data": True} if raw_data else {}
+    return TradingClient(settings.alpaca_api_key, settings.alpaca_api_secret, paper=True, **kwargs)
 
 
 class ExecutionDisabledError(RuntimeError):
@@ -16,10 +17,12 @@ class ExecutionDisabledError(RuntimeError):
 
 
 class PaperExecution:
-    """Future risk-gated native package execution boundary; disabled in Phase 1."""
+    """Future risk-gated native package execution boundary; submission remains disabled."""
 
     def __init__(self, settings: Settings):
         settings.assert_paper_only()
 
     def submit(self, order: object) -> None:
-        raise ExecutionDisabledError("Order submission is disabled during Phase 1")
+        raise ExecutionDisabledError(
+            "Order submission requires future risk/execution qualification"
+        )

@@ -7,6 +7,10 @@ Audience: Platform contributors
 
 ## Overview
 
+This is the historical Phase 1 acceptance record. Current Sprint 2 results are
+in [SPRINT_2_VALIDATION.md](SPRINT_2_VALIDATION.md); current implementation and
+commands are in [SPRINT_2.md](SPRINT_2.md).
+
 Validated on macOS arm64 with Python 3.12.16. The branch is `quant-platform`.
 LumiBot upstream base is `2b85b6a5df062ff3ed220540a1dd16a69562a533`, version
 4.6.132. The framework source, setup declarations and original README were

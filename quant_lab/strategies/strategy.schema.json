@@ -1,0 +1,269 @@
+{
+  "$defs": {
+    "LegDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_class": {
+          "enum": [
+            "equity",
+            "option"
+          ],
+          "title": "Asset Class",
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "long",
+            "short",
+            "dynamic"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "right": {
+          "anyOf": [
+            {
+              "enum": [
+                "call",
+                "put"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right"
+        },
+        "ratio": {
+          "exclusiveMinimum": 0,
+          "title": "Ratio",
+          "type": "integer"
+        },
+        "strike_role": {
+          "title": "Strike Role",
+          "type": "string"
+        },
+        "expiration_role": {
+          "title": "Expiration Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_class",
+        "side",
+        "ratio",
+        "strike_role",
+        "expiration_role"
+      ],
+      "title": "LegDefinition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "strategy_id": {
+      "pattern": "^[a-z][a-z0-9_]+$",
+      "title": "Strategy Id",
+      "type": "string"
+    },
+    "version": {
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "title": "Version",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "category": {
+      "enum": [
+        "directional",
+        "neutral",
+        "volatility",
+        "income_hedging"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "asset_classes": {
+      "items": {
+        "enum": [
+          "equity",
+          "option"
+        ],
+        "type": "string"
+      },
+      "title": "Asset Classes",
+      "type": "array"
+    },
+    "legs": {
+      "items": {
+        "$ref": "#/$defs/LegDefinition"
+      },
+      "title": "Legs",
+      "type": "array"
+    },
+    "leg_count": {
+      "minimum": 1,
+      "title": "Leg Count",
+      "type": "integer"
+    },
+    "market_regimes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Market Regimes",
+      "type": "array"
+    },
+    "directional_bias": {
+      "enum": [
+        "bullish",
+        "bearish",
+        "neutral",
+        "dynamic"
+      ],
+      "title": "Directional Bias",
+      "type": "string"
+    },
+    "volatility_exposure": {
+      "enum": [
+        "long",
+        "short",
+        "mixed"
+      ],
+      "title": "Volatility Exposure",
+      "type": "string"
+    },
+    "risk_type": {
+      "enum": [
+        "defined",
+        "undefined",
+        "path_dependent"
+      ],
+      "title": "Risk Type",
+      "type": "string"
+    },
+    "entry_conditions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Entry Conditions",
+      "type": "array"
+    },
+    "exit_conditions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Exit Conditions",
+      "type": "array"
+    },
+    "expiration_requirements": {
+      "title": "Expiration Requirements",
+      "type": "string"
+    },
+    "contract_selection": {
+      "title": "Contract Selection",
+      "type": "string"
+    },
+    "maximum_profit": {
+      "title": "Maximum Profit",
+      "type": "string"
+    },
+    "maximum_loss": {
+      "title": "Maximum Loss",
+      "type": "string"
+    },
+    "greeks_exposure": {
+      "title": "Greeks Exposure",
+      "type": "string"
+    },
+    "liquidity_requirements": {
+      "title": "Liquidity Requirements",
+      "type": "string"
+    },
+    "assignment_expiration_risks": {
+      "title": "Assignment Expiration Risks",
+      "type": "string"
+    },
+    "portfolio_compatibility": {
+      "title": "Portfolio Compatibility",
+      "type": "string"
+    },
+    "references": {
+      "items": {
+        "format": "uri",
+        "maxLength": 2083,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "References",
+      "type": "array"
+    },
+    "validation_status": {
+      "enum": [
+        "draft",
+        "research"
+      ],
+      "title": "Validation Status",
+      "type": "string"
+    },
+    "execution_eligible": {
+      "const": false,
+      "title": "Execution Eligible",
+      "type": "boolean"
+    },
+    "supported_brokers": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Supported Brokers",
+      "type": "array"
+    },
+    "candidate_brokers": {
+      "default": [
+        "alpaca"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "title": "Candidate Brokers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "strategy_id",
+    "version",
+    "name",
+    "description",
+    "category",
+    "asset_classes",
+    "legs",
+    "leg_count",
+    "market_regimes",
+    "directional_bias",
+    "volatility_exposure",
+    "risk_type",
+    "entry_conditions",
+    "exit_conditions",
+    "expiration_requirements",
+    "contract_selection",
+    "maximum_profit",
+    "maximum_loss",
+    "greeks_exposure",
+    "liquidity_requirements",
+    "assignment_expiration_risks",
+    "portfolio_compatibility",
+    "references",
+    "validation_status",
+    "execution_eligible"
+  ],
+  "title": "StrategyDefinition",
+  "type": "object"
+}

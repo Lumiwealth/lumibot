@@ -1,0 +1,20 @@
+{
+  "research_id": "REPLACE_WITH_RESEARCH_ID",
+  "topic": "REPLACE_WITH_TOPIC",
+  "status": "draft",
+  "sources": [{
+    "title": "PLACEHOLDER: replace with an actual source",
+    "url": "https://example.org/replace-with-source",
+    "publication_date": null,
+    "accessed_date": "2026-12-19",
+    "date_basis": "unknown"
+  }],
+  "hypothesis": "REPLACE_WITH_TESTABLE_HYPOTHESIS",
+  "methods": "REPLACE_WITH_EXPERIMENTAL_METHODS",
+  "data_versions": [],
+  "point_in_time_policy": "REPLACE_WITH_AVAILABILITY_AND_SPLIT_POLICY",
+  "costs_and_fill_assumptions": "REPLACE_WITH_EXPLICIT_ASSUMPTIONS",
+  "limitations": ["Template only; no research has been performed"],
+  "results": null,
+  "experiment_artifacts": []
+}

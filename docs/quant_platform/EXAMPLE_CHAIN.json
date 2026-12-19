@@ -1,0 +1,97 @@
+{
+  "chain": {
+    "underlying": "SPY",
+    "underlying_price": {
+      "symbol": "SPY",
+      "price": 500.0,
+      "price_type": "last_trade",
+      "provenance": {
+        "source": "synthetic_fixture",
+        "feed": "synthetic",
+        "asset_class": "equity",
+        "event_time": "2026-12-19T14:59:55Z",
+        "received_at": "2026-12-19T15:00:00Z",
+        "nature": [
+          "synthetic"
+        ]
+      }
+    },
+    "observations": [
+      {
+        "contract": {
+          "symbol": "SPY270115C00500000",
+          "underlying": "SPY",
+          "expiration": "2027-01-15",
+          "strike": 500.0,
+          "right": "call",
+          "provenance": {
+            "source": "synthetic_fixture",
+            "feed": "synthetic",
+            "asset_class": "option",
+            "event_time": "2026-12-19T14:59:55Z",
+            "received_at": "2026-12-19T15:00:00Z",
+            "nature": [
+              "synthetic"
+            ]
+          },
+          "metadata": {
+            "provider_id": null,
+            "exercise_style": null,
+            "multiplier": 100.0,
+            "deliverable_size": 100.0,
+            "tradable": null,
+            "status": null,
+            "open_interest": 1000,
+            "open_interest_date": "2026-12-18",
+            "deliverables_json": null
+          }
+        },
+        "quote": {
+          "symbol": "SPY270115C00500000",
+          "bid": 4.9,
+          "ask": 5.1,
+          "bid_size": 10.0,
+          "ask_size": 12.0,
+          "provenance": {
+            "source": "synthetic_fixture",
+            "feed": "synthetic",
+            "asset_class": "option",
+            "event_time": "2026-12-19T14:59:55Z",
+            "received_at": "2026-12-19T15:00:00Z",
+            "nature": [
+              "synthetic"
+            ]
+          }
+        },
+        "greeks": {
+          "delta": 0.5,
+          "gamma": null,
+          "theta": null,
+          "vega": null,
+          "rho": null
+        },
+        "implied_volatility": 0.2,
+        "analytics_time": "2026-12-19T14:59:55Z",
+        "volume": null,
+        "volume_date": null,
+        "quality": {
+          "flags": []
+        }
+      }
+    ],
+    "provenance": {
+      "source": "synthetic_fixture",
+      "feed": "synthetic",
+      "asset_class": "option",
+      "event_time": "2026-12-19T14:59:55Z",
+      "received_at": "2026-12-19T15:00:00Z",
+      "nature": [
+        "synthetic"
+      ]
+    },
+    "quality": {
+      "flags": []
+    }
+  },
+  "rejected": {}
+}

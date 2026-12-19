@@ -1,8 +1,12 @@
 # Upstream supplies most initial dependencies; keep its declarations authoritative.
 -e .
 -e ./quant_lab
-alpaca-py>=0.42.0
+alpaca-py>=0.42.0,<0.46
 databento>=0.42.0
 python-dotenv
 pytest
 ruff
+duckdb>=2,<3
+pyarrow>=26,<27
+pydantic>=2,<3
+requests>=2,<3

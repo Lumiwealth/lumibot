@@ -1,15 +1,19 @@
-"""Lazy SDK construction only. Data fetching and paid subscriptions are not enabled."""
+"""Lazy SDK construction only. Import and factory construction do not fetch market data."""
 
 from quant_lab.config.settings import Settings
 
 
-def alpaca_market_data_clients(settings: Settings):
+def alpaca_market_data_clients(settings: Settings, *, raw_data: bool = False):
     settings.require_alpaca()
     from alpaca.data.historical import OptionHistoricalDataClient, StockHistoricalDataClient
 
     return (
-        StockHistoricalDataClient(settings.alpaca_api_key, settings.alpaca_api_secret),
-        OptionHistoricalDataClient(settings.alpaca_api_key, settings.alpaca_api_secret),
+        StockHistoricalDataClient(
+            settings.alpaca_api_key, settings.alpaca_api_secret, raw_data=raw_data
+        ),
+        OptionHistoricalDataClient(
+            settings.alpaca_api_key, settings.alpaca_api_secret, raw_data=raw_data
+        ),
     )
 
 

@@ -2,10 +2,15 @@
 Paper-only research extensions for a pinned LumiBot checkout.
 
 Last Updated: 2026-12-18
-Status: Phase 1
+Status: Phase 1 baseline; extended by Sprint 2
 Audience: Platform contributors
 
 ## Overview
+
+Current data infrastructure, scanner, storage and draft strategy registry are
+documented in [SPRINT_2.md](SPRINT_2.md). This page retains the Phase 1 baseline;
+Sprint 2 uses Alpaca as primary and Databento as optional, and introduces no
+executable strategies or order submission.
 
 Phase 1 establishes imports, configuration, provider contracts and a disabled
 execution boundary. No strategy, pricing model, dashboard or research agent is

@@ -133,6 +133,7 @@ class PerplexityHelper:
         self.client = _openai_client_class()(
             api_key=self.api_key,
             base_url="https://api.perplexity.ai",  # Correct base URL
+            default_headers={"X-Pplx-Integration": "lumibot"},
         )
 
     # --------------------------------------------------------------------------

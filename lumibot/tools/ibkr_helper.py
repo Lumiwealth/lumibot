@@ -47,7 +47,8 @@ IBKR_HISTORY_MAX_POINTS = 1000
 IBKR_DEFAULT_CRYPTO_VENUE = "ZEROHASH"
 IBKR_DEFAULT_HISTORY_SOURCE = "Trades"
 IBKR_DEFAULT_FUTURES_EXCHANGE_FALLBACK = "CME"
-# IBKR lists CME FX futures under the currency, not the Globex code strategies use.
+# IBKR lists CME FX futures under the currency and CME full-size crypto futures under the
+# CF Reference Rate roots (BRR / ETHUSDRR), not the Globex codes strategies use.
 # Registry keys keep the strategy's symbol; only the IBKR lookup uses the IBKR root.
 IBKR_FUTURES_ROOT_ALIASES: Dict[str, str] = {
     "6A": "AUD",
@@ -58,6 +59,8 @@ IBKR_FUTURES_ROOT_ALIASES: Dict[str, str] = {
     "6M": "MXN",
     "6N": "NZD",
     "6S": "CHF",
+    "BTC": "BRR",
+    "ETH": "ETHUSDRR",
 }
 IBKR_DEFAULT_INDEX_HISTORY_SOURCE = "Midpoint"
 # Per-request period cap for daily stock/index history.
@@ -497,7 +500,8 @@ def _resolve_futures_exchange(symbol: str) -> str:
 
     _load_futures_exchange_cache()
     cached = _FUTURES_EXCHANGE_CACHE.get(symbol_upper)
-    if cached:
+    # Reject stale multi-venue values such as "CME;ICEUS" persisted before multi-venue splitting.
+    if cached and ";" not in cached and "," not in cached:
         return cached
 
     base_url = _downloader_base_url()
@@ -583,10 +587,15 @@ def _us_futures_closed_interval(
 # Exchange calendars that publish holiday halts and early closes, by product root.
 # Only these groups are covered; any other root keeps the weekend/maintenance rule alone.
 _FUTURES_HOLIDAY_CALENDAR_BY_ROOT = {
-    **dict.fromkeys(("ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM", "EMD"), "CME Globex Equity"),
+    **dict.fromkeys(("ES", "MES", "NQ", "MNQ", "RTY", "M2K", "YM", "MYM", "EMD", "NKD"), "CME Globex Equity"),
     **dict.fromkeys(("GC", "MGC", "SI", "SIL", "HG", "MHG", "PL", "PA"), "CMEGlobex_Metals"),
     **dict.fromkeys(("CL", "MCL", "QM", "NG", "MNG", "RB", "HO"), "CMEGlobex_Energy"),
+    **dict.fromkeys(("ZC", "ZS", "ZW", "ZL", "ZM", "HE", "LE"), "CME_Agriculture"),
+    **dict.fromkeys(("ZB", "ZN", "ZF", "ZT", "TN", "UB"), "CME_Bond"),
+    **dict.fromkeys(("6E", "6J", "6A", "6B", "6C", "6N", "6S", "6M", "M6E", "M6A", "M6B"), "CMEGlobex_FX"),
+    **dict.fromkeys(("BTC", "ETH", "MBT", "MET", "BRR", "ETHUSDRR"), "CME Globex Cryptocurrencies"),
 }
+_DAILY_HOLIDAY_FILTERED_FUTURES_CALENDARS = frozenset({"CME_Agriculture"})
 
 
 @lru_cache(maxsize=64)
@@ -5540,6 +5549,25 @@ def _get_futures_daily_bars(
     requested_schedule = schedule.loc[
         (schedule["market_close"] >= start_utc) & (schedule["market_close"] <= completed_end)
     ]
+    # Agriculture and livestock futures (CME_Agriculture) are closed all day on US holidays
+    # when us_futures stays open (MLK Day, Presidents Day, Memorial Day, Juneteenth, July 4,
+    # Labor Day, Thanksgiving). Filter those exchange-closed dates so they are never flagged
+    # as missing_futures_daily_sessions while preserving us_futures timestamps on open days.
+    product_cal_name = _FUTURES_HOLIDAY_CALENDAR_BY_ROOT.get(str(getattr(asset, "symbol", "") or "").strip().upper())
+    if not requested_schedule.empty and product_cal_name in _DAILY_HOLIDAY_FILTERED_FUTURES_CALENDARS:
+        try:
+            product_cal = get_market_calendar(product_cal_name, mcal.get_calendar)
+            product_sched = product_cal.schedule(
+                start_date=pd.Timestamp(start_utc.date()) - pd.Timedelta(days=2),
+                end_date=pd.Timestamp(end_utc.date()) + pd.Timedelta(days=2),
+            )
+            if product_sched is not None and not product_sched.empty:
+                open_dates = set(pd.DatetimeIndex(product_sched.index).normalize())
+                requested_schedule = requested_schedule.loc[
+                    pd.DatetimeIndex(requested_schedule.index).normalize().isin(open_dates)
+                ]
+        except Exception:
+            pass
     requested_closes = pd.DatetimeIndex(requested_schedule["market_close"])
 
     def with_daily_coverage(frame: pd.DataFrame) -> pd.DataFrame:
@@ -6568,34 +6596,65 @@ def _lookup_same_month_future_conid_from_mapping(
     return None
 
 
+_PRIOR_MONTH_EXPIRY_FUTURES = frozenset({"NG", "MNG", "CL", "MCL", "HO", "RB", "MHG"})
+
+
+def _previous_month_yyyymm(yyyymm: str) -> str:
+    year, month = int(yyyymm[:4]), int(yyyymm[4:6])
+    return f"{year - 1:04d}12" if month == 1 else f"{year:04d}{month - 1:02d}"
+
+
 def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
                              mapping: Optional[Dict[str, int]], keys_added: Optional[set[str]]) -> Optional[int]:
     """Discover one expired month through the shared downloader's existing TWS session."""
     symbol = str(asset.symbol).upper()
     root = IBKR_FUTURES_ROOT_ALIASES.get(symbol, symbol)
     target = asset.expiration.strftime("%Y%m%d")
+    target_month = target[:6]
     # For these roots the last trade date is in the month BEFORE delivery.
-    # TWS interprets YYYYMM as delivery month, so truncating an expiry selects
-    # the previous contract. YYYYMMDD explicitly means last trade date.
-    lookup_expiry = target if symbol in {"NG", "CL", "MCL"} else target[:6]
-    payload = queue_request(url=f"{_downloader_base_url()}/ibkr/tws/secdef/contracts",
-                            querystring={"symbol": root, "exchange": exchange, "currency": "USD",
-                                         "expiry": lookup_expiry}, timeout=45.0, max_timeout_attempts=1)
-    if not isinstance(payload, dict) or not isinstance(payload.get("contracts"), list):
-        raise RuntimeError("partial_history: malformed TWS futures identity payload")
-    contracts = payload["contracts"]
-    identities = {}
-    for contract in contracts:
-        if not isinstance(contract, dict):
-            raise RuntimeError("partial_history: malformed TWS futures identity")
-        expiry = str(contract.get("expiry") or "")
-        conid = _future_contract_conid(contract)
-        if (contract.get("symbol") != root or contract.get("exchange") != exchange
-                or contract.get("secType") != "FUT" or contract.get("currency") != "USD"
-                or len(expiry) != 8 or not expiry.isdigit() or not expiry.startswith(lookup_expiry)
-                or _date_from_yyyymmdd(expiry) is None or conid is None):
-            raise RuntimeError("partial_history: mismatched TWS futures contract identity")
-        identities[(conid, expiry)] = contract
+    # TWS interprets YYYYMM as delivery month, so truncating an expiry can return
+    # the preceding delivery contract alongside the contract that last trades in that
+    # month. Query exact YYYYMMDD first; if a holiday shifted the last trade date by a
+    # few days (e.g. Memorial Day shifting CLM26 from May 20 to May 19), fall back to
+    # YYYYMM and keep only the unique contract whose expiry falls in target_month near target.
+    is_prior_month_root = symbol in _PRIOR_MONTH_EXPIRY_FUTURES
+    lookup_expiries = (target, target_month) if is_prior_month_root else (target_month,)
+    prev_month = _previous_month_yyyymm(target_month) if is_prior_month_root else None
+
+    identities: Dict[Tuple[int, str], dict] = {}
+    for attempt_index, lookup_expiry in enumerate(lookup_expiries):
+        payload = queue_request(url=f"{_downloader_base_url()}/ibkr/tws/secdef/contracts",
+                                querystring={"symbol": root, "exchange": exchange, "currency": "USD",
+                                             "expiry": lookup_expiry}, timeout=45.0, max_timeout_attempts=1)
+        if not isinstance(payload, dict) or not isinstance(payload.get("contracts"), list):
+            raise RuntimeError("partial_history: malformed TWS futures identity payload")
+        contracts = payload["contracts"]
+        month_fallback = is_prior_month_root and attempt_index > 0
+        identities = {}
+        for contract in contracts:
+            if not isinstance(contract, dict):
+                raise RuntimeError("partial_history: malformed TWS futures identity")
+            expiry = str(contract.get("expiry") or "")
+            conid = _future_contract_conid(contract)
+            expiry_date = _date_from_yyyymmdd(expiry)
+            if (contract.get("symbol") != root or contract.get("exchange") != exchange
+                    or contract.get("secType") != "FUT" or contract.get("currency") != "USD"
+                    or len(expiry) != 8 or not expiry.isdigit()
+                    or expiry_date is None or conid is None):
+                raise RuntimeError("partial_history: mismatched TWS futures contract identity")
+            if month_fallback:
+                # Ignore TWS's delivery-month alias (whose last trade was in the previous month).
+                if expiry[:6] == prev_month:
+                    continue
+                if not expiry.startswith(target_month):
+                    raise RuntimeError("partial_history: mismatched TWS futures contract identity")
+                if abs((expiry_date - asset.expiration).days) > 7:
+                    continue
+            elif not expiry.startswith(lookup_expiry):
+                raise RuntimeError("partial_history: mismatched TWS futures contract identity")
+            identities[(conid, expiry)] = contract
+        if identities:
+            break
     if not identities:
         message = "partial_history: contract_identity_not_found; retry after 15 minutes or registry recovery"
         key = IbkrConidKey("future", root.upper(), "", exchange, target).to_key()
@@ -6607,6 +6666,9 @@ def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
     setattr(asset, "_ibkr_resolved_expiration", _date_from_yyyymmdd(expiry))
     _remember_future_conid_mapping(mapping=mapping, keys_added=keys_added, symbol=symbol,
                                    exchange=exchange, expiration=expiry, conid=conid)
+    if expiry != target:
+        _remember_future_conid_mapping(mapping=mapping, keys_added=keys_added, symbol=symbol,
+                                       exchange=exchange, expiration=target, conid=conid)
     return conid
 
 

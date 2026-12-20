@@ -420,3 +420,199 @@ def test_successful_futures_exchange_lookup_is_not_memoized_as_a_fallback(monkey
     monkeypatch.setattr(ibkr_helper, "_FUTURES_EXCHANGE_FALLBACK_THIS_RUN", {})
     assert ibkr_helper._auto_futures_exchange(Asset(symbol="GC", asset_type="cont_future")) == "COMEX"
     assert ibkr_helper._FUTURES_EXCHANGE_FALLBACK_THIS_RUN == {}
+
+
+def test_resolve_futures_exchange_re_resolves_stale_cached_multi_exchange(monkeypatch, tmp_path):
+    """A stale 'CME;ICEUS' entry persisted before multi-exchange splitting must not poison lookups."""
+    import json
+    import lumibot.tools.ibkr_helper as helper
+
+    monkeypatch.setattr(helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path))
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE", {})
+    monkeypatch.setattr(helper, "_FUTURES_EXCHANGE_CACHE_LOADED", False)
+
+    class SharedCache:
+        def ensure_local_file(self, path, payload=None):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"6A": "CME;ICEUS", "6B": "CME;ICEUS"}))
+
+        def on_local_update(self, path, payload=None):
+            return
+
+    monkeypatch.setattr(helper, "get_backtest_cache", SharedCache)
+    calls = []
+    monkeypatch.setattr(
+        helper,
+        "queue_request",
+        lambda **kwargs: calls.append(kwargs)
+        or [{"symbol": "AUD", "sections": [{"secType": "FUT", "exchange": "CME;ICEUS"}]}],
+    )
+    assert helper._resolve_futures_exchange("6A") == "CME"
+    assert len(calls) == 1
+    assert helper._FUTURES_EXCHANGE_CACHE["6A"] == "CME"
+
+
+@pytest.mark.parametrize(
+    "globex_symbol,ibkr_root,conid",
+    [
+        ("BTC", "BRR", 751356958),
+        ("ETH", "ETHUSDRR", 751357003),
+    ],
+)
+def test_cme_crypto_futures_btc_and_eth_use_ibkr_root_aliases(monkeypatch, tmp_path, globex_symbol, ibkr_root, conid):
+    """IBKR lists CME Bitcoin/Ether futures under BRR and ETHUSDRR, not BTC/ETH."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", _stub_cache)
+    monkeypatch.setattr(ibkr_helper, "_RUNTIME_CONID_CACHE", {})
+    monkeypatch.setattr(ibkr_helper, "_NEGATIVE_CONID_CACHE_LOADED", True)
+    monkeypatch.setattr(ibkr_helper, "_is_future_or_current_expiration", lambda value: True)
+    old_negative = ibkr_helper.IbkrConidKey("future", globex_symbol, "", "CME", "").to_key()
+    monkeypatch.setattr(
+        ibkr_helper,
+        "_NEGATIVE_CONID_CACHE",
+        {old_negative: {"ts": 1791354173.0, "reason": "no_contracts", "message": "stale unaliased miss"}},
+    )
+
+    calls = []
+
+    def fake_queue_request(url: str, querystring, headers=None, timeout=None):
+        calls.append(dict(querystring))
+        if querystring["symbols"] != ibkr_root:
+            return {querystring["symbols"]: []}
+        return {
+            ibkr_root: [
+                {
+                    "symbol": ibkr_root,
+                    "conid": conid,
+                    "expirationDate": 20261224,
+                    "ltd": 20261224,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(ibkr_helper, "queue_request", fake_queue_request)
+
+    asset = Asset(globex_symbol, asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 12, 24))
+    mapping = {}
+    resolved = ibkr_helper._lookup_conid_future(asset=asset, exchange="CME", mapping=mapping, keys_added=set())
+
+    assert resolved == conid
+    assert calls[0]["symbols"] == ibkr_root
+    assert mapping[f"future|{globex_symbol}||CME|20261224"] == conid
+
+
+@pytest.mark.parametrize(
+    "symbol,exchange,target_date,actual_expiry",
+    [
+        ("HO", "NYMEX", date(2025, 12, 31), "20251231"),
+        ("RB", "NYMEX", date(2025, 12, 31), "20251231"),
+        ("MNG", "NYMEX", date(2025, 11, 24), "20251124"),
+        ("MHG", "COMEX", date(2025, 2, 26), "20250226"),
+    ],
+)
+def test_prior_month_futures_tws_lookup_queries_exact_last_trade_date(
+    monkeypatch, tmp_path, symbol, exchange, target_date, actual_expiry
+):
+    """HO, RB, MNG, and MHG expire in the month before delivery and must query TWS by YYYYMMDD."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", _stub_cache)
+    calls = []
+
+    def fake_queue_request(*, url, querystring, timeout=None, max_timeout_attempts=None):
+        calls.append(dict(querystring))
+        return {
+            "contracts": [
+                {
+                    "symbol": symbol,
+                    "exchange": exchange,
+                    "secType": "FUT",
+                    "currency": "USD",
+                    "expiry": actual_expiry,
+                    "conid": 700001,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(ibkr_helper, "queue_request", fake_queue_request)
+
+    asset = Asset(symbol, asset_type=Asset.AssetType.FUTURE, expiration=target_date)
+    mapping = {}
+    conid = ibkr_helper._lookup_conid_future_tws(asset=asset, exchange=exchange, mapping=mapping, keys_added=set())
+
+    assert conid == 700001
+    assert calls == [{"symbol": symbol, "exchange": exchange, "currency": "USD", "expiry": actual_expiry}]
+    assert mapping[f"future|{symbol}||" + f"{exchange}|{actual_expiry}"] == 700001
+
+
+def test_prior_month_futures_tws_lookup_falls_back_to_month_on_holiday_shift(monkeypatch, tmp_path):
+    """CLM26 computed expiry 2026-05-20 vs real IBKR expiry 2026-05-19 (Memorial Day shift)."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", _stub_cache)
+    calls = []
+
+    def fake_queue_request(*, url, querystring, timeout=None, max_timeout_attempts=None):
+        calls.append(dict(querystring))
+        if querystring["expiry"] == "20260520":
+            return {"contracts": []}
+        assert querystring["expiry"] == "202605"
+        return {
+            "contracts": [
+                # Delivery-month alias for CLK26 (last traded in April) beside CLM26 (last traded in May).
+                {
+                    "symbol": "CL",
+                    "exchange": "NYMEX",
+                    "secType": "FUT",
+                    "currency": "USD",
+                    "expiry": "20260421",
+                    "conid": 304037451,
+                },
+                {
+                    "symbol": "CL",
+                    "exchange": "NYMEX",
+                    "secType": "FUT",
+                    "currency": "USD",
+                    "expiry": "20260519",
+                    "conid": 296574762,
+                },
+            ]
+        }
+
+    monkeypatch.setattr(ibkr_helper, "queue_request", fake_queue_request)
+
+    asset = Asset("CL", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 5, 20))
+    mapping = {}
+    conid = ibkr_helper._lookup_conid_future_tws(asset=asset, exchange="NYMEX", mapping=mapping, keys_added=set())
+
+    assert conid == 296574762
+    assert [c["expiry"] for c in calls] == ["20260520", "202605"]
+    assert getattr(asset, "_ibkr_resolved_expiration") == date(2026, 5, 19)
+    assert mapping["future|CL||NYMEX|20260519"] == 296574762
+
+
+def test_prior_month_futures_tws_lookup_rejects_ambiguous_month_fallback(monkeypatch, tmp_path):
+    """Negative control: two contracts inside the same target month must still fail closed."""
+    import lumibot.tools.ibkr_helper as ibkr_helper
+
+    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    monkeypatch.setattr(ibkr_helper, "get_backtest_cache", _stub_cache)
+
+    def fake_queue_request(*, url, querystring, timeout=None, max_timeout_attempts=None):
+        if querystring["expiry"] == "20260520":
+            return {"contracts": []}
+        return {
+            "contracts": [
+                {"symbol": "CL", "exchange": "NYMEX", "secType": "FUT", "currency": "USD", "expiry": "20260518", "conid": 1},
+                {"symbol": "CL", "exchange": "NYMEX", "secType": "FUT", "currency": "USD", "expiry": "20260519", "conid": 2},
+            ]
+        }
+
+    monkeypatch.setattr(ibkr_helper, "queue_request", fake_queue_request)
+    asset = Asset("CL", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 5, 20))
+    with pytest.raises(RuntimeError, match="ambiguous TWS futures contract identity"):
+        ibkr_helper._lookup_conid_future_tws(asset=asset, exchange="NYMEX", mapping={}, keys_added=set())

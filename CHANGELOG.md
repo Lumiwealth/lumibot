@@ -1,6 +1,13 @@
 # Changelog
 
-## 4.6.135 - Unreleased
+## 4.6.135 - 2026-12-19
+
+### Fixed
+- **IBKR Multi-Venue Futures Exchange Parsing (`ibkr_secdef.select_futures_exchange_from_secdef_search_payload`, `ibkr_helper._resolve_futures_exchange`):** Split semicolon/comma-delimited exchange strings returned by IBKR `secdef/search` (such as `"CME;ICEUS"` for `6A`/`AUD` and `6B`/`GBP`) into individual venues before scoring, while rejecting stale cached multi-venue entries so preferred US venues (`CME`, `CBOT`, `COMEX`, `NYMEX`) resolve cleanly and ambiguous US ties still raise `IbkrFuturesExchangeAmbiguousError`.
+- **IBKR CME Crypto Futures Root Aliases (`ibkr_helper.IBKR_FUTURES_ROOT_ALIASES`):** Mapped Globex symbols `"BTC"` -> `"BRR"` and `"ETH"` -> `"ETHUSDRR"` so full-size CME Bitcoin and Ether continuous/explicit futures resolve IBKR conids cleanly while keeping registry keys under the strategy's symbol.
+- **Prior-Month & Holiday-Shifted Expired Futures TWS Lookup (`ibkr_helper._lookup_conid_future_tws`):** Extended exact-date (`YYYYMMDD`) TWS lookup to all prior-month-expiry roots (`NG`, `MNG`, `CL`, `MCL`, `HO`, `RB`, `MHG`) and added a strict fail-closed last-trade-month (`YYYYMM`) fallback when a holiday shifts the real last trade date by 1 to 3 days (e.g., Memorial Day shifting `CLM26` from `2026-05-20` to `2026-05-19`), ignoring only TWS's preceding-month delivery alias while rejecting ambiguous or unrelated contracts.
+- **Nikkei 225 (`NKD`) Continuous Futures Roll Rule (`futures_roll.ROLL_RULES`):** Added the `second_friday` expiration anchor and CME quarterly roll rule for `NKD` so continuous Nikkei 225 series roll ahead of the second Friday expiry instead of falling back to third Friday and missing expiry sessions.
+- **Agriculture & Livestock Futures Daily Holiday Coverage (`ibkr_helper._FUTURES_HOLIDAY_CALENDAR_BY_ROOT`, `_get_futures_daily_bars`):** Expanded product holiday calendars across Agriculture/Livestock (`ZC`, `ZS`, `ZW`, `ZL`, `ZM`, `HE`, `LE` -> `CME_Agriculture`), Treasuries (`ZB`, `ZN`, `ZF`, `ZT`, `TN`, `UB` -> `CME_Bond`), FX (`6E`, `6J`, `6A`, `6B`, `6C`, `6N`, `6S`, `6M` -> `CMEGlobex_FX`), Crypto (`BTC`, `ETH`, `MBT`, `MET`, `BRR`, `ETHUSDRR`), and `NKD`, filtering `CME_Agriculture`-closed US holidays (MLK Day, Presidents Day, Memorial Day, Juneteenth, July 4, Labor Day, Thanksgiving) out of daily expected sessions so complete agriculture/livestock series are no longer falsely marked `missing_futures_daily_sessions`.
 
 ## 4.6.134 - 2026-12-18
 

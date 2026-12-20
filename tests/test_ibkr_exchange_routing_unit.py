@@ -35,6 +35,61 @@ def test_ibkr_secdef_select_futures_exchange_ambiguous_raises():
         select_futures_exchange_from_secdef_search_payload("ES", payload)
 
 
+def test_ibkr_secdef_select_futures_exchange_splits_semicolon_multi_exchange():
+    """Live IBKR secdef/search returns 'CME;ICEUS' for AUD (6A) and GBP (6B)."""
+    payload = [
+        {
+            "symbol": "AUD",
+            "currency": "USD",
+            "sections": [{"secType": "FUT", "exchange": "CME;ICEUS"}],
+        }
+    ]
+    assert select_futures_exchange_from_secdef_search_payload("AUD", payload) == "CME"
+
+
+def test_ibkr_secdef_select_futures_exchange_splits_multi_exchange_without_currency():
+    payload = [
+        {
+            "symbol": "GBP",
+            "sections": [{"secType": "FUT", "exchange": "CME;ICEUS"}],
+        }
+    ]
+    assert select_futures_exchange_from_secdef_search_payload("GBP", payload) == "CME"
+
+
+def test_ibkr_secdef_select_futures_exchange_semicolon_ambiguous_us_venues_still_raises():
+    payload = [
+        {
+            "symbol": "TEST",
+            "currency": "USD",
+            "sections": [{"secType": "FUT", "exchange": "CME;CBOT"}],
+        }
+    ]
+    with pytest.raises(IbkrFuturesExchangeAmbiguousError):
+        select_futures_exchange_from_secdef_search_payload("TEST", payload)
+
+
+@pytest.mark.parametrize(
+    "raw_exchange,expected",
+    [
+        ("CME;CME", "CME"),
+        (" ; cme , ICEUS ; ", "CME"),
+        ("EUREX;NYMEX", "NYMEX"),
+        ("CBOT,ICEUS", "CBOT"),
+        ("ICEUS;COMEX;EUREX", "COMEX"),
+    ],
+)
+def test_ibkr_secdef_select_futures_exchange_handles_adversarial_multi_venue_strings(raw_exchange, expected):
+    payload = [{"symbol": "TEST", "currency": "USD", "sections": [{"secType": "FUT", "exchange": raw_exchange}]}]
+    assert select_futures_exchange_from_secdef_search_payload("TEST", payload) == expected
+
+
+def test_ibkr_secdef_select_futures_exchange_rejects_empty_delimiter_only_exchange():
+    payload = [{"symbol": "TEST", "currency": "USD", "sections": [{"secType": "FUT", "exchange": " ; , ; "}]}]
+    with pytest.raises(RuntimeError, match="no FUT sections"):
+        select_futures_exchange_from_secdef_search_payload("TEST", payload)
+
+
 def _make_minute_df() -> pd.DataFrame:
     idx = pd.date_range("2025-12-08 09:31", periods=2, freq="1min", tz="America/New_York")
     return pd.DataFrame(

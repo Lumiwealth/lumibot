@@ -337,6 +337,8 @@ class Alpaca(Broker):
     }
 
 
+    ACCOUNT_HISTORY_RESOLUTIONS = frozenset({"minute", "hour", "day"})
+
     ASSET_TYPE_MAP = dict(
         stock=["us_equity"],
         option=["us_option"],
@@ -1760,18 +1762,104 @@ class Alpaca(Broker):
 
     # =======Account functions=========
 
+    def _fetch_portfolio_history(self, *, period: str, timeframe: str, extended_hours: bool | None = None):
+        """Fetch Alpaca portfolio history using alpaca-py's GetPortfolioHistoryRequest.
+
+        Preserves backward compatibility with legacy alpaca-trade-api mocks/clients
+        that declare ``period`` directly instead of ``history_filter``.
+        """
+        import inspect
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
+
+        params = {"period": period, "timeframe": timeframe}
+        if extended_hours is not None:
+            params["extended_hours"] = extended_hours
+
+        fn = self.api.get_portfolio_history
+        use_legacy_kwargs = False
+        try:
+            param_names = set(inspect.signature(fn).parameters.keys())
+            if "period" in param_names and "history_filter" not in param_names:
+                use_legacy_kwargs = True
+        except (TypeError, ValueError):
+            pass
+
+        if use_legacy_kwargs:
+            return fn(**params)
+
+        request = GetPortfolioHistoryRequest(**params)
+        return fn(request)
+
+    @staticmethod
+    def _portfolio_history_to_dataframe(response):
+        """Convert an alpaca-py PortfolioHistory (or raw dict / legacy .df wrapper) to a UTC DataFrame."""
+        import pandas as pd
+
+        columns = ["equity", "profit_loss", "profit_loss_pct"]
+        empty_df = pd.DataFrame(
+            columns=columns,
+            index=pd.DatetimeIndex([], tz="UTC", name="timestamp"),
+        )
+        if response is None:
+            return empty_df
+        if isinstance(response, pd.DataFrame):
+            return response
+
+        legacy_df = getattr(response, "df", None)
+        if isinstance(legacy_df, pd.DataFrame):
+            return legacy_df
+
+        def _get_field(name: str):
+            if isinstance(response, dict):
+                return response.get(name)
+            return getattr(response, name, None)
+
+        timestamps = _get_field("timestamp")
+        if not timestamps:
+            return empty_df
+
+        raw_timestamps = list(timestamps)
+        n = len(raw_timestamps)
+        numeric_timestamps = pd.Series(
+            pd.to_numeric(raw_timestamps, errors="coerce"),
+            dtype="float64",
+        ).replace([float("inf"), float("-inf")], float("nan"))
+        index = pd.DatetimeIndex(
+            pd.to_datetime(numeric_timestamps, unit="s", utc=True, errors="coerce"),
+            name="timestamp",
+        )
+
+        def _align_numeric(name: str):
+            values = _get_field(name)
+            if values is None:
+                seq = [None] * n
+            else:
+                seq = list(values)
+                if len(seq) < n:
+                    seq.extend([None] * (n - len(seq)))
+                else:
+                    seq = seq[:n]
+            return pd.to_numeric(seq, errors="coerce")
+
+        df = pd.DataFrame(
+            {col: _align_numeric(col) for col in columns},
+            index=index,
+        )
+        df = df[~df.index.isna()]
+        if df.empty:
+            return empty_df
+        return df.sort_index()
+
     def get_historical_account_value(self):
         """Get the historical account value of the account."""
-        response_day = self.api.get_portfolio_history(period="12M", timeframe="1D")
-
-        response_hour = self.api.get_portfolio_history(period="30D", timeframe="1H", extended_hours=True)
-
-        response_minute = self.api.get_portfolio_history(period="1D", timeframe="1Min", extended_hours=True)
+        response_day = self._fetch_portfolio_history(period="12M", timeframe="1D")
+        response_hour = self._fetch_portfolio_history(period="30D", timeframe="1H", extended_hours=True)
+        response_minute = self._fetch_portfolio_history(period="1D", timeframe="1Min", extended_hours=True)
 
         return {
-            "minute": response_minute.df,
-            "hour": response_hour.df,
-            "day": response_day.df,
+            "minute": self._portfolio_history_to_dataframe(response_minute),
+            "hour": self._portfolio_history_to_dataframe(response_hour),
+            "day": self._portfolio_history_to_dataframe(response_day),
         }
 
     @classmethod

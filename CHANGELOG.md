@@ -2,6 +2,9 @@
 
 ## 4.6.136 - Unreleased
 
+### Fixed
+- **Alpaca Portfolio History (`Alpaca.get_historical_account_value`, `Alpaca.ACCOUNT_HISTORY_RESOLUTIONS`):** Migrated `get_historical_account_value()` from legacy `alpaca-trade-api` keyword arguments (`period=`, `timeframe=`, `extended_hours=`) and `.df` attribute access to `alpaca-py`'s `GetPortfolioHistoryRequest` and `PortfolioHistory` model, returning UTC-timezone-aware `DatetimeIndex` DataFrames (`equity`, `profit_loss`, `profit_loss_pct`) for `"minute"`, `"hour"`, and `"day"` resolutions while safely handling empty/`None`/raw-dict responses and preserving backward compatibility with legacy mocks.
+
 ## 4.6.135 - 2026-12-19
 
 ### Added

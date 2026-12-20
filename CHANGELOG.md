@@ -2,6 +2,10 @@
 
 ## 4.6.135 - 2026-12-19
 
+### Added
+- **FLOSS/fund Funding Manifest (`funding.json`, `.well-known/funding-manifest-urls`, `docsrc/conf.py`):** Published a `funding.json` v1.0.0 schema-validated manifest and `.well-known/funding-manifest-urls` ownership proof at `https://lumibot.lumiwealth.com/funding.json` (consolidating PR #1166).
+- **Recommended Market Data Providers in `README.md`:** Restored the ThetaData (`BotSpot10` 10% first-order discount) native backtesting callout and added disclosed partner links for MarketData.app and EODHD REST APIs, with refreshed localized README source hashes.
+
 ### Fixed
 - **IBKR Multi-Venue Futures Exchange Parsing (`ibkr_secdef.select_futures_exchange_from_secdef_search_payload`, `ibkr_helper._resolve_futures_exchange`):** Split semicolon/comma-delimited exchange strings returned by IBKR `secdef/search` (such as `"CME;ICEUS"` for `6A`/`AUD` and `6B`/`GBP`) into individual venues before scoring, while rejecting stale cached multi-venue entries so preferred US venues (`CME`, `CBOT`, `COMEX`, `NYMEX`) resolve cleanly and ambiguous US ties still raise `IbkrFuturesExchangeAmbiguousError`.
 - **IBKR CME Crypto Futures Root Aliases (`ibkr_helper.IBKR_FUTURES_ROOT_ALIASES`):** Mapped Globex symbols `"BTC"` -> `"BRR"` and `"ETH"` -> `"ETHUSDRR"` so full-size CME Bitcoin and Ether continuous/explicit futures resolve IBKR conids cleanly while keeping registry keys under the strategy's symbol.

@@ -21,7 +21,7 @@ Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français
 ## Why LumiBot?
 
 - **Native AI trading:** agents research, reason and place orders from your prompts.
-- **Backtest before trading:** evaluate AI decisions and Python rules on historical data, with charts, trades and logs.
+- **Backtest before trading:** evaluate AI decisions and Python rules on historical data, with charts, trades and logs. Supports free Yahoo Finance daily bars, Interactive Brokers, Polygon/Massive, Databento, and native [ThetaData](https://www.thetadata.net/) stocks and options history (use promo code **`BotSpot10`** for 10% off your first order; affiliate code).
 - **Same strategy for backtesting and trading:** keep your strategy class; change the data source and broker runner.
 - **Multiple asset classes:** stocks, options, futures, forex, crypto and prediction markets through [supported brokers](https://lumibot.lumiwealth.com/brokers.all.html).
 - **Free fundamental data:** SEC income statements, balance sheets, cash flow and ready-made ratios (P/E, margins, growth) as they were known on each date, so backtests never see the future. [Fundamental data](https://lumibot.lumiwealth.com/fundamentals.html).
@@ -192,6 +192,16 @@ MyStrategy.backtest(
 ```bash
 python my_strategy.py
 ```
+
+### Recommended Market Data Providers
+
+Yahoo Finance is great for free daily stock tests. When you need minute-level history, options chains, or global equity data:
+
+- **Historical Options, Stocks & Indexes (Native LumiBot Data Source):** [ThetaData](https://www.thetadata.net/) plugs directly into LumiBot (`BACKTESTING_DATA_SOURCE=thetadata`). Use promo code **`BotSpot10`** at checkout for **10% off your first order**. (Note: ThetaData's [coverage FAQ](https://www.thetadata.net/faq) currently excludes CME futures; use Interactive Brokers or Databento for futures.)
+- **Stocks & Options REST API:** [MarketData.app](https://www.marketdata.app/marketdata/aff/go/o0f-tYtAu-BbwA) provides fast stocks, options chains, and candle endpoints you can query from Python strategies.
+- **Global End-of-Day, Intraday & Fundamentals REST API:** [EODHD APIs](https://eodhd.com?via=lumibot) covers global equities, ETFs, and fundamentals over REST.
+
+*Disclosure: LumiWealth may earn a referral commission when you sign up through partner links or promo codes such as `BotSpot10`, at no extra cost to you.*
 
 <a id="strategy-botspot-research"></a>
 
@@ -395,7 +405,7 @@ Lumibot can mirror its local parquet caches to AWS S3. See `docs/remote_cache.md
 
 This software is provided for educational and informational purposes only. It is not financial advice and does not constitute a recommendation to buy or sell any security. Lumibot and BotSpot are not registered broker-dealers or financial advisors. Algorithmic trading involves substantial risk of loss, including the possibility of losses greater than your initial investment. Software bugs and errors can lead to rapid financial losses. Past backtest performance does not guarantee future results. Use this software at your own risk. You are solely responsible for compliance with all applicable laws and regulations regarding the assets you choose to trade.
 
-Affiliate disclosure: some provider links or promo codes, including ThetaData, may support continued Lumibot development.
+Affiliate disclosure: some provider links or promo codes, including ThetaData (`BotSpot10`), MarketData.app, and EODHD, may earn a referral commission that supports continued LumiBot development at no extra cost to you.
 
 ## License
 

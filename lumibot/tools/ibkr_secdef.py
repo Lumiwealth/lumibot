@@ -44,12 +44,18 @@ def select_futures_exchange_from_secdef_search_payload(
                 continue
             if str(section.get("secType") or "").strip().upper() != "FUT":
                 continue
-            exch = str(section.get("exchange") or "").strip().upper()
-            if not exch:
+            raw_exch = str(section.get("exchange") or "").strip().upper()
+            if not raw_exch:
                 continue
             section_currency = str(section.get("currency") or "").strip().upper()
             currency = section_currency or entry_currency
-            candidates.append((exch, currency))
+            # IBKR secdef/search can return semicolon-delimited multi-venue strings such as
+            # "CME;ICEUS" (e.g. AUD/6A, GBP/6B). Split into individual venues so scoring
+            # picks the preferred US futures exchange cleanly instead of passing a broken token.
+            for token in raw_exch.replace(",", ";").split(";"):
+                exch = token.strip()
+                if exch:
+                    candidates.append((exch, currency))
 
     if not candidates:
         raise RuntimeError(f"IBKR secdef/search returned no FUT sections for symbol={symbol_upper!r}")

@@ -178,3 +178,87 @@ def test_ibkr_futures_daily_bars_are_session_aligned_not_midnight(monkeypatch):
     # Futures "day" bar should be timestamped at the session close, not midnight.
     assert out.index[0].tz is not None
     assert out.index[0].hour != 0
+
+
+@pytest.mark.parametrize("symbol,exchange", [
+    ("ZC", "CBOT"),
+    ("ZS", "CBOT"),
+    ("ZW", "CBOT"),
+    ("ZL", "CBOT"),
+    ("ZM", "CBOT"),
+    ("HE", "CME"),
+    ("LE", "CME"),
+])
+def test_futures_daily_excludes_cme_agriculture_us_holidays(monkeypatch, symbol, exchange):
+    """CME/CBOT grains & livestock are closed on US holidays (e.g., Thanksgiving 2025-11-27)."""
+    import pandas_market_calendars as mcal
+    import lumibot.tools.ibkr_helper as helper
+
+    # Window spans Tue 2025-11-25, Wed 2025-11-26, Thu 2025-11-27 (Thanksgiving CLOSED), Fri 2025-11-28.
+    ag_sched = mcal.get_calendar("CME_Agriculture").schedule(start_date="2025-11-25", end_date="2025-11-28")
+    assert "2025-11-27" not in ag_sched.index.strftime("%Y-%m-%d")
+
+    frames = []
+    for _, sess in ag_sched.iterrows():
+        idx = pd.date_range(sess["market_open"], sess["market_close"] - pd.Timedelta(hours=1), freq="1h")
+        frames.append(pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0}, index=idx))
+    hourly = pd.concat(frames)
+    health = []
+
+    monkeypatch.setattr(helper, "_get_cached_bars_for_source", lambda **kwargs: hourly.copy() if kwargs["timestep"] == "hour" else pd.DataFrame())
+    monkeypatch.setattr(helper, "_maybe_augment_futures_bid_ask", lambda **kwargs: (kwargs["df_cache"], False))
+    monkeypatch.setattr(helper, "record_history_health", lambda **event: health.append(event))
+    monkeypatch.setattr(helper, "_ibkr_history_now_utc", lambda: datetime(2025, 11, 30, tzinfo=timezone.utc))
+
+    asset = Asset(symbol, asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 12, 15))
+    out = helper._get_futures_daily_bars(
+        asset=asset,
+        quote=None,
+        start_dt=datetime(2025, 11, 25, 0, tzinfo=timezone.utc),
+        end_dt=datetime(2025, 11, 29, 0, tzinfo=timezone.utc),
+        exchange=exchange,
+        include_after_hours=True,
+        source="Trades",
+    )
+
+    assert len(out) == 3  # Nov 25, Nov 26, Nov 28 (NOT Nov 27 Thanksgiving)
+    assert health and health[-1]["outcome"] is helper.HistoryOutcome.COMPLETE
+    assert health[-1]["missing_sessions"] == []
+    assert health[-1]["reason"] is None
+
+
+def test_futures_daily_still_flags_missing_real_trading_day_for_agriculture(monkeypatch):
+    """Negative control: missing an open trading day (2025-11-26) for ZC must still report PARTIAL."""
+    import pandas_market_calendars as mcal
+    import lumibot.tools.ibkr_helper as helper
+
+    ag_sched = mcal.get_calendar("CME_Agriculture").schedule(start_date="2025-11-25", end_date="2025-11-28")
+    # Drop Wed 2025-11-26 (an open trading day).
+    partial_sched = ag_sched.loc[ag_sched.index.strftime("%Y-%m-%d") != "2025-11-26"]
+    frames = []
+    for _, sess in partial_sched.iterrows():
+        idx = pd.date_range(sess["market_open"], sess["market_close"] - pd.Timedelta(hours=1), freq="1h")
+        frames.append(pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0}, index=idx))
+    hourly = pd.concat(frames)
+    health = []
+
+    monkeypatch.setattr(helper, "_get_cached_bars_for_source", lambda **kwargs: hourly.copy() if kwargs["timestep"] == "hour" else pd.DataFrame())
+    monkeypatch.setattr(helper, "_maybe_augment_futures_bid_ask", lambda **kwargs: (kwargs["df_cache"], False))
+    monkeypatch.setattr(helper, "record_history_health", lambda **event: health.append(event))
+    monkeypatch.setattr(helper, "_ibkr_history_now_utc", lambda: datetime(2025, 11, 30, tzinfo=timezone.utc))
+
+    asset = Asset("ZC", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 12, 15))
+    out = helper._get_futures_daily_bars(
+        asset=asset,
+        quote=None,
+        start_dt=datetime(2025, 11, 25, 0, tzinfo=timezone.utc),
+        end_dt=datetime(2025, 11, 29, 0, tzinfo=timezone.utc),
+        exchange="CBOT",
+        include_after_hours=True,
+        source="Trades",
+    )
+
+    assert len(out) == 2
+    assert health and health[-1]["outcome"] is helper.HistoryOutcome.PARTIAL
+    assert health[-1]["reason"] == "missing_futures_daily_sessions"
+    assert health[-1]["missing_sessions"] == ["2025-11-26"]

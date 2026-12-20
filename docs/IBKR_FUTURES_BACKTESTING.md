@@ -97,9 +97,15 @@ Semantics:
 
 ### Crypto futures roots (IBKR / CME)
 
-IBKR’s futures root symbols can differ from spot tickers, especially for CME crypto products. Examples:
-- Bitcoin: `MBT` (Micro Bitcoin futures), `BRR` (Bitcoin Reference Rate futures root)
-- Ether: `MET` (Micro Ether futures), `ETHUSDRR` (Ether Reference Rate futures root)
+IBKR’s futures root symbols can differ from spot tickers, especially for CME crypto products. LumiBot automatically aliases the Globex root codes `BTC` -> `BRR` and `ETH` -> `ETHUSDRR` for IBKR lookups while preserving registry keys under the requested symbol:
+- Bitcoin: `MBT` (Micro Bitcoin futures), `BTC` / `BRR` (Bitcoin Reference Rate futures root)
+- Ether: `MET` (Micro Ether futures), `ETH` / `ETHUSDRR` (Ether Reference Rate futures root)
+
+### Multi-venue exchange resolution, prior-month expiries, and product holidays
+
+- When IBKR `secdef/search` returns semicolon-delimited multi-venue strings (such as `"CME;ICEUS"` for `6A`/`AUD` and `6B`/`GBP`), LumiBot splits the venue list and scores each venue individually so US venues (`CME`, `CBOT`, `COMEX`, `NYMEX`) resolve cleanly without passing composite strings downstream.
+- Prior-month-expiry roots (`CL`, `MCL`, `NG`, `MNG`, `HO`, `RB`, `MHG`) query TWS expired contract details by exact `YYYYMMDD` first and fall back to the last-trade `YYYYMM` month when a holiday shifts the actual last trade date (fail-closed on ambiguous or empty matches).
+- Agriculture and livestock daily bars (`ZC`, `ZS`, `ZW`, `ZL`, `ZM`, `HE`, `LE`) exclude exchange-closed `CME_Agriculture` US holidays from expected daily sessions so valid histories do not report false `missing_futures_daily_sessions`.
 
 ### Expired contracts (critical)
 

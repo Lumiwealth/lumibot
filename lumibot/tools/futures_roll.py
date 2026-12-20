@@ -65,6 +65,9 @@ ROLL_RULES: Dict[str, RollRule] = {
     # quarterly, last trade on the third Friday of the contract month.
     **_rules("ES MES NQ MNQ RTY M2K YM MYM", offset_business_days=8, anchor="third_friday",
              contract_months=_QUARTERLY),
+    # CME Nikkei 225 USD (NKD): quarterly, final settlement on the second Friday of the
+    # contract month (trading terminates the business day before the second Friday).
+    "NKD": RollRule(offset_business_days=5, anchor="second_friday", contract_months=_QUARTERLY),
 }
 
 ROLL_RULES.update(
@@ -235,6 +238,16 @@ def _normalize_reference_date(reference_date: Optional[datetime]) -> datetime:
     if reference_date is None:
         reference_date = datetime.utcnow()
     return _to_timezone(reference_date, LUMIBOT_DEFAULT_PYTZ)
+
+
+def _second_friday(year: int, month: int) -> datetime:
+    first = datetime(year, month, 1)
+    first = _to_timezone(first)
+    weekday = first.weekday()
+    days_until_friday = (4 - weekday) % 7
+    first_friday = first + timedelta(days=days_until_friday)
+    second_friday = first_friday + timedelta(weeks=1)
+    return second_friday.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _third_friday(year: int, month: int) -> datetime:
@@ -468,6 +481,7 @@ def _vx_expiry(year: int, month: int) -> datetime:
 
 # Last trade day by anchor name: (contract year, contract month) -> datetime.
 _EXPIRY_ANCHORS = {
+    "second_friday": _second_friday,
     "third_friday": _third_friday,
     "last_friday": _last_friday_trading_day,
     "third_last_business_day": _third_last_business_day,

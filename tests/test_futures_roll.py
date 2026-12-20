@@ -215,8 +215,8 @@ def test_calendar_failure_is_not_cached(monkeypatch):
 # follow the exchange contract specifications cited in futures_roll.ROLL_RULES).
 # ---------------------------------------------------------------------------
 _COMMON_FUTURES = (
-    "ES MES NQ MNQ RTY M2K YM MYM GC MGC SI SIL HG MHG PL CL MCL NG MNG RB HO "
-    "ZN ZF ZT ZB UB 6E 6J 6B 6A 6C M6E ZC ZS ZW ZL ZM LE HE BTC MBT ETH MET VX"
+    "ES MES NQ MNQ RTY M2K YM MYM NKD GC MGC SI SIL HG MHG PL CL MCL NG MNG RB HO "
+    "ZN ZF ZT ZB TN UB 6E 6J 6B 6A 6C 6N 6S M6E ZC ZS ZW ZL ZM LE HE BTC MBT ETH MET VX"
 ).split()
 
 _H, _K, _N, _U, _Z = 3, 5, 7, 9, 12
@@ -262,6 +262,9 @@ _ACTIVE_CONTRACT_CASES = [
     ("BTC", (2026, 3, 16), (2026, 3)), ("ETH", (2026, 3, 18), (2026, 4)),
     ("VX", (2026, 3, 10), (2026, 3)), ("VX", (2026, 3, 12), (2026, 4)),
     ("VX", (2026, 12, 10), (2027, 1)),
+    # CME Nikkei 225 USD (NKD): quarterly, expires 2nd Friday (one week before ES/NQ).
+    ("NKD", (2026, 3, 4), (2026, 3)), ("NKD", (2026, 3, 9), (2026, 6)),
+    ("NKD", (2026, 9, 11), (2026, 12)), ("NKD", (2026, 12, 11), (2027, 3)),
 ]
 
 
@@ -272,6 +275,7 @@ def test_common_futures_pick_the_active_contract_month(symbol, day, expected):
 
 @pytest.mark.parametrize("symbol,contract,expected", [
     ("ES", (2026, 3), (2026, 3, 20)), ("RTY", (2026, 3), (2026, 3, 20)),
+    ("NKD", (2026, 3), (2026, 3, 13)), ("NKD", (2027, 12), (2027, 12, 10)),
     ("6E", (2026, 3), (2026, 3, 16)), ("6C", (2026, 3), (2026, 3, 17)),
     ("ZN", (2026, 3), (2026, 3, 20)), ("ZF", (2026, 3), (2026, 3, 31)),
     ("ZC", (2026, 3), (2026, 3, 13)), ("HE", (2026, 2), (2026, 2, 13)),

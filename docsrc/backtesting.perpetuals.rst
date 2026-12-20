@@ -22,6 +22,15 @@ exchange. The fill row in the trade log has ``price_source`` set to ``liquidatio
 and the ``liquidation`` event in ``perpetual_events`` records both ``price`` (the
 liquidation price) and ``trigger_mark`` (the mark that showed the breach).
 
+Average entry price
+-------------------
+
+For an inverse perpetual, check the contract's ``quantity_unit`` when comparing
+``position.avg_fill_price`` with your fills. Suppose you enter at $40,000 and
+$60,000. Buying 0.01 BTC at each price gives an average entry of $50,000.
+Buying the same number of fixed-dollar contracts at each price gives $48,000
+because each contract represents more BTC at the lower price.
+
 Ways to get perpetual data
 --------------------------
 

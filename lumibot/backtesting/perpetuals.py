@@ -116,7 +116,8 @@ class PerpetualAccount:
         if lots:
             spec = self.broker.get_contract_spec(position.asset)
             size = sum((abs(lot["quantity"]) for lot in lots), Decimal(0))
-            if spec.inverse:
+            # Inverse contracts have fixed quote value. Base quantities already weight the entry prices directly.
+            if spec.inverse and spec.quantity_unit == "contracts":
                 position.avg_fill_price = float(size / sum((abs(lot["quantity"]) / lot["price"] for lot in lots), Decimal(0)))
             else:
                 position.avg_fill_price = float(sum((abs(lot["quantity"]) * lot["price"] for lot in lots), Decimal(0)) / size)

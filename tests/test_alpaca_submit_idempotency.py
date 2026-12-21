@@ -123,6 +123,9 @@ def test_retry_with_generated_id_recovers_on_http_422_duplicate_client_order_id(
     assert seen_coids[0] == seen_coids[1]
     assert order.identifier == "alpaca-live-after-504"
     assert order.status == Order.OrderStatus.NEW
+    assert order._error is None
+    assert order.error_message is None
+    assert not order._closed_event.is_set()
 
 
 def test_recovery_rejects_mismatched_order_type_prices_and_multileg_ratios_or_intents():

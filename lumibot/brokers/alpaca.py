@@ -1369,9 +1369,14 @@ class Alpaca(Broker):
                 time_in_force=duration,
                 limit_price=kwargs.get("limit_price"),
                 tag=tag,
-                status=getattr(response, "status", None) or Order.OrderStatus.SUBMITTED
+                # Keep initial status SUBMITTED so polling/stream reconciliation processes
+                # any terminal transition (e.g. filled/canceled) through the full lifecycle.
+                status=Order.OrderStatus.SUBMITTED,
             )
             for o in orders:
+                self._clear_retry_error_state(o)
+                if o.status == Order.OrderStatus.ERROR:
+                    o.status = Order.OrderStatus.SUBMITTED
                 o.parent_identifier = parent_order.identifier
                 o._alpaca_broker_accepted = True
             parent_order.child_orders = orders
@@ -1383,6 +1388,16 @@ class Alpaca(Broker):
             for o in orders:
                 o.set_error(e)
             raise
+
+    @staticmethod
+    def _clear_retry_error_state(order) -> None:
+        """Clear stale error/completion markers left by an earlier failed submit attempt."""
+        if getattr(order, "_error", None) is not None or getattr(order, "error_message", None) is not None:
+            order._error = None
+            order.error_message = None
+            closed_event = getattr(order, "_closed_event", None)
+            if closed_event is not None:
+                closed_event.clear()
 
     @staticmethod
     def _validate_client_order_id(raw_value) -> str:
@@ -1831,6 +1846,7 @@ class Alpaca(Broker):
 
             order.set_identifier(response.id)
             order._alpaca_broker_accepted = True
+            self._clear_retry_error_state(order)
             order.status = response.status
             order.update_raw(response)
             self._unprocessed_orders.append(order)

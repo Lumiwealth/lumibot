@@ -78,6 +78,53 @@ def test_unresolved_retry_reuses_generated_client_order_id_for_single_and_multil
     assert len(seen_ml) == 2 and seen_ml[0] == seen_ml[1]
 
 
+def test_retry_with_generated_id_recovers_on_http_422_duplicate_client_order_id():
+    """If attempt 1 accepted on Alpaca before a 504 + failed lookup, retry hitting HTTP 422 must recover it."""
+    class _Api422(RuntimeError):
+        status_code = 422
+
+    broker = _make_broker()
+    seen_coids = []
+    live_order = SimpleNamespace(
+        id="alpaca-live-after-504",
+        status="new",
+        symbol="SPY",
+        side="buy",
+        qty="5",
+        order_class="simple",
+        order_type="market",
+    )
+
+    def submit_effect(order_data):
+        coid = order_data.to_request_fields()["client_order_id"]
+        seen_coids.append(coid)
+        if len(seen_coids) == 1:
+            raise RuntimeError("504 Gateway Time-out")
+        raise _Api422("duplicate client_order_id")
+
+    lookup_calls = {"n": 0}
+
+    def lookup_effect(coid):
+        lookup_calls["n"] += 1
+        if lookup_calls["n"] == 1:
+            return None  # Transient lookup miss on attempt 1
+        live_order.client_order_id = seen_coids[0]
+        return live_order if coid == seen_coids[0] else None
+
+    broker.api.submit_order.side_effect = submit_effect
+    broker.api.get_order_by_client_id.side_effect = lookup_effect
+
+    order = Order("strat", Asset("SPY"), 5, side="buy")
+    with pytest.raises(RuntimeError, match="504 Gateway Time-out"):
+        broker._submit_order(order)
+
+    recovered = broker._submit_order(order)
+    assert recovered is order
+    assert seen_coids[0] == seen_coids[1]
+    assert order.identifier == "alpaca-live-after-504"
+    assert order.status == Order.OrderStatus.NEW
+
+
 def test_recovery_rejects_mismatched_order_type_prices_and_multileg_ratios_or_intents():
     """Recovery must check execution terms (order_type, limit_price) and multileg leg quantities/intents."""
     from datetime import date

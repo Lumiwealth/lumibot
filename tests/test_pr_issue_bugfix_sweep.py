@@ -297,8 +297,9 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
     wrapper.should_use_last_close = True
     wrapper.price = None
     wrapper.tick_type_used = None
-    # Unavailable last-price sentinel (-1) must NOT block fallback to close tick (tickType=9)
+    # Unavailable last-price sentinels (-1 and 0) must NOT block fallback to close tick (tickType=9)
     wrapper.tickPrice(reqId=1, tickType=4, price=-1.0, attrib=None)
+    wrapper.tickPrice(reqId=1, tickType=4, price=0.0, attrib=None)
     wrapper.tickPrice(reqId=1, tickType=9, price=123.45, attrib=None)
     assert wrapper.price == 123.45
     wrapper.tickPrice(reqId=1, tickType=4, price=125.00, attrib=None)
@@ -328,6 +329,22 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
         assert len(native) == expected_count
         assert all(o.tif == "GTD" for o in native)
         assert all(o.goodTillDate == "20260901 19:30:00 UTC" for o in native)
+
+    # Ambiguous fall-back DST hour must match backtesting's safe_tz_localize policy (earlier EDT instant)
+    dst_ord = SimpleNamespace(
+        order_class="",
+        identifier=999,
+        side="buy",
+        quantity=1,
+        order_type="limit",
+        limit_price=100.0,
+        stop_price=None,
+        trail_price=None,
+        trail_percent=None,
+        time_in_force="gtd",
+        good_till_date=datetime(2026, 11, 1, 1, 30),
+    )
+    assert app.create_order(dst_ord)[0].goodTillDate == "20261101 05:30:00 UTC"
 
     # Aware GTD datetimes must preserve exact UTC instant across Gateway timezones
     aware_gtd = datetime(2026, 9, 1, 11, 30, tzinfo=ZoneInfo("America/New_York"))

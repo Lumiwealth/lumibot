@@ -1325,7 +1325,8 @@ class Alpaca(Broker):
                 f"Conflicting client_order_id values across multi-leg orders: {explicit_coids}."
             )
         client_order_id = explicit_coids[0] if explicit_coids else ""
-        if not client_order_id:
+        is_generated_coid = not client_order_id
+        if is_generated_coid:
             existing_generated = (
                 getattr(orders[0], "_generated_client_order_id", None)
                 if not getattr(orders[0], "_alpaca_broker_accepted", False)
@@ -1347,6 +1348,7 @@ class Alpaca(Broker):
                 response = self._recover_submitted_order_by_client_id(
                     client_order_id,
                     submit_err=submit_err,
+                    is_generated_client_id=is_generated_coid,
                     expected_qty=qty,
                     expected_order_class="mleg",
                     expected_order_type=kwargs.get("type"),
@@ -1367,7 +1369,7 @@ class Alpaca(Broker):
                 time_in_force=duration,
                 limit_price=kwargs.get("limit_price"),
                 tag=tag,
-                status=Order.OrderStatus.SUBMITTED
+                status=getattr(response, "status", None) or Order.OrderStatus.SUBMITTED
             )
             for o in orders:
                 o.parent_identifier = parent_order.identifier
@@ -1557,6 +1559,7 @@ class Alpaca(Broker):
         client_order_id: str | None,
         *,
         submit_err: Exception | None = None,
+        is_generated_client_id: bool = False,
         expected_symbol: str | None = None,
         expected_side: str | None = None,
         expected_qty=None,
@@ -1570,15 +1573,17 @@ class Alpaca(Broker):
     ):
         """Look up an order by client_order_id after an ambiguous submit error (e.g. 504/timeout).
 
-        Definite HTTP 4xx client rejections (other than 408 Request Timeout) never recover an
-        earlier order, and any recovered order must match the submitted intent before it is
-        attached to the caller's order.
+        Definite HTTP 4xx client rejections (other than 408 Request Timeout, or HTTP 422
+        when retrying an adapter-generated client_order_id from an unresolved attempt) never
+        recover an earlier order, and any recovered order must match the submitted intent
+        before it is attached to the caller's order.
         """
         if not client_order_id:
             return None
         status_code = self._extract_http_status_code(submit_err)
         if status_code is not None and 400 <= status_code < 500 and status_code != 408:
-            return None
+            if not (is_generated_client_id and status_code == 422):
+                return None
         getter = getattr(self.api, "get_order_by_client_id", None)
         if not callable(getter):
             return None
@@ -1726,7 +1731,8 @@ class Alpaca(Broker):
         # Keep generated IDs on the order instance rather than mutating caller-supplied custom_params,
         # and reuse them across retries until Alpaca has actually accepted the submission.
         client_order_id = self._validate_client_order_id(kwargs.get("client_order_id"))
-        if not client_order_id:
+        is_generated_coid = not client_order_id
+        if is_generated_coid:
             existing_generated = (
                 getattr(order, "_generated_client_order_id", None)
                 if not getattr(order, "_alpaca_broker_accepted", False)
@@ -1809,6 +1815,7 @@ class Alpaca(Broker):
                 response = self._recover_submitted_order_by_client_id(
                     client_order_id,
                     submit_err=submit_err,
+                    is_generated_client_id=is_generated_coid,
                     expected_symbol=kwargs.get("symbol"),
                     expected_side=kwargs.get("side"),
                     expected_qty=kwargs.get("qty"),

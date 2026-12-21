@@ -78,10 +78,14 @@ def test_zero_dte_bs_payoffs_and_deltas_are_not_overwritten():
     assert itm_put.exerciceProbability == 0.0
 
     # Explicit numeric volatility=0.0 must initialize the model (not leave attributes None)
-    # and preserve deterministic positive-time carry in theta.
+    # and use the discounted deterministic payoff, carry theta, and exact rho at positive time.
     zero_vol_pos_t = bs.BS([110.0, 100.0, 5.0, 365.0], volatility=0.0)
-    assert zero_vol_pos_t.callPrice == pytest.approx(10.0, abs=1e-9)
-    assert zero_vol_pos_t.callTheta == pytest.approx(-0.05 * 100.0 * math.exp(-0.05) / 365.0, abs=1e-6)
+    disc_k = 100.0 * math.exp(-0.05)
+    assert zero_vol_pos_t.callPrice == pytest.approx(110.0 - disc_k, abs=1e-9)
+    assert zero_vol_pos_t.putPrice == pytest.approx(0.0, abs=1e-9)
+    assert zero_vol_pos_t.callTheta == pytest.approx(-0.05 * disc_k / 365.0, abs=1e-6)
+    assert zero_vol_pos_t.callRho == pytest.approx(disc_k / 100.0, abs=1e-6)
+    assert zero_vol_pos_t.putRho == pytest.approx(0.0, abs=1e-9)
     assert zero_vol_pos_t.gamma == 0.0
     assert zero_vol_pos_t.exerciceProbability == 1.0
 

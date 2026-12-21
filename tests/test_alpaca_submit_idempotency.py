@@ -31,8 +31,112 @@ def test_single_leg_submit_sends_unique_client_order_id_within_alpaca_limit():
     fields = broker.api.submit_order.call_args.kwargs["order_data"].to_request_fields()
     coid = fields.get("client_order_id")
     assert isinstance(coid, str) and 8 <= len(coid) <= 48
+    # Generated client order IDs are stored on the Order instance (not custom_params)
+    # because callers may pass the same custom_params dict reference to multiple orders.
     assert getattr(order, "_generated_client_order_id", None) == coid
     assert not order.custom_params
+
+
+def test_unresolved_retry_reuses_generated_client_order_id_for_single_and_multileg():
+    """Retrying an order after an ambiguous failure + failed lookup must send the exact same client_order_id."""
+    from datetime import date
+
+    broker = _make_broker()
+    seen_single = []
+
+    def single_submit(order_data):
+        seen_single.append(order_data.to_request_fields()["client_order_id"])
+        if len(seen_single) == 1:
+            raise RuntimeError("504 Gateway Time-out")
+        return SimpleNamespace(id="alpaca-single-retry-1", status="new")
+
+    broker.api.submit_order.side_effect = single_submit
+    broker.api.get_order_by_client_id.return_value = None
+    order = Order("strat", Asset("SPY"), 5, side="buy")
+    assert order.identifier is not None  # Order.__init__ pre-assigns a local UUID
+    with pytest.raises(RuntimeError, match="504 Gateway Time-out"):
+        broker._submit_order(order)
+    broker._submit_order(order)
+    assert len(seen_single) == 2 and seen_single[0] == seen_single[1]
+
+    broker_ml = _make_broker()
+    seen_ml = []
+
+    def ml_submit(order_data):
+        seen_ml.append(order_data.to_request_fields()["client_order_id"])
+        if len(seen_ml) == 1:
+            raise RuntimeError("504 Gateway Time-out")
+        return SimpleNamespace(id="alpaca-mleg-retry-1", status="new")
+
+    broker_ml.api.submit_order.side_effect = ml_submit
+    broker_ml.api.get_order_by_client_id.return_value = None
+    leg1 = Order("strat", Asset("SPY", asset_type="option", expiration=date(2026, 12, 31), strike=500.0, right="PUT"), 1, side="sell_to_open")
+    leg2 = Order("strat", Asset("SPY", asset_type="option", expiration=date(2026, 12, 31), strike=495.0, right="PUT"), 1, side="buy_to_open")
+    with pytest.raises(RuntimeError, match="504 Gateway Time-out"):
+        broker_ml._submit_multileg_order([leg1, leg2], order_type="credit", duration="day", price=1.25)
+    broker_ml._submit_multileg_order([leg1, leg2], order_type="credit", duration="day", price=1.25)
+    assert len(seen_ml) == 2 and seen_ml[0] == seen_ml[1]
+
+
+def test_recovery_rejects_mismatched_order_type_prices_and_multileg_ratios_or_intents():
+    """Recovery must check execution terms (order_type, limit_price) and multileg leg quantities/intents."""
+    from datetime import date
+
+    broker = _make_broker()
+    broker.api.submit_order.side_effect = RuntimeError("504 Gateway Time-out")
+    broker.api.get_order_by_client_id.return_value = SimpleNamespace(
+        id="alpaca-old-limit",
+        status="new",
+        client_order_id="reuse-coid",
+        symbol="SPY",
+        side="buy",
+        qty="5",
+        order_class="simple",
+        order_type="limit",
+        limit_price="100.0",
+    )
+    market_order = Order("strat", Asset("SPY"), 5, side="buy", order_type=Order.OrderType.MARKET, custom_params={"client_order_id": "reuse-coid"})
+    with pytest.raises(RuntimeError, match="504 Gateway Time-out"):
+        broker._submit_order(market_order)
+    assert market_order.identifier != "alpaca-old-limit"
+
+    # Multileg: 2:1 ratio must NOT attach an earlier 1:1 package or mismatched position_intent
+    broker_ml = _make_broker()
+    broker_ml.api.submit_order.side_effect = RuntimeError("504 Gateway Time-out")
+    broker_ml.api.get_order_by_client_id.return_value = SimpleNamespace(
+        id="alpaca-old-1x1",
+        status="new",
+        client_order_id="reuse-mleg",
+        qty="1",
+        order_class="mleg",
+        order_type="limit",
+        limit_price="-1.25",
+        legs=[
+            SimpleNamespace(symbol="SPY261231P00500000", side="sell", qty="1", position_intent="sell_to_open"),
+            SimpleNamespace(symbol="SPY261231P00495000", side="buy", qty="1", position_intent="buy_to_open"),
+        ],
+    )
+    leg_a = Order("strat", Asset("SPY", asset_type="option", expiration=date(2026, 12, 31), strike=500.0, right="PUT"), 2, side="sell_to_open", custom_params={"client_order_id": "reuse-mleg"})
+    leg_b = Order("strat", Asset("SPY", asset_type="option", expiration=date(2026, 12, 31), strike=495.0, right="PUT"), 1, side="buy_to_open")
+    with pytest.raises(RuntimeError, match="504 Gateway Time-out"):
+        broker_ml._submit_multileg_order([leg_a, leg_b], order_type="credit", duration="day", price=1.25)
+
+    # Identical legs in reversed order with matching 2:1 qty + position_intent + signed limit MUST recover
+    broker_ml.api.get_order_by_client_id.return_value = SimpleNamespace(
+        id="alpaca-exact-2x1",
+        status="new",
+        client_order_id="reuse-mleg",
+        qty="1",
+        order_class="mleg",
+        order_type="limit",
+        limit_price="-1.25",
+        legs=[
+            SimpleNamespace(symbol="SPY261231P00495000", side="buy", qty="1", position_intent="buy_to_open"),
+            SimpleNamespace(symbol="SPY261231P00500000", side="sell", qty="2", position_intent="sell_to_open"),
+        ],
+    )
+    recovered_parent = broker_ml._submit_multileg_order([leg_a, leg_b], order_type="credit", duration="day", price=1.25)
+    assert recovered_parent.identifier == "alpaca-exact-2x1"
 
 
 def test_shared_custom_params_dict_is_not_mutated_and_second_order_does_not_steal_first_id():

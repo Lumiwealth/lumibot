@@ -57,9 +57,10 @@ Order duration
 The legacy Gateway adapter forwards ``time_in_force`` for simple and advanced
 orders. For ``time_in_force="gtd"``, also provide ``good_till_date`` as a
 ``datetime``; LumiBot sends that date to every native order in a bracket, OTO,
-or OCO group. Backtesting preserves the same duration for automatically created
-advanced-order children, so ``day`` and ``gtd`` expiration behavior remains
-consistent with the legacy Gateway path.
+or OCO group. Timezone-aware ``good_till_date`` values are serialized in UTC,
+and timezone-naive values are localized to LumiBot's default market timezone
+(``America/New_York``) before UTC serialization so ``day`` and ``gtd``
+expiration behavior remains consistent between live Gateway and backtesting.
 
 
 Frequently asked questions

@@ -739,13 +739,14 @@ class IBWrapper(EWrapper):
 
         # tickType == 4 is last price, tickType == 9 is last close (from previous day)
         # See details here: https://interactivebrokers.github.io/tws-api/tick_types.html
-        if tickType == 4:
+        # IB sends -1 as an unavailable-price sentinel; ignore it so a valid close tick can fill in.
+        if tickType == 4 and price is not None and price != -1:
             self.price = price
             self.tick_type_used = tickType
 
         # If the last price is not available, then use yesterday's closing price
         # This can happen if the market is closed
-        if tickType == 9 and self.price is None and self.should_use_last_close:
+        if tickType == 9 and (self.price is None or self.price == -1) and self.should_use_last_close:
             self.price = price
             self.tick_type_used = tickType
 
@@ -1544,7 +1545,12 @@ class IBApp(IBWrapper, IBClient):
 
     @staticmethod
     def _apply_time_in_force(ib_order, order):
-        """Copy LumiBot duration fields to every native order in an advanced order."""
+        """Copy LumiBot duration fields to every native order in an advanced order.
+
+        Timezone-aware deadlines are serialized in UTC; naive deadlines are localized
+        to LumiBot's default market timezone before UTC conversion so live IB Gateway
+        expiry matches backtesting regardless of Gateway's local timezone setting.
+        """
         ib_order.tif = order.time_in_force.upper()
         gtd = order.good_till_date
         if gtd is None:
@@ -1552,7 +1558,10 @@ class IBApp(IBWrapper, IBClient):
         elif getattr(gtd, "tzinfo", None) is not None and gtd.utcoffset() is not None:
             ib_order.goodTillDate = gtd.astimezone(datetime.timezone.utc).strftime("%Y%m%d %H:%M:%S UTC")
         else:
-            ib_order.goodTillDate = gtd.strftime("%Y%m%d %H:%M:%S")
+            from lumibot.constants import LUMIBOT_DEFAULT_PYTZ
+
+            localized = LUMIBOT_DEFAULT_PYTZ.localize(gtd) if hasattr(LUMIBOT_DEFAULT_PYTZ, "localize") else gtd.replace(tzinfo=LUMIBOT_DEFAULT_PYTZ)
+            ib_order.goodTillDate = localized.astimezone(datetime.timezone.utc).strftime("%Y%m%d %H:%M:%S UTC")
 
     def create_order(self, order):
         ib_order = Order()

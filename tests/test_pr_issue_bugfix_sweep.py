@@ -194,6 +194,14 @@ def test_live_crash_backoff_waits_on_stop_event():
     assert executor._on_bot_crash.call_count == 2
     assert executor.stop_event.wait.call_count >= 2
 
+    # Issue #1145: early return when _setup_market_session returns False in live mode must also sleep
+    executor2 = StrategyExecutor(strategy)
+    executor2._setup_market_session = MagicMock(return_value=False)
+    executor2._is_pandas_daily_data_source = MagicMock(return_value=False)
+    executor2.stop_event = MagicMock()
+    executor2._run_trading_session()
+    executor2.stop_event.wait.assert_called_once_with(1)
+
 
 def test_tearsheet_benchmark_series_name_preserved(monkeypatch, tmp_path):
     import quantstats_lumi as qs
@@ -289,6 +297,8 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
     wrapper.should_use_last_close = True
     wrapper.price = None
     wrapper.tick_type_used = None
+    # Unavailable last-price sentinel (-1) must NOT block fallback to close tick (tickType=9)
+    wrapper.tickPrice(reqId=1, tickType=4, price=-1.0, attrib=None)
     wrapper.tickPrice(reqId=1, tickType=9, price=123.45, attrib=None)
     assert wrapper.price == 123.45
     wrapper.tickPrice(reqId=1, tickType=4, price=125.00, attrib=None)
@@ -298,6 +308,7 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
     app = IBApp.__new__(IBApp)
     ids = iter(range(1000, 1100))
     app.nextOrderId = lambda: next(ids)
+    # Naive GTD (2026-09-01 15:30) is localized to LumiBot default NY time (EDT, UTC-4) -> 19:30 UTC
     gtd = datetime(2026, 9, 1, 15, 30)
     for order_class, expected_count in (("", 1), ("bracket", 3), ("oto", 2), ("oco", 2)):
         ord_ns = SimpleNamespace(
@@ -316,7 +327,7 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
         native = app.create_order(ord_ns)
         assert len(native) == expected_count
         assert all(o.tif == "GTD" for o in native)
-        assert all(o.goodTillDate == "20260901 15:30:00" for o in native)
+        assert all(o.goodTillDate == "20260901 19:30:00 UTC" for o in native)
 
     # Aware GTD datetimes must preserve exact UTC instant across Gateway timezones
     aware_gtd = datetime(2026, 9, 1, 11, 30, tzinfo=ZoneInfo("America/New_York"))

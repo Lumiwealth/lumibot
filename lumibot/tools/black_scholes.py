@@ -390,7 +390,7 @@ class GK:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
@@ -414,7 +414,11 @@ class GK:
                 [self.callRhoF, self.putRhoF] = self._rhof()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, callPrice=self.callPrice)
@@ -484,8 +488,17 @@ class GK:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
+        if self.daysToExpiration == 0:
             return [0.0, 0.0]
+        if self.volatility == 0:
+            _bf_ = e ** -(self.foreignRate * self.daysToExpiration)
+            _bd_ = e ** -(self.domesticRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = (self.foreignRate * self.underlyingPrice * _bf_ - self.domesticRate * self.strikePrice * _bd_) * itm_call
+            put = (-self.foreignRate * self.underlyingPrice * _bf_ + self.domesticRate * self.strikePrice * _bd_) * itm_put
+            return [call / 365, put / 365]
         _b_ = e ** -(self.foreignRate * self.daysToExpiration)
         call = (
             -self.underlyingPrice * _b_ * _norm.pdf(self._d1_) * self.volatility / (2 * self.daysToExpiration**0.5)
@@ -609,7 +622,7 @@ class BS:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
@@ -633,7 +646,11 @@ class BS:
                 [self.callRho, self.putRho] = self._rho()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, callPrice=self.callPrice)
@@ -697,9 +714,16 @@ class BS:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
+        if self.daysToExpiration == 0:
             return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = -self.interestRate * self.strikePrice * _b_ * itm_call
+            put = self.interestRate * self.strikePrice * _b_ * itm_put
+            return [call / 365, put / 365]
         call = -self.underlyingPrice * _norm.pdf(self._d1_) * self.volatility / (
             2 * self.daysToExpiration**0.5
         ) - self.interestRate * self.strikePrice * _b_ * _norm.cdf(self._d2_)
@@ -789,7 +813,7 @@ class Me:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
@@ -811,7 +835,11 @@ class Me:
                 [self.callRho, self.putRho] = self._rho()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, self.callPrice)
@@ -883,10 +911,17 @@ class Me:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
+        if self.daysToExpiration == 0:
             return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
         _d_ = e ** (-self.dividendYield * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = (self.dividendYield * self.underlyingPrice * _d_ - self.interestRate * self.strikePrice * _b_) * itm_call
+            put = (-self.dividendYield * self.underlyingPrice * _d_ + self.interestRate * self.strikePrice * _b_) * itm_put
+            return [call / 365, put / 365]
         call = (
             -self.underlyingPrice * _d_ * _norm.pdf(self._d1_) * self.volatility / (2 * self.daysToExpiration**0.5)
             + self.dividendYield * self.underlyingPrice * _d_ * _norm.cdf(self._d1_)

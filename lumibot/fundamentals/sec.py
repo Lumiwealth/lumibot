@@ -286,7 +286,10 @@ def _available_from_filed_dt(filed: Any) -> datetime | None:
         except ValueError:
             return None
         return datetime.combine(day + timedelta(days=1), _SESSION_OPEN, _NEW_YORK)
-    return _parse_dt(text)
+    parsed = _parse_dt(text)
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _available_from_filed(filed: Any) -> float | None:

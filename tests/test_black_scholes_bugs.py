@@ -74,6 +74,16 @@ def test_zero_dte_bs_payoffs_and_deltas_are_not_overwritten():
     assert itm_put.putDelta == pytest.approx(-1.0, abs=1e-9)
     assert itm_call.callTheta == 0.0 and itm_call.putTheta == 0.0 and itm_call.gamma == 0.0
     assert itm_put.callTheta == 0.0 and itm_put.putTheta == 0.0 and itm_put.gamma == 0.0
+    assert itm_call.exerciceProbability == 1.0
+    assert itm_put.exerciceProbability == 0.0
+
+    # Explicit numeric volatility=0.0 must initialize the model (not leave attributes None)
+    # and preserve deterministic positive-time carry in theta.
+    zero_vol_pos_t = bs.BS([110.0, 100.0, 5.0, 365.0], volatility=0.0)
+    assert zero_vol_pos_t.callPrice == pytest.approx(10.0, abs=1e-9)
+    assert zero_vol_pos_t.callTheta == pytest.approx(-0.05 * 100.0 * math.exp(-0.05) / 365.0, abs=1e-6)
+    assert zero_vol_pos_t.gamma == 0.0
+    assert zero_vol_pos_t.exerciceProbability == 1.0
 
 
 def test_zero_dte_gk_and_me_payoffs_and_deltas_are_not_overwritten():
@@ -84,6 +94,8 @@ def test_zero_dte_gk_and_me_payoffs_and_deltas_are_not_overwritten():
     assert gk.callDelta == pytest.approx(1.0, abs=1e-9)
     assert gk.putDelta == pytest.approx(0.0, abs=1e-9)
     assert gk.callTheta == 0.0 and gk.putTheta == 0.0 and gk.gamma == 0.0
+    assert gk.exerciceProbability == 1.0
+    assert bs.GK([1.05, 1.10, 3.0, 1.0, 0.0], volatility=15.0).exerciceProbability == 0.0
 
     me = bs.Me([110.0, 100.0, 5.0, 2.0, 0.0], volatility=20.0)
     assert me.callPrice == pytest.approx(10.0, abs=1e-9)
@@ -91,6 +103,8 @@ def test_zero_dte_gk_and_me_payoffs_and_deltas_are_not_overwritten():
     assert me.callDelta == pytest.approx(1.0, abs=1e-9)
     assert me.putDelta == pytest.approx(0.0, abs=1e-9)
     assert me.callTheta == 0.0 and me.putTheta == 0.0 and me.gamma == 0.0
+    assert me.exerciceProbability == 1.0
+    assert bs.Me([90.0, 100.0, 5.0, 2.0, 0.0], volatility=20.0).exerciceProbability == 0.0
 
 
 def test_zero_strike_raises_zero_division_error_even_at_zero_dte():

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.135",
+  "package_version": "4.6.136",
   "cases": [],
-  "no_cases_reason": "4.6.135 consolidated release (Dec 19 2026): IBKR futures secdef/helper/NKD-roll fixes (ibkr_secdef.py, ibkr_helper.py, futures_roll.py) plus docs-only funding.json and README*.md partner callouts. The retained options_unequal_call_ratio_atomic_open case runs PandasDataBacktesting on standard equity options and never invokes IBKR futures helpers, NKD, or docs files; no option guidance, fill timing/price, agent prompt, tool, model, or approval contract changes. Verified by 358 IBKR/futures/roll tests and agent-eval scope checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.136 consolidated bugfix and security-hardening release (Dec 20 2026): Alpaca portfolio history & submit idempotency, Black-Scholes ITM put IV/0DTE/no-eval fixes, inverse perpetual base-unit entry price, SEC date-only filingDate gating, live crash backoff, tearsheet benchmark label, Yahoo auto_adjust OHLC, legacy IB tick/GTD propagation, Bars .iloc[-1], Broker backtest registration wait guard & UTC get_time_to_open, CCXT api.id/KuCoin margin, Discord 23h55m summary buffer, and StrEnum deduplication. The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero agent runtime, skill, prompt, tool, or approval changes. Verified by 151 passing unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

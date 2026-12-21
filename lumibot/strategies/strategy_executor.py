@@ -3109,6 +3109,14 @@ class StrategyExecutor(Thread):
                         if self.strategy.is_backtesting:
                             raise e  # Re-raise original exception to preserve error message for tests
 
+                        # In live trading, pause briefly before retrying so a persistently failing
+                        # session (e.g. network outage) cannot spin this loop at 100% CPU.
+                        stop_event = getattr(self, "stop_event", None)
+                        if stop_event is not None:
+                            stop_event.wait(1)
+                        else:
+                            time.sleep(1)
+
                     # Different logic for continuous vs non-continuous markets
                     if (
                         not self.should_continue

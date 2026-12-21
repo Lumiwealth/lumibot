@@ -574,7 +574,7 @@ class Bars:
         float, Decimal or None
 
         """
-        return self.df["close"][-1]
+        return self.df["close"].iloc[-1]
 
     def get_last_dividend(self):
         """Return the last dividend of the last bar
@@ -588,7 +588,7 @@ class Bars:
         float
         """
         if "dividend" in self.df.columns:
-            return self.df["dividend"][-1]
+            return self.df["dividend"].iloc[-1]
         else:
             logger.debug("Unable to find 'dividend' column in bars")
             return 0
@@ -601,7 +601,7 @@ class Bars:
         no split event on that bar.
         """
         if "stock_splits" in self.df.columns:
-            return self.df["stock_splits"][-1]
+            return self.df["stock_splits"].iloc[-1]
         else:
             logger.debug("Unable to find 'stock_splits' column in bars")
             return 0

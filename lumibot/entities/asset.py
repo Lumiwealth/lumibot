@@ -21,38 +21,7 @@ def parse_symbol(*args, **kwargs):
     return _parse_symbol(*args, **kwargs)
 
 
-# Custom string enum implementation for Python 3.9 compatibility
-class StrEnum(str, Enum):
-    """
-    A string enum implementation that works with Python 3.9+
-
-    This class extends str and Enum to create string enums that:
-    1. Can be used like strings (string methods, comparison)
-    2. Are hashable (for use in dictionaries, sets, etc.)
-    3. Can be used in string comparisons without explicit conversion
-    """
-    def __str__(self):
-        # Avoid Enum.value property lookups in hot paths; StrEnum members are already `str`.
-        return str.__str__(self)
-
-    def __eq__(self, other):
-        # PERF: Enum members are singletons. Fast-path identity equality before any type checks.
-        # This avoids repeated string compares for hot paths like `asset.asset_type == Asset.AssetType.CRYPTO`.
-        if self is other:
-            return True
-        if isinstance(other, str):
-            # Avoid Enum.value property lookups; compare as plain strings.
-            return str.__eq__(self, other)
-        # Fast-path: Enum equality is identity for same-class members. Avoid the Enum
-        # machinery on hot paths (AssetType comparisons are extremely frequent).
-        if isinstance(other, Enum):
-            return self is other
-        return super().__eq__(other)
-
-    def __hash__(self):
-        # Use the hash of the enum member, not the string value
-        # This ensures proper hashability while maintaining enum identity
-        return super().__hash__()
+from lumibot.tools.types import StrEnum
 
 
 class Asset:

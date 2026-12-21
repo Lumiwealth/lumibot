@@ -1117,8 +1117,9 @@ class Ccxt(Broker):
         if self.stream is not None and self.api.apiKey:
             self.stream.subscribe("watch_orders")
             self.stream.subscribe("watch_balance")
+        exchange_id = str(getattr(self.api, "id", None) or getattr(self.api, "exchangeId", "") or "").lower()
         # For binance api rate limit on calling all orders at once.
-        if self.api.exchangeId == "binance":
+        if exchange_id == "binance":
             self.api.options["warnOnFetchOpenOrdersWithoutSymbol"] = False
             if self.fetch_open_orders_last_request_time is not None:
                 net_rate_limit = (
@@ -1135,7 +1136,7 @@ class Ccxt(Broker):
 
         params = {}
 
-        if self.is_margin_enabled() and self.api.exchangeId != "binance":
+        if self.is_margin_enabled() and exchange_id == "kucoin":
             params["tradeType"] = "MARGIN_TRADE"
 
         return self._fetch_generic_open_orders(params)

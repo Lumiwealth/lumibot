@@ -1312,9 +1312,26 @@ class Alpaca(Broker):
             elif requested_multileg_type == "even":
                 limit_price = 0.0
             kwargs["limit_price"] = limit_price
+        # Generate an idempotent client_order_id before sending so alpaca-py 504 retries
+        # cannot create duplicate live orders and ambiguous errors can reconcile by client ID.
+        client_order_id = None
+        for o in orders:
+            if isinstance(getattr(o, "custom_params", None), dict) and o.custom_params.get("client_order_id"):
+                client_order_id = str(o.custom_params["client_order_id"])[:48]
+                break
+        if not client_order_id:
+            import uuid
+            client_order_id = f"lb-mleg-{uuid.uuid4().hex[:32]}"
+        kwargs["client_order_id"] = client_order_id
+
         # Submit order
         try:
-            response = self.api.submit_order(order_data=OrderData(**kwargs))
+            try:
+                response = self.api.submit_order(order_data=OrderData(**kwargs))
+            except Exception as submit_err:
+                response = self._recover_submitted_order_by_client_id(client_order_id)
+                if response is None:
+                    raise submit_err
             parent_asset = Asset(symbol=symbol)
             parent_order = Order(
                 identifier=response.id,
@@ -1340,6 +1357,29 @@ class Alpaca(Broker):
             for o in orders:
                 o.set_error(e)
             raise
+
+    def _recover_submitted_order_by_client_id(self, client_order_id: str | None):
+        """Look up an order by client_order_id after an ambiguous submit error (e.g. 504/timeout).
+
+        Returns the broker order response if Alpaca accepted the order despite the failed HTTP
+        response, or None if the broker has no record of it.
+        """
+        if not client_order_id:
+            return None
+        getter = getattr(self.api, "get_order_by_client_id", None)
+        if not callable(getter):
+            return None
+        try:
+            recovered = getter(client_order_id)
+        except Exception:
+            return None
+        if recovered is None or not getattr(recovered, "id", None):
+            return None
+        logger.warning(
+            f"Recovered Alpaca order {getattr(recovered, 'id', None)} via client_order_id={client_order_id} "
+            "after ambiguous submit error."
+        )
+        return recovered
 
 
     def _submit_order(self, order):
@@ -1449,6 +1489,20 @@ class Alpaca(Broker):
             kwargs.update(order.custom_params)
             logger.info(f"🔧 ALPACA ORDER SUBMISSION - Final kwargs being sent to Alpaca: {kwargs}")
 
+        # Ensure every Alpaca order has a stable client_order_id (<=48 chars) before the first POST
+        # so alpaca-py 504 retries are idempotent and ambiguous errors can recover accepted orders.
+        client_order_id = str(kwargs.get("client_order_id") or "").strip()
+        if not client_order_id:
+            import uuid
+            client_order_id = f"lb-{uuid.uuid4().hex[:32]}"
+            kwargs["client_order_id"] = client_order_id
+            if not isinstance(getattr(order, "custom_params", None), dict):
+                order.custom_params = {}
+            order.custom_params["client_order_id"] = client_order_id
+        else:
+            client_order_id = client_order_id[:48]
+            kwargs["client_order_id"] = client_order_id
+
         if order.order_class in [Order.OrderClass.OCO, Order.OrderClass.OTO, Order.OrderClass.BRACKET]:
             child_limit_orders = [child for child in order.child_orders if child.order_type == Order.OrderType.LIMIT]
             child_stop_orders = [child for child in order.child_orders if child.is_stop_order()]
@@ -1512,7 +1566,12 @@ class Alpaca(Broker):
                         kwargs["stop_loss"]["limit_price"] = float(order.stop_limit_price)
 
             order_data = OrderData(**kwargs)
-            response = self.api.submit_order(order_data=order_data)
+            try:
+                response = self.api.submit_order(order_data=order_data)
+            except Exception as submit_err:
+                response = self._recover_submitted_order_by_client_id(client_order_id)
+                if response is None:
+                    raise submit_err
 
             order.set_identifier(response.id)
             order.status = response.status

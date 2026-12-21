@@ -71,6 +71,24 @@ def test_inverse_pnl_and_percentage_fees_settle_in_coin(account):
     assert strategy.cash == pytest.approx(.1 + 1000*(1/40000 - 1/50000) - 1/50000 - 1/40000)
 
 
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("unit,first,second,expected", [
+    ("base", "0.01", "0.01", 50000),
+    ("base", "0.01", "0.03", 55000),
+    ("contracts", 400, 400, 48000),
+])
+def test_inverse_position_basis_reconciles_with_lot_pnl(account, side, unit, first, second, expected):
+    strategy, broker, asset = account(inverse=True, unit=unit, budget="0.1")
+    fill(strategy, broker, asset, first, side, 40000)
+    fill(strategy, broker, asset, second, side, 60000)
+    position = broker.get_tracked_position(strategy.name, asset)
+    assert position.avg_fill_price == pytest.approx(expected)
+
+    spec = broker.get_contract_spec(asset)
+    pnl = spec.pnl(position.quantity, position.avg_fill_price, 50000)
+    assert strategy._update_portfolio_value() == pytest.approx(strategy.cash + float(pnl))
+
+
 def test_hedge_legs_keep_separate_basis_and_close_ownership(account):
     strategy, broker, asset = account()
     fill(strategy, broker, asset, 20, "buy", position_side="long")

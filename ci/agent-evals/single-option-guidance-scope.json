@@ -2,5 +2,5 @@
   "version": 1,
   "package_version": "4.6.137",
   "cases": [],
-  "no_cases_reason": "4.6.137 Schwab option quote Greeks normalization release (Dec 21 2026): SchwabData._quote_from_response exposes finite Schwab option Greeks (delta, gamma, theta, vega, rho, implied_volatility, filtering -999 sentinels) on Quote.raw_data['greeks']. The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero SchwabData, agent runtime, skill, prompt, tool, or approval changes. Verified by 65 passing deterministic Schwab unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.137 Schwab option quote Greeks normalization, YahooHelper thread-safe atomic pickle & live ^IRX risk-free-rate caching, and AlpacaData transient SSL retry (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero SchwabData, AlpacaData, live YahooHelper ^IRX, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Schwab, YahooHelper, AlpacaData, and Bitunix unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

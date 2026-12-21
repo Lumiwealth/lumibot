@@ -4,6 +4,8 @@
 
 ### Fixed
 - **Schwab Option Quote Greeks Normalization (`SchwabData._quote_from_response`):** Expose finite Schwab option Greeks (`delta`, `gamma`, `theta`, `vega`, `rho`, and `implied_volatility` from `volatility`, filtering Schwab's `-999` sentinel values and never mutating caller payloads) on `Quote.raw_data["greeks"]` for both `get_quotes()` and `get_quote()` so callers and option-chain consumers reuse the Greeks Schwab already returns in its quote response instead of issuing redundant per-contract Greeks requests.
+- **Thread-Safe Yahoo Pickle Cache & Live `^IRX` Risk-Free-Rate Caching (`YahooHelper`):** Guard Yahoo pickle memory/disk caches with a reentrant lock, write cache files atomically via temporary file + `os.replace()` so multi-threaded option scanners never hit `EOFError`/`FileNotFoundError` corruption, and add a thread-safe 15-minute TTL cache (with last-good fallback on transient empty responses) for live `get_risk_free_rate()` calls.
+- **Alpaca Option Snapshot & Chain Transient SSL Retry (`AlpacaData`):** Add bounded retry with short backoff and fresh option client rebuild on transient TLS/connection EOF errors (`SSLEOFError`, `UNEXPECTED_EOF_WHILE_READING`, `ConnectionError`, `RemoteDisconnected`) across `get_chains()`, `get_chain_full_info()`, and `query_greeks()` while failing fast on non-transient/auth errors.
 
 ## 4.6.136 - 2026-12-20
 

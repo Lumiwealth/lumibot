@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "d1cc3bb2369dcbb6397a9e86b24da458468fb4c2545063bfff016a4d703d53e7",
+    "candidate_runtime_fingerprint": "f644fdff59eeb8e8c5ae15d1cd84a5ed6c7db7e6ca88ccfd183c420df2b3d689",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.137 Schwab option quote Greeks normalization release (Dec 21 2026): SchwabData._quote_from_response now exposes finite Schwab option Greeks (delta, gamma, theta, vega, rho, and implied_volatility from volatility, filtering Schwab -999 sentinels without mutating caller payloads) on Quote.raw_data['greeks'] for both get_quotes() and get_quote(). Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures; none invoke SchwabData, and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by 65 passing deterministic Schwab unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.137 Schwab option quote Greeks normalization, YahooHelper thread-safe atomic pickle & live ^IRX risk-free-rate caching, and AlpacaData transient SSL/connection retry for option chains/snapshots (Dec 21 2026): SchwabData._quote_from_response exposes finite Schwab option Greeks on Quote.raw_data['greeks']; YahooHelper guards pickle cache reads/writes with an RLock, writes atomically via temp file + os.replace(), and TTL-caches live get_risk_free_rate() lookups; AlpacaData retries read-only get_chains/get_chain_full_info/query_greeks on transient SSLEOFError/ConnectionError drops. Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures; none invoke SchwabData, AlpacaData, or live YahooHelper ^IRX lookups, and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic Schwab, YahooHelper, AlpacaData, and Bitunix unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

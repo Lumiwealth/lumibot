@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import ssl
+import time
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
@@ -27,6 +29,44 @@ LUMIBOT_DEFAULT_QUOTE_ASSET_TYPE = "forex"
 
 if TYPE_CHECKING:
     from lumibot.entities import Bars, Quote
+
+
+def _is_transient_option_transport_error(exc: BaseException) -> bool:
+    """Return True for transient TLS/EOF/connection drops safe to retry on read-only option snapshots."""
+    transient_markers = (
+        "ssleoferror",
+        "unexpected_eof_while_reading",
+        "eof occurred in violation of protocol",
+        "remotedisconnected",
+        "connection aborted",
+        "connection reset by peer",
+        "broken pipe",
+    )
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (ssl.SSLError, ConnectionResetError, BrokenPipeError, TimeoutError)):
+            return True
+        cls_name = f"{type(cur).__module__}.{type(cur).__name__}".lower()
+        if any(
+            token in cls_name
+            for token in (
+                "requests.exceptions.sslerror",
+                "requests.exceptions.connectionerror",
+                "requests.exceptions.chunkedencodingerror",
+                "requests.exceptions.timeout",
+                "urllib3.exceptions.sslerror",
+                "urllib3.exceptions.protocolerror",
+                "urllib3.exceptions.maxretryerror",
+            )
+        ):
+            return True
+        msg = str(cur).lower()
+        if any(marker in msg for marker in transient_markers):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def _shared_alpaca_bars(client, request, method):
@@ -360,6 +400,33 @@ class AlpacaData(DataSource):
                     raise e
         return self._crypto_client
 
+    def _call_option_client_with_retry(
+        self,
+        operation_name: str,
+        call_fn,
+        *,
+        max_attempts: int = 3,
+        base_delay: float = 0.25,
+        reset_client: bool = True,
+    ):
+        """Retry read-only Alpaca option snapshot/chain calls on transient TLS/connection EOF errors."""
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return call_fn()
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_attempts or not _is_transient_option_transport_error(exc):
+                    raise
+                logger.warning(
+                    f"Transient Alpaca option transport error during {operation_name} "
+                    f"(attempt {attempt}/{max_attempts}); resetting client and retrying: {exc}"
+                )
+                if reset_client and not getattr(self, "_provided_clients", None):
+                    self._option_client = None
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+        raise last_exc  # pragma: no cover
+
     def _get_option_client(self):
         """Lazily initialize and return the option client."""
         if self._option_client is None:
@@ -615,9 +682,6 @@ class AlpacaData(DataSource):
             self._stock_client, self._crypto_client, self._option_client = self._provided_clients
 
         try:
-            # Use the existing option client getter which has proper error handling
-            client = self._get_option_client()
-
             # Use OptionChainRequest with underlying_symbol for stock assets
             from alpaca.data.requests import OptionChainRequest
 
@@ -625,8 +689,11 @@ class AlpacaData(DataSource):
                 underlying_symbol=asset.symbol,
             )
 
-            # Get the option chain data from Alpaca
-            raw_chain_data: dict = client.get_option_chain(req)
+            # Get the option chain data from Alpaca with bounded retry on transient TLS/EOF drops
+            raw_chain_data: dict = self._call_option_client_with_retry(
+                "get_option_chain",
+                lambda: self._get_option_client().get_option_chain(req),
+            )
 
             # Transform the raw Alpaca data into lumibot format
             chains_data = {
@@ -779,7 +846,12 @@ class AlpacaData(DataSource):
             strike_price_gte=strike_min,
             strike_price_lte=strike_max,
         )
-        snapshots = self._option_chain_snapshots(self._get_option_client().get_option_chain(request))
+        snapshots = self._option_chain_snapshots(
+            self._call_option_client_with_retry(
+                "get_option_chain",
+                lambda: self._get_option_client().get_option_chain(request),
+            )
+        )
         rows = []
         for symbol, snapshot in snapshots.items():
             parsed = self._parse_option_symbol(symbol, asset.symbol)
@@ -1469,13 +1541,21 @@ class AlpacaData(DataSource):
         if client_cls is None:
             from alpaca.data.historical import OptionHistoricalDataClient as client_cls
 
-        if self.oauth_token:
-            client = client_cls(oauth_token=self.oauth_token)
-        else:
-            client = client_cls(self.api_key, self.api_secret)
         request = OptionSnapshotRequest(symbol_or_symbols=option_symbol)
+
+        def _fetch_option_snapshot():
+            if self.oauth_token:
+                client = client_cls(oauth_token=self.oauth_token)
+            else:
+                client = client_cls(self.api_key, self.api_secret)
+            return client.get_option_snapshot(request)
+
         try:
-            snapshots = client.get_option_snapshot(request)
+            snapshots = self._call_option_client_with_retry(
+                "get_option_snapshot",
+                _fetch_option_snapshot,
+                reset_client=False,
+            )
             snapshot = snapshots.get(option_symbol)
             if not snapshot or not snapshot.greeks:
                 return {}

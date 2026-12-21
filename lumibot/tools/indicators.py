@@ -3,6 +3,7 @@ import html
 import json
 import math
 import os
+import re
 import webbrowser
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -2275,15 +2276,25 @@ def _create_tearsheet_impl(
             _write_tearsheet_metrics_json(f"metrics_json_error: {exc}")
 
     # Total Return keeps two decimals like the other rows (returned frame, which becomes
-    # the tearsheet CSV, and the metrics JSON).
+    # the tearsheet CSV, metrics JSON, and the HTML tearsheet).
     try:
+        strategy_total_return_before = None
+        strategy_total_return_after = None
+        benchmark_total_return_before = None
+        benchmark_total_return_after = None
         if isinstance(result, pd.DataFrame) and "Total Return" in result.index:
             strategy_column = "Strategy" if "Strategy" in result.columns else result.columns[-1]
             for column in result.columns:
                 series = df_final["strategy"] if column == strategy_column else benchmark_series
-                result.loc["Total Return", column] = _total_return_with_two_decimals(
-                    result.loc["Total Return", column], series
-                )
+                before = result.loc["Total Return", column]
+                refined = _total_return_with_two_decimals(before, series)
+                result.loc["Total Return", column] = refined
+                if column == strategy_column:
+                    strategy_total_return_before = before
+                    strategy_total_return_after = refined
+                else:
+                    benchmark_total_return_before = before
+                    benchmark_total_return_after = refined
         if tearsheet_metrics_file and os.path.exists(str(tearsheet_metrics_file)):
             with open(str(tearsheet_metrics_file), "r", encoding="utf-8") as handle:
                 written = json.load(handle)
@@ -2291,13 +2302,83 @@ def _create_tearsheet_impl(
             for key, series in (("scalar_metrics", df_final["strategy"]), ("benchmark_scalar_metrics", benchmark_series)):
                 block = written.get(key) if isinstance(written, dict) else None
                 if isinstance(block, dict) and "Total Return" in block:
-                    refined = _total_return_with_two_decimals(block["Total Return"], series)
-                    if refined != block["Total Return"]:
+                    before = block["Total Return"]
+                    refined = _total_return_with_two_decimals(before, series)
+                    if refined != before:
                         block["Total Return"] = refined
                         changed = True
+                    if key == "scalar_metrics" and strategy_total_return_after is None:
+                        strategy_total_return_before = before
+                        strategy_total_return_after = refined
+                    elif key == "benchmark_scalar_metrics" and benchmark_total_return_after is None:
+                        benchmark_total_return_before = before
+                        benchmark_total_return_after = refined
             if changed:
                 with open(str(tearsheet_metrics_file), "w", encoding="utf-8") as handle:
                     json.dump(written, handle, indent=2)
+        if (
+            tearsheet_file
+            and os.path.exists(str(tearsheet_file))
+            and (
+                (strategy_total_return_before and strategy_total_return_after != strategy_total_return_before)
+                or (benchmark_total_return_before and benchmark_total_return_after != benchmark_total_return_before)
+            )
+        ):
+            with open(str(tearsheet_file), "r", encoding="utf-8") as handle:
+                html_contents = handle.read()
+            updated_html = html_contents
+            if (
+                isinstance(strategy_total_return_before, str)
+                and isinstance(strategy_total_return_after, str)
+                and strategy_total_return_after != strategy_total_return_before
+            ):
+                # Refine hero KPI box (`Total Return` -> `<h2>40%</h2>` -> `<h2>39.93%</h2>`).
+                updated_html = re.sub(
+                    r'(<div\s+class="metric-title">\s*Total Return\b.*?</div>\s*<h2>)\s*'
+                    + re.escape(strategy_total_return_before)
+                    + r'(\s*</h2>)',
+                    lambda m: f"{m.group(1)}{strategy_total_return_after}{m.group(2)}",
+                    updated_html,
+                    count=1,
+                    flags=re.DOTALL,
+                )
+
+            def _refine_total_return_row(match: re.Match) -> str:
+                row_html = match.group(0)
+                if (
+                    isinstance(benchmark_total_return_before, str)
+                    and isinstance(benchmark_total_return_after, str)
+                    and benchmark_total_return_after != benchmark_total_return_before
+                ):
+                    row_html = re.sub(
+                        r'(<td[^>]*>\s*)' + re.escape(benchmark_total_return_before) + r'(\s*</td>)',
+                        lambda m: f"{m.group(1)}{benchmark_total_return_after}{m.group(2)}",
+                        row_html,
+                        count=1,
+                    )
+                if (
+                    isinstance(strategy_total_return_before, str)
+                    and isinstance(strategy_total_return_after, str)
+                    and strategy_total_return_after != strategy_total_return_before
+                ):
+                    row_html = re.sub(
+                        r'(<td[^>]*>\s*)' + re.escape(strategy_total_return_before) + r'(\s*</td>)',
+                        lambda m: f"{m.group(1)}{strategy_total_return_after}{m.group(2)}",
+                        row_html,
+                        count=1,
+                    )
+                return row_html
+
+            updated_html = re.sub(
+                r'<tr[^>]*>\s*<td[^>]*>\s*Total Return\s*</td>.*?</tr>',
+                _refine_total_return_row,
+                updated_html,
+                count=1,
+                flags=re.DOTALL,
+            )
+            if updated_html != html_contents:
+                with open(str(tearsheet_file), "w", encoding="utf-8") as handle:
+                    handle.write(updated_html)
     except Exception as exc:
         logger.warning("Could not refine the Total Return display: %s", exc)
 

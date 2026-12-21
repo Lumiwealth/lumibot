@@ -2,6 +2,9 @@
 
 ## 4.6.138 - Unreleased
 
+### Fixed
+- **Tearsheet HTML Two-Decimal Total Return (`create_tearsheet`, `lumibot/tools/indicators.py`):** Refine QuantStats's whole-percent rounded `Total Return` (`"40%"` / `"2%"`) to two decimals (`"39.93%"` / `"1.67%"`) inside `tearsheet.html` (both the summary KPI tile and the metrics table row) using `_total_return_with_two_decimals`, keeping `tearsheet.html`, `tearsheet.csv`, and `tearsheet_metrics.json` in exact agreement.
+
 ## 4.6.137 - 2026-12-21
 
 ### Fixed

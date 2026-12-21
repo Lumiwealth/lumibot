@@ -804,7 +804,7 @@ class SchwabData(DataSource):
             return None
         try:
             numeric = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return numeric if math.isfinite(numeric) else None
 

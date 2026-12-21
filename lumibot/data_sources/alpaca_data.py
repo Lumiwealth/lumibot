@@ -42,30 +42,62 @@ def _is_transient_option_transport_error(exc: BaseException) -> bool:
         "connection reset by peer",
         "broken pipe",
     )
+    permanent_tls_markers = (
+        "certificate verify failed",
+        "cert_verify_failed",
+        "hostname mismatch",
+        "self signed certificate",
+        "self-signed certificate",
+        "wrong version number",
+    )
+
+    # Walk __cause__, __context__, urllib3 .reason, and exception .args so wrapped
+    # TLS certificate errors are never mistaken for transient EOF drops.
+    stack: list[BaseException] = [exc]
+    visited: list[BaseException] = []
     seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
         seen.add(id(cur))
-        if isinstance(cur, (ssl.SSLError, ConnectionResetError, BrokenPipeError, TimeoutError)):
+        visited.append(cur)
+        for attr in ("__cause__", "__context__", "reason"):
+            nested = getattr(cur, attr, None)
+            if isinstance(nested, BaseException) and id(nested) not in seen:
+                stack.append(nested)
+        for arg in getattr(cur, "args", ()):
+            if isinstance(arg, BaseException) and id(arg) not in seen:
+                stack.append(arg)
+
+    for cur in visited:
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return False
+        msg = str(cur).lower()
+        if any(marker in msg for marker in permanent_tls_markers):
+            return False
+
+    for cur in visited:
+        if isinstance(cur, (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError, TimeoutError)):
             return True
         cls_name = f"{type(cur).__module__}.{type(cur).__name__}".lower()
         if any(
             token in cls_name
             for token in (
-                "requests.exceptions.sslerror",
                 "requests.exceptions.connectionerror",
                 "requests.exceptions.chunkedencodingerror",
                 "requests.exceptions.timeout",
-                "urllib3.exceptions.sslerror",
                 "urllib3.exceptions.protocolerror",
                 "urllib3.exceptions.maxretryerror",
             )
         ):
-            return True
+            # requests.exceptions.SSLError subclasses ConnectionError; do not blindly
+            # classify arbitrary SSLError subclasses as transient without an EOF/drop match.
+            if "sslerror" not in cls_name:
+                return True
         msg = str(cur).lower()
         if any(marker in msg for marker in transient_markers):
             return True
-        cur = cur.__cause__ or cur.__context__
     return False
 
 
@@ -422,7 +454,13 @@ class AlpacaData(DataSource):
                     f"Transient Alpaca option transport error during {operation_name} "
                     f"(attempt {attempt}/{max_attempts}); resetting client and retrying: {exc}"
                 )
-                if reset_client and not getattr(self, "_provided_clients", None):
+                provided_clients = getattr(self, "_provided_clients", None)
+                has_injected_option_client = (
+                    isinstance(provided_clients, tuple)
+                    and len(provided_clients) >= 3
+                    and provided_clients[2] is not None
+                )
+                if reset_client and not has_injected_option_client:
                     self._option_client = None
                 time.sleep(base_delay * (2 ** (attempt - 1)))
         raise last_exc  # pragma: no cover

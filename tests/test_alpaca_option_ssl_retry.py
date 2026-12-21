@@ -14,15 +14,13 @@ from lumibot.data_sources.alpaca_data import AlpacaData
 from lumibot.entities import Asset
 
 
-def _make_alpaca_data():
+def _make_alpaca_data(provided_clients=(None, None, None)):
     ds = object.__new__(AlpacaData)
     ds.api_key = "test-key"
     ds.api_secret = "test-secret"
     ds.oauth_token = None
-    ds._provided_clients = None
-    ds._stock_client = None
-    ds._crypto_client = None
-    ds._option_client = None
+    ds._provided_clients = provided_clients
+    ds._stock_client, ds._crypto_client, ds._option_client = provided_clients
     ds._is_oauth = False
     return ds
 
@@ -30,13 +28,14 @@ def _make_alpaca_data():
 def test_get_chains_retries_on_ssl_eof_and_resets_option_client():
     ds = _make_alpaca_data()
     attempts = []
+    created_clients = []
 
     class FlakyOptionClient:
         def __init__(self, *args, **kwargs):
-            self.instance_id = len(attempts)
+            created_clients.append(self)
 
         def get_option_chain(self, req):
-            attempts.append(req.underlying_symbol)
+            attempts.append((req.underlying_symbol, self))
             if len(attempts) == 1:
                 raise requests.exceptions.SSLError(
                     ssl.SSLEOFError("EOF occurred in violation of protocol (_ssl.c:1016)")
@@ -50,6 +49,9 @@ def test_get_chains_retries_on_ssl_eof_and_resets_option_client():
         chains = ds.get_chains(Asset("AAPL", Asset.AssetType.STOCK))
 
     assert len(attempts) == 2
+    assert len(created_clients) == 2
+    assert created_clients[0] is not created_clients[1]
+    assert attempts[0][1] is not attempts[1][1]
     assert "2026-01-16" in chains["Chains"]["PUT"]
     assert 200.0 in chains["Chains"]["PUT"]["2026-01-16"]
     assert sleep_mock.call_count == 1
@@ -154,3 +156,69 @@ def test_option_chain_snapshot_does_not_retry_non_transient_errors():
 
     assert calls["n"] == 1
     assert sleep_mock.call_count == 0
+
+
+def test_option_chain_does_not_retry_certificate_verification_errors():
+    ds = _make_alpaca_data()
+    calls = {"n": 0}
+
+    class CertFailOptionClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get_option_chain(self, req):
+            calls["n"] += 1
+            raise requests.exceptions.SSLError(
+                ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+            )
+
+    with (
+        patch("lumibot.data_sources.alpaca_data.OptionHistoricalDataClient", CertFailOptionClient),
+        patch("lumibot.data_sources.alpaca_data.time.sleep") as sleep_mock,
+    ):
+        with pytest.raises(requests.exceptions.SSLError):
+            ds.get_chain_full_info(
+                Asset("AAPL", Asset.AssetType.STOCK),
+                expiry=dt.date(2026, 1, 16),
+            )
+
+    assert calls["n"] == 1
+    assert sleep_mock.call_count == 0
+
+
+def test_injected_stock_client_still_rebuilds_option_client_while_injected_option_client_is_preserved():
+    # Stock-only injection: option client is adapter-owned and must be rebuilt on SSL EOF.
+    ds_stock_only = _make_alpaca_data(provided_clients=(MagicMock(), None, None))
+    rebuilt_clients = []
+
+    class FlakyOptionClient:
+        def __init__(self, *args, **kwargs):
+            rebuilt_clients.append(self)
+
+        def get_option_chain(self, req):
+            if len(rebuilt_clients) == 1:
+                raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+            return {"AAPL260116P00200000": SimpleNamespace()}
+
+    with (
+        patch("lumibot.data_sources.alpaca_data.OptionHistoricalDataClient", FlakyOptionClient),
+        patch("lumibot.data_sources.alpaca_data.time.sleep"),
+    ):
+        ds_stock_only.get_chains(Asset("AAPL", Asset.AssetType.STOCK))
+
+    assert len(rebuilt_clients) == 2
+    assert rebuilt_clients[0] is not rebuilt_clients[1]
+
+    # Explicit option-client injection: retry must keep the caller's injected option client.
+    injected_option_client = MagicMock()
+    injected_option_client.get_option_chain.side_effect = [
+        ssl.SSLEOFError("EOF occurred in violation of protocol"),
+        {"AAPL260116P00200000": SimpleNamespace()},
+    ]
+    ds_injected_opt = _make_alpaca_data(provided_clients=(None, None, injected_option_client))
+    with patch("lumibot.data_sources.alpaca_data.time.sleep"):
+        chains = ds_injected_opt.get_chains(Asset("AAPL", Asset.AssetType.STOCK))
+
+    assert ds_injected_opt._option_client is injected_option_client
+    assert injected_option_client.get_option_chain.call_count == 2
+    assert "2026-01-16" in chains["Chains"]["PUT"]

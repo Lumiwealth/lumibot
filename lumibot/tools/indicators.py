@@ -2329,4 +2329,4 @@ def get_risk_free_rate(dt: datetime = None):
         logger.error(f"Error getting the risk free rate: {e}")
         result = 0
 
-    return result
+    return 0 if result is None else result

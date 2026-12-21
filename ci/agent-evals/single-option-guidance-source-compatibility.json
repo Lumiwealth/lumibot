@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "f644fdff59eeb8e8c5ae15d1cd84a5ed6c7db7e6ca88ccfd183c420df2b3d689",
+    "candidate_runtime_fingerprint": "f37143362c17d00179237ca46f611318a7360de66511d1ff62772b8f5a5c2049",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.137 Schwab option quote Greeks normalization, YahooHelper thread-safe atomic pickle & live ^IRX risk-free-rate caching, and AlpacaData transient SSL retry (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero SchwabData, AlpacaData, live YahooHelper ^IRX, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Schwab, YahooHelper, AlpacaData, and Bitunix unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.137 Schwab option quote Greeks normalization (including OverflowError containment), YahooHelper thread-safe atomic pickle & live ^IRX caching with indicators numeric 0 fallback, and AlpacaData transient SSL retry excluding certificate errors and inspecting option-client slot ownership (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero SchwabData, AlpacaData, live YahooHelper ^IRX, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Schwab, YahooHelper, indicators, and AlpacaData unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

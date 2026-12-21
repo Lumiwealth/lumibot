@@ -191,3 +191,26 @@ def test_option_quotes_filter_schwab_minus_999_sentinel_and_skip_equity_greeks()
     quotes = data.get_quotes([option, stock])
     assert quotes[option].raw_data['greeks'] == {'delta': -0.42}
     assert 'greeks' not in quotes[stock].raw_data
+
+
+def test_option_quotes_ignore_overflow_greek_without_dropping_other_quotes():
+    option = Asset('AAPL', asset_type='option', expiration=date(2026, 6, 18), strike=250, right='PUT')
+    stock = Asset('AAPL')
+    opt_symbol = _schwab_market_symbol(option)
+    payload = {
+        opt_symbol: {
+            'quote': {
+                'bidPrice': 3.4,
+                'askPrice': 3.6,
+                'lastPrice': 3.5,
+                'delta': 10**400,
+                'gamma': 0.015,
+            }
+        },
+        'AAPL': {'quote': {'bidPrice': 248.0, 'askPrice': 248.2, 'lastPrice': 248.1}},
+    }
+    data, _ = source(payload)
+    quotes = data.get_quotes([option, stock])
+    assert quotes[option].price == 3.5
+    assert quotes[option].raw_data['greeks'] == {'gamma': 0.015}
+    assert quotes[stock].price == 248.1

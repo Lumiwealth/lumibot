@@ -21,6 +21,7 @@ Features
 * **Multi-leg Options**: Support for complex options strategies
 * **Live Streaming**: Real-time trade updates and market data
 * **Cash Events**: Live cloud payloads can include normalized broker cash events such as deposits, withdrawals, interest, dividends, fees, journals, and adjustments
+* **Account Value History**: ``broker.get_historical_account_value()`` returns UTC-indexed DataFrames (``equity``, ``profit_loss``, ``profit_loss_pct``) for ``"minute"``, ``"hour"``, and ``"day"`` resolutions via ``alpaca-py``'s ``GetPortfolioHistoryRequest``
 
 Multi-leg option order reads preserve the package and its individual contracts.
 Alpaca labels both with ``mleg``; LumiBot treats only the container with child

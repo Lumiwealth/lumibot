@@ -277,6 +277,21 @@ def _next_session_open(moment: datetime) -> datetime:
     return datetime.combine(day, _SESSION_OPEN, _NEW_YORK)
 
 
+def _available_from_filed_dt(filed: Any) -> datetime | None:
+    """Return the exact datetime when a date-only filing date becomes public (next day 09:30 ET)."""
+    text = filed.isoformat() if isinstance(filed, date) and not isinstance(filed, datetime) else str(filed or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            day = date.fromisoformat(text)
+        except ValueError:
+            return None
+        return datetime.combine(day + timedelta(days=1), _SESSION_OPEN, _NEW_YORK)
+    parsed = _parse_dt(text)
+    if parsed is not None and parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 def _available_from_filed(filed: Any) -> float | None:
     """A filing with only a ``filed`` date is public from 09:30 New York the next day.
 
@@ -1635,8 +1650,8 @@ class SECFundamentals:
                         for row in rows:
                             if not isinstance(row, dict):
                                 continue
-                            published = _parse_dt(row.get("filed") or row.get("acceptanceDateTime"))
-                            if published is None or _same_tz(published, as_of) <= as_of:
+                            published = _available_from_filed_dt(row.get("filed") or row.get("acceptanceDateTime"))
+                            if published is None or _timestamp(published) <= _timestamp(as_of):
                                 visible_rows.append(row)
                         units[unit] = visible_rows
         filtered["as_of"] = as_of.isoformat()
@@ -1661,8 +1676,8 @@ class SECFundamentals:
             raw = acceptances[index] if index < len(acceptances) and acceptances[index] else None
             if not raw and index < len(filing_dates):
                 raw = filing_dates[index]
-            published = _parse_dt(raw)
-            if published is not None and _same_tz(published, as_of) <= as_of:
+            published = _available_from_filed_dt(raw)
+            if published is not None and _timestamp(published) <= _timestamp(as_of):
                 keep_indexes.append(index)
         for key, values in list(recent.items()):
             if isinstance(values, list):
@@ -2406,11 +2421,10 @@ class SECFundamentals:
             if form and str(filing_form).upper() != str(form).upper():
                 continue
             filed_raw = acceptances[idx] if idx < len(acceptances) and acceptances[idx] else filing_dates[idx]
-            filed_dt = _parse_dt(filed_raw)
+            filed_dt = _available_from_filed_dt(filed_raw)
             if filed_dt is None:
                 continue
-            filed_dt = _same_tz(filed_dt, as_of_dt)
-            if filed_dt > as_of_dt:
+            if _timestamp(filed_dt) > _timestamp(as_of_dt):
                 continue
             accession = accession_numbers[idx]
             primary_document = primary_docs[idx] if idx < len(primary_docs) else ""
@@ -2516,8 +2530,8 @@ class SECFundamentals:
                 published_raw = acceptances[index] if index < len(acceptances) and acceptances[index] else None
                 if not published_raw and index < len(filing_dates):
                     published_raw = filing_dates[index]
-                published = _parse_dt(published_raw)
-                if published is not None and _same_tz(published, as_of_dt) > as_of_dt:
+                published = _available_from_filed_dt(published_raw)
+                if published is not None and _timestamp(published) > _timestamp(as_of_dt):
                     raise ValueError(
                         f"SEC accession {accession_number} was not public as of {as_of_dt.isoformat()}."
                     )

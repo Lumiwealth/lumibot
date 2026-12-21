@@ -337,6 +337,8 @@ class Alpaca(Broker):
     }
 
 
+    ACCOUNT_HISTORY_RESOLUTIONS = frozenset({"minute", "hour", "day"})
+
     ASSET_TYPE_MAP = dict(
         stock=["us_equity"],
         option=["us_option"],
@@ -1310,9 +1312,51 @@ class Alpaca(Broker):
             elif requested_multileg_type == "even":
                 limit_price = 0.0
             kwargs["limit_price"] = limit_price
+        # Generate an idempotent client_order_id before sending so alpaca-py 504 retries
+        # cannot create duplicate live orders and ambiguous errors can reconcile by client ID.
+        explicit_coids = []
+        for o in orders:
+            if isinstance(getattr(o, "custom_params", None), dict) and o.custom_params.get("client_order_id"):
+                validated = self._validate_client_order_id(o.custom_params["client_order_id"])
+                if validated and validated not in explicit_coids:
+                    explicit_coids.append(validated)
+        if len(explicit_coids) > 1:
+            raise ValueError(
+                f"Conflicting client_order_id values across multi-leg orders: {explicit_coids}."
+            )
+        client_order_id = explicit_coids[0] if explicit_coids else ""
+        is_generated_coid = not client_order_id
+        if is_generated_coid:
+            existing_generated = (
+                getattr(orders[0], "_generated_client_order_id", None)
+                if not getattr(orders[0], "_alpaca_broker_accepted", False)
+                else None
+            )
+            if existing_generated:
+                client_order_id = existing_generated
+            else:
+                import uuid
+                client_order_id = f"lb-mleg-{uuid.uuid4().hex[:32]}"
+                orders[0]._generated_client_order_id = client_order_id
+        kwargs["client_order_id"] = client_order_id
+
         # Submit order
         try:
-            response = self.api.submit_order(order_data=OrderData(**kwargs))
+            try:
+                response = self.api.submit_order(order_data=OrderData(**kwargs))
+            except Exception as submit_err:
+                response = self._recover_submitted_order_by_client_id(
+                    client_order_id,
+                    submit_err=submit_err,
+                    is_generated_client_id=is_generated_coid,
+                    expected_qty=qty,
+                    expected_order_class="mleg",
+                    expected_order_type=kwargs.get("type"),
+                    expected_limit_price=kwargs.get("limit_price"),
+                    expected_legs=legs,
+                )
+                if response is None:
+                    raise submit_err
             parent_asset = Asset(symbol=symbol)
             parent_order = Order(
                 identifier=response.id,
@@ -1325,10 +1369,16 @@ class Alpaca(Broker):
                 time_in_force=duration,
                 limit_price=kwargs.get("limit_price"),
                 tag=tag,
-                status=Order.OrderStatus.SUBMITTED
+                # Keep initial status SUBMITTED so polling/stream reconciliation processes
+                # any terminal transition (e.g. filled/canceled) through the full lifecycle.
+                status=Order.OrderStatus.SUBMITTED,
             )
             for o in orders:
+                self._clear_retry_error_state(o)
+                if o.status == Order.OrderStatus.ERROR:
+                    o.status = Order.OrderStatus.SUBMITTED
                 o.parent_identifier = parent_order.identifier
+                o._alpaca_broker_accepted = True
             parent_order.child_orders = orders
             parent_order.update_raw(response)
             Broker._mark_local_order_ownership(parent_order)
@@ -1338,6 +1388,250 @@ class Alpaca(Broker):
             for o in orders:
                 o.set_error(e)
             raise
+
+    @staticmethod
+    def _clear_retry_error_state(order) -> None:
+        """Clear stale error/completion markers left by an earlier failed submit attempt."""
+        if getattr(order, "_error", None) is not None or getattr(order, "error_message", None) is not None:
+            order._error = None
+            order.error_message = None
+            closed_event = getattr(order, "_closed_event", None)
+            if closed_event is not None:
+                closed_event.clear()
+
+    @staticmethod
+    def _validate_client_order_id(raw_value) -> str:
+        """Normalize and validate an Alpaca client_order_id (max 48 chars, never truncated)."""
+        client_order_id = str(raw_value or "").strip()
+        if len(client_order_id) > 48:
+            raise ValueError(
+                f"Alpaca client_order_id must be at most 48 characters (got {len(client_order_id)})."
+            )
+        return client_order_id
+
+    @staticmethod
+    def _extract_http_status_code(err: Exception | None) -> int | None:
+        if err is None:
+            return None
+        for candidate in (
+            getattr(err, "status_code", None),
+            getattr(getattr(err, "response", None), "status_code", None),
+        ):
+            if isinstance(candidate, int):
+                return candidate
+            if isinstance(candidate, str) and candidate.isdigit():
+                return int(candidate)
+        return None
+
+    @staticmethod
+    def _normalize_recovery_enum(value) -> str:
+        raw = getattr(value, "value", value)
+        return str(raw or "").strip().lower()
+
+    @staticmethod
+    def _decimals_equal(left, right) -> bool:
+        try:
+            return Decimal(str(left)) == Decimal(str(right))
+        except Exception:
+            return False
+
+    @classmethod
+    def _leg_field(cls, leg, field: str):
+        return leg.get(field) if isinstance(leg, dict) else getattr(leg, field, None)
+
+    def _recovered_legs_match_intent(self, recovered_legs, expected_legs, expected_qty) -> bool:
+        if len(recovered_legs) != len(expected_legs):
+            return False
+        pkg_qty = Decimal(str(expected_qty)) if expected_qty is not None else Decimal("1")
+        check_qty = any(self._leg_field(leg, "qty") is not None for leg in recovered_legs)
+        check_intent = any(
+            self._normalize_recovery_enum(self._leg_field(leg, "position_intent"))
+            for leg in recovered_legs
+        )
+
+        def _exp_key(leg):
+            sym = str(self._leg_field(leg, "symbol") or "").strip().upper()
+            side = self._normalize_recovery_enum(self._leg_field(leg, "side"))
+            ratio = self._leg_field(leg, "ratio_qty")
+            qty_key = (pkg_qty * Decimal(str(ratio if ratio is not None else 1))).normalize() if check_qty else None
+            intent_key = self._normalize_recovery_enum(self._leg_field(leg, "position_intent")) if check_intent else ""
+            return (sym, side, qty_key, intent_key)
+
+        def _rec_key(leg):
+            sym = str(self._leg_field(leg, "symbol") or "").strip().upper()
+            side = self._normalize_recovery_enum(self._leg_field(leg, "side"))
+            raw_qty = self._leg_field(leg, "qty")
+            if check_qty:
+                try:
+                    qty_key = Decimal(str(raw_qty)).normalize() if raw_qty is not None else None
+                except Exception:
+                    qty_key = str(raw_qty)
+            else:
+                qty_key = None
+            intent_key = self._normalize_recovery_enum(self._leg_field(leg, "position_intent")) if check_intent else ""
+            return (sym, side, qty_key, intent_key)
+
+        return Counter(_exp_key(leg) for leg in expected_legs) == Counter(_rec_key(leg) for leg in recovered_legs)
+
+    def _recovered_order_matches_intent(
+        self,
+        recovered,
+        client_order_id: str,
+        *,
+        expected_symbol: str | None = None,
+        expected_side: str | None = None,
+        expected_qty=None,
+        expected_order_class: str | None = None,
+        expected_order_type: str | None = None,
+        expected_limit_price=None,
+        expected_stop_price=None,
+        expected_trail_price=None,
+        expected_trail_percent=None,
+        expected_legs=None,
+    ) -> bool:
+        """Verify that a broker order looked up by client_order_id matches the submitted intent."""
+        recovered_coid = getattr(recovered, "client_order_id", None)
+        if isinstance(recovered_coid, str) and recovered_coid.strip() and recovered_coid.strip() != client_order_id:
+            return False
+
+        if expected_symbol:
+            recovered_symbol = getattr(recovered, "symbol", None)
+            if isinstance(recovered_symbol, str) and recovered_symbol.strip():
+                norm_expected = str(expected_symbol).strip().upper().replace("/", "")
+                norm_recovered = recovered_symbol.strip().upper().replace("/", "")
+                if norm_expected != norm_recovered:
+                    return False
+
+        if expected_side:
+            recovered_side = getattr(recovered, "side", None)
+            if recovered_side is not None:
+                norm_rec_side = self._normalize_recovery_enum(recovered_side)
+                if norm_rec_side and norm_rec_side != self._normalize_recovery_enum(expected_side):
+                    return False
+
+        if expected_qty is not None:
+            recovered_qty = getattr(recovered, "qty", None)
+            if isinstance(recovered_qty, (int, float, Decimal, str)) and str(recovered_qty).strip():
+                if not self._decimals_equal(recovered_qty, expected_qty):
+                    return False
+
+        if expected_order_class is not None:
+            recovered_class = getattr(recovered, "order_class", None)
+            if recovered_class is not None:
+                class_aliases = {"": "simple", "simple": "simple", "multileg": "mleg", "mleg": "mleg"}
+                norm_expected_cls = class_aliases.get(
+                    self._normalize_recovery_enum(expected_order_class),
+                    self._normalize_recovery_enum(expected_order_class),
+                )
+                norm_recovered_cls = class_aliases.get(
+                    self._normalize_recovery_enum(recovered_class),
+                    self._normalize_recovery_enum(recovered_class),
+                )
+                if norm_recovered_cls and norm_expected_cls and norm_recovered_cls != norm_expected_cls:
+                    return False
+
+        if expected_order_type is not None:
+            recovered_type = getattr(recovered, "order_type", None)
+            if recovered_type is None:
+                raw_type = getattr(recovered, "type", None)
+                if isinstance(raw_type, str) or hasattr(raw_type, "value"):
+                    recovered_type = raw_type
+            if recovered_type is not None:
+                type_aliases = {"trailing_stop": "trail", "trail": "trail"}
+                norm_exp_type = type_aliases.get(
+                    self._normalize_recovery_enum(expected_order_type),
+                    self._normalize_recovery_enum(expected_order_type),
+                )
+                norm_rec_type = type_aliases.get(
+                    self._normalize_recovery_enum(recovered_type),
+                    self._normalize_recovery_enum(recovered_type),
+                )
+                if norm_rec_type and norm_exp_type and norm_rec_type != norm_exp_type:
+                    return False
+
+        for field_name, exp_price in (
+            ("limit_price", expected_limit_price),
+            ("stop_price", expected_stop_price),
+            ("trail_price", expected_trail_price),
+            ("trail_percent", expected_trail_percent),
+        ):
+            if exp_price is not None:
+                rec_price = getattr(recovered, field_name, None)
+                if isinstance(rec_price, (int, float, Decimal, str)) and str(rec_price).strip():
+                    if not self._decimals_equal(rec_price, exp_price):
+                        return False
+
+        if expected_legs:
+            recovered_legs = getattr(recovered, "legs", None)
+            if isinstance(recovered_legs, list) and recovered_legs:
+                if not self._recovered_legs_match_intent(recovered_legs, expected_legs, expected_qty):
+                    return False
+
+        return True
+
+    def _recover_submitted_order_by_client_id(
+        self,
+        client_order_id: str | None,
+        *,
+        submit_err: Exception | None = None,
+        is_generated_client_id: bool = False,
+        expected_symbol: str | None = None,
+        expected_side: str | None = None,
+        expected_qty=None,
+        expected_order_class: str | None = None,
+        expected_order_type: str | None = None,
+        expected_limit_price=None,
+        expected_stop_price=None,
+        expected_trail_price=None,
+        expected_trail_percent=None,
+        expected_legs=None,
+    ):
+        """Look up an order by client_order_id after an ambiguous submit error (e.g. 504/timeout).
+
+        Definite HTTP 4xx client rejections (other than 408 Request Timeout, or HTTP 422
+        when retrying an adapter-generated client_order_id from an unresolved attempt) never
+        recover an earlier order, and any recovered order must match the submitted intent
+        before it is attached to the caller's order.
+        """
+        if not client_order_id:
+            return None
+        status_code = self._extract_http_status_code(submit_err)
+        if status_code is not None and 400 <= status_code < 500 and status_code != 408:
+            if not (is_generated_client_id and status_code == 422):
+                return None
+        getter = getattr(self.api, "get_order_by_client_id", None)
+        if not callable(getter):
+            return None
+        try:
+            recovered = getter(client_order_id)
+        except Exception:
+            return None
+        if recovered is None or not getattr(recovered, "id", None):
+            return None
+        if not self._recovered_order_matches_intent(
+            recovered,
+            client_order_id,
+            expected_symbol=expected_symbol,
+            expected_side=expected_side,
+            expected_qty=expected_qty,
+            expected_order_class=expected_order_class,
+            expected_order_type=expected_order_type,
+            expected_limit_price=expected_limit_price,
+            expected_stop_price=expected_stop_price,
+            expected_trail_price=expected_trail_price,
+            expected_trail_percent=expected_trail_percent,
+            expected_legs=expected_legs,
+        ):
+            logger.warning(
+                f"Refusing to attach Alpaca order {getattr(recovered, 'id', None)} for "
+                f"client_order_id={client_order_id}: broker order does not match submitted intent."
+            )
+            return None
+        logger.warning(
+            f"Recovered Alpaca order {getattr(recovered, 'id', None)} via client_order_id={client_order_id} "
+            "after ambiguous submit error."
+        )
+        return recovered
 
 
     def _submit_order(self, order):
@@ -1447,6 +1741,26 @@ class Alpaca(Broker):
             kwargs.update(order.custom_params)
             logger.info(f"🔧 ALPACA ORDER SUBMISSION - Final kwargs being sent to Alpaca: {kwargs}")
 
+        # Ensure every Alpaca order has a stable client_order_id (<=48 chars) before the first POST
+        # so alpaca-py 504 retries are idempotent and ambiguous errors can recover accepted orders.
+        # Keep generated IDs on the order instance rather than mutating caller-supplied custom_params,
+        # and reuse them across retries until Alpaca has actually accepted the submission.
+        client_order_id = self._validate_client_order_id(kwargs.get("client_order_id"))
+        is_generated_coid = not client_order_id
+        if is_generated_coid:
+            existing_generated = (
+                getattr(order, "_generated_client_order_id", None)
+                if not getattr(order, "_alpaca_broker_accepted", False)
+                else None
+            )
+            if existing_generated:
+                client_order_id = existing_generated
+            else:
+                import uuid
+                client_order_id = f"lb-{uuid.uuid4().hex[:32]}"
+                order._generated_client_order_id = client_order_id
+        kwargs["client_order_id"] = client_order_id
+
         if order.order_class in [Order.OrderClass.OCO, Order.OrderClass.OTO, Order.OrderClass.BRACKET]:
             child_limit_orders = [child for child in order.child_orders if child.order_type == Order.OrderType.LIMIT]
             child_stop_orders = [child for child in order.child_orders if child.is_stop_order()]
@@ -1510,9 +1824,29 @@ class Alpaca(Broker):
                         kwargs["stop_loss"]["limit_price"] = float(order.stop_limit_price)
 
             order_data = OrderData(**kwargs)
-            response = self.api.submit_order(order_data=order_data)
+            try:
+                response = self.api.submit_order(order_data=order_data)
+            except Exception as submit_err:
+                response = self._recover_submitted_order_by_client_id(
+                    client_order_id,
+                    submit_err=submit_err,
+                    is_generated_client_id=is_generated_coid,
+                    expected_symbol=kwargs.get("symbol"),
+                    expected_side=kwargs.get("side"),
+                    expected_qty=kwargs.get("qty"),
+                    expected_order_class=kwargs.get("order_class"),
+                    expected_order_type=kwargs.get("type"),
+                    expected_limit_price=kwargs.get("limit_price"),
+                    expected_stop_price=kwargs.get("stop_price"),
+                    expected_trail_price=kwargs.get("trail_price"),
+                    expected_trail_percent=kwargs.get("trail_percent"),
+                )
+                if response is None:
+                    raise submit_err
 
             order.set_identifier(response.id)
+            order._alpaca_broker_accepted = True
+            self._clear_retry_error_state(order)
             order.status = response.status
             order.update_raw(response)
             self._unprocessed_orders.append(order)
@@ -1760,18 +2094,104 @@ class Alpaca(Broker):
 
     # =======Account functions=========
 
+    def _fetch_portfolio_history(self, *, period: str, timeframe: str, extended_hours: bool | None = None):
+        """Fetch Alpaca portfolio history using alpaca-py's GetPortfolioHistoryRequest.
+
+        Preserves backward compatibility with legacy alpaca-trade-api mocks/clients
+        that declare ``period`` directly instead of ``history_filter``.
+        """
+        import inspect
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
+
+        params = {"period": period, "timeframe": timeframe}
+        if extended_hours is not None:
+            params["extended_hours"] = extended_hours
+
+        fn = self.api.get_portfolio_history
+        use_legacy_kwargs = False
+        try:
+            param_names = set(inspect.signature(fn).parameters.keys())
+            if "period" in param_names and "history_filter" not in param_names:
+                use_legacy_kwargs = True
+        except (TypeError, ValueError):
+            pass
+
+        if use_legacy_kwargs:
+            return fn(**params)
+
+        request = GetPortfolioHistoryRequest(**params)
+        return fn(request)
+
+    @staticmethod
+    def _portfolio_history_to_dataframe(response):
+        """Convert an alpaca-py PortfolioHistory (or raw dict / legacy .df wrapper) to a UTC DataFrame."""
+        import pandas as pd
+
+        columns = ["equity", "profit_loss", "profit_loss_pct"]
+        empty_df = pd.DataFrame(
+            columns=columns,
+            index=pd.DatetimeIndex([], tz="UTC", name="timestamp"),
+        )
+        if response is None:
+            return empty_df
+        if isinstance(response, pd.DataFrame):
+            return response
+
+        legacy_df = getattr(response, "df", None)
+        if isinstance(legacy_df, pd.DataFrame):
+            return legacy_df
+
+        def _get_field(name: str):
+            if isinstance(response, dict):
+                return response.get(name)
+            return getattr(response, name, None)
+
+        timestamps = _get_field("timestamp")
+        if not timestamps:
+            return empty_df
+
+        raw_timestamps = list(timestamps)
+        n = len(raw_timestamps)
+        numeric_timestamps = pd.Series(
+            pd.to_numeric(raw_timestamps, errors="coerce"),
+            dtype="float64",
+        ).replace([float("inf"), float("-inf")], float("nan"))
+        index = pd.DatetimeIndex(
+            pd.to_datetime(numeric_timestamps, unit="s", utc=True, errors="coerce"),
+            name="timestamp",
+        )
+
+        def _align_numeric(name: str):
+            values = _get_field(name)
+            if values is None:
+                seq = [None] * n
+            else:
+                seq = list(values)
+                if len(seq) < n:
+                    seq.extend([None] * (n - len(seq)))
+                else:
+                    seq = seq[:n]
+            return pd.to_numeric(seq, errors="coerce")
+
+        df = pd.DataFrame(
+            {col: _align_numeric(col) for col in columns},
+            index=index,
+        )
+        df = df[~df.index.isna()]
+        if df.empty:
+            return empty_df
+        return df.sort_index()
+
     def get_historical_account_value(self):
         """Get the historical account value of the account."""
-        response_day = self.api.get_portfolio_history(period="12M", timeframe="1D")
-
-        response_hour = self.api.get_portfolio_history(period="30D", timeframe="1H", extended_hours=True)
-
-        response_minute = self.api.get_portfolio_history(period="1D", timeframe="1Min", extended_hours=True)
+        response_day = self._fetch_portfolio_history(period="12M", timeframe="1D")
+        response_hour = self._fetch_portfolio_history(period="30D", timeframe="1H", extended_hours=True)
+        response_minute = self._fetch_portfolio_history(period="1D", timeframe="1Min", extended_hours=True)
 
         return {
-            "minute": response_minute.df,
-            "hour": response_hour.df,
-            "day": response_day.df,
+            "minute": self._portfolio_history_to_dataframe(response_minute),
+            "hour": self._portfolio_history_to_dataframe(response_hour),
+            "day": self._portfolio_history_to_dataframe(response_day),
         }
 
     @classmethod

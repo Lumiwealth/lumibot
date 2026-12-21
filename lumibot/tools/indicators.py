@@ -1973,7 +1973,13 @@ def _create_tearsheet_impl(
             benchmark_unavailable_reason = "benchmark_is_flat"
             df_final = df_final.drop(columns=["benchmark"])
     has_benchmark = "benchmark" in df_final.columns
-    benchmark_series = df_final["benchmark"] if has_benchmark else None
+    # Set the name of the benchmark column so that quantstats can use it in the report.
+    # df_final["benchmark"] returns a new Series each time, so rename it once on the captured Series.
+    benchmark_series = (
+        df_final["benchmark"].rename(str(benchmark_asset))
+        if has_benchmark and benchmark_asset is not None
+        else (df_final["benchmark"] if has_benchmark else None)
+    )
 
     bm_text = f"Compared to {benchmark_asset}" if benchmark_asset and has_benchmark else ""
     title = f"{strat_name} {bm_text}".strip()
@@ -2004,10 +2010,6 @@ def _create_tearsheet_impl(
         logger.error("Not enough data to create a tearsheet, at least 2 days of data are required. Skipping")
         return
     '''
-    # Set the name of the benchmark column so that quantstats can use it in the report
-    if has_benchmark:
-        df_final["benchmark"].name = str(benchmark_asset)
-
     # Run quantstats reports surpressing any logs because it can be noisy for no reason
     try:
         with open(os.devnull, "w") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):

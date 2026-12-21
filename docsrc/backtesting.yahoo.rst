@@ -12,6 +12,10 @@ Free Daily Stock Backtesting with Yahoo and LumiBot
 
 Yahoo backtesting is so named because we get data for the backtesting from the Yahoo Finance website. The user is not required to supply data. Any stock information that is available in the Yahoo Finance API should be available for backtesting. The Yahoo backtester is only for stock data (including ETFs). Additionally, you cannot use the Yahoo backtester for intra-day trading, it is for daily trading only. For other securities, use the Polygon or Pandas backtesters.
 
+When ``auto_adjust`` is enabled, LumiBot asks Yahoo Finance for adjusted OHLC
+data directly. Adjusted and unadjusted responses are cached separately so that
+switching this option cannot reuse prices from the other mode.
+
 For a complete AI stock example, see :doc:`the bull/bear large-cap team
 <agents_example_bull_vs_bear_ai_stock_trading_bot>`. Yahoo daily bars cannot supply the
 09:30 to 09:45 evidence required by the :doc:`opening range breakout

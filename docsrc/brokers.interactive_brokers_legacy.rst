@@ -51,6 +51,17 @@ Set up your entry point file as above, except using Interactive Brokers. Here is
 
 You can also see the file simple_start_ib.py for a working bot here: https://github.com/Lumiwealth/lumibot/blob/master/getting_started/simple_start_ib.py
 
+Order duration
+--------------
+
+The legacy Gateway adapter forwards ``time_in_force`` for simple and advanced
+orders. For ``time_in_force="gtd"``, also provide ``good_till_date`` as a
+``datetime``; LumiBot sends that date to every native order in a bracket, OTO,
+or OCO group. Timezone-aware ``good_till_date`` values are serialized in UTC,
+and timezone-naive values are localized to LumiBot's default market timezone
+(``America/New_York``) before UTC serialization so ``day`` and ``gtd``
+expiration behavior remains consistent between live Gateway and backtesting.
+
 
 Frequently asked questions
 --------------------------

@@ -81,34 +81,7 @@ class _LazyEvent:
         return bool(event.wait(timeout=timeout))
 
 
-# Custom string enum implementation for Python 3.9 compatibility
-class StrEnum(str, Enum):
-    """
-    A string enum implementation that works with Python 3.9+
-    
-    This class extends str and Enum to create string enums that:
-    1. Can be used like strings (string methods, comparison)
-    2. Are hashable (for use in dictionaries, sets, etc.)
-    3. Can be used in string comparisons without explicit conversion
-    """
-    def __str__(self):
-        # Avoid Enum.value property lookups in hot paths; StrEnum members are already `str`.
-        return str.__str__(self)
-
-    def __eq__(self, other):
-        if isinstance(other, str):
-            # Avoid Enum.value property lookups; compare as plain strings.
-            return str.__eq__(self, other)
-        # Fast-path: Enum equality is identity for same-class members. Avoid the Enum
-        # machinery on hot paths (order processing performs many enum comparisons).
-        if isinstance(other, Enum):
-            return self is other
-        return super().__eq__(other)
-
-    def __hash__(self):
-        # Use the hash of the enum member, not the string value
-        # This ensures proper hashability while maintaining enum identity
-        return super().__hash__()
+from lumibot.tools.types import StrEnum
 
 
 SELL = "sell"
@@ -1030,6 +1003,8 @@ class Order:
                     limit_price=self.limit_price,
                     order_type=Order.OrderType.LIMIT,
                     quote=self.quote,
+                    time_in_force=self.time_in_force,
+                    good_till_date=self.good_till_date,
                     reduce_only=self.reduce_only,
                     **child_position_kwargs,
                 )
@@ -1044,6 +1019,8 @@ class Order:
                     trail_price=self.trail_price,
                     trail_percent=self.trail_percent,
                     quote=self.quote,
+                    time_in_force=self.time_in_force,
+                    good_till_date=self.good_till_date,
                     reduce_only=self.reduce_only,
                     **child_position_kwargs,
                 )
@@ -1082,6 +1059,8 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            time_in_force=self.time_in_force,
+                            good_till_date=self.good_till_date,
                             reduce_only=exit_reduce_only,
                             **child_position_kwargs,
                         )
@@ -1099,6 +1078,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            time_in_force=self.time_in_force,
+                            good_till_date=self.good_till_date,
                             reduce_only=exit_reduce_only,
                             **child_position_kwargs,
                         )
@@ -1140,6 +1121,8 @@ class Order:
                             limit_price=secondary_limit_price,
                             order_type=Order.OrderType.LIMIT,
                             quote=self.quote,
+                            time_in_force=self.time_in_force,
+                            good_till_date=self.good_till_date,
                             reduce_only=exit_reduce_only,
                             **child_position_kwargs,
                         )
@@ -1157,6 +1140,8 @@ class Order:
                             trail_price=secondary_trail_price,
                             trail_percent=secondary_trail_percent,
                             quote=self.quote,
+                            time_in_force=self.time_in_force,
+                            good_till_date=self.good_till_date,
                             reduce_only=exit_reduce_only,
                             **child_position_kwargs,
                         )

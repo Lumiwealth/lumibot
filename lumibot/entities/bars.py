@@ -562,6 +562,12 @@ class Bars:
 
         return result
 
+    @staticmethod
+    def _last_series_value(series):
+        if hasattr(series, "iloc"):
+            return series.iloc[-1]
+        return series[-1]
+
     def get_last_price(self) -> Union[float, Decimal, None]:
         """Return the last price of the last bar
 
@@ -574,7 +580,7 @@ class Bars:
         float, Decimal or None
 
         """
-        return self.df["close"][-1]
+        return self._last_series_value(self.df["close"])
 
     def get_last_dividend(self):
         """Return the last dividend of the last bar
@@ -588,10 +594,9 @@ class Bars:
         float
         """
         if "dividend" in self.df.columns:
-            return self.df["dividend"][-1]
-        else:
-            logger.debug("Unable to find 'dividend' column in bars")
-            return 0
+            return self._last_series_value(self.df["dividend"])
+        logger.debug("Unable to find 'dividend' column in bars")
+        return 0
 
     def get_last_stock_split(self):
         """Return the stock split ratio of the last bar.
@@ -601,10 +606,9 @@ class Bars:
         no split event on that bar.
         """
         if "stock_splits" in self.df.columns:
-            return self.df["stock_splits"][-1]
-        else:
-            logger.debug("Unable to find 'stock_splits' column in bars")
-            return 0
+            return self._last_series_value(self.df["stock_splits"])
+        logger.debug("Unable to find 'stock_splits' column in bars")
+        return 0
 
     def filter(self, start=None, end=None):
         """Return a Bars object with only the bars between start and end

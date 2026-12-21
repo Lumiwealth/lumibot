@@ -2692,6 +2692,12 @@ class StrategyExecutor(Thread):
         if not is_continuous_market:
             # Set up market session and check if we should continue
             if not self._setup_market_session(has_data_source):
+                if not self.strategy.is_backtesting:
+                    stop_event = getattr(self, "stop_event", None)
+                    if stop_event is not None:
+                        stop_event.wait(1)
+                    else:
+                        time.sleep(1)
                 return
             time_to_close = self._ensure_progress_inside_open_session(self.broker.get_time_to_close())
         else:
@@ -3108,6 +3114,14 @@ class StrategyExecutor(Thread):
                         # In BackTesting, we want to stop the bot if it crashes so there isn't an infinite loop
                         if self.strategy.is_backtesting:
                             raise e  # Re-raise original exception to preserve error message for tests
+
+                        # In live trading, pause briefly before retrying so a persistently failing
+                        # session (e.g. network outage) cannot spin this loop at 100% CPU.
+                        stop_event = getattr(self, "stop_event", None)
+                        if stop_event is not None:
+                            stop_event.wait(1)
+                        else:
+                            time.sleep(1)
 
                     # Different logic for continuous vs non-continuous markets
                     if (

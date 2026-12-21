@@ -29,6 +29,7 @@ The validation workflow is:
 - Crypto `DAY` orders expire on the UTC date boundary.
 - `IOC` and `FOK` orders cancel immediately when the current executable bar is unavailable.
 - Crypto `get_last_price()` and `get_quote()` must not be silently downshifted to daily data because a routed backtest inferred day mode.
+- At the same mark, `ContractSpec.pnl` on a perpetual position's signed quantity and `avg_fill_price` should match the sum of open-lot P&L. For inverse positions, weight entry prices by base quantity or use the harmonic mean weighted by contract count, depending on `quantity_unit`.
 
 ## Unit Tests
 

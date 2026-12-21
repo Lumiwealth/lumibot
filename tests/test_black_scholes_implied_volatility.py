@@ -14,21 +14,28 @@ from lumibot.tools import black_scholes
 
 
 def _reference_implied_volatility(args, callPrice=None, putPrice=None, high=500.0, low=0.0):
-    """The original algorithm, kept verbatim as the oracle."""
+    """Reference bisection oracle using discounted European intrinsic lower bounds."""
+    from math import e
+
     BS = black_scholes.BS
+    underlying = float(args[0])
+    strike = float(args[1])
+    rate = float(args[2]) / 100
+    years = float(args[3]) / 365
+    discount_strike = strike * (e ** (-rate * years))
     if callPrice:
         target = callPrice
         restimate = BS(args, volatility=high, performance=True).callPrice
         if restimate < target:
             return high
-        if args[0] > args[1] + callPrice:
+        if underlying > discount_strike + callPrice:
             return 0.001
     if putPrice:
         target = putPrice
         restimate = BS(args, volatility=high, performance=True).putPrice
         if restimate < target:
             return high
-        if args[1] > args[0] + putPrice:
+        if discount_strike > underlying + putPrice:
             return 0.001
     decimals = len(str(target).split(".")[1])
     for _ in range(10000):

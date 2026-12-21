@@ -98,13 +98,13 @@ def _implied_volatility_bs(args, callPrice=None, putPrice=None, high=500.0, low=
         if not is_put:
             if _bs_call_put(args, high)[0] < target:
                 return high
-            if args[0] > args[1] + callPrice:
+            if underlying > discount_strike + callPrice:
                 return 0.001
     if putPrice:
         target = putPrice
         if _bs_call_put(args, high)[1] < target:
             return high
-        if args[1] > args[0] + putPrice:
+        if discount_strike > underlying + putPrice:
             return 0.001
     decimals = len(str(target).split(".")[1])  # Count decimals
     previous = None
@@ -252,7 +252,8 @@ def implied_volatility_bs_many(underlying, strike, rate_pct, days, price, is_cal
     capped = ~done & (priced(hi) < target)
     out[capped] = high
     done |= capped
-    deep = ~done & np.where(calls, und > k + target, k > und + target)
+    discount_strike = k * discount
+    deep = ~done & np.where(calls, und > discount_strike + target, discount_strike > und + target)
     out[deep] = 0.001
     done |= deep
     active = ~done
@@ -283,23 +284,32 @@ def implied_volatility_bs_many(underlying, strike, rate_pct, days, price, is_cal
     return out
 
 
+def _resolve_pricing_model(className):
+    models = {"BS": BS, "GK": GK, "Me": Me}
+    model_cls = models.get(className)
+    if model_cls is None:
+        raise ValueError(f"Unsupported pricing model: {className!r}")
+    return model_cls
+
+
 def impliedVolatility(className, args, callPrice=None, putPrice=None, high=500.0, low=0.0):
     """Returns the estimated implied volatility"""
     if className == "BS" and ndtr is not None:
         return _implied_volatility_bs(args, callPrice=callPrice, putPrice=putPrice, high=high, low=low)
+    model_cls = _resolve_pricing_model(className)
     if callPrice:
         target = callPrice
-        restimate = eval(className)(args, volatility=high, performance=True).callPrice
+        restimate = model_cls(args, volatility=high, performance=True).callPrice
         if restimate < target:
             return high
-        if args[0] > args[1] + callPrice:
+        if model_cls(args, volatility=0.00001, performance=True).callPrice > target:
             return 0.001
     if putPrice:
         target = putPrice
-        restimate = eval(className)(args, volatility=high, performance=True).putPrice
+        restimate = model_cls(args, volatility=high, performance=True).putPrice
         if restimate < target:
             return high
-        if args[1] > args[0] + putPrice:
+        if model_cls(args, volatility=0.00001, performance=True).putPrice > target:
             return 0.001
     decimals = len(str(target).split(".")[1])  # Count decimals
     for i in range(10000):  # To avoid infinite loops
@@ -307,9 +317,9 @@ def impliedVolatility(className, args, callPrice=None, putPrice=None, high=500.0
         if mid < 0.00001:
             mid = 0.00001
         if callPrice:
-            estimate = eval(className)(args, volatility=mid, performance=True).callPrice
+            estimate = model_cls(args, volatility=mid, performance=True).callPrice
         if putPrice:
-            estimate = eval(className)(args, volatility=mid, performance=True).putPrice
+            estimate = model_cls(args, volatility=mid, performance=True).putPrice
         if np.round(estimate, decimals) == target:
             break
         elif estimate > target:
@@ -380,14 +390,17 @@ class GK:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
-            self._d1_ = (
-                log(self.underlyingPrice / self.strikePrice)
-                + (self.domesticRate - self.foreignRate + (self.volatility**2) / 2) * self.daysToExpiration
-            ) / self._a_
+            try:
+                self._d1_ = (
+                    log(self.underlyingPrice / self.strikePrice)
+                    + (self.domesticRate - self.foreignRate + (self.volatility**2) / 2) * self.daysToExpiration
+                ) / self._a_
+            except ZeroDivisionError:
+                self._d1_ = 0
             self._d2_ = self._d1_ - self._a_
             # Reduces performance overhead when computing implied volatility
             if performance:
@@ -401,7 +414,11 @@ class GK:
                 [self.callRhoF, self.putRhoF] = self._rhof()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, callPrice=self.callPrice)
@@ -415,11 +432,16 @@ class GK:
 
     def _price(self):
         """Returns the option price: [Call price, Put price]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = max(0.0, self.underlyingPrice - self.strikePrice)
-            put = max(0.0, self.strikePrice - self.underlyingPrice)
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = max(0.0, self.underlyingPrice - self.strikePrice)
+            put = max(0.0, self.strikePrice - self.underlyingPrice)
+        elif self.volatility == 0:
+            disc_s = self.underlyingPrice * e ** (-self.foreignRate * self.daysToExpiration)
+            disc_k = self.strikePrice * e ** (-self.domesticRate * self.daysToExpiration)
+            call = max(0.0, disc_s - disc_k)
+            put = max(0.0, disc_k - disc_s)
         else:
             call = e ** (-self.foreignRate * self.daysToExpiration) * self.underlyingPrice * _norm.cdf(
                 self._d1_
@@ -431,11 +453,16 @@ class GK:
 
     def _delta(self):
         """Returns the option delta: [Call delta, Put delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            _b_ = e ** -(self.foreignRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            call = _b_ if forward > self.strikePrice else 0.0
+            put = -_b_ if forward < self.strikePrice else 0.0
         else:
             _b_ = e ** -(self.foreignRate * self.daysToExpiration)
             call = _norm.cdf(self._d1_) * _b_
@@ -444,11 +471,16 @@ class GK:
 
     def _delta2(self):
         """Returns the dual delta: [Call dual delta, Put dual delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            _b_ = e ** -(self.domesticRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            call = -_b_ if forward > self.strikePrice else 0.0
+            put = _b_ if forward < self.strikePrice else 0.0
         else:
             _b_ = e ** -(self.domesticRate * self.daysToExpiration)
             call = -_norm.cdf(self._d2_) * _b_
@@ -471,6 +503,17 @@ class GK:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
+        if self.volatility == 0:
+            _bf_ = e ** -(self.foreignRate * self.daysToExpiration)
+            _bd_ = e ** -(self.domesticRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = (self.foreignRate * self.underlyingPrice * _bf_ - self.domesticRate * self.strikePrice * _bd_) * itm_call
+            put = (-self.foreignRate * self.underlyingPrice * _bf_ + self.domesticRate * self.strikePrice * _bd_) * itm_put
+            return [call / 365, put / 365]
         _b_ = e ** -(self.foreignRate * self.daysToExpiration)
         call = (
             -self.underlyingPrice * _b_ * _norm.pdf(self._d1_) * self.volatility / (2 * self.daysToExpiration**0.5)
@@ -486,6 +529,14 @@ class GK:
 
     def _rhod(self):
         """Returns the option domestic rho: [Call rho, Put rho]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            disc = self.strikePrice * self.daysToExpiration * e ** (-self.domesticRate * self.daysToExpiration) / 100
+            return [disc * itm_call, -disc * itm_put]
         call = (
             self.strikePrice
             * self.daysToExpiration
@@ -504,6 +555,14 @@ class GK:
 
     def _rhof(self):
         """Returns the option foreign rho: [Call rho, Put rho]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** ((self.domesticRate - self.foreignRate) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            disc = self.underlyingPrice * self.daysToExpiration * e ** (-self.foreignRate * self.daysToExpiration) / 100
+            return [-disc * itm_call, disc * itm_put]
         call = (
             -self.underlyingPrice
             * self.daysToExpiration
@@ -522,6 +581,8 @@ class GK:
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return (_norm.pdf(self._d1_) * e ** -(self.foreignRate * self.daysToExpiration)) / (
             self.underlyingPrice * self._a_
         )
@@ -592,7 +653,7 @@ class BS:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
@@ -616,7 +677,11 @@ class BS:
                 [self.callRho, self.putRho] = self._rho()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, callPrice=self.callPrice)
@@ -630,11 +695,15 @@ class BS:
 
     def _price(self):
         """Returns the option price: [Call price, Put price]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = max(0.0, self.underlyingPrice - self.strikePrice)
-            put = max(0.0, self.strikePrice - self.underlyingPrice)
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = max(0.0, self.underlyingPrice - self.strikePrice)
+            put = max(0.0, self.strikePrice - self.underlyingPrice)
+        elif self.volatility == 0:
+            disc_k = self.strikePrice * e ** (-self.interestRate * self.daysToExpiration)
+            call = max(0.0, self.underlyingPrice - disc_k)
+            put = max(0.0, disc_k - self.underlyingPrice)
         else:
             call = self.underlyingPrice * _norm.cdf(self._d1_) - self.strikePrice * e ** (
                 -self.interestRate * self.daysToExpiration
@@ -646,11 +715,15 @@ class BS:
 
     def _delta(self):
         """Returns the option delta: [Call delta, Put delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+            call = 1.0 if forward > self.strikePrice else 0.0
+            put = -1.0 if forward < self.strikePrice else 0.0
         else:
             call = _norm.cdf(self._d1_)
             put = -_norm.cdf(-self._d1_)
@@ -658,11 +731,16 @@ class BS:
 
     def _delta2(self):
         """Returns the dual delta: [Call dual delta, Put dual delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            _b_ = e ** -(self.interestRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+            call = -_b_ if forward > self.strikePrice else 0.0
+            put = _b_ if forward < self.strikePrice else 0.0
         else:
             _b_ = e ** -(self.interestRate * self.daysToExpiration)
             call = -_norm.cdf(self._d2_) * _b_
@@ -680,7 +758,16 @@ class BS:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = -self.interestRate * self.strikePrice * _b_ * itm_call
+            put = self.interestRate * self.strikePrice * _b_ * itm_put
+            return [call / 365, put / 365]
         call = -self.underlyingPrice * _norm.pdf(self._d1_) * self.volatility / (
             2 * self.daysToExpiration**0.5
         ) - self.interestRate * self.strikePrice * _b_ * _norm.cdf(self._d2_)
@@ -691,13 +778,23 @@ class BS:
 
     def _rho(self):
         """Returns the option rho: [Call rho, Put rho]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** (self.interestRate * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            disc = self.strikePrice * self.daysToExpiration * _b_ / 100
+            return [disc * itm_call, -disc * itm_put]
         call = self.strikePrice * self.daysToExpiration * _b_ * _norm.cdf(self._d2_) / 100
         put = -self.strikePrice * self.daysToExpiration * _b_ * _norm.cdf(-self._d2_) / 100
         return [call, put]
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return _norm.pdf(self._d1_) / (self.underlyingPrice * self._a_)
 
     def _parity(self):
@@ -768,14 +865,17 @@ class Me:
         ]:
             self.__dict__[i] = None
 
-        if volatility:
+        if volatility is not None:
             self.volatility = float(volatility) / 100
 
             self._a_ = self.volatility * self.daysToExpiration**0.5
-            self._d1_ = (
-                log(self.underlyingPrice / self.strikePrice)
-                + (self.interestRate - self.dividendYield + (self.volatility**2) / 2) * self.daysToExpiration
-            ) / self._a_
+            try:
+                self._d1_ = (
+                    log(self.underlyingPrice / self.strikePrice)
+                    + (self.interestRate - self.dividendYield + (self.volatility**2) / 2) * self.daysToExpiration
+                ) / self._a_
+            except ZeroDivisionError:
+                self._d1_ = 0
             self._d2_ = self._d1_ - self._a_
             if performance:
                 [self.callPrice, self.putPrice] = self._price()
@@ -787,7 +887,11 @@ class Me:
                 [self.callRho, self.putRho] = self._rho()
                 self.vega = self._vega()
                 self.gamma = self._gamma()
-                self.exerciceProbability = _norm.cdf(self._d2_)
+                if self.volatility == 0 or self.daysToExpiration == 0:
+                    forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+                    self.exerciceProbability = 1.0 if forward > self.strikePrice else 0.0
+                else:
+                    self.exerciceProbability = _norm.cdf(self._d2_)
         if callPrice:
             self.callPrice = round(float(callPrice), 6)
             self.impliedVolatility = impliedVolatility(self.__class__.__name__, args, self.callPrice)
@@ -801,11 +905,16 @@ class Me:
 
     def _price(self):
         """Returns the option price: [Call price, Put price]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = max(0.0, self.underlyingPrice - self.strikePrice)
-            put = max(0.0, self.strikePrice - self.underlyingPrice)
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = max(0.0, self.underlyingPrice - self.strikePrice)
+            put = max(0.0, self.strikePrice - self.underlyingPrice)
+        elif self.volatility == 0:
+            disc_s = self.underlyingPrice * e ** (-self.dividendYield * self.daysToExpiration)
+            disc_k = self.strikePrice * e ** (-self.interestRate * self.daysToExpiration)
+            call = max(0.0, disc_s - disc_k)
+            put = max(0.0, disc_k - disc_s)
         else:
             call = self.underlyingPrice * e ** (-self.dividendYield * self.daysToExpiration) * _norm.cdf(
                 self._d1_
@@ -817,11 +926,16 @@ class Me:
 
     def _delta(self):
         """Returns the option delta: [Call delta, Put delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = 1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = -1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            _b_ = e ** (-self.dividendYield * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+            call = _b_ if forward > self.strikePrice else 0.0
+            put = -_b_ if forward < self.strikePrice else 0.0
         else:
             _b_ = e ** (-self.dividendYield * self.daysToExpiration)
             call = _b_ * _norm.cdf(self._d1_)
@@ -831,11 +945,16 @@ class Me:
     # Verify
     def _delta2(self):
         """Returns the dual delta: [Call dual delta, Put dual delta]"""
-        if self.volatility == 0 or self.daysToExpiration == 0:
-            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
-            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
         if self.strikePrice == 0:
             raise ZeroDivisionError("The strike price cannot be zero")
+        if self.daysToExpiration == 0:
+            call = -1.0 if self.underlyingPrice > self.strikePrice else 0.0
+            put = 1.0 if self.underlyingPrice < self.strikePrice else 0.0
+        elif self.volatility == 0:
+            _b_ = e ** -(self.interestRate * self.daysToExpiration)
+            forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+            call = -_b_ if forward > self.strikePrice else 0.0
+            put = _b_ if forward < self.strikePrice else 0.0
         else:
             _b_ = e ** -(self.interestRate * self.daysToExpiration)
             call = -_norm.cdf(self._d2_) * _b_
@@ -859,8 +978,17 @@ class Me:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
         _d_ = e ** (-self.dividendYield * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            call = (self.dividendYield * self.underlyingPrice * _d_ - self.interestRate * self.strikePrice * _b_) * itm_call
+            put = (-self.dividendYield * self.underlyingPrice * _d_ + self.interestRate * self.strikePrice * _b_) * itm_put
+            return [call / 365, put / 365]
         call = (
             -self.underlyingPrice * _d_ * _norm.pdf(self._d1_) * self.volatility / (2 * self.daysToExpiration**0.5)
             + self.dividendYield * self.underlyingPrice * _d_ * _norm.cdf(self._d1_)
@@ -875,13 +1003,23 @@ class Me:
 
     def _rho(self):
         """Returns the option rho: [Call rho, Put rho]"""
+        if self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
+        if self.volatility == 0:
+            forward = self.underlyingPrice * e ** ((self.interestRate - self.dividendYield) * self.daysToExpiration)
+            itm_call = 1.0 if forward > self.strikePrice else 0.0
+            itm_put = 1.0 if forward < self.strikePrice else 0.0
+            disc = self.strikePrice * self.daysToExpiration * _b_ / 100
+            return [disc * itm_call, -disc * itm_put]
         call = self.strikePrice * self.daysToExpiration * _b_ * _norm.cdf(self._d2_) / 100
         put = -self.strikePrice * self.daysToExpiration * _b_ * _norm.cdf(-self._d2_) / 100
         return [call, put]
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return (
             e ** (-self.dividendYield * self.daysToExpiration) * _norm.pdf(self._d1_) / (self.underlyingPrice * self._a_)
         )

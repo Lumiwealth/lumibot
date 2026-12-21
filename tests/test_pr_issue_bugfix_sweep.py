@@ -72,6 +72,29 @@ def test_bars_last_accessors_use_iloc_on_integer_indexed_dataframe():
     assert bars.get_last_stock_split() == 2.0
 
 
+def test_bars_last_accessors_preserve_polars_support():
+    pl = pytest.importorskip("polars")
+    pl_df = pl.DataFrame(
+        {
+            "open": [10.0, 11.0],
+            "high": [12.0, 13.0],
+            "low": [9.0, 10.0],
+            "close": [11.5, 12.5],
+            "volume": [100, 200],
+            "dividend": [0.0, 0.25],
+            "stock_splits": [0.0, 2.0],
+        }
+    )
+    bars = Bars.__new__(Bars)
+    bars._return_polars = True
+    bars._df = pl_df
+    bars._polars_cache = None
+    bars._pandas_cache = None
+    assert bars.get_last_price() == 12.5
+    assert bars.get_last_dividend() == 0.25
+    assert bars.get_last_stock_split() == 2.0
+
+
 def test_discord_account_summary_allows_five_minute_jitter():
     strat = _Strategy.__new__(_Strategy)
     strat.logger = MagicMock()
@@ -252,9 +275,13 @@ def test_sec_date_only_filing_date_waits_until_next_session(monkeypatch, tmp_pat
             primary_document="msft-10k.htm",
             as_of=datetime(2026, 7, 29, 15, 0, tzinfo=et),
         )
-    # Next day 09:30 ET must see it
+    # Next day 09:30 ET must see it (both aware ET and naive NY convention)
     later = sec.get_filings("MSFT", as_of=datetime(2026, 7, 30, 9, 30, tzinfo=et))["filings"]
     assert [row["accession_number"] for row in later] == ["0001193125-26-323660"]
+    later_naive = sec.get_filings("MSFT", as_of=datetime(2026, 7, 30, 10, 0))["filings"]
+    assert [row["accession_number"] for row in later_naive] == ["0001193125-26-323660"]
+    same_day_naive = sec.get_filings("MSFT", as_of=datetime(2026, 7, 29, 15, 0))["filings"]
+    assert same_day_naive == []
 
 
 def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
@@ -290,6 +317,47 @@ def test_legacy_ib_tick_type_9_and_advanced_order_gtd_propagation():
         assert len(native) == expected_count
         assert all(o.tif == "GTD" for o in native)
         assert all(o.goodTillDate == "20260901 15:30:00" for o in native)
+
+    # Aware GTD datetimes must preserve exact UTC instant across Gateway timezones
+    aware_gtd = datetime(2026, 9, 1, 11, 30, tzinfo=ZoneInfo("America/New_York"))
+    ord_aware = SimpleNamespace(
+        order_class="bracket",
+        identifier=999,
+        side="buy",
+        quantity=1,
+        order_type="limit",
+        limit_price=100.0,
+        stop_price=95.0,
+        trail_price=None,
+        trail_percent=None,
+        time_in_force="gtd",
+        good_till_date=aware_gtd,
+    )
+    native_aware = app.create_order(ord_aware)
+    assert all(o.goodTillDate == "20260901 15:30:00 UTC" for o in native_aware)
+
+    # BacktestingBroker GTD expiry must handle naive good_till_date on advanced children without TypeError
+    from lumibot.backtesting.backtesting_broker import BacktestingBroker
+
+    bt_broker = BacktestingBroker.__new__(BacktestingBroker)
+    current_dt = {"now": datetime(2026, 9, 1, 15, 0, tzinfo=ZoneInfo("America/New_York"))}
+    bt_broker.data_source = SimpleNamespace(get_datetime=lambda: current_dt["now"])
+    naive_parent = Order(
+        strategy="s",
+        asset=Asset("SPY"),
+        quantity=1,
+        side=Order.OrderSide.BUY,
+        order_type=Order.OrderType.LIMIT,
+        order_class=Order.OrderClass.BRACKET,
+        limit_price=100.0,
+        secondary_limit_price=110.0,
+        secondary_stop_price=95.0,
+        time_in_force="gtd",
+        good_till_date=datetime(2026, 9, 1, 15, 30),
+    )
+    assert bt_broker._order_time_in_force_elapsed(naive_parent.child_orders[0]) is False
+    current_dt["now"] = datetime(2026, 9, 1, 16, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert bt_broker._order_time_in_force_elapsed(naive_parent.child_orders[0]) is True
 
     parent = Order(
         strategy="s",
@@ -334,3 +402,28 @@ def test_yahoo_helper_auto_adjust_preserves_ohlc_and_no_get_symbols_recursion(mo
     )
     res = YahooHelper.get_symbols_data(["SPY"], interval="1d", auto_adjust=True, caching=False)
     assert res["SPY"]["Close"].tolist() == [102.0, 103.0]
+
+
+def test_yahoo_download_symbols_data_matches_lowercase_requests(monkeypatch):
+    idx = pd.DatetimeIndex(["2025-01-01 16:00:00-05:00", "2025-01-02 16:00:00-05:00"])
+    cols = pd.MultiIndex.from_product(
+        [["SPY", "QQQ"], ["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"]]
+    )
+    data = [
+        [100.0, 102.0, 99.0, 101.0, 1000, 0.0, 0.0, 200.0, 202.0, 199.0, 201.0, 2000, 0.0, 0.0],
+        [101.0, 103.0, 100.0, 102.0, 1100, 0.0, 0.0, 201.0, 203.0, 200.0, 202.0, 2100, 0.0, 0.0],
+    ]
+    multi_df = pd.DataFrame(data, index=idx, columns=cols)
+
+    class _FakeTickers:
+        def __init__(self, _spec):
+            pass
+
+        def history(self, **kwargs):
+            return multi_df
+
+    monkeypatch.setattr("lumibot.tools.yahoo_helper.YahooHelper.sleep_and_get_proxy", staticmethod(lambda: None))
+    monkeypatch.setattr("lumibot.tools.yahoo_helper.yf.Tickers", _FakeTickers)
+    out = YahooHelper.download_symbols_data(["spy", "qqq"], interval="1d", auto_adjust=True)
+    assert out["spy"] is not None and out["spy"]["Close"].tolist() == [101.0, 102.0]
+    assert out["qqq"] is not None and out["qqq"]["Close"].tolist() == [201.0, 202.0]

@@ -1314,14 +1314,23 @@ class Alpaca(Broker):
             kwargs["limit_price"] = limit_price
         # Generate an idempotent client_order_id before sending so alpaca-py 504 retries
         # cannot create duplicate live orders and ambiguous errors can reconcile by client ID.
-        client_order_id = None
+        client_order_id = ""
         for o in orders:
             if isinstance(getattr(o, "custom_params", None), dict) and o.custom_params.get("client_order_id"):
-                client_order_id = str(o.custom_params["client_order_id"])[:48]
+                client_order_id = self._validate_client_order_id(o.custom_params["client_order_id"])
                 break
         if not client_order_id:
-            import uuid
-            client_order_id = f"lb-mleg-{uuid.uuid4().hex[:32]}"
+            existing_generated = (
+                getattr(orders[0], "_generated_client_order_id", None)
+                if getattr(orders[0], "identifier", None) is None
+                else None
+            )
+            if existing_generated:
+                client_order_id = existing_generated
+            else:
+                import uuid
+                client_order_id = f"lb-mleg-{uuid.uuid4().hex[:32]}"
+                orders[0]._generated_client_order_id = client_order_id
         kwargs["client_order_id"] = client_order_id
 
         # Submit order
@@ -1329,7 +1338,13 @@ class Alpaca(Broker):
             try:
                 response = self.api.submit_order(order_data=OrderData(**kwargs))
             except Exception as submit_err:
-                response = self._recover_submitted_order_by_client_id(client_order_id)
+                response = self._recover_submitted_order_by_client_id(
+                    client_order_id,
+                    submit_err=submit_err,
+                    expected_qty=qty,
+                    expected_order_class="mleg",
+                    expected_legs=legs,
+                )
                 if response is None:
                     raise submit_err
             parent_asset = Asset(symbol=symbol)
@@ -1358,13 +1373,139 @@ class Alpaca(Broker):
                 o.set_error(e)
             raise
 
-    def _recover_submitted_order_by_client_id(self, client_order_id: str | None):
+    @staticmethod
+    def _validate_client_order_id(raw_value) -> str:
+        """Normalize and validate an Alpaca client_order_id (max 48 chars, never truncated)."""
+        client_order_id = str(raw_value or "").strip()
+        if len(client_order_id) > 48:
+            raise ValueError(
+                f"Alpaca client_order_id must be at most 48 characters (got {len(client_order_id)})."
+            )
+        return client_order_id
+
+    @staticmethod
+    def _extract_http_status_code(err: Exception | None) -> int | None:
+        if err is None:
+            return None
+        for candidate in (
+            getattr(err, "status_code", None),
+            getattr(getattr(err, "response", None), "status_code", None),
+        ):
+            if isinstance(candidate, int):
+                return candidate
+            if isinstance(candidate, str) and candidate.isdigit():
+                return int(candidate)
+        return None
+
+    @staticmethod
+    def _normalize_recovery_enum(value) -> str:
+        raw = getattr(value, "value", value)
+        return str(raw or "").strip().lower()
+
+    def _recovered_order_matches_intent(
+        self,
+        recovered,
+        client_order_id: str,
+        *,
+        expected_symbol: str | None = None,
+        expected_side: str | None = None,
+        expected_qty=None,
+        expected_order_class: str | None = None,
+        expected_legs=None,
+    ) -> bool:
+        """Verify that a broker order looked up by client_order_id matches the submitted intent."""
+        recovered_coid = getattr(recovered, "client_order_id", None)
+        if isinstance(recovered_coid, str) and recovered_coid.strip() and recovered_coid.strip() != client_order_id:
+            return False
+
+        if expected_symbol:
+            recovered_symbol = getattr(recovered, "symbol", None)
+            if isinstance(recovered_symbol, str) and recovered_symbol.strip():
+                norm_expected = str(expected_symbol).strip().upper().replace("/", "")
+                norm_recovered = recovered_symbol.strip().upper().replace("/", "")
+                if norm_expected != norm_recovered:
+                    return False
+
+        if expected_side:
+            recovered_side = getattr(recovered, "side", None)
+            if recovered_side is not None:
+                norm_rec_side = self._normalize_recovery_enum(recovered_side)
+                if norm_rec_side and norm_rec_side != self._normalize_recovery_enum(expected_side):
+                    return False
+
+        if expected_qty is not None:
+            recovered_qty = getattr(recovered, "qty", None)
+            if isinstance(recovered_qty, (int, float, Decimal, str)) and str(recovered_qty).strip():
+                try:
+                    if Decimal(str(recovered_qty)) != Decimal(str(expected_qty)):
+                        return False
+                except Exception:
+                    return False
+
+        if expected_order_class is not None:
+            recovered_class = getattr(recovered, "order_class", None)
+            if recovered_class is not None:
+                class_aliases = {"": "simple", "simple": "simple", "multileg": "mleg", "mleg": "mleg"}
+                norm_expected_cls = class_aliases.get(
+                    self._normalize_recovery_enum(expected_order_class),
+                    self._normalize_recovery_enum(expected_order_class),
+                )
+                norm_recovered_cls = class_aliases.get(
+                    self._normalize_recovery_enum(recovered_class),
+                    self._normalize_recovery_enum(recovered_class),
+                )
+                if norm_recovered_cls and norm_expected_cls and norm_recovered_cls != norm_expected_cls:
+                    return False
+
+        if expected_legs:
+            recovered_legs = getattr(recovered, "legs", None)
+            if isinstance(recovered_legs, list) and recovered_legs:
+                if len(recovered_legs) != len(expected_legs):
+                    return False
+                expected_sig = Counter(
+                    (
+                        str(leg.get("symbol") if isinstance(leg, dict) else getattr(leg, "symbol", "")).strip().upper(),
+                        self._normalize_recovery_enum(
+                            leg.get("side") if isinstance(leg, dict) else getattr(leg, "side", "")
+                        ),
+                    )
+                    for leg in expected_legs
+                )
+                recovered_sig = Counter(
+                    (
+                        str(leg.get("symbol") if isinstance(leg, dict) else getattr(leg, "symbol", "")).strip().upper(),
+                        self._normalize_recovery_enum(
+                            leg.get("side") if isinstance(leg, dict) else getattr(leg, "side", "")
+                        ),
+                    )
+                    for leg in recovered_legs
+                )
+                if recovered_sig != expected_sig:
+                    return False
+
+        return True
+
+    def _recover_submitted_order_by_client_id(
+        self,
+        client_order_id: str | None,
+        *,
+        submit_err: Exception | None = None,
+        expected_symbol: str | None = None,
+        expected_side: str | None = None,
+        expected_qty=None,
+        expected_order_class: str | None = None,
+        expected_legs=None,
+    ):
         """Look up an order by client_order_id after an ambiguous submit error (e.g. 504/timeout).
 
-        Returns the broker order response if Alpaca accepted the order despite the failed HTTP
-        response, or None if the broker has no record of it.
+        Definite HTTP 4xx client rejections (other than 408 Request Timeout) never recover an
+        earlier order, and any recovered order must match the submitted intent before it is
+        attached to the caller's order.
         """
         if not client_order_id:
+            return None
+        status_code = self._extract_http_status_code(submit_err)
+        if status_code is not None and 400 <= status_code < 500 and status_code != 408:
             return None
         getter = getattr(self.api, "get_order_by_client_id", None)
         if not callable(getter):
@@ -1374,6 +1515,20 @@ class Alpaca(Broker):
         except Exception:
             return None
         if recovered is None or not getattr(recovered, "id", None):
+            return None
+        if not self._recovered_order_matches_intent(
+            recovered,
+            client_order_id,
+            expected_symbol=expected_symbol,
+            expected_side=expected_side,
+            expected_qty=expected_qty,
+            expected_order_class=expected_order_class,
+            expected_legs=expected_legs,
+        ):
+            logger.warning(
+                f"Refusing to attach Alpaca order {getattr(recovered, 'id', None)} for "
+                f"client_order_id={client_order_id}: broker order does not match submitted intent."
+            )
             return None
         logger.warning(
             f"Recovered Alpaca order {getattr(recovered, 'id', None)} via client_order_id={client_order_id} "
@@ -1491,17 +1646,21 @@ class Alpaca(Broker):
 
         # Ensure every Alpaca order has a stable client_order_id (<=48 chars) before the first POST
         # so alpaca-py 504 retries are idempotent and ambiguous errors can recover accepted orders.
-        client_order_id = str(kwargs.get("client_order_id") or "").strip()
+        # Keep generated IDs on the order instance rather than mutating caller-supplied custom_params.
+        client_order_id = self._validate_client_order_id(kwargs.get("client_order_id"))
         if not client_order_id:
-            import uuid
-            client_order_id = f"lb-{uuid.uuid4().hex[:32]}"
-            kwargs["client_order_id"] = client_order_id
-            if not isinstance(getattr(order, "custom_params", None), dict):
-                order.custom_params = {}
-            order.custom_params["client_order_id"] = client_order_id
-        else:
-            client_order_id = client_order_id[:48]
-            kwargs["client_order_id"] = client_order_id
+            existing_generated = (
+                getattr(order, "_generated_client_order_id", None)
+                if getattr(order, "identifier", None) is None
+                else None
+            )
+            if existing_generated:
+                client_order_id = existing_generated
+            else:
+                import uuid
+                client_order_id = f"lb-{uuid.uuid4().hex[:32]}"
+                order._generated_client_order_id = client_order_id
+        kwargs["client_order_id"] = client_order_id
 
         if order.order_class in [Order.OrderClass.OCO, Order.OrderClass.OTO, Order.OrderClass.BRACKET]:
             child_limit_orders = [child for child in order.child_orders if child.order_type == Order.OrderType.LIMIT]
@@ -1569,7 +1728,14 @@ class Alpaca(Broker):
             try:
                 response = self.api.submit_order(order_data=order_data)
             except Exception as submit_err:
-                response = self._recover_submitted_order_by_client_id(client_order_id)
+                response = self._recover_submitted_order_by_client_id(
+                    client_order_id,
+                    submit_err=submit_err,
+                    expected_symbol=kwargs.get("symbol"),
+                    expected_side=kwargs.get("side"),
+                    expected_qty=kwargs.get("qty"),
+                    expected_order_class=kwargs.get("order_class"),
+                )
                 if response is None:
                     raise submit_err
 

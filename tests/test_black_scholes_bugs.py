@@ -72,21 +72,25 @@ def test_zero_dte_bs_payoffs_and_deltas_are_not_overwritten():
     assert itm_put.putPrice == pytest.approx(10.0, abs=1e-9)
     assert itm_put.callDelta == pytest.approx(0.0, abs=1e-9)
     assert itm_put.putDelta == pytest.approx(-1.0, abs=1e-9)
+    assert itm_call.callTheta == 0.0 and itm_call.putTheta == 0.0 and itm_call.gamma == 0.0
+    assert itm_put.callTheta == 0.0 and itm_put.putTheta == 0.0 and itm_put.gamma == 0.0
 
 
 def test_zero_dte_gk_and_me_payoffs_and_deltas_are_not_overwritten():
-    """GK and Me 0DTE options must also return intrinsic payoffs and binary deltas without ZeroDivisionError."""
+    """GK and Me 0DTE options must also return intrinsic payoffs, binary deltas, and finite 0 Greeks."""
     gk = bs.GK([1.20, 1.10, 3.0, 1.0, 0.0], volatility=15.0)
     assert gk.callPrice == pytest.approx(0.10, abs=1e-9)
     assert gk.putPrice == pytest.approx(0.0, abs=1e-9)
     assert gk.callDelta == pytest.approx(1.0, abs=1e-9)
     assert gk.putDelta == pytest.approx(0.0, abs=1e-9)
+    assert gk.callTheta == 0.0 and gk.putTheta == 0.0 and gk.gamma == 0.0
 
     me = bs.Me([110.0, 100.0, 5.0, 2.0, 0.0], volatility=20.0)
     assert me.callPrice == pytest.approx(10.0, abs=1e-9)
     assert me.putPrice == pytest.approx(0.0, abs=1e-9)
     assert me.callDelta == pytest.approx(1.0, abs=1e-9)
     assert me.putDelta == pytest.approx(0.0, abs=1e-9)
+    assert me.callTheta == 0.0 and me.putTheta == 0.0 and me.gamma == 0.0
 
 
 def test_zero_strike_raises_zero_division_error_even_at_zero_dte():

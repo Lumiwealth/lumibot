@@ -4593,7 +4593,13 @@ class BacktestingBroker(Broker):
 
         if tif in {"gtd", "good_till_date", "good_til_date"}:
             good_till = self._coerce_order_datetime(getattr(order, "good_till_date", None))
-            return bool(good_till is not None and now >= good_till)
+            if good_till is None:
+                return False
+            if good_till.tzinfo is None and now.tzinfo is not None:
+                good_till = safe_tz_localize(good_till, now.tzinfo)
+            elif good_till.tzinfo is not None and now.tzinfo is None:
+                good_till = good_till.tz_localize(None)
+            return bool(now >= good_till)
 
         if tif in {"day", "good_for_day", "gfd"}:
             created_at = self._coerce_order_datetime(getattr(order, "_date_created", None)) or now

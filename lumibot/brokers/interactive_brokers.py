@@ -1546,7 +1546,13 @@ class IBApp(IBWrapper, IBClient):
     def _apply_time_in_force(ib_order, order):
         """Copy LumiBot duration fields to every native order in an advanced order."""
         ib_order.tif = order.time_in_force.upper()
-        ib_order.goodTillDate = order.good_till_date.strftime("%Y%m%d %H:%M:%S") if order.good_till_date else ""
+        gtd = order.good_till_date
+        if gtd is None:
+            ib_order.goodTillDate = ""
+        elif getattr(gtd, "tzinfo", None) is not None and gtd.utcoffset() is not None:
+            ib_order.goodTillDate = gtd.astimezone(datetime.timezone.utc).strftime("%Y%m%d %H:%M:%S UTC")
+        else:
+            ib_order.goodTillDate = gtd.strftime("%Y%m%d %H:%M:%S")
 
     def create_order(self, order):
         ib_order = Order()

@@ -449,11 +449,20 @@ class YahooHelper:
             return result
 
         if isinstance(df_yf.columns, pd.MultiIndex):
-            symbol_level = 0 if set(symbols).intersection(df_yf.columns.get_level_values(0)) else 1
+            requested_upper = {str(s).upper() for s in symbols}
+            level0_map = {str(c).upper(): c for c in df_yf.columns.get_level_values(0)}
+            level1_map = {str(c).upper(): c for c in df_yf.columns.get_level_values(1)}
+            if requested_upper.intersection(level0_map):
+                symbol_level = 0
+                col_map = level0_map
+            else:
+                symbol_level = 1
+                col_map = level1_map
             for symbol in symbols:
-                if symbol in df_yf.columns.get_level_values(symbol_level):
+                matched_col = col_map.get(str(symbol).upper())
+                if matched_col is not None:
                     symbol_data = YahooHelper.process_df(
-                        df_yf.xs(symbol, level=symbol_level, axis=1)
+                        df_yf.xs(matched_col, level=symbol_level, axis=1)
                     )
                     if not symbol_data.empty:
                         result[symbol] = symbol_data

@@ -484,6 +484,8 @@ class GK:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.foreignRate * self.daysToExpiration)
         call = (
             -self.underlyingPrice * _b_ * _norm.pdf(self._d1_) * self.volatility / (2 * self.daysToExpiration**0.5)
@@ -535,6 +537,8 @@ class GK:
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return (_norm.pdf(self._d1_) * e ** -(self.foreignRate * self.daysToExpiration)) / (
             self.underlyingPrice * self._a_
         )
@@ -693,6 +697,8 @@ class BS:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
         call = -self.underlyingPrice * _norm.pdf(self._d1_) * self.volatility / (
             2 * self.daysToExpiration**0.5
@@ -711,6 +717,8 @@ class BS:
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return _norm.pdf(self._d1_) / (self.underlyingPrice * self._a_)
 
     def _parity(self):
@@ -875,6 +883,8 @@ class Me:
 
     def _theta(self):
         """Returns the option theta: [Call theta, Put theta]"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return [0.0, 0.0]
         _b_ = e ** -(self.interestRate * self.daysToExpiration)
         _d_ = e ** (-self.dividendYield * self.daysToExpiration)
         call = (
@@ -898,6 +908,8 @@ class Me:
 
     def _gamma(self):
         """Returns the option gamma"""
+        if self.volatility == 0 or self.daysToExpiration == 0:
+            return 0.0
         return (
             e ** (-self.dividendYield * self.daysToExpiration) * _norm.pdf(self._d1_) / (self.underlyingPrice * self._a_)
         )

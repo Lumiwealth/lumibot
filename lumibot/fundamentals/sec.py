@@ -1648,7 +1648,7 @@ class SECFundamentals:
                             if not isinstance(row, dict):
                                 continue
                             published = _available_from_filed_dt(row.get("filed") or row.get("acceptanceDateTime"))
-                            if published is None or _same_tz(published, as_of) <= as_of:
+                            if published is None or _timestamp(published) <= _timestamp(as_of):
                                 visible_rows.append(row)
                         units[unit] = visible_rows
         filtered["as_of"] = as_of.isoformat()
@@ -1674,7 +1674,7 @@ class SECFundamentals:
             if not raw and index < len(filing_dates):
                 raw = filing_dates[index]
             published = _available_from_filed_dt(raw)
-            if published is not None and _same_tz(published, as_of) <= as_of:
+            if published is not None and _timestamp(published) <= _timestamp(as_of):
                 keep_indexes.append(index)
         for key, values in list(recent.items()):
             if isinstance(values, list):
@@ -2421,8 +2421,7 @@ class SECFundamentals:
             filed_dt = _available_from_filed_dt(filed_raw)
             if filed_dt is None:
                 continue
-            filed_dt = _same_tz(filed_dt, as_of_dt)
-            if filed_dt > as_of_dt:
+            if _timestamp(filed_dt) > _timestamp(as_of_dt):
                 continue
             accession = accession_numbers[idx]
             primary_document = primary_docs[idx] if idx < len(primary_docs) else ""
@@ -2529,7 +2528,7 @@ class SECFundamentals:
                 if not published_raw and index < len(filing_dates):
                     published_raw = filing_dates[index]
                 published = _available_from_filed_dt(published_raw)
-                if published is not None and _same_tz(published, as_of_dt) > as_of_dt:
+                if published is not None and _timestamp(published) > _timestamp(as_of_dt):
                     raise ValueError(
                         f"SEC accession {accession_number} was not public as of {as_of_dt.isoformat()}."
                     )

@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "322d7ddf1ec3f3dcd4c1a4c40d7a0227952f36e400ebe18be64ff894502f1aba",
+    "candidate_runtime_fingerprint": "f37143362c17d00179237ca46f611318a7360de66511d1ff62772b8f5a5c2049",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.136 consolidated bugfix and security-hardening release (Dec 20 2026): Alpaca portfolio history & submit idempotency (intent-verified recovery, oversized ID validation, no custom_params mutation), Black-Scholes ITM put IV/0DTE/finite Greeks/no-eval fixes, inverse perpetual base-unit entry price, SEC next-calendar-day date-only filingDate gating, live crash backoff, tearsheet benchmark label, Yahoo auto_adjust OHLC & case-insensitive batch lookup, legacy IB tick/UTC-aware GTD propagation & naive backtest GTD normalization, pandas+Polars Bars last-row access, Broker backtest registration/execution wait guards & UTC get_time_to_open, CCXT api.id/KuCoin margin, Discord 23h55m summary buffer, and StrEnum deduplication. The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero agent runtime, skill, prompt, tool, or approval changes. Verified by 180 passing unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.137 Schwab option quote Greeks normalization (including OverflowError containment), YahooHelper thread-safe atomic pickle & live ^IRX caching with indicators numeric 0 fallback, and AlpacaData transient SSL retry excluding certificate errors and inspecting option-client slot ownership (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero SchwabData, AlpacaData, live YahooHelper ^IRX, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Schwab, YahooHelper, indicators, and AlpacaData unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

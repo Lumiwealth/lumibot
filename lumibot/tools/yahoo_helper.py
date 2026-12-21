@@ -2,6 +2,8 @@ import copy
 import os
 import pickle
 import re
+import tempfile
+import threading
 import time
 import random
 from collections import OrderedDict
@@ -97,6 +99,10 @@ class YahooHelper:
     # Prevents thousands of repeated disk pickle.load() calls per minute in backtests (e.g. ^IRX).
     # Canonical cached objects stay private; public callers always receive isolated copies so
     # mutating consumers (e.g. YahooData._append_data deleting Adj Close) cannot corrupt cached frames.
+    _CACHE_LOCK = threading.RLock()
+    _RISK_FREE_LIVE_LOCK = threading.Lock()
+    _RISK_FREE_LIVE_CACHE = None
+    _RISK_FREE_LIVE_TTL_SECONDS = 900.0
     _PICKLE_MEM_CACHE = OrderedDict()
     _PICKLE_MEM_CACHE_MAX = 256
     _FORMATTED_DF_CACHE = OrderedDict()
@@ -118,11 +124,12 @@ class YahooHelper:
 
     @staticmethod
     def _put_pickle_mem_cache(pickle_file_path, mtime_ns, size, yahoo_data):
-        cache = YahooHelper._PICKLE_MEM_CACHE
-        cache[pickle_file_path] = (mtime_ns, size, yahoo_data)
-        cache.move_to_end(pickle_file_path)
-        while len(cache) > YahooHelper._PICKLE_MEM_CACHE_MAX:
-            cache.popitem(last=False)
+        with YahooHelper._CACHE_LOCK:
+            cache = YahooHelper._PICKLE_MEM_CACHE
+            cache[pickle_file_path] = (mtime_ns, size, yahoo_data)
+            cache.move_to_end(pickle_file_path)
+            while len(cache) > YahooHelper._PICKLE_MEM_CACHE_MAX:
+                cache.popitem(last=False)
 
     @staticmethod
     def _check_pickle_file_cached(symbol, type, auto_adjust=False):
@@ -133,15 +140,16 @@ class YahooHelper:
             # CI/prod-like backtests start with empty disks. If the remote S3 cache is enabled,
             # hydrate the Yahoo pickle before deciding it's a cache miss (keeps runs deterministic
             # and avoids unnecessary Yahoo throttling sleeps).
-            cached_mem = YahooHelper._PICKLE_MEM_CACHE.get(pickle_file_path)
-            if cached_mem is not None:
-                try:
-                    st = os.stat(pickle_file_path)
-                    if st.st_mtime_ns == cached_mem[0] and st.st_size == cached_mem[1]:
-                        YahooHelper._PICKLE_MEM_CACHE.move_to_end(pickle_file_path)
-                        return cached_mem[2]
-                except OSError:
-                    YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
+            with YahooHelper._CACHE_LOCK:
+                cached_mem = YahooHelper._PICKLE_MEM_CACHE.get(pickle_file_path)
+                if cached_mem is not None:
+                    try:
+                        st = os.stat(pickle_file_path)
+                        if st.st_mtime_ns == cached_mem[0] and st.st_size == cached_mem[1]:
+                            YahooHelper._PICKLE_MEM_CACHE.move_to_end(pickle_file_path)
+                            return cached_mem[2]
+                    except OSError:
+                        YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
 
             try:
                 from lumibot.tools.backtest_cache import get_backtest_cache
@@ -152,19 +160,25 @@ class YahooHelper:
             except Exception:
                 pass
 
-            if os.path.exists(pickle_file_path):
-                try:
-                    st = os.stat(pickle_file_path)
-                    with open(pickle_file_path, "rb") as f:
-                        loaded = pickle.load(f)
-                    YahooHelper._put_pickle_mem_cache(pickle_file_path, st.st_mtime_ns, st.st_size, loaded)
-                    return loaded
-                except Exception as e:
-                    logger.error("Error while loading pickle file %s: %s" % (pickle_file_path, e))
-                    # Remove the file because it is corrupted.  This will enable re-download.
-                    YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
-                    os.remove(pickle_file_path)
-                    return None
+            with YahooHelper._CACHE_LOCK:
+                if os.path.exists(pickle_file_path):
+                    try:
+                        st = os.stat(pickle_file_path)
+                        with open(pickle_file_path, "rb") as f:
+                            loaded = pickle.load(f)
+                        YahooHelper._put_pickle_mem_cache(
+                            pickle_file_path, st.st_mtime_ns, st.st_size, loaded
+                        )
+                        return loaded
+                    except Exception as e:
+                        logger.error("Error while loading pickle file %s: %s" % (pickle_file_path, e))
+                        # Remove the file because it is corrupted.  This will enable re-download.
+                        YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
+                        try:
+                            os.remove(pickle_file_path)
+                        except FileNotFoundError:
+                            pass
+                        return None
 
         return None
 
@@ -178,20 +192,41 @@ class YahooHelper:
         if YahooHelper.CACHING_ENABLED:
             yahoo_data = _YahooData(symbol, type, data, auto_adjust=auto_adjust)
             file_name = _cache_file_name(symbol, type, auto_adjust=auto_adjust)
-            pickle_file_path = os.path.join(YahooHelper.LUMIBOT_YAHOO_CACHE_FOLDER, file_name)
-            with open(pickle_file_path, "wb") as f:
-                pickle.dump(yahoo_data, f)
-            try:
-                st = os.stat(pickle_file_path)
-                # Store an isolated copy under the same bounded LRU policy as disk loads.
-                YahooHelper._put_pickle_mem_cache(
-                    pickle_file_path,
-                    st.st_mtime_ns,
-                    st.st_size,
-                    YahooHelper._clone_yahoo_data(yahoo_data),
-                )
-            except OSError:
-                YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
+            cache_dir = YahooHelper.LUMIBOT_YAHOO_CACHE_FOLDER
+            os.makedirs(cache_dir, exist_ok=True)
+            pickle_file_path = os.path.join(cache_dir, file_name)
+            with YahooHelper._CACHE_LOCK:
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        dir=cache_dir,
+                        prefix=".tmp_",
+                        suffix=".pickle",
+                        delete=False,
+                    ) as f:
+                        tmp_path = f.name
+                        pickle.dump(yahoo_data, f)
+                        f.flush()
+                    os.replace(tmp_path, pickle_file_path)
+                    tmp_path = None
+                finally:
+                    if tmp_path is not None:
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
+                try:
+                    st = os.stat(pickle_file_path)
+                    # Store an isolated copy under the same bounded LRU policy as disk loads.
+                    YahooHelper._put_pickle_mem_cache(
+                        pickle_file_path,
+                        st.st_mtime_ns,
+                        st.st_size,
+                        YahooHelper._clone_yahoo_data(yahoo_data),
+                    )
+                except OSError:
+                    YahooHelper._PICKLE_MEM_CACHE.pop(pickle_file_path, None)
             try:
                 from lumibot.tools.backtest_cache import get_backtest_cache
 
@@ -690,8 +725,45 @@ class YahooHelper:
     def get_risk_free_rate(with_logging: bool = False, caching: bool = True, dt: datetime = None):
         # 13 Week Treasury Rate (^IRX)
         if dt is None:
-            # If we don't have a datetime, we will get the latest value
+            # If we don't have a datetime, we will get the latest value.
+            # Serialize and TTL-cache live ^IRX lookups across concurrent worker
+            # threads so multi-threaded option scanners never hammer Yahoo or
+            # lose the rate during transient empty/delisted responses.
+            if caching:
+                now = time.monotonic()
+                cached_live = YahooHelper._RISK_FREE_LIVE_CACHE
+                if (
+                    cached_live is not None
+                    and (now - cached_live[1]) < YahooHelper._RISK_FREE_LIVE_TTL_SECONDS
+                ):
+                    risk_free_rate = cached_live[0]
+                    if with_logging:
+                        logger.info(f"Risk Free Rate {risk_free_rate * 100:0.2f}%")
+                    return risk_free_rate
+                with YahooHelper._RISK_FREE_LIVE_LOCK:
+                    now = time.monotonic()
+                    cached_live = YahooHelper._RISK_FREE_LIVE_CACHE
+                    if (
+                        cached_live is not None
+                        and (now - cached_live[1]) < YahooHelper._RISK_FREE_LIVE_TTL_SECONDS
+                    ):
+                        risk_free_rate = cached_live[0]
+                        if with_logging:
+                            logger.info(f"Risk Free Rate {risk_free_rate * 100:0.2f}%")
+                        return risk_free_rate
+                    irx_price = YahooHelper.get_symbol_last_price("^IRX")
+                    if irx_price is None:
+                        if cached_live is not None:
+                            return cached_live[0]
+                        return None
+                    risk_free_rate = float(irx_price) / 100
+                    YahooHelper._RISK_FREE_LIVE_CACHE = (risk_free_rate, time.monotonic())
+                    if with_logging:
+                        logger.info(f"Risk Free Rate {risk_free_rate * 100:0.2f}%")
+                    return risk_free_rate
             irx_price = YahooHelper.get_symbol_last_price("^IRX")
+            if irx_price is None:
+                return None
         else:
             # If we do have a datetime, we will get the value at that datetime.
             # Reuse the private read-only cached frame when get_symbol_data has not been patched.

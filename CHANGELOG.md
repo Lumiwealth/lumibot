@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.6.137 - Unreleased
+## 4.6.137 - 2026-12-21
 
 ### Fixed
 - **Schwab Option Quote Greeks Normalization (`SchwabData._quote_from_response`):** Expose finite Schwab option Greeks (`delta`, `gamma`, `theta`, `vega`, `rho`, and `implied_volatility` from `volatility`, filtering Schwab's `-999` sentinel values and never mutating caller payloads) on `Quote.raw_data["greeks"]` for both `get_quotes()` and `get_quote()` so callers and option-chain consumers reuse the Greeks Schwab already returns in its quote response instead of issuing redundant per-contract Greeks requests.

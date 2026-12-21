@@ -495,7 +495,11 @@ request and 0.3 seconds after; 20 symbols: 3 requests and 2.2 seconds per pass.
                quote = self.get_quote(Asset(symbol))  # one request per pass, not per symbol
                # quote.cache_age_seconds says how old it is (0 when just fetched)
 
-For a whole list at once, ``get_quotes`` is still the most direct call.
+For a whole list at once, ``get_quotes`` is still the most direct call. Option
+quotes returned by ``get_quote`` and ``get_quotes`` also expose Schwab's
+normalized Greeks (``delta``, ``gamma``, ``theta``, ``vega``, ``rho``, and
+``implied_volatility``, with ``-999`` sentinels filtered out) under
+``quote.raw_data["greeks"]`` without extra follow-up requests.
 
 Several bots on one Schwab app share Schwab's limit of about 120 requests per
 minute. A scanner with a 1-second ``sleeptime`` still asks for its quotes once per

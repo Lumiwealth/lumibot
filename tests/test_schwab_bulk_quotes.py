@@ -125,3 +125,69 @@ def test_public_strategy_rejects_native_quote_for_another_asset():
         broker=SimpleNamespace(data_source=SimpleNamespace(get_quotes=lambda *a, **k: {asset: SimpleNamespace(asset=Asset('XYZ'))}), option_source=None))
     with pytest.raises(ValueError, match='asset'):
         Strategy.get_quotes(strategy, [asset])
+
+
+def test_option_quotes_normalize_schwab_greeks_without_mutating_payload():
+    option = Asset('AAPL', asset_type='option', expiration=date(2026, 6, 18), strike=250, right='CALL')
+    symbol = _schwab_market_symbol(option)
+    payload = {
+        symbol: {
+            'assetMainType': 'OPTION',
+            'symbol': symbol,
+            'quote': {
+                'bidPrice': 12.1,
+                'askPrice': 12.3,
+                'lastPrice': 12.2,
+                'quoteTime': 1792080000000,
+                'delta': 0.54,
+                'gamma': 0.021,
+                'theta': -0.055,
+                'vega': 0.28,
+                'rho': 0.19,
+                'volatility': 28.4,
+                'openInterest': 1520,
+            },
+        }
+    }
+    data, calls = source(payload)
+    quotes = data.get_quotes([option])
+    assert calls == [[symbol]]
+    quote = quotes[option]
+    assert quote.raw_data['greeks'] == {
+        'delta': 0.54,
+        'gamma': 0.021,
+        'theta': -0.055,
+        'vega': 0.28,
+        'rho': 0.19,
+        'implied_volatility': 28.4,
+    }
+    assert 'greeks' not in payload[symbol]
+    # Singleton get_quote uses the exact same parser and exposes identical greeks.
+    single_data, _ = source(payload)
+    single_quote = single_data.get_quote(option)
+    assert single_quote.raw_data['greeks'] == quote.raw_data['greeks']
+
+
+def test_option_quotes_filter_schwab_minus_999_sentinel_and_skip_equity_greeks():
+    option = Asset('AAPL', asset_type='option', expiration=date(2026, 6, 18), strike=250, right='PUT')
+    stock = Asset('AAPL')
+    opt_symbol = _schwab_market_symbol(option)
+    payload = {
+        opt_symbol: {
+            'quote': {
+                'bidPrice': 3.4,
+                'askPrice': 3.6,
+                'delta': -0.42,
+                'gamma': -999,
+                'theta': -999.0,
+                'vega': float('nan'),
+                'rho': None,
+                'volatility': -999,
+            }
+        },
+        'AAPL': {'quote': {'bidPrice': 248.0, 'askPrice': 248.2, 'lastPrice': 248.1}},
+    }
+    data, _ = source(payload)
+    quotes = data.get_quotes([option, stock])
+    assert quotes[option].raw_data['greeks'] == {'delta': -0.42}
+    assert 'greeks' not in quotes[stock].raw_data

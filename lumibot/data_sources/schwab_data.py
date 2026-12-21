@@ -865,6 +865,19 @@ class SchwabData(DataSource):
             logger.error(colored(f"Error converting timestamp: {e}", "red"))
             return None
 
+    @classmethod
+    def _extract_quote_greeks(cls, quote_info):
+        """Extract finite Schwab option Greeks from quote fields, filtering -999 sentinels."""
+        greeks = {}
+        for greek in ("delta", "gamma", "theta", "vega", "rho"):
+            value = cls._finite_float_or_none(quote_info.get(greek))
+            if value is not None and value != -999.0:
+                greeks[greek] = value
+        volatility = cls._finite_float_or_none(quote_info.get("volatility"))
+        if volatility is not None and volatility != -999.0 and volatility >= 0.0:
+            greeks["implied_volatility"] = volatility
+        return greeks or None
+
     def _quote_from_response(self, asset, symbol, asset_quote):
         """The same exact-symbol parser serves singleton and bulk requests."""
         quote_info = asset_quote.get("quote", {})
@@ -875,6 +888,12 @@ class SchwabData(DataSource):
         ask_time = self.convert_epoch_ms_to_datetime(quote_info.get("askTime"))
         times = [value for value in (quote_time, bid_time, ask_time) if value is not None]
         timestamp = max(times) if times else datetime.datetime.now(datetime.timezone.utc)
+        raw_data = asset_quote
+        if not isinstance(asset_quote.get("greeks"), dict):
+            greeks = self._extract_quote_greeks(quote_info)
+            if greeks:
+                raw_data = dict(asset_quote)
+                raw_data["greeks"] = greeks
         return _get_quote_class()(
             asset=asset,
             price=self._finite_float_or_none(quote_info.get("lastPrice")),
@@ -887,7 +906,7 @@ class SchwabData(DataSource):
             ask_size=self._finite_size_or_none(quote_info.get("askSize")),
             change=self._finite_float_or_none(quote_info.get("netChange")),
             percent_change=self._finite_float_or_none(quote_info.get("netPercentChangeInDouble")),
-            raw_data=asset_quote, symbol_used=symbol,
+            raw_data=raw_data, symbol_used=symbol,
         )
 
     def _quote_clock(self) -> float:

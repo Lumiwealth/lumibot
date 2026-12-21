@@ -479,20 +479,31 @@ class YahooHelper:
     @staticmethod
     def fetch_symbol_data(symbol, caching=True, last_needed_datetime=None, interval="1d", auto_adjust=False):
         if caching:
-            cached_data = YahooHelper.check_pickle_file(symbol, interval, auto_adjust=auto_adjust)
+            cached_data = (
+                YahooHelper.check_pickle_file(symbol, interval, auto_adjust=True)
+                if auto_adjust
+                else YahooHelper.check_pickle_file(symbol, interval)
+            )
             if cached_data:
                 if cached_data.is_up_to_date(last_needed_datetime=last_needed_datetime):
                     return cached_data.data
 
         # Caching is disabled or no previous data found
         # or data found not up to date
-        data = YahooHelper.download_symbol_data(symbol, interval, auto_adjust=auto_adjust)
+        data = (
+            YahooHelper.download_symbol_data(symbol, interval, auto_adjust=True)
+            if auto_adjust
+            else YahooHelper.download_symbol_data(symbol, interval)
+        )
 
         # Check if the data is empty
         if data is None or data.empty:
             return data
 
-        YahooHelper.dump_pickle_file(symbol, interval, data, auto_adjust=auto_adjust)
+        if auto_adjust:
+            YahooHelper.dump_pickle_file(symbol, interval, data, auto_adjust=True)
+        else:
+            YahooHelper.dump_pickle_file(symbol, interval, data)
         return data
 
     @staticmethod
@@ -502,18 +513,29 @@ class YahooHelper:
 
         if caching:
             for symbol in symbols:
-                cached_data = YahooHelper.check_pickle_file(symbol, interval, auto_adjust=auto_adjust)
+                cached_data = (
+                    YahooHelper.check_pickle_file(symbol, interval, auto_adjust=True)
+                    if auto_adjust
+                    else YahooHelper.check_pickle_file(symbol, interval)
+                )
                 if cached_data:
                     if cached_data.is_up_to_date():
                         result[symbol] = cached_data.data
                         missing_symbols.remove(symbol)
 
         if missing_symbols:
-            missing_data = YahooHelper.download_symbols_data(missing_symbols, interval, auto_adjust=auto_adjust)
+            missing_data = (
+                YahooHelper.download_symbols_data(missing_symbols, interval, auto_adjust=True)
+                if auto_adjust
+                else YahooHelper.download_symbols_data(missing_symbols, interval)
+            )
             for symbol, data in missing_data.items():
                 result[symbol] = data
                 if data is not None and not data.empty:
-                    YahooHelper.dump_pickle_file(symbol, interval, data, auto_adjust=auto_adjust)
+                    if auto_adjust:
+                        YahooHelper.dump_pickle_file(symbol, interval, data, auto_adjust=True)
+                    else:
+                        YahooHelper.dump_pickle_file(symbol, interval, data)
 
         return result
 
@@ -535,13 +557,14 @@ class YahooHelper:
         if isinstance(symbol, str) and re.fullmatch(r"[A-Za-z]+\.[A-Za-z]{1,2}", symbol):
             symbol = symbol.replace(".", "-").upper()
         if interval in ["1m", "15m", "1d"]:
-            df = YahooHelper.fetch_symbol_data(
-                symbol,
+            fetch_kwargs = dict(
                 interval=interval,
                 caching=caching,
                 last_needed_datetime=last_needed_datetime,
-                auto_adjust=auto_adjust,
             )
+            if auto_adjust:
+                fetch_kwargs["auto_adjust"] = True
+            df = YahooHelper.fetch_symbol_data(symbol, **fetch_kwargs)
             # Pass the received auto_adjust value to format_df
             return YahooHelper.format_df(df, auto_adjust)
         else:
@@ -636,17 +659,22 @@ class YahooHelper:
             raise ValueError("Unknown interval %s" % interval)
         raw_df = None
         if caching:
-            cached_data = YahooHelper._check_pickle_file_cached(symbol, interval, auto_adjust=auto_adjust)
+            cached_data = (
+                YahooHelper._check_pickle_file_cached(symbol, interval, auto_adjust=True)
+                if auto_adjust
+                else YahooHelper._check_pickle_file_cached(symbol, interval)
+            )
             if cached_data and cached_data.is_up_to_date(last_needed_datetime=last_needed_datetime):
                 raw_df = cached_data.data
         if raw_df is None:
-            raw_df = YahooHelper.fetch_symbol_data(
-                symbol,
+            fetch_kwargs = dict(
                 interval=interval,
                 caching=caching,
                 last_needed_datetime=last_needed_datetime,
-                auto_adjust=auto_adjust,
             )
+            if auto_adjust:
+                fetch_kwargs["auto_adjust"] = True
+            raw_df = YahooHelper.fetch_symbol_data(symbol, **fetch_kwargs)
         return YahooHelper._format_df_cached(raw_df, auto_adjust)
 
     @staticmethod

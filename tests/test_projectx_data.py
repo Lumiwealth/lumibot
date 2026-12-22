@@ -518,3 +518,30 @@ def test_projectx_data_passes_matched_contract_live_flag_to_history(projectx_dat
     bars = projectx_data_source.get_historical_prices(asset, 2, "minute")
     assert bars is not None
     assert projectx_data_source.client.history_retrieve_bars.call_args.kwargs["live"] is True
+
+
+def test_projectx_data_get_bars_from_datetime_uses_resolved_live_flag(projectx_data_source):
+    projectx_data_source.client.find_contract_by_symbol = MagicMock(return_value="CON.F.US.MNQ.Z26")
+    projectx_data_source.client.get_contract_live_flag = MagicMock(return_value=True)
+    mock_df = pd.DataFrame({
+        "time": pd.date_range("2026-12-08 14:00:00", periods=2, freq="1min", tz="UTC"),
+        "open": [21000.0, 21001.0],
+        "high": [21005.0, 21006.0],
+        "low": [20995.0, 20999.0],
+        "close": [21002.0, 21004.0],
+        "volume": [100, 120],
+    })
+    projectx_data_source.client.history_retrieve_bars = MagicMock(return_value=mock_df)
+    asset = Asset(symbol="MNQ", asset_type=Asset.AssetType.CONT_FUTURE)
+    bars = projectx_data_source.get_bars_from_datetime(
+        asset,
+        datetime(2026, 12, 8, 9, 0),
+        datetime(2026, 12, 8, 9, 5),
+        timespan="minute",
+    )
+    assert bars is not None
+    assert projectx_data_source.client.history_retrieve_bars.call_args.kwargs["live"] is True
+    assert bars._raw == {"live": True}
+    # Retained on ProjectXData even if a replacement client has no record for the cached contract ID.
+    projectx_data_source.client.get_contract_live_flag = MagicMock(return_value=None)
+    assert projectx_data_source._contract_live_flag("CON.F.US.MNQ.Z26") is True

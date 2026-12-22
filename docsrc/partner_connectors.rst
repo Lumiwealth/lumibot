@@ -24,7 +24,7 @@ We keep LumiBot fast, safe, and lightweight for core users by making third-party
 2. **Keep dependencies strictly opt-in:**
 
    * Never add a third-party vendor SDK or compiled binary to core ``install_requires`` in ``setup.py``.
-   * Declare vendor SDKs under ``extras_require`` (for example ``pip install lumibot[yourvendor]``) and import them lazily inside the adapter class or method with a clear install hint.
+   * Declare vendor SDKs under ``extras_require`` (for example ``pip install "lumibot[yourvendor]"``) and import them lazily inside the adapter class or method with a clear install hint.
 
 3. **Include security-clean, offline unit tests:**
 

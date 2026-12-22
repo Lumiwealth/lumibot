@@ -50,7 +50,7 @@ Os exemplos de IA exigem credenciais do modelo; as chamadas podem ter custo. Ope
 >
 > **[Entrar grátis na competição →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
 >
-> *Nenhuma compra necessária. Aberto a participantes elegíveis maiores de 18+. Nulo onde proibido. Patrocinado por Lumiwealth, Inc. Regras Oficiais, Termos de Serviço e Divulgações de Risco: [https://botspot.trade/terms](https://botspot.trade/terms).*
+> *Nenhuma compra necessária. Aberto a participantes elegíveis com 18+ anos. Nulo onde proibido. Patrocinado por Lumiwealth, Inc. Regras Oficiais, Termos de Serviço e Divulgações de Risco: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Conecte seu assistente de IA e dê superpoderes aos seus agentes
 

@@ -142,8 +142,9 @@ class ProjectXData(DataSource):
         # Setup logging
         self.logger = LazyLogger(f"ProjectXData_{self.firm}")
 
-        # Contract cache for symbol-to-contract mapping
+        # Contract cache for symbol-to-contract mapping and resolved feed flags
         self._contract_cache = {}
+        self._contract_live_cache = {}
 
         # Initialize parent class
         super().__init__(**kwargs)
@@ -155,10 +156,15 @@ class ProjectXData(DataSource):
     # ========== Required DataSource Methods ==========
 
     def _contract_live_flag(self, contract_id: str) -> bool:
+        live_cache = getattr(self, "_contract_live_cache", None)
+        if isinstance(live_cache, dict) and contract_id in live_cache:
+            return bool(live_cache[contract_id])
         getter = getattr(self.client, "get_contract_live_flag", None)
         if callable(getter):
             val = getter(contract_id)
             if isinstance(val, bool):
+                if isinstance(live_cache, dict):
+                    live_cache[contract_id] = val
                 return val
         return bool(self.config.get("live", False))
 
@@ -392,6 +398,11 @@ class ProjectXData(DataSource):
             if contract_id:
                 # Cache the result with asset type for better cache key
                 self._contract_cache[cache_key] = contract_id
+                getter = getattr(self.client, "get_contract_live_flag", None)
+                if callable(getter):
+                    live_val = getter(contract_id)
+                    if isinstance(live_val, bool):
+                        self._contract_live_cache[contract_id] = live_val
                 self._apply_contract_multiplier(asset, contract_id)
                 return contract_id
 
@@ -552,12 +563,13 @@ class ProjectXData(DataSource):
         from lumibot.tools.projectx_helpers import _to_utc_iso
         start = pd.Timestamp(_to_utc_iso(start_datetime, is_est=True))
         end = pd.Timestamp(_to_utc_iso(end_datetime, is_est=True))
+        contract_live = self._contract_live_flag(contract_id)
         cursor, pages = end, []
         while cursor >= start:
             frame = self.client.history_retrieve_bars(contract_id=contract_id,
                 start_datetime=start.to_pydatetime(), end_datetime=cursor.to_pydatetime(),
                 unit=unit, unit_number=unit_number, limit=self.HISTORY_PAGE_SIZE,
-                include_partial_bar=False, live=bool(self.config.get("live", False)), is_est=False)
+                include_partial_bar=False, live=contract_live, is_est=False)
             if frame is None or frame.empty:
                 break
             frame = self._normalize_history(frame)
@@ -571,4 +583,4 @@ class ProjectXData(DataSource):
         if not pages:
             return None
         frame = self._normalize_history(pd.concat(pages))
-        return _get_bars_class()(df=frame, source=self.SOURCE, asset=asset, raw={"live": False})
+        return _get_bars_class()(df=frame, source=self.SOURCE, asset=asset, raw={"live": contract_live})

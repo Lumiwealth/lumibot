@@ -85,9 +85,18 @@ def test_localized_readmes_carry_terms_and_compliance_references():
     for lang in LOCALIZED_LANGS:
         path = ROOT / f"README.{lang}.md"
         text = path.read_text(encoding="utf-8")
-        assert "https://botspot.trade/terms" in text, f"{path.name} missing https://botspot.trade/terms"
-        assert "18+" in text, f"{path.name} missing 18+ eligibility marker"
-        assert "Lumiwealth, Inc." in text, f"{path.name} missing sponsor Lumiwealth, Inc."
-        assert "GPL v3" in text, f"{path.name} missing GPL v3 reference"
-        assert "17 CFR 4.41" in text, f"{path.name} missing 17 CFR 4.41 reference"
+        # Split into sections so competition-section disclosures cannot be satisfied by the footer alone.
+        sections = text.split("\n## ")
+        comp_section = next((s for s in sections if "utm_campaign=weekly_competition" in s), "")
+        assert comp_section, f"{path.name} missing competition section"
+        assert "https://botspot.trade/terms" in comp_section, f"{path.name} competition section missing terms URL"
+        assert "18+" in comp_section, f"{path.name} competition section missing 18+ eligibility marker"
+        assert "Lumiwealth, Inc." in comp_section, f"{path.name} competition section missing sponsor Lumiwealth, Inc."
+
+        footer_lines = [line for line in text.splitlines() if line.strip()][-3:]
+        footer = "\n".join(footer_lines)
+        assert "https://botspot.trade/terms" in footer, f"{path.name} footer missing terms URL"
+        assert "Lumiwealth, Inc." in footer, f"{path.name} footer missing Lumiwealth, Inc."
+        assert "GPL v3" in footer, f"{path.name} footer missing GPL v3 reference"
+        assert "17 CFR 4.41" in footer, f"{path.name} footer missing 17 CFR 4.41 reference"
         assert "\u2014" not in text and "\u2013" not in text and " - " not in text, path.name

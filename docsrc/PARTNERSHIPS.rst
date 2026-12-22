@@ -21,7 +21,7 @@ You can fund a specific integration, support ongoing open-source development,
 or work with us on a broader product collaboration. Start with a concrete
 developer problem and an outcome we can demonstrate together.
 
-**Discuss a partnership:** email `rob@botspot.trade <mailto:rob@botspot.trade>`_ or `Contact the LumiBot team through BotSpot <https://botspot.trade/contact>`_. Looking to add your broker, market-data feed, or AI API directly? Read :doc:`Add Your Broker, Data Source, or AI Provider <partner_connectors>`.
+**Discuss a partnership:** `Contact the LumiBot team through BotSpot <https://botspot.trade/contact>`_. Looking to add your broker, market-data feed, or AI API directly? Read :doc:`Add Your Broker, Data Source, or AI Provider <partner_connectors>`.
 
 Ways to work together
 ---------------------

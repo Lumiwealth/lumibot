@@ -46,6 +46,6 @@ Want featured placement in the LumiBot README, documentation, and BotSpot ecosys
 
 * **Dedicated integration guide & directory listing:** high-intent documentation pages indexed for developers and AI assistants.
 * **Reciprocal links & joint tutorials:** cross-link from your docs/integrations directory and collaborate on runnable strategy examples or video walkthroughs.
-* **Affiliate, referral, or sponsored integration partnerships:** email `rob@botspot.trade <mailto:rob@botspot.trade>`_ or reach out via `botspot.trade/contact <https://botspot.trade/contact>`_ with your integration PR link, partner/referral terms, and developer contact.
+* **Affiliate, referral, or sponsored integration partnerships:** reach out via `botspot.trade/contact <https://botspot.trade/contact>`_ with your integration PR link, partner/referral terms, and developer contact.
 
 See :doc:`PARTNERSHIPS` for sponsored integrations and strategic collaborations.

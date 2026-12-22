@@ -35,7 +35,7 @@ def test_thetadata_docs_preserve_partner_callout_and_omit_legacy_warning():
 def test_partner_connectors_guide_exists_and_is_linked():
     guide = (ROOT / "docsrc" / "partner_connectors.rst").read_text(encoding="utf-8")
     assert "extras_require" in guide
-    assert "rob@botspot.trade" in guide
+    assert "https://botspot.trade/contact" in guide
     assert "partner_connectors" in (ROOT / "docsrc" / "index.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "brokers.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "PARTNERSHIPS.rst").read_text(encoding="utf-8")

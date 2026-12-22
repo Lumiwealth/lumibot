@@ -969,3 +969,39 @@ def test_find_contract_by_symbol_returns_empty_for_unknown_symbol_when_account_i
         "accounts": [{"id": 1, "name": "TestAccount", "canTrade": True}],
     }
     assert mock_client.find_contract_by_symbol("ZZZZ") == ""
+
+
+def test_get_historical_data_uses_resolved_contract_live_flag(mock_client):
+    """Public get_historical_data forwards the resolved live flag for alternate-feed contracts."""
+    mock_client._contract_live_flags["CON.F.US.MNQ.Z26"] = True
+    mock_client.api.history_retrieve_bars.return_value = pd.DataFrame({"close": [21000.0]})
+
+    df = mock_client.get_historical_data(
+        "CON.F.US.MNQ.Z26",
+        "2026-12-08T14:00:00Z",
+        "2026-12-08T14:05:00Z",
+        timeframe="1minute",
+    )
+
+    assert len(df) == 1
+    assert mock_client.api.history_retrieve_bars.call_args.kwargs["live"] is True
+
+
+def test_find_contract_by_symbol_falls_back_when_primary_feed_raises(mock_client):
+    """A transient error on the primary feed should still try the alternate feed."""
+    live_contract = {
+        "id": "CON.F.US.MNQ.Z26",
+        "name": "MNQZ26",
+        "activeContract": True,
+    }
+
+    def contract_search(search_text, live=False):
+        if live is False:
+            raise RuntimeError("primary feed unavailable")
+        return {"success": True, "contracts": [live_contract]}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contract_id = mock_client.find_contract_by_symbol("MNQ")
+    assert contract_id == "CON.F.US.MNQ.Z26"
+    assert mock_client.get_contract_live_flag(contract_id) is True

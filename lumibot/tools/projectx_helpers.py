@@ -1171,7 +1171,8 @@ class ProjectXClient:
             start_datetime=start_time,
             end_datetime=end_time,
             unit=unit,
-            unit_number=unit_number
+            unit_number=unit_number,
+            live=self.get_contract_live_flag(contract_id),
         )
         
         return df
@@ -1344,29 +1345,30 @@ class ProjectXClient:
             # falling back to the alternate live flag so live-only accounts still resolve contracts.
             self.logger.info(f"🔍 Searching via API for: {symbol}")
             found_any_via_api = False
-            try:
-                for try_live in (primary_live, not primary_live):
+            for try_live in (primary_live, not primary_live):
+                try:
                     contracts = (
                         self.search_contracts(symbol)
                         if try_live == primary_live
                         else self.search_contracts(symbol, live=try_live)
                     )
-                    if contracts:
-                        found_any_via_api = True
-                        self.logger.info(f"📋 Found {len(contracts)} contracts via search")
-                        matching = [contract for contract in contracts if matches(contract)]
-                        if matching:
-                            contract = matching[0]
-                            contract_id = (contract.get('contractId') or contract.get('id')
-                                           or contract.get('ContractId') or '')
-                            if contract_id:
-                                self._contract_cache[contract_id] = contract
-                                self._contract_live_flags[contract_id] = try_live
-                                return contract_id
-                if not found_any_via_api:
-                    self.logger.warning(f"⚠️ No contracts found via API search, falling back to search Asset logic")
-            except Exception as search_e:
-                self.logger.error(f"❌ API search failed: {search_e}, falling back to search Asset logic")
+                except Exception as search_e:
+                    self.logger.error(f"❌ API search failed (live={try_live}): {search_e}")
+                    continue
+                if contracts:
+                    found_any_via_api = True
+                    self.logger.info(f"📋 Found {len(contracts)} contracts via search")
+                    matching = [contract for contract in contracts if matches(contract)]
+                    if matching:
+                        contract = matching[0]
+                        contract_id = (contract.get('contractId') or contract.get('id')
+                                       or contract.get('ContractId') or '')
+                        if contract_id:
+                            self._contract_cache[contract_id] = contract
+                            self._contract_live_flags[contract_id] = try_live
+                            return contract_id
+            if not found_any_via_api:
+                self.logger.warning(f"⚠️ No contracts found via API search, falling back to search Asset logic")
 
             if expiration is not None:
                 self.logger.warning("No contract matched requested expiration for %s", symbol)

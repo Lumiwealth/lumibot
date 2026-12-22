@@ -142,8 +142,9 @@ class ProjectXData(DataSource):
         # Setup logging
         self.logger = LazyLogger(f"ProjectXData_{self.firm}")
 
-        # Contract cache for symbol-to-contract mapping
+        # Contract cache for symbol-to-contract mapping and resolved feed flags
         self._contract_cache = {}
+        self._contract_live_cache = {}
 
         # Initialize parent class
         super().__init__(**kwargs)
@@ -153,6 +154,20 @@ class ProjectXData(DataSource):
     # No implicit default_market attribute; strategies should call set_market('us_futures').
 
     # ========== Required DataSource Methods ==========
+
+    def _contract_live_flag(self, contract_id: str) -> bool:
+        live_cache = getattr(self, "_contract_live_cache", None)
+        if isinstance(live_cache, dict) and contract_id in live_cache:
+            return bool(live_cache[contract_id])
+        getter = getattr(self.client, "get_contract_live_flag", None)
+        if callable(getter):
+            val = getter(contract_id)
+            if isinstance(val, bool):
+                if isinstance(live_cache, dict):
+                    live_cache[contract_id] = val
+                return val
+        config = getattr(self, "config", None)
+        return bool(config.get("live", False)) if isinstance(config, dict) else False
 
     def get_last_price(self, asset: Asset, quote: Asset = None,
                       exchange: str = None) -> float:
@@ -190,7 +205,7 @@ class ProjectXData(DataSource):
                 unit_number=1,
                 limit=1,
                 include_partial_bar=True,
-                live=False,
+                live=self._contract_live_flag(contract_id),
                 is_est=True,
             )
 
@@ -253,15 +268,19 @@ class ProjectXData(DataSource):
         from lumibot.entities import Asset as LBAsset
         if not isinstance(assets, list):
             asset = assets
+            from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
             try:
                 if getattr(asset, 'asset_type', None) == LBAsset.AssetType.CONT_FUTURE:
                     return self._fetch_bars(asset=asset, length=length, timestep=timestep, timeshift=timeshift or 0)
+            except ProjectXAccountInactiveError:
+                raise
             except Exception:
                 pass
         return super().get_bars(assets, length, timestep=timestep, timeshift=timeshift, chunk_size=chunk_size, max_workers=max_workers, quote=quote, exchange=exchange, include_after_hours=include_after_hours, sleep_time=sleep_time)
 
     # Internal single-asset fetcher to align with base class multi-asset logic
     def _fetch_bars(self, asset: Asset, length: int, timestep: str = "minute", timeshift: int = None) -> Bars | None:
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             contract_id = self._get_contract_id_from_asset(asset)
             if not contract_id:
@@ -288,7 +307,7 @@ class ProjectXData(DataSource):
                 unit_number=unit_number,
                 limit=length + 100,
                 include_partial_bar=True,
-                live=False,
+                live=self._contract_live_flag(contract_id),
                 is_est=True,
             )
 
@@ -304,6 +323,8 @@ class ProjectXData(DataSource):
             self.logger.debug(message)
             logger.debug(message)
             return _get_bars_class()(df=df, source=self.SOURCE, asset=asset, raw=df.to_dict())
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error fetching bars for {getattr(asset, 'symbol', asset)}: {e}")
             return None
@@ -334,11 +355,14 @@ class ProjectXData(DataSource):
         Returns:
             Bars object containing historical data
         """
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             bars = self._fetch_bars(asset=asset, length=length, timestep=timestep, timeshift=timeshift)
 
             return bars
 
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting historical prices for {asset.symbol}: {e}")
             return None
@@ -363,6 +387,7 @@ class ProjectXData(DataSource):
             self._apply_contract_multiplier(asset, contract_id)
             return contract_id
 
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             # Start with the API client lookup because ProjectX only allows a single contract per symbol and
             # near the end of the quarter it is hard to predict which contract will be active. Result will be cached
@@ -374,12 +399,19 @@ class ProjectXData(DataSource):
             if contract_id:
                 # Cache the result with asset type for better cache key
                 self._contract_cache[cache_key] = contract_id
+                getter = getattr(self.client, "get_contract_live_flag", None)
+                if callable(getter):
+                    live_val = getter(contract_id)
+                    if isinstance(live_val, bool):
+                        self._contract_live_cache[contract_id] = live_val
                 self._apply_contract_multiplier(asset, contract_id)
                 return contract_id
 
             self.logger.warning(f"Contract not found for symbol: {asset.symbol}")
             return None
 
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting contract ID for {asset.symbol}: {e}")
             return None
@@ -532,12 +564,13 @@ class ProjectXData(DataSource):
         from lumibot.tools.projectx_helpers import _to_utc_iso
         start = pd.Timestamp(_to_utc_iso(start_datetime, is_est=True))
         end = pd.Timestamp(_to_utc_iso(end_datetime, is_est=True))
+        contract_live = self._contract_live_flag(contract_id)
         cursor, pages = end, []
         while cursor >= start:
             frame = self.client.history_retrieve_bars(contract_id=contract_id,
                 start_datetime=start.to_pydatetime(), end_datetime=cursor.to_pydatetime(),
                 unit=unit, unit_number=unit_number, limit=self.HISTORY_PAGE_SIZE,
-                include_partial_bar=False, live=bool(self.config.get("live", False)), is_est=False)
+                include_partial_bar=False, live=contract_live, is_est=False)
             if frame is None or frame.empty:
                 break
             frame = self._normalize_history(frame)
@@ -551,4 +584,4 @@ class ProjectXData(DataSource):
         if not pages:
             return None
         frame = self._normalize_history(pd.concat(pages))
-        return _get_bars_class()(df=frame, source=self.SOURCE, asset=asset, raw={"live": False})
+        return _get_bars_class()(df=frame, source=self.SOURCE, asset=asset, raw={"live": contract_live})

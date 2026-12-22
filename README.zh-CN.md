@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: b35e16eb7f889c2a452435f7affd3a64d9b08e49b7dbbbd5646d6d91c32547b9 -->
+<!-- entry-source-sha256: 6346a0c623ff451c5c7dae41d1535ed0b3a71608a11b622866f778a33afd2c2f -->
 
 # LumiBot AI 交易框架
 
@@ -49,6 +49,8 @@ AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交�
 > | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（无人击败时增加 $50） | **$0**（免费，无需信用卡） |
 >
 > **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *无需购买。仅限年满 18+ 岁的合资格参与者，法律禁止地区无效。由 Lumiwealth, Inc. 赞助。官方规则、服务条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms)。*
 
 ## 连接你的 AI 助手并为智能体赋予超能力
 
@@ -76,4 +78,4 @@ lumibot connect botspot
 
 [策略示例](https://lumibot.lumiwealth.com/examples.html) · [AI 示例](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [券商](https://lumibot.lumiwealth.com/brokers.all.html) · [基本面数据](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 托管](https://lumibot.lumiwealth.com/deployment.html)
 
-交易有风险，可能亏损。历史模拟不是收益保证。
+本开源软件依据 GNU GPL v3 协议按“现状”（AS IS）提供，无任何担保，仅供教育与软件工具使用，不构成投资建议。Lumiwealth, Inc. 并非注册投资顾问、券商交易商或商品交易顾问。交易存在重大亏损风险；回测与历史结果属假设性表现（17 CFR 4.41），不保证未来收益。完整条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms)。

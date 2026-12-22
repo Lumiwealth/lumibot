@@ -64,6 +64,19 @@ class _SignalRCredentialFilter(logging.Filter):
 
 
 
+class ProjectXAccountInactiveError(RuntimeError):
+    """Raised when a ProjectX broker has no active tradable accounts (e.g. canTrade=False or expired subscription)."""
+
+
+def _projectx_firm_display_name(firm: str | None) -> str:
+    key = str(firm or "").strip().upper()
+    if key == "TOPSTEPX":
+        return "TopstepX"
+    if not key:
+        return "ProjectX"
+    return key.title() if key.isupper() else str(firm).strip()
+
+
 class ProjectXAuth:
     """ProjectX Authentication module using Lumibot config pattern"""
     
@@ -427,7 +440,7 @@ class ProjectX:
         reason = getattr(response, "reason", None) or ""
         return f"HTTP {response.status_code} {reason}".strip()
 
-    def account_search(self, only_active_accounts: bool = True) -> dict:
+    def account_search(self, only_active_accounts: bool = True, timeout: float = 15.0) -> dict:
         """Returns a list of accounts for the user"""
         url = f"{self.base_url}api/account/search"
         
@@ -439,13 +452,17 @@ class ProjectX:
             self.logger.debug(f"API Request: POST {url}")
             self.logger.debug(f"Request Data: {payload}")
             
-            response = self._read_post(url, json=payload)
+            response = self._read_post(url, json=payload, timeout=timeout)
             
             self.logger.debug(f"Response Status: {response.status_code}")
             
             if response.status_code == 200:
                 result = response.json()
-                self.logger.debug(f"Response Body: {result}")
+                accounts = result.get("accounts") if isinstance(result, dict) else None
+                self.logger.debug(
+                    f"Account search returned success={result.get('success') if isinstance(result, dict) else None}, "
+                    f"count={len(accounts) if isinstance(accounts, list) else 0}"
+                )
                 return result
             else:
                 self.logger.error(f"API request failed: {response.status_code} {response.reason}")
@@ -689,7 +706,7 @@ class ProjectX:
             self.logger.error(f"Error modifying order: {e}")
             return {"success": False, "error": str(e)}
 
-    def contract_search(self, search_text: str, live: bool = False) -> dict:
+    def contract_search(self, search_text: str, live: bool = False, timeout: float = 15.0) -> dict:
         """Search for contracts by name"""
         url = f"{self.base_url}api/contract/search"
         
@@ -699,7 +716,7 @@ class ProjectX:
         }
         
         try:
-            response = self._read_post(url, json=payload)
+            response = self._read_post(url, json=payload, timeout=timeout)
             return response.json()
         except requests.exceptions.RequestException as e:
             self.logger.error(f"Error: {e}")
@@ -879,6 +896,7 @@ class ProjectXClient:
         
         # Cache for contract details to reduce API calls
         self._contract_cache = {}
+        self._contract_live_flags: Dict[str, bool] = {}
         
         # Enhanced caching
         self._account_cache = None
@@ -1157,7 +1175,8 @@ class ProjectXClient:
             start_datetime=start_time,
             end_datetime=end_time,
             unit=unit,
-            unit_number=unit_number
+            unit_number=unit_number,
+            live=self.get_contract_live_flag(contract_id),
         )
         
         return df
@@ -1179,18 +1198,21 @@ class ProjectXClient:
             is_est=is_est
         )
     
-    def search_contracts(self, search_text: str) -> List[Dict]:
+    def get_contract_live_flag(self, contract_id: str) -> bool:
+        """Return whether a resolved contract came from the live or sim ProjectX contract feed."""
+        if contract_id in self._contract_live_flags:
+            return self._contract_live_flags[contract_id]
+        return bool(self.config.get("live", False))
+
+    def search_contracts(self, search_text: str, live: Optional[bool] = None) -> List[Dict]:
         """Search for contracts"""
-        response = self.api.contract_search(search_text)
+        use_live = bool(self.config.get("live", False)) if live is None else bool(live)
+        response = self.api.contract_search(search_text, live=use_live)
         if response and response.get("success"):
             return response.get("contracts", [])
         else:
             raise Exception(f"Failed to search contracts: {response}")
-    
-    def contract_search(self, search_text: str) -> List[Dict]:
-        """Search for contracts - alias for search_contracts"""
-        return self.search_contracts(search_text)
-    
+
     def order_search(self, account_id: int, start_date: str = None, end_date: str = None, 
                     start_datetime: str = None, end_datetime: str = None) -> List[Dict]:
         """Search for orders - alias for get_orders with flexible parameter names"""
@@ -1221,9 +1243,10 @@ class ProjectXClient:
             return response
         raise ProjectXOrderSubmissionError(response)
     
-    def contract_search(self, search_text: str) -> dict:
+    def contract_search(self, search_text: str, live: Optional[bool] = None) -> dict:
         """Search for contracts - direct API wrapper"""
-        return self.api.contract_search(search_text, live=False)
+        use_live = bool(self.config.get("live", False)) if live is None else bool(live)
+        return self.api.contract_search(search_text, live=use_live)
     
     def contract_search_id(self, contract_id: str) -> dict:
         """Get contract by ID - direct API wrapper"""
@@ -1253,6 +1276,48 @@ class ProjectXClient:
             # For other errors, return empty dict instead of raising exception
             return {}
     
+    def _raise_if_account_inactive_for_market_data(self, symbol: str) -> None:
+        """Diagnose empty ProjectX contract searches: inactive/expired accounts return contracts: []."""
+        try:
+            active_resp = self.api.account_search(only_active_accounts=True)
+        except Exception as exc:
+            self.logger.debug("Diagnostic active account search failed (%s)", type(exc).__name__)
+            return
+        if not isinstance(active_resp, dict) or not active_resp.get("success"):
+            return
+        active_accounts = active_resp.get("accounts")
+        if not isinstance(active_accounts, list) or len(active_accounts) > 0:
+            return
+
+        firm_label = _projectx_firm_display_name(self.firm)
+        raw_preferred = self.config.get("preferred_account_name")
+        preferred_name = str(raw_preferred).strip() if raw_preferred is not None else ""
+        matched_inactive = None
+        if preferred_name:
+            try:
+                all_resp = self.api.account_search(only_active_accounts=False)
+                if isinstance(all_resp, dict) and all_resp.get("success"):
+                    for acc in all_resp.get("accounts") or []:
+                        if str(acc.get("name") or "").strip() == preferred_name:
+                            matched_inactive = acc
+                            break
+            except Exception as exc:
+                self.logger.debug("Diagnostic inactive account search failed (%s)", type(exc).__name__)
+
+        if matched_inactive is not None:
+            raise ProjectXAccountInactiveError(
+                f"Preferred account '{preferred_name}' is inactive or not tradable on ProjectX "
+                f"(canTrade={matched_inactive.get('canTrade')}); active accounts: []. "
+                f"Activate or renew a Practice, Combine, or Funded account on {firm_label}, "
+                f"then reconnect your {firm_label} account."
+            )
+        raise ProjectXAccountInactiveError(
+            f"No active tradable accounts were found on {firm_label} (active accounts: []), "
+            f"so {firm_label} cannot provide futures market data for {symbol}. "
+            f"Activate or renew a Practice, Combine, or Funded account on {firm_label}, "
+            f"then reconnect your {firm_label} account."
+        )
+
     def find_contract_by_symbol(self, symbol: str, expiration=None) -> str:
         """Find contract ID by searching for symbol using Asset class continuous futures logic"""
         try:
@@ -1261,30 +1326,42 @@ class ProjectXClient:
             symbol_upper = symbol.upper()
             self.logger.info(f"🔍 Searching for contract: {symbol} -> {symbol_upper}")
 
-            # Search using the contract search API
+            primary_live = bool(self.config.get("live", False))
+
+            def matches(contract):
+                name = str(contract.get('name') or contract.get('symbol') or contract.get('Symbol') or '').upper()
+                if not (name == symbol_upper or name.startswith(symbol_upper)):
+                    return False
+                # Searching ES can also return MES; only match the requested root.
+                suffix = name[len(symbol_upper):]
+                if suffix and (suffix[0] not in 'FGHJKMNQUVXZ' or not suffix[1:].isdigit()):
+                    return False
+                if expiration is not None:
+                    month = 'FGHJKMNQUVXZ'[expiration.month - 1]
+                    cid = str(contract.get('contractId') or contract.get('id') or contract.get('ContractId') or '')
+                    return (cid.endswith(f'.{month}{expiration.year % 100:02d}')
+                            or name in {f'{symbol_upper}{month}{expiration.year}',
+                                        f'{symbol_upper}{month}{expiration.year % 100:02d}',
+                                        f'{symbol_upper}{month}{expiration.year % 10}'})
+                return contract.get('activeContract', contract.get('active', True)) is not False
+
+            # Search using the contract search API, trying the configured live flag first and
+            # falling back to the alternate live flag so live-only accounts still resolve contracts.
             self.logger.info(f"🔍 Searching via API for: {symbol}")
-            try:
-                contracts = self.search_contracts(symbol)
+            found_any_via_api = False
+            for try_live in (primary_live, not primary_live):
+                try:
+                    contracts = (
+                        self.search_contracts(symbol)
+                        if try_live == primary_live
+                        else self.search_contracts(symbol, live=try_live)
+                    )
+                except Exception as search_e:
+                    self.logger.error(f"❌ API search failed (live={try_live}): {search_e}")
+                    continue
                 if contracts:
+                    found_any_via_api = True
                     self.logger.info(f"📋 Found {len(contracts)} contracts via search")
-
-                    def matches(contract):
-                        name = str(contract.get('name') or contract.get('symbol') or contract.get('Symbol') or '').upper()
-                        if not (name == symbol_upper or name.startswith(symbol_upper)):
-                            return False
-                        # Searching ES can also return MES; only match the requested root.
-                        suffix = name[len(symbol_upper):]
-                        if suffix and (suffix[0] not in 'FGHJKMNQUVXZ' or not suffix[1:].isdigit()):
-                            return False
-                        if expiration is not None:
-                            month = 'FGHJKMNQUVXZ'[expiration.month - 1]
-                            cid = str(contract.get('contractId') or contract.get('id') or contract.get('ContractId') or '')
-                            return (cid.endswith(f'.{month}{expiration.year % 100:02d}')
-                                    or name in {f'{symbol_upper}{month}{expiration.year}',
-                                                f'{symbol_upper}{month}{expiration.year % 100:02d}',
-                                                f'{symbol_upper}{month}{expiration.year % 10}'})
-                        return contract.get('activeContract', contract.get('active', True)) is not False
-
                     matching = [contract for contract in contracts if matches(contract)]
                     if matching:
                         contract = matching[0]
@@ -1292,15 +1369,14 @@ class ProjectXClient:
                                        or contract.get('ContractId') or '')
                         if contract_id:
                             self._contract_cache[contract_id] = contract
+                            self._contract_live_flags[contract_id] = try_live
                             return contract_id
-
-                else:
-                    self.logger.warning(f"⚠️ No contracts found via API search, falling back to search Asset logic")
-            except Exception as search_e:
-                self.logger.error(f"❌ API search failed: {search_e}, falling back to search Asset logic")
+            if not found_any_via_api:
+                self.logger.warning(f"⚠️ No contracts found via API search, falling back to search Asset logic")
 
             if expiration is not None:
                 self.logger.warning("No contract matched requested expiration for %s", symbol)
+                self._raise_if_account_inactive_for_market_data(symbol_upper)
                 return ''
 
             # Asset month codes are search hints, never an execution contract ID.
@@ -1313,13 +1389,17 @@ class ProjectXClient:
                             cid = contract.get('id') or contract.get('contractId')
                             if cid:
                                 self._contract_cache[cid] = contract
+                                self._contract_live_flags[cid] = primary_live
                                 return cid
             except Exception as exc:
                 self.logger.debug("Contract candidate search failed (%s)", type(exc).__name__)
 
+            self._raise_if_account_inactive_for_market_data(symbol_upper)
             self.logger.error(f"❌ No contract found for symbol: {symbol}")
             return ''
             
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error finding contract for symbol {symbol}: {e}")
             return ''

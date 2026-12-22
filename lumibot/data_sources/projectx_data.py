@@ -154,6 +154,14 @@ class ProjectXData(DataSource):
 
     # ========== Required DataSource Methods ==========
 
+    def _contract_live_flag(self, contract_id: str) -> bool:
+        getter = getattr(self.client, "get_contract_live_flag", None)
+        if callable(getter):
+            val = getter(contract_id)
+            if isinstance(val, bool):
+                return val
+        return bool(self.config.get("live", False))
+
     def get_last_price(self, asset: Asset, quote: Asset = None,
                       exchange: str = None) -> float:
         """
@@ -190,7 +198,7 @@ class ProjectXData(DataSource):
                 unit_number=1,
                 limit=1,
                 include_partial_bar=True,
-                live=False,
+                live=self._contract_live_flag(contract_id),
                 is_est=True,
             )
 
@@ -253,15 +261,19 @@ class ProjectXData(DataSource):
         from lumibot.entities import Asset as LBAsset
         if not isinstance(assets, list):
             asset = assets
+            from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
             try:
                 if getattr(asset, 'asset_type', None) == LBAsset.AssetType.CONT_FUTURE:
                     return self._fetch_bars(asset=asset, length=length, timestep=timestep, timeshift=timeshift or 0)
+            except ProjectXAccountInactiveError:
+                raise
             except Exception:
                 pass
         return super().get_bars(assets, length, timestep=timestep, timeshift=timeshift, chunk_size=chunk_size, max_workers=max_workers, quote=quote, exchange=exchange, include_after_hours=include_after_hours, sleep_time=sleep_time)
 
     # Internal single-asset fetcher to align with base class multi-asset logic
     def _fetch_bars(self, asset: Asset, length: int, timestep: str = "minute", timeshift: int = None) -> Bars | None:
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             contract_id = self._get_contract_id_from_asset(asset)
             if not contract_id:
@@ -288,7 +300,7 @@ class ProjectXData(DataSource):
                 unit_number=unit_number,
                 limit=length + 100,
                 include_partial_bar=True,
-                live=False,
+                live=self._contract_live_flag(contract_id),
                 is_est=True,
             )
 
@@ -304,6 +316,8 @@ class ProjectXData(DataSource):
             self.logger.debug(message)
             logger.debug(message)
             return _get_bars_class()(df=df, source=self.SOURCE, asset=asset, raw=df.to_dict())
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error fetching bars for {getattr(asset, 'symbol', asset)}: {e}")
             return None
@@ -334,11 +348,14 @@ class ProjectXData(DataSource):
         Returns:
             Bars object containing historical data
         """
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             bars = self._fetch_bars(asset=asset, length=length, timestep=timestep, timeshift=timeshift)
 
             return bars
 
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting historical prices for {asset.symbol}: {e}")
             return None
@@ -363,6 +380,7 @@ class ProjectXData(DataSource):
             self._apply_contract_multiplier(asset, contract_id)
             return contract_id
 
+        from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
         try:
             # Start with the API client lookup because ProjectX only allows a single contract per symbol and
             # near the end of the quarter it is hard to predict which contract will be active. Result will be cached
@@ -380,6 +398,8 @@ class ProjectXData(DataSource):
             self.logger.warning(f"Contract not found for symbol: {asset.symbol}")
             return None
 
+        except ProjectXAccountInactiveError:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting contract ID for {asset.symbol}: {e}")
             return None

@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: b35e16eb7f889c2a452435f7affd3a64d9b08e49b7dbbbd5646d6d91c32547b9 -->
+<!-- entry-source-sha256: 6346a0c623ff451c5c7dae41d1535ed0b3a71608a11b622866f778a33afd2c2f -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ Os exemplos de IA exigem credenciais do modelo; as chamadas podem ter custo. Ope
 > | Ranking semanal contra Rob Grzesik | Sua corretora ou conta de prática gratuita | **US$ 50** para o #1 acima de Rob (+US$ 50 se ninguém vencer) | **US$ 0** (Grátis, sem cartão) |
 >
 > **[Entrar grátis na competição →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *Nenhuma compra necessária. Aberto a participantes elegíveis maiores de 18+. Nulo onde proibido. Patrocinado por Lumiwealth, Inc. Regras Oficiais, Termos de Serviço e Divulgações de Risco: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Conecte seu assistente de IA e dê superpoderes aos seus agentes
 
@@ -76,4 +78,4 @@ lumibot connect botspot
 
 [Exemplos Python](https://lumibot.lumiwealth.com/examples.html) · [Exemplos de IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Corretoras](https://lumibot.lumiwealth.com/brokers.all.html) · [Dados fundamentalistas](https://lumibot.lumiwealth.com/fundamentals.html) · [Hospedagem 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-Operar envolve risco de perda. Uma simulação histórica não garante rentabilidade.
+Software de código aberto licenciado sob GNU GPL v3 (no estado em que se encontra, sem garantias), destinado apenas a fins educacionais e ferramentas de software, não constituindo recomendação de investimento. A Lumiwealth, Inc. não é consultora de investimentos registrada, corretora nem consultora de negociação de commodities. Operar envolve risco substancial de perda; backtests e resultados históricos são hipotéticos (17 CFR 4.41) e não garantem desempenho futuro. Termos e riscos: [https://botspot.trade/terms](https://botspot.trade/terms).

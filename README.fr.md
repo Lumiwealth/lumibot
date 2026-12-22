@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: b35e16eb7f889c2a452435f7affd3a64d9b08e49b7dbbbd5646d6d91c32547b9 -->
+<!-- entry-source-sha256: 6346a0c623ff451c5c7dae41d1535ed0b3a71608a11b622866f778a33afd2c2f -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ Les exemples IA nécessitent les identifiants du modèle ; les appels peuvent ê
 > | Classement hebdomadaire face à Rob Grzesik | Votre courtier ou un compte de démo gratuit | **50 $** pour le #1 devant Rob (+50 $ si personne ne gagne) | **0 $** (Gratuit, sans carte) |
 >
 > **[Rejoindre la compétition gratuite →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *Aucun achat requis. Ouvert aux participants éligibles de 18+. Nul là où la loi l'interdit. Organisé par Lumiwealth, Inc. Règlement officiel, Conditions d'utilisation et Avertissements sur les risques : [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Connectez votre assistant IA et donnez des superpouvoirs à vos agents
 
@@ -76,4 +78,4 @@ lumibot connect botspot
 
 [Exemples Python](https://lumibot.lumiwealth.com/examples.html) · [Exemples IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Courtiers](https://lumibot.lumiwealth.com/brokers.all.html) · [Données fondamentales](https://lumibot.lumiwealth.com/fundamentals.html) · [Hébergement 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-Le trading comporte un risque de perte. Une simulation historique n'est pas une garantie de rendement.
+Logiciel open source sous licence GNU GPL v3 (fourni en l'état, sans garantie), à vocation éducative et logicielle uniquement, ne constituant pas un conseil en investissement. Lumiwealth, Inc. n'est ni conseiller en investissement agréé, ni courtier, ni conseiller en matières premières. Le trading comporte un risque substantiel de perte ; les backtests et résultats historiques sont hypothétiques (17 CFR 4.41) et ne garantissent pas les performances futures. Conditions complètes : [https://botspot.trade/terms](https://botspot.trade/terms).

@@ -706,7 +706,7 @@ class ProjectX:
             self.logger.error(f"Error modifying order: {e}")
             return {"success": False, "error": str(e)}
 
-    def contract_search(self, search_text: str, live: bool = False) -> dict:
+    def contract_search(self, search_text: str, live: bool = False, timeout: float = 15.0) -> dict:
         """Search for contracts by name"""
         url = f"{self.base_url}api/contract/search"
         
@@ -716,7 +716,7 @@ class ProjectX:
         }
         
         try:
-            response = self._read_post(url, json=payload)
+            response = self._read_post(url, json=payload, timeout=timeout)
             return response.json()
         except requests.exceptions.RequestException as e:
             self.logger.error(f"Error: {e}")

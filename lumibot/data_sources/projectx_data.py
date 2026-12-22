@@ -166,7 +166,8 @@ class ProjectXData(DataSource):
                 if isinstance(live_cache, dict):
                     live_cache[contract_id] = val
                 return val
-        return bool(self.config.get("live", False))
+        config = getattr(self, "config", None)
+        return bool(config.get("live", False)) if isinstance(config, dict) else False
 
     def get_last_price(self, asset: Asset, quote: Asset = None,
                       exchange: str = None) -> float:

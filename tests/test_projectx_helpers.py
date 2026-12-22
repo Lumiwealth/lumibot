@@ -1005,3 +1005,15 @@ def test_find_contract_by_symbol_falls_back_when_primary_feed_raises(mock_client
     contract_id = mock_client.find_contract_by_symbol("MNQ")
     assert contract_id == "CON.F.US.MNQ.Z26"
     assert mock_client.get_contract_live_flag(contract_id) is True
+
+
+def test_account_search_sets_finite_request_timeout(mock_projectx_config):
+    """Account search diagnostic requests must use a finite HTTP timeout."""
+    api = ProjectX(mock_projectx_config, "test_token")
+    ok = requests.Response()
+    ok.status_code = 200
+    ok._content = b'{"success":true,"accounts":[]}'
+    with patch("requests.post", return_value=ok) as post:
+        res = api.account_search(only_active_accounts=True)
+    assert res == {"success": True, "accounts": []}
+    assert post.call_args.kwargs["timeout"] == 15.0

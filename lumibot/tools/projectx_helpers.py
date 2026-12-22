@@ -440,7 +440,7 @@ class ProjectX:
         reason = getattr(response, "reason", None) or ""
         return f"HTTP {response.status_code} {reason}".strip()
 
-    def account_search(self, only_active_accounts: bool = True) -> dict:
+    def account_search(self, only_active_accounts: bool = True, timeout: float = 15.0) -> dict:
         """Returns a list of accounts for the user"""
         url = f"{self.base_url}api/account/search"
         
@@ -452,13 +452,17 @@ class ProjectX:
             self.logger.debug(f"API Request: POST {url}")
             self.logger.debug(f"Request Data: {payload}")
             
-            response = self._read_post(url, json=payload)
+            response = self._read_post(url, json=payload, timeout=timeout)
             
             self.logger.debug(f"Response Status: {response.status_code}")
             
             if response.status_code == 200:
                 result = response.json()
-                self.logger.debug(f"Response Body: {result}")
+                accounts = result.get("accounts") if isinstance(result, dict) else None
+                self.logger.debug(
+                    f"Account search returned success={result.get('success') if isinstance(result, dict) else None}, "
+                    f"count={len(accounts) if isinstance(accounts, list) else 0}"
+                )
                 return result
             else:
                 self.logger.error(f"API request failed: {response.status_code} {response.reason}")

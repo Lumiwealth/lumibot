@@ -2343,31 +2343,74 @@ def _create_tearsheet_impl(
                     flags=re.DOTALL,
                 )
 
+            def _table_column_order(html_text: str) -> tuple[int | None, int | None]:
+                """Return (benchmark_cell_idx, strategy_cell_idx) inside the metrics table row."""
+                header_match = re.search(
+                    r'<table[^>]*>\s*<thead[^>]*>.*?<tr[^>]*>(.*?)</tr>',
+                    html_text,
+                    flags=re.DOTALL | re.IGNORECASE,
+                )
+                if header_match:
+                    headers = [
+                        re.sub(r'<[^>]+>', '', cell).strip().lower()
+                        for cell in re.findall(r'<th[^>]*>(.*?)</th>', header_match.group(1), flags=re.DOTALL | re.IGNORECASE)
+                    ]
+                    if len(headers) >= 3 and headers[0] == "metric":
+                        # QuantStats renders Metric | Benchmark | Strategy when a benchmark is present.
+                        if headers[1] == "strategy":
+                            return (2, 1)
+                        return (1, 2)
+                return (1, 2)
+
+            bench_col_idx, strat_col_idx = _table_column_order(updated_html)
+
             def _refine_total_return_row(match: re.Match) -> str:
                 row_html = match.group(0)
-                if (
-                    isinstance(benchmark_total_return_before, str)
-                    and isinstance(benchmark_total_return_after, str)
-                    and benchmark_total_return_after != benchmark_total_return_before
-                ):
-                    row_html = re.sub(
-                        r'(<td[^>]*>\s*)' + re.escape(benchmark_total_return_before) + r'(\s*</td>)',
-                        lambda m: f"{m.group(1)}{benchmark_total_return_after}{m.group(2)}",
-                        row_html,
-                        count=1,
-                    )
-                if (
-                    isinstance(strategy_total_return_before, str)
-                    and isinstance(strategy_total_return_after, str)
-                    and strategy_total_return_after != strategy_total_return_before
-                ):
-                    row_html = re.sub(
-                        r'(<td[^>]*>\s*)' + re.escape(strategy_total_return_before) + r'(\s*</td>)',
-                        lambda m: f"{m.group(1)}{strategy_total_return_after}{m.group(2)}",
-                        row_html,
-                        count=1,
-                    )
-                return row_html
+                cell_matches = list(re.finditer(r'(<td[^>]*>\s*)(.*?)(\s*</td>)', row_html, flags=re.DOTALL))
+                if len(cell_matches) < 2:
+                    return row_html
+
+                replacements: dict[int, tuple[str, str]] = {}
+                if len(cell_matches) == 2:
+                    if (
+                        isinstance(strategy_total_return_before, str)
+                        and isinstance(strategy_total_return_after, str)
+                        and strategy_total_return_after != strategy_total_return_before
+                    ):
+                        replacements[1] = (strategy_total_return_before, strategy_total_return_after)
+                else:
+                    if (
+                        bench_col_idx is not None
+                        and bench_col_idx < len(cell_matches)
+                        and isinstance(benchmark_total_return_before, str)
+                        and isinstance(benchmark_total_return_after, str)
+                        and benchmark_total_return_after != benchmark_total_return_before
+                    ):
+                        replacements[bench_col_idx] = (benchmark_total_return_before, benchmark_total_return_after)
+                    if (
+                        strat_col_idx is not None
+                        and strat_col_idx < len(cell_matches)
+                        and isinstance(strategy_total_return_before, str)
+                        and isinstance(strategy_total_return_after, str)
+                        and strategy_total_return_after != strategy_total_return_before
+                    ):
+                        replacements[strat_col_idx] = (strategy_total_return_before, strategy_total_return_after)
+
+                if not replacements:
+                    return row_html
+
+                out_parts = []
+                cursor = 0
+                for idx_cell, cell_match in enumerate(cell_matches):
+                    out_parts.append(row_html[cursor : cell_match.start()])
+                    target = replacements.get(idx_cell)
+                    if target is not None and cell_match.group(2).strip() == target[0]:
+                        out_parts.append(f"{cell_match.group(1)}{target[1]}{cell_match.group(3)}")
+                    else:
+                        out_parts.append(cell_match.group(0))
+                    cursor = cell_match.end()
+                out_parts.append(row_html[cursor:])
+                return "".join(out_parts)
 
             updated_html = re.sub(
                 r'<tr[^>]*>\s*<td[^>]*>\s*Total Return\s*</td>.*?</tr>',

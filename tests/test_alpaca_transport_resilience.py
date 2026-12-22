@@ -235,7 +235,8 @@ def test_get_bars_and_historical_prices_retry_on_stock_ssl_eof():
     assert sleep_mock.call_count == 1
 
 
-def test_adapter_owned_clients_apply_default_http_timeout_without_overriding_explicit_timeout():
+def test_adapter_owned_clients_apply_default_http_timeout_without_overriding_explicit_timeout(monkeypatch):
+    monkeypatch.delenv("ALPACA_HTTP_TIMEOUT_SECONDS", raising=False)
     ds = _make_alpaca_data()
     recorded_kwargs = []
 
@@ -303,12 +304,15 @@ def test_worker_threads_get_isolated_adapter_clients_while_injected_clients_stay
 
 def test_transient_transport_classifier_recognizes_timeout_and_eof_markers():
     assert _is_transient_transport_error(requests.exceptions.ReadTimeout("Read timed out"))
+    assert _is_transient_transport_error(requests.exceptions.ReadTimeout())
+    assert _is_transient_transport_error(requests.exceptions.ConnectTimeout())
     assert _is_transient_transport_error(
         requests.exceptions.SSLError(ssl.SSLEOFError("EOF occurred in violation of protocol"))
     )
     assert not _is_transient_transport_error(
         requests.exceptions.SSLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
     )
+    assert not _is_transient_transport_error(requests.exceptions.SSLError("generic ssl handshake error"))
 
 
 def test_worker_thread_retry_resets_only_failing_worker_client():
@@ -421,4 +425,48 @@ def test_get_bars_retries_on_ssl_eof_and_propagates_invalid_bars_without_retry()
 
     assert invalid_attempts["n"] == 1
     assert sleep_mock2.call_count == 0
+
+
+def test_get_bars_propagates_client_construction_errors():
+    ds = _make_alpaca_data()
+
+    class BrokenStockClient:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("broken stock client init")
+
+    with (
+        patch("lumibot.data_sources.alpaca_data.StockHistoricalDataClient", BrokenStockClient),
+        patch("lumibot.data_sources.alpaca_data.time.sleep") as sleep_mock,
+    ):
+        with pytest.raises(RuntimeError, match="broken stock client init"):
+            ds.get_bars([Asset("AAPL", Asset.AssetType.STOCK)], length=1, timestep="day")
+
+    assert sleep_mock.call_count == 0
+
+
+def test_reset_auth_failure_closes_worker_adapter_sessions_without_touching_injected():
+    ds = _make_alpaca_data()
+    closed = []
+
+    class TrackedClient:
+        def __init__(self, *args, **kwargs):
+            label = threading.current_thread().name
+            self._session = SimpleNamespace(close=lambda lbl=label: closed.append(lbl))
+
+    with patch("lumibot.data_sources.alpaca_data.StockHistoricalDataClient", TrackedClient):
+        ds._get_stock_client()
+        t1 = threading.Thread(target=ds._get_stock_client, name="worker-reauth")
+        t1.start()
+        t1.join(timeout=5)
+        ds.reset_auth_failure()
+
+    assert "worker-reauth" in closed
+    assert len(closed) == 2
+
+    injected = MagicMock()
+    injected._session = MagicMock()
+    ds_injected = _make_alpaca_data(provided_clients=(injected, None, None))
+    ds_injected.reset_auth_failure()
+    injected._session.close.assert_not_called()
+
 

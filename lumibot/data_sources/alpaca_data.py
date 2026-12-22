@@ -84,8 +84,14 @@ def _close_client_session(client) -> None:
             pass
 
 
+class _ClientConstructionError(Exception):
+    """Wraps a client-construction failure so batch bar handlers re-raise it."""
+
+
 def _is_transient_transport_error(exc: BaseException) -> bool:
     """Return True for transient TLS/EOF/timeout/connection drops safe to retry on read-only data calls."""
+    if isinstance(exc, _ClientConstructionError):
+        return False
     transient_markers = (
         "ssleoferror",
         "unexpected_eof_while_reading",
@@ -135,20 +141,20 @@ def _is_transient_transport_error(exc: BaseException) -> bool:
     for cur in visited:
         if isinstance(cur, (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError, TimeoutError)):
             return True
-        cls_name = f"{type(cur).__module__}.{type(cur).__name__}".lower()
-        if any(
-            token in cls_name
-            for token in (
+        for base in type(cur).__mro__:
+            base_name = f"{base.__module__}.{base.__name__}".lower()
+            # requests.exceptions.SSLError subclasses ConnectionError; do not blindly
+            # classify arbitrary SSLError subclasses as transient without an EOF/drop match.
+            if "sslerror" in base_name:
+                break
+            if base_name in (
                 "requests.exceptions.connectionerror",
                 "requests.exceptions.chunkedencodingerror",
                 "requests.exceptions.timeout",
                 "urllib3.exceptions.protocolerror",
                 "urllib3.exceptions.maxretryerror",
-            )
-        ):
-            # requests.exceptions.SSLError subclasses ConnectionError; do not blindly
-            # classify arbitrary SSLError subclasses as transient without an EOF/drop match.
-            if "sslerror" not in cls_name:
+                "urllib3.exceptions.timeouterror",
+            ):
                 return True
         msg = str(cur).lower()
         if any(marker in msg for marker in transient_markers):
@@ -469,6 +475,22 @@ class AlpacaData(DataSource):
             return False
         return True
 
+    def _track_worker_client(self, client) -> None:
+        lock = getattr(self, "_worker_clients_lock", None)
+        registry = getattr(self, "_worker_adapter_clients", None)
+        if lock is None or registry is None:
+            return
+        with lock:
+            registry.add(client)
+
+    def _untrack_worker_client(self, client) -> None:
+        lock = getattr(self, "_worker_clients_lock", None)
+        registry = getattr(self, "_worker_adapter_clients", None)
+        if lock is None or registry is None:
+            return
+        with lock:
+            registry.discard(client)
+
     def _get_or_create_client(self, client_kind: str, create_fn):
         _, attr_name = self._CLIENT_SLOTS[client_kind]
         if self._use_worker_thread_client(client_kind):
@@ -485,22 +507,26 @@ class AlpacaData(DataSource):
             if entry is not None and entry[0] == generation and entry[1] is not None:
                 return entry[1]
             if entry is not None and entry[1] is not None:
+                self._untrack_worker_client(entry[1])
                 _close_client_session(entry[1])
             client = create_fn()
             _apply_default_http_timeout(client)
             cache[client_kind] = (generation, client)
+            self._track_worker_client(client)
             return client
 
         client = getattr(self, attr_name, None)
         if client is None:
             client = create_fn()
             _apply_default_http_timeout(client)
-            setattr(self, attr_name, client)
             adapter_created = getattr(self, "_adapter_created_clients", None)
             if not isinstance(adapter_created, dict):
                 adapter_created = {}
                 self._adapter_created_clients = adapter_created
+            # Register adapter ownership before publishing to the owner slot so worker
+            # threads never mistake a freshly constructed client for a caller override.
             adapter_created[client_kind] = client
+            setattr(self, attr_name, client)
         return client
 
     def _reset_adapter_client(self, client_kind: str) -> None:
@@ -512,6 +538,7 @@ class AlpacaData(DataSource):
             if isinstance(cache, dict):
                 entry = cache.pop(client_kind, None)
                 if entry is not None:
+                    self._untrack_worker_client(entry[1])
                     _close_client_session(entry[1])
             return
         _, attr_name = self._CLIENT_SLOTS[client_kind]
@@ -532,6 +559,15 @@ class AlpacaData(DataSource):
             for client in list(adapter_created.values()):
                 _close_client_session(client)
             adapter_created.clear()
+        lock = getattr(self, "_worker_clients_lock", None)
+        registry = getattr(self, "_worker_adapter_clients", None)
+        worker_clients = []
+        if lock is not None and registry is not None:
+            with lock:
+                worker_clients = list(registry)
+                registry.clear()
+        for client in worker_clients:
+            _close_client_session(client)
         self._stock_client, self._crypto_client, self._option_client = self._provided_clients
         self._client_generation = getattr(self, "_client_generation", 0) + 1
 
@@ -731,6 +767,8 @@ class AlpacaData(DataSource):
         self._thread_local_clients = threading.local()
         self._client_generation = 0
         self._adapter_created_clients = {}
+        self._worker_clients_lock = threading.Lock()
+        self._worker_adapter_clients = set()
 
         # Initialize authentication credentials
         self.api_key = None
@@ -1256,7 +1294,10 @@ class AlpacaData(DataSource):
                 )
                 try:
                     def _fetch_stock_chunk(req=params):
-                        current_client = self._get_stock_client()
+                        try:
+                            current_client = self._get_stock_client()
+                        except Exception as init_exc:
+                            raise _ClientConstructionError(init_exc) from init_exc
                         return _shared_alpaca_bars(current_client, req, current_client.get_stock_bars)
 
                     barset = self._call_client_with_retry("stock", "get_stock_bars", _fetch_stock_chunk)
@@ -1294,6 +1335,8 @@ class AlpacaData(DataSource):
                             )
                 except InvalidBars:
                     raise
+                except _ClientConstructionError as e:
+                    raise e.__cause__
                 except Exception as e:
                     logger.error(f"Could not get stock pricing data from Alpaca for batch ({len(syms)} symbols): {e}")
 
@@ -1309,7 +1352,10 @@ class AlpacaData(DataSource):
                 )
                 try:
                     def _fetch_option_chunk(req=params):
-                        current_client = self._get_option_client()
+                        try:
+                            current_client = self._get_option_client()
+                        except Exception as init_exc:
+                            raise _ClientConstructionError(init_exc) from init_exc
                         return _shared_alpaca_bars(current_client, req, current_client.get_option_bars)
 
                     barset = self._call_client_with_retry("option", "get_option_bars", _fetch_option_chunk)
@@ -1346,6 +1392,8 @@ class AlpacaData(DataSource):
                             )
                 except InvalidBars:
                     raise
+                except _ClientConstructionError as e:
+                    raise e.__cause__
                 except Exception as e:
                     logger.error(f"Could not get option pricing data from Alpaca batch ({len(syms)} symbols): {e}")
 
@@ -1368,7 +1416,10 @@ class AlpacaData(DataSource):
                 )
                 try:
                     def _fetch_crypto_chunk(req=params):
-                        current_client = self._get_crypto_client()
+                        try:
+                            current_client = self._get_crypto_client()
+                        except Exception as init_exc:
+                            raise _ClientConstructionError(init_exc) from init_exc
                         return _shared_alpaca_bars(current_client, req, current_client.get_crypto_bars)
 
                     barset = self._call_client_with_retry("crypto", "get_crypto_bars", _fetch_crypto_chunk)
@@ -1407,6 +1458,8 @@ class AlpacaData(DataSource):
                             )
                 except InvalidBars:
                     raise
+                except _ClientConstructionError as e:
+                    raise e.__cause__
                 except Exception as e:
                     logger.error(f"Could not get crypto pricing data from Alpaca batch ({len(syms)} symbols): {e}")
 

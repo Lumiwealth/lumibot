@@ -181,3 +181,62 @@ def test_total_return_that_does_not_match_the_account_is_left_alone(monkeypatch,
     assert written["scalar_metrics"]["Total Return"] == "9%"
     assert "<h2>9%</h2>" in html_text
     assert "<td>Total Return</td><td>9%</td>" in html_text
+
+
+def test_total_return_keeps_benchmark_and_strategy_columns_separate_when_both_round_identically(monkeypatch, tmp_path):
+    import json
+
+    import quantstats_lumi
+
+    def fake_html(returns, benchmark, **kwargs):
+        with open(kwargs["output"], "w", encoding="utf-8") as handle:
+            handle.write(
+                "<html><body>"
+                '<div class="metric-sub"><div class="metric-title">Total Return <span>&#9432;</span></div><h2>2%</h2></div>'
+                "<table><thead><tr><th>Metric</th><th>Benchmark</th><th>Strategy</th></tr></thead>"
+                "<tbody><tr><td>Total Return</td><td>2%</td><td>2%</td></tr></tbody></table>"
+                "</body></html>"
+            )
+        return pd.DataFrame(
+            {"Benchmark": ["2%"], "Strategy": ["2%"]},
+            index=["Total Return"],
+        )
+
+    def fake_metrics_json(returns, benchmark, **kwargs):
+        with open(kwargs["output"], "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "metadata": {},
+                    "scalar_metrics": {"Total Return": "2%"},
+                    "benchmark_scalar_metrics": {"Total Return": "2%"},
+                },
+                handle,
+            )
+
+    monkeypatch.setattr(quantstats_lumi, "reports", SimpleNamespace(html=fake_html, metrics_json=fake_metrics_json))
+    index = pd.date_range("2026-04-07", periods=4, freq="D")
+    strategy_df = pd.DataFrame(
+        {"return": [0.0, 0.01, 0.004, 0.00266], "portfolio_value": [100000, 101000, 101404, 101673]},
+        index=index,
+    )
+    benchmark_df = pd.DataFrame(
+        {"return": [0.0, 0.01, 0.008, 0.005], "symbol_cumprod": [1.0, 1.01, 1.01808, 1.02317]},
+        index=index,
+    )
+    tearsheet_file = tmp_path / "tearsheet.html"
+    metrics_file = tmp_path / "tearsheet_metrics.json"
+    indicators.create_tearsheet(
+        strategy_df=strategy_df,
+        strat_name="Example",
+        tearsheet_file=str(tearsheet_file),
+        benchmark_df=benchmark_df,
+        benchmark_asset="SPY",
+        show_tearsheet=False,
+        save_tearsheet=True,
+        risk_free_rate=0.0,
+        tearsheet_metrics_file=str(metrics_file),
+    )
+    html_text = tearsheet_file.read_text(encoding="utf-8")
+    assert "<h2>1.67%</h2>" in html_text
+    assert "<tr><td>Total Return</td><td>2.32%</td><td>1.67%</td></tr>" in html_text
+

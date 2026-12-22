@@ -130,7 +130,10 @@ def test_alpaca_get_historical_account_value_matches_real_trading_client_autospe
     ]
     broker = _make_alpaca_stub(api)
 
-    result = broker.get_historical_account_value()
+    import numpy as np
+
+    with np.errstate(all="raise"):
+        result = broker.get_historical_account_value()
 
     assert api.get_portfolio_history.call_count == 3
     for call in api.get_portfolio_history.call_args_list:
@@ -167,7 +170,10 @@ def test_alpaca_get_historical_account_value_handles_empty_none_and_raw_dict_res
     ]
     broker = _make_alpaca_stub(api)
 
-    result = broker.get_historical_account_value()
+    import numpy as np
+
+    with np.errstate(all="raise"):
+        result = broker.get_historical_account_value()
 
     for resolution in ("day", "hour"):
         df = result[resolution]
@@ -242,7 +248,10 @@ def test_alpaca_get_historical_account_value_handles_non_finite_timestamps_and_r
     ]
     broker = _make_alpaca_stub(api)
 
-    result = broker.get_historical_account_value()
+    import numpy as np
+
+    with np.errstate(all="raise"):
+        result = broker.get_historical_account_value()
 
     assert result["day"].index.tolist() == list(pd.to_datetime([1704153600], unit="s", utc=True))
     assert result["day"]["equity"].tolist() == [25000.0]

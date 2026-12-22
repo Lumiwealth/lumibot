@@ -1,11 +1,17 @@
 """Regression tests for Perplexity integration header and partner docs hygiene."""
 
 from pathlib import Path
-from types import SimpleNamespace
+import re
+from urllib.parse import urlparse
 
 from lumibot.components import perplexity_helper
 
 ROOT = Path(__file__).resolve().parents[1]
+RST_URL_RE = re.compile(r"<(https?://[^>\s]+)>")
+
+
+def _extract_parsed_rst_urls(text: str):
+    return [urlparse(url) for url in RST_URL_RE.findall(text)]
 
 
 def test_perplexity_helper_sets_integration_header(monkeypatch):
@@ -29,13 +35,15 @@ def test_thetadata_docs_preserve_partner_callout_and_omit_legacy_warning():
     assert "legacy provider" not in lower
     assert "botspot no longer uses thetadata" not in lower
     assert "BotSpot10" in theta_doc
-    assert "https://www.thetadata.net/" in theta_doc
+    urls = _extract_parsed_rst_urls(theta_doc)
+    assert any(u.scheme == "https" and u.hostname == "www.thetadata.net" for u in urls)
 
 
 def test_partner_connectors_guide_exists_and_is_linked():
     guide = (ROOT / "docsrc" / "partner_connectors.rst").read_text(encoding="utf-8")
     assert "extras_require" in guide
-    assert "https://botspot.trade/contact" in guide
+    urls = _extract_parsed_rst_urls(guide)
+    assert any(u.scheme == "https" and u.hostname == "botspot.trade" and u.path == "/contact" for u in urls)
     assert "partner_connectors" in (ROOT / "docsrc" / "index.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "brokers.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "PARTNERSHIPS.rst").read_text(encoding="utf-8")

@@ -85,8 +85,9 @@ def test_localized_readmes_carry_terms_and_compliance_references():
     for lang in LOCALIZED_LANGS:
         path = ROOT / f"README.{lang}.md"
         text = path.read_text(encoding="utf-8")
-        # Split into sections so competition-section disclosures cannot be satisfied by the footer alone.
-        sections = text.split("\n## ")
+        # Split into ## sections (skipping top header bar) so competition-section disclosures
+        # cannot be satisfied by the footer alone.
+        sections = text.split("\n## ")[1:]
         comp_section = next((s for s in sections if "utm_campaign=weekly_competition" in s), "")
         assert comp_section, f"{path.name} missing competition section"
         assert "https://botspot.trade/terms" in comp_section, f"{path.name} competition section missing terms URL"

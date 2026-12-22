@@ -521,6 +521,8 @@ def test_projectx_data_passes_matched_contract_live_flag_to_history(projectx_dat
 
 
 def test_projectx_data_get_bars_from_datetime_uses_resolved_live_flag(projectx_data_source):
+    from datetime import datetime
+
     projectx_data_source.client.find_contract_by_symbol = MagicMock(return_value="CON.F.US.MNQ.Z26")
     projectx_data_source.client.get_contract_live_flag = MagicMock(return_value=True)
     mock_df = pd.DataFrame({

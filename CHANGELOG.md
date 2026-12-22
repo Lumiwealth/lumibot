@@ -1,6 +1,19 @@
 # Changelog
 
-## 4.6.139 - Unreleased
+## 4.6.139 - 2026-12-21
+
+### Added
+- **Perplexity Integration Attribution Header (`PerplexityHelper`, PR #1416):** Send `"X-Pplx-Integration": "lumibot"` on `PerplexityHelper` requests so Perplexity can attribute LumiBot traffic.
+- **Partner Connectors Guide (`docsrc/partner_connectors.rst`, `docsrc/index.rst`, `docsrc/brokers.rst`, `docsrc/PARTNERSHIPS.rst`):** Added a public onboarding guide for broker, market-data, and AI providers looking to contribute opt-in `extras_require` connectors and partner with LumiBot.
+- **README Legal & Competition Disclosures (`README.md`, `README.*.md`, PR #1406):** Added competition Official Rules eligibility/sponsor notices, GNU GPL v3 license notice, and CFTC Rule 4.41 hypothetical performance disclosures across the English README and all 8 localized README translations while preserving active market-data partner links (ThetaData `BotSpot10`, MarketData.app, and EODHD) and refreshed entry-source hashes.
+
+### Changed
+- **ThetaData Partner Documentation & Polygon Partner Messages (`docsrc/backtesting.thetadata.rst`, `docsrc/index.rst`, `lumibot/backtesting/polygon_backtesting.py`, `lumibot/data_sources/polygon_data_polars.py`, `lumibot/tools/polygon_helper.py`):** Removed retired legacy-provider deprecation warnings from ThetaData docs, restored active ThetaData `BotSpot10` 10% first-order discount guidance, and removed retired unpaid Polygon `LUMI10` / `utm_campaign=lumi10` strings from Polygon runtime messages.
+- **QuantStats Dependency Floor (`setup.py`, `requirements.txt`):** Bumped `quantstats-lumi>=1.1.7,<1.2.0` to align with the released `quantstats-lumi` 1.1.7 package.
+
+### Fixed
+- **ProjectX Live Contract Lookup Fallback & Account Diagnostics (`ProjectXData`, `ProjectXClient`, `lumibot/tools/projectx_helpers.py`, PR #1390):** Fall back from `live=False` to `live=True` contract lookup when the default feed returns empty, propagate cached per-contract `live` flags across `get_bars_from_datetime()` and `get_historical_data()`, raise `ProjectXAccountInactiveError` when an account is inactive or missing live data subscriptions, enforce finite `15.0s` HTTP timeouts on `account_search()` and `contract_search()`, sanitize account debug logs, and guard subclasses that omit `self.config`.
+- **Public Documentation Search & Sidebar Navigation (`docsrc/_html/docs_nav_fix.js`, `docsrc/_html/custom.css`, `docsrc/conf.py`, PR #1214):** Hardened Sphinx Furo search result highlighting and sidebar anchor navigation.
 
 ## 4.6.138 - 2026-12-21
 

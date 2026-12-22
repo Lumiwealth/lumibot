@@ -2152,25 +2152,38 @@ class Alpaca(Broker):
 
         raw_timestamps = list(timestamps)
         n = len(raw_timestamps)
-        numeric_timestamps = pd.Series(
-            pd.to_numeric(raw_timestamps, errors="coerce"),
-            dtype="float64",
-        ).replace([float("inf"), float("-inf")], float("nan"))
-        index = pd.DatetimeIndex(
-            pd.to_datetime(numeric_timestamps, unit="s", utc=True, errors="coerce"),
-            name="timestamp",
-        )
+        import math
+        import numpy as np
+
+        finite_positions = []
+        finite_timestamps = []
+        for idx_pos, raw_ts in enumerate(raw_timestamps):
+            if raw_ts is None or isinstance(raw_ts, bool):
+                continue
+            try:
+                val = float(raw_ts)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val):
+                finite_positions.append(idx_pos)
+                finite_timestamps.append(val)
+
+        if not finite_timestamps:
+            return empty_df
+
+        with np.errstate(over="ignore", invalid="ignore"):
+            index = pd.DatetimeIndex(
+                pd.to_datetime(finite_timestamps, unit="s", utc=True, errors="coerce"),
+                name="timestamp",
+            )
 
         def _align_numeric(name: str):
             values = _get_field(name)
             if values is None:
-                seq = [None] * n
+                seq = [None] * len(finite_positions)
             else:
-                seq = list(values)
-                if len(seq) < n:
-                    seq.extend([None] * (n - len(seq)))
-                else:
-                    seq = seq[:n]
+                raw_list = list(values)
+                seq = [raw_list[i] if i < len(raw_list) else None for i in finite_positions]
             return pd.to_numeric(seq, errors="coerce")
 
         df = pd.DataFrame(

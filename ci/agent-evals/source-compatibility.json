@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "f37143362c17d00179237ca46f611318a7360de66511d1ff62772b8f5a5c2049",
+    "candidate_runtime_fingerprint": "522ada842d9616985d92696336bd8661841a60d39d70b15dcfbe947c00c7c26a",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.137 Schwab option quote Greeks normalization (including OverflowError containment), YahooHelper thread-safe atomic pickle & live ^IRX risk-free-rate caching (preserving indicators.get_risk_free_rate numeric 0 fallback on empty Yahoo results), and AlpacaData transient SSL/connection retry for option chains/snapshots (excluding permanent TLS certificate errors and checking option-client slot ownership in _provided_clients) (Dec 21 2026). Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures; none invoke SchwabData, AlpacaData, or live YahooHelper ^IRX lookups, and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic Schwab, YahooHelper, indicators, and AlpacaData unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.138 tearsheet HTML two-decimal Total Return column-aware refinement, AlpacaData read-only transport hardening (transient SSL/timeout subclass retry, default (10, 30) HTTP timeout, thread-isolated sessions with pre-publish registration and reauth worker cleanup, and non-swallowed batch client-construction errors), and Alpaca._portfolio_history_to_dataframe finite-timestamp filtering under strict numpy errstate (Dec 21 2026). Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures; none invoke AlpacaData, Alpaca broker portfolio history, or tearsheet HTML formatting, and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic AlpacaData, Alpaca broker, and tearsheet unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

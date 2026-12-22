@@ -1025,3 +1025,26 @@ def test_account_search_sets_finite_request_timeout(mock_projectx_config):
         res_contracts = api.contract_search("MNQ", live=True)
     assert res_contracts == {"success": True, "contracts": []}
     assert post_contracts.call_args.kwargs["timeout"] == 15.0
+
+
+def test_public_search_methods_record_explicit_live_flag(mock_client):
+    """search_contracts and contract_search record feed provenance when live overrides config."""
+    live_contract = {"id": "CON.F.US.MNQ.Z26", "name": "MNQZ26", "activeContract": True}
+    sim_contract = {"id": "CON.F.US.ES.Z26", "name": "ESZ26", "activeContract": True}
+
+    def contract_search(search_text, live=False):
+        if search_text == "MNQ" and live is True:
+            return {"success": True, "contracts": [live_contract]}
+        if search_text == "ES" and live is True:
+            return {"success": True, "contracts": [sim_contract]}
+        return {"success": True, "contracts": []}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contracts = mock_client.search_contracts("MNQ", live=True)
+    assert contracts == [live_contract]
+    assert mock_client.get_contract_live_flag("CON.F.US.MNQ.Z26") is True
+
+    raw = mock_client.contract_search("ES", live=True)
+    assert raw == {"success": True, "contracts": [sim_contract]}
+    assert mock_client.get_contract_live_flag("CON.F.US.ES.Z26") is True

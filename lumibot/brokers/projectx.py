@@ -610,9 +610,15 @@ class ProjectX(Broker):
                 self.logger.error("Cannot modify order without ID")
                 return False
 
-            # Get contract tick size for price rounding
-            # contract_id = self._get_contract_id_from_asset(order.asset)
-            contract_id = self.data_source._get_contract_id_from_asset(order.asset)
+            # Get contract tick size for price rounding; optional market-data lookup
+            # must never block amending a working order whose venue ID is already known.
+            contract_id = None
+            try:
+                contract_id = self.data_source._get_contract_id_from_asset(order.asset)
+            except Exception as lookup_err:
+                self.logger.warning(
+                    f"Skipping tick-size rounding for order {order.identifier} modification: {lookup_err}"
+                )
             if contract_id:
                 tick_size = self.client.get_contract_tick_size(contract_id)
 

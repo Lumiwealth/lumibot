@@ -1198,6 +1198,14 @@ class ProjectXClient:
             is_est=is_est
         )
     
+    def _record_contract_live_flags(self, contracts, live_flag: bool) -> None:
+        """Record feed provenance for returned contracts so history uses the matching feed."""
+        if not isinstance(contracts, list):
+            return
+        for contract in contracts:
+            if isinstance(contract, dict) and contract.get("id"):
+                self._contract_live_flags[str(contract["id"])] = live_flag
+
     def get_contract_live_flag(self, contract_id: str) -> bool:
         """Return whether a resolved contract came from the live or sim ProjectX contract feed."""
         if contract_id in self._contract_live_flags:
@@ -1209,9 +1217,10 @@ class ProjectXClient:
         use_live = bool(self.config.get("live", False)) if live is None else bool(live)
         response = self.api.contract_search(search_text, live=use_live)
         if response and response.get("success"):
-            return response.get("contracts", [])
-        else:
-            raise Exception(f"Failed to search contracts: {response}")
+            contracts = response.get("contracts", [])
+            self._record_contract_live_flags(contracts, use_live)
+            return contracts
+        raise Exception(f"Failed to search contracts: {response}")
 
     def order_search(self, account_id: int, start_date: str = None, end_date: str = None, 
                     start_datetime: str = None, end_datetime: str = None) -> List[Dict]:
@@ -1246,7 +1255,10 @@ class ProjectXClient:
     def contract_search(self, search_text: str, live: Optional[bool] = None) -> dict:
         """Search for contracts - direct API wrapper"""
         use_live = bool(self.config.get("live", False)) if live is None else bool(live)
-        return self.api.contract_search(search_text, live=use_live)
+        response = self.api.contract_search(search_text, live=use_live)
+        if isinstance(response, dict) and response.get("success"):
+            self._record_contract_live_flags(response.get("contracts", []), use_live)
+        return response
     
     def contract_search_id(self, contract_id: str) -> dict:
         """Get contract by ID - direct API wrapper"""

@@ -914,3 +914,137 @@ def test_history_bars_accept_timestamps_with_and_without_fractional_seconds(mock
             unit_number=1,
         )
     assert len(frame) == 3
+
+
+def test_find_contract_by_symbol_retries_live_flag_when_default_search_empty(mock_client):
+    """Live-only ProjectX accounts can return empty contracts for live=False and succeed for live=True."""
+    live_contract = {
+        "id": "CON.F.US.MNQ.Z26",
+        "name": "MNQZ26",
+        "activeContract": True,
+    }
+
+    def contract_search(search_text, live=False):
+        if search_text == "MNQ" and live is True:
+            return {"success": True, "contracts": [live_contract]}
+        return {"success": True, "contracts": []}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contract_id = mock_client.find_contract_by_symbol("MNQ")
+    assert contract_id == "CON.F.US.MNQ.Z26"
+    assert mock_client.get_contract_live_flag(contract_id) is True
+
+
+def test_find_contract_by_symbol_raises_inactive_account_error_when_no_active_accounts(mock_projectx_config):
+    """When TopstepX/ProjectX has zero active tradable accounts, contract search returns [].
+    Surface an actionable account-inactive error instead of silently returning empty bars."""
+    from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
+
+    config = {**mock_projectx_config, "firm": "TOPSTEPX", "preferred_account_name": "PRAC-V2-123"}
+    with patch.object(ProjectXAuth, "get_auth_token", return_value="test_token"):
+        client = ProjectXClient(config)
+    client.api = MagicMock()
+    client.api.contract_search.return_value = {"success": True, "contracts": []}
+
+    def account_search(only_active_accounts=True):
+        if only_active_accounts:
+            return {"success": True, "accounts": []}
+        return {
+            "success": True,
+            "accounts": [{"id": 99, "name": "PRAC-V2-123", "canTrade": False}],
+        }
+
+    client.api.account_search.side_effect = account_search
+
+    with pytest.raises(ProjectXAccountInactiveError, match="canTrade=False"):
+        client.find_contract_by_symbol("MNQ")
+
+
+def test_find_contract_by_symbol_returns_empty_for_unknown_symbol_when_account_is_active(mock_client):
+    """If the user has an active ProjectX account and searches a nonexistent symbol, keep returning ''."""
+    mock_client.api.contract_search.return_value = {"success": True, "contracts": []}
+    mock_client.api.account_search.return_value = {
+        "success": True,
+        "accounts": [{"id": 1, "name": "TestAccount", "canTrade": True}],
+    }
+    assert mock_client.find_contract_by_symbol("ZZZZ") == ""
+
+
+def test_get_historical_data_uses_resolved_contract_live_flag(mock_client):
+    """Public get_historical_data forwards the resolved live flag for alternate-feed contracts."""
+    mock_client._contract_live_flags["CON.F.US.MNQ.Z26"] = True
+    mock_client.api.history_retrieve_bars.return_value = pd.DataFrame({"close": [21000.0]})
+
+    df = mock_client.get_historical_data(
+        "CON.F.US.MNQ.Z26",
+        "2026-12-08T14:00:00Z",
+        "2026-12-08T14:05:00Z",
+        timeframe="1minute",
+    )
+
+    assert len(df) == 1
+    assert mock_client.api.history_retrieve_bars.call_args.kwargs["live"] is True
+
+
+def test_find_contract_by_symbol_falls_back_when_primary_feed_raises(mock_client):
+    """A transient error on the primary feed should still try the alternate feed."""
+    live_contract = {
+        "id": "CON.F.US.MNQ.Z26",
+        "name": "MNQZ26",
+        "activeContract": True,
+    }
+
+    def contract_search(search_text, live=False):
+        if live is False:
+            raise RuntimeError("primary feed unavailable")
+        return {"success": True, "contracts": [live_contract]}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contract_id = mock_client.find_contract_by_symbol("MNQ")
+    assert contract_id == "CON.F.US.MNQ.Z26"
+    assert mock_client.get_contract_live_flag(contract_id) is True
+
+
+def test_account_search_sets_finite_request_timeout(mock_projectx_config):
+    """Account and contract search requests must use a finite HTTP timeout."""
+    api = ProjectX(mock_projectx_config, "test_token")
+    ok = requests.Response()
+    ok.status_code = 200
+    ok._content = b'{"success":true,"accounts":[]}'
+    with patch("requests.post", return_value=ok) as post:
+        res = api.account_search(only_active_accounts=True)
+    assert res == {"success": True, "accounts": []}
+    assert post.call_args.kwargs["timeout"] == 15.0
+
+    ok_contracts = requests.Response()
+    ok_contracts.status_code = 200
+    ok_contracts._content = b'{"success":true,"contracts":[]}'
+    with patch("requests.post", return_value=ok_contracts) as post_contracts:
+        res_contracts = api.contract_search("MNQ", live=True)
+    assert res_contracts == {"success": True, "contracts": []}
+    assert post_contracts.call_args.kwargs["timeout"] == 15.0
+
+
+def test_public_search_methods_record_explicit_live_flag(mock_client):
+    """search_contracts and contract_search record feed provenance when live overrides config."""
+    live_contract = {"id": "CON.F.US.MNQ.Z26", "name": "MNQZ26", "activeContract": True}
+    sim_contract = {"id": "CON.F.US.ES.Z26", "name": "ESZ26", "activeContract": True}
+
+    def contract_search(search_text, live=False):
+        if search_text == "MNQ" and live is True:
+            return {"success": True, "contracts": [live_contract]}
+        if search_text == "ES" and live is True:
+            return {"success": True, "contracts": [sim_contract]}
+        return {"success": True, "contracts": []}
+
+    mock_client.api.contract_search.side_effect = contract_search
+
+    contracts = mock_client.search_contracts("MNQ", live=True)
+    assert contracts == [live_contract]
+    assert mock_client.get_contract_live_flag("CON.F.US.MNQ.Z26") is True
+
+    raw = mock_client.contract_search("ES", live=True)
+    assert raw == {"success": True, "contracts": [sim_contract]}
+    assert mock_client.get_contract_live_flag("CON.F.US.ES.Z26") is True

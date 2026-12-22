@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: b35e16eb7f889c2a452435f7affd3a64d9b08e49b7dbbbd5646d6d91c32547b9 -->
+<!-- entry-source-sha256: 6346a0c623ff451c5c7dae41d1535ed0b3a71608a11b622866f778a33afd2c2f -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ Los ejemplos de IA requieren credenciales del modelo; las llamadas pueden tener 
 > | Clasificación semanal contra Rob Grzesik | Tu bróker o una cuenta de práctica gratuita | **$50** para el #1 que supere a Rob (sube $50 si nadie gana) | **$0** (Gratis, sin tarjeta) |
 >
 > **[Unirse gratis a la competencia →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *No se requiere compra. Abierto a participantes elegibles de 18+. Nulo donde esté prohibido. Patrocinado por Lumiwealth, Inc. Reglas Oficiales, Términos de Servicio y Divulgaciones de Riesgo: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Conecta tu asistente de IA y dale superpoderes a tus agentes
 
@@ -76,4 +78,4 @@ lumibot connect botspot
 
 [Ejemplos de Python](https://lumibot.lumiwealth.com/examples.html) · [Ejemplos de IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Brókers](https://lumibot.lumiwealth.com/brokers.all.html) · [Datos fundamentales](https://lumibot.lumiwealth.com/fundamentals.html) · [Alojamiento 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-El trading implica riesgo y puede causar pérdidas. Una simulación histórica no garantiza rentabilidad.
+Software de código abierto bajo licencia GNU GPL v3 (tal cual, sin garantía), solo para fines educativos y herramientas de software, no asesoramiento de inversión. Lumiwealth, Inc. no es un asesor de inversiones registrado, bróker ni asesor de materias primas. El trading implica un riesgo sustancial de pérdida; los backtests y resultados históricos son hipotéticos (17 CFR 4.41) y no garantizan rendimientos futuros. Términos y riesgos: [https://botspot.trade/terms](https://botspot.trade/terms).

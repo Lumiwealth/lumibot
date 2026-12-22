@@ -474,6 +474,27 @@ def test_bound_receipt_permits_confirmed_quantity_and_price_modification(broker,
     assert item.submission_outcome["reconciliation_required"] is False
 
 
+def test_modify_order_proceeds_when_optional_contract_lookup_raises_inactive_account(broker, mes):
+    """Optional tick-size contract lookup must not block amending a working order by venue ID."""
+    from lumibot.tools.projectx_helpers import ProjectXAccountInactiveError
+
+    item = ordinary(mes, order_type="limit", limit_price=5000)
+    broker.submit_order(item)
+    broker.data_source._get_contract_id_from_asset = Mock(
+        side_effect=ProjectXAccountInactiveError("no active accounts")
+    )
+    broker.client.order_modify = Mock(return_value={"success": True})
+
+    assert broker._modify_order(item, limit_price=4995) is True
+    broker.client.order_modify.assert_called_once_with(
+        account_id=broker.account_id,
+        order_id=int(item.identifier),
+        size=int(item.quantity),
+        limit_price=4995,
+        stop_price=None,
+    )
+
+
 @pytest.mark.parametrize("tag", [None, "unrelated-tag"])
 def test_local_numeric_id_collision_cannot_adopt_foreign_order(broker, mes, tag):
     broker.client.order_place = Mock(return_value={"success": False, "errorCode": 6})

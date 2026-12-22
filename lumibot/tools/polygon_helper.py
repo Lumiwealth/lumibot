@@ -1025,11 +1025,9 @@ class PolygonClient(RESTClient):
                         "Polygon rate limit reached. "
                         f"Sleeping for {PolygonClient.WAIT_SECONDS_RETRY} seconds "
                         "before trying again.\n\n"
-                        "If you want to avoid this, consider a paid subscription "
-                        "with Polygon at https://polygon.io/?utm_source=affiliate&utm_campaign=lumi10\n"
-                        "Please use the full link to give us credit for the sale, "
-                        "it helps support this project.\n"
-                        "You can use the coupon code 'LUMI10' for 10% off."
+                        "For faster historical stock and options backtesting without rate-limit pauses, "
+                        "we recommend ThetaData (https://www.thetadata.net/ with promo code 'BotSpot10' for 10% off Month 1).\n"
+                        "If you prefer to stay on Polygon/Massive, you can upgrade your plan at https://massive.com/."
                     )
                     from lumibot.components.agents import botspot_hint
 
@@ -1076,9 +1074,9 @@ class PolygonClient(RESTClient):
                         logger.error(
                             "Polygon Access Denied: Your subscription does not allow you to backtest that far back in time. "
                             f"URL: {url}, Error: {error_str}. "
-                            "We strongly recommend switching to ThetaData (https://www.thetadata.net/ with promo code 'BotSpot10') "
+                            "We strongly recommend switching to ThetaData (https://www.thetadata.net/ with promo code 'BotSpot10' for 10% off Month 1) "
                             "for better coverage, faster pulls, and LumiBot-native support. "
-                            "If you stay on Polygon, shorten the range or upgrade your plan (https://polygon.io/?utm_source=affiliate&utm_campaign=lumi10, code 'LUMI10')."
+                            "If you stay on Polygon/Massive, shorten the range or upgrade your plan at https://massive.com/."
                         )
                         # Return None instead of raising to allow caller to skip this chunk
                         return None

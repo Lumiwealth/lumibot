@@ -98,6 +98,7 @@ def test_quantstats_minimum_preserves_small_signed_total_return_labels():
             for req in [Requirement(value.split("#", 1)[0].strip())]
         }
         specifier = requirements["quantstats-lumi"].specifier
-        assert "1.1.5" not in specifier
-        assert "1.1.6" in specifier
+        # quantstats-lumi 1.1.7 fixes signed small-value Total Return labels in tearsheet metrics.
+        assert "1.1.6" not in specifier
+        assert "1.1.7" in specifier
         assert "1.2.0" not in specifier

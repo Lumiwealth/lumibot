@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: b35e16eb7f889c2a452435f7affd3a64d9b08e49b7dbbbd5646d6d91c32547b9 -->
+<!-- entry-source-sha256: 6346a0c623ff451c5c7dae41d1535ed0b3a71608a11b622866f778a33afd2c2f -->
 
 # LumiBot AI Trading
 
@@ -49,6 +49,8 @@ lumibot demo
 > | Еженедельный рейтинг против Rob Grzesik | Свой брокер или бесплатный учебный счёт | **$50** за 1-е место выше Rob (+$50, если никто не победил) | **$0** (Бесплатно, без карты) |
 >
 > **[Участвовать в конкурсе бесплатно →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+>
+> *Покупка не требуется. Для правомочных участников 18+. Недействительно там, где запрещено законом. Организатор: Lumiwealth, Inc. Официальные правила, Условия использования и раскрытие рисков: [https://botspot.trade/terms](https://botspot.trade/terms).*
 
 ## Подключите ИИ-ассистента и дайте агентам суперсилы
 
@@ -76,4 +78,4 @@ lumibot connect botspot
 
 [Примеры Python](https://lumibot.lumiwealth.com/examples.html) · [ИИ-примеры](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Брокеры](https://lumibot.lumiwealth.com/brokers.all.html) · [Фундаментальные данные](https://lumibot.lumiwealth.com/fundamentals.html) · [Хостинг 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-Торговля связана с риском потерь. Историческая симуляция не гарантирует доходность.
+Программное обеспечение с открытым исходным кодом под лицензией GNU GPL v3 (предоставляется «как есть», без гарантий), исключительно для образовательных и программных целей; не является инвестиционной рекомендацией. Lumiwealth, Inc. не является зарегистрированным инвестиционным советником, брокером-дилером или советником по торговле товарами (CTA). Торговля сопряжена с существенным риском потерь; бэктесты и исторические результаты носят гипотетический характер (17 CFR 4.41) и не гарантируют будущую доходность. Условия и риски: [https://botspot.trade/terms](https://botspot.trade/terms).

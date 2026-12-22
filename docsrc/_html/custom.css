@@ -1270,3 +1270,9 @@ body[data-theme="dark"] .lumibot-banner-cloud {
         width: 100%;
     }
 }
+
+/* Keep Furo toctree expanders above the padded link so sidebar toggles
+   remain clickable on nested module pages. */
+.sidebar-tree li.has-children > label {
+    z-index: 1;
+}

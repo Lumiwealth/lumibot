@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "522ada842d9616985d92696336bd8661841a60d39d70b15dcfbe947c00c7c26a",
+    "candidate_runtime_fingerprint": "95c7be28b41589b8d80e61df9062b918329806e46bb19e4ac53889fb8a6f1da7",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.138 tearsheet HTML two-decimal Total Return column-aware refinement, AlpacaData read-only transport hardening (including PR #1424 review fixes), and Alpaca._portfolio_history_to_dataframe finite-timestamp filtering under strict numpy errstate (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with zero AlpacaData, Alpaca broker, tearsheet HTML, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic AlpacaData, Alpaca broker, and tearsheet unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.139 partner integrations, ProjectX contract/timeout diagnostics (including PR #1426 CodeRabbit review fixes for public search feed provenance and resilient _modify_order tick-size lookup), Perplexity integration header, Polygon LUMI10 cleanup, quantstats-lumi>=1.1.7 floor bump, ThetaData docs restoration, Partner Connectors guide, docs nav fix, and README compliance disclosures (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with analyze_backtest=False and zero PerplexityHelper, ProjectX, Polygon runtime error message, quantstats tearsheet, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Perplexity, ProjectX, Polygon partner message, dependency-bound, docs nav, partner docs, and README compliance unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

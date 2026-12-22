@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 import os
 import ssl
+import threading
 import time
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
@@ -31,8 +33,59 @@ if TYPE_CHECKING:
     from lumibot.entities import Bars, Quote
 
 
-def _is_transient_option_transport_error(exc: BaseException) -> bool:
-    """Return True for transient TLS/EOF/connection drops safe to retry on read-only option snapshots."""
+# Default (connect_seconds, read_seconds) HTTP timeout for adapter-owned alpaca-py REST
+# clients. alpaca-py leaves timeout=None by default, allowing half-open TLS sockets to
+# stall on the OS TCP timeout (~15+ minutes) before raising SSLEOFError.
+DEFAULT_ALPACA_HTTP_TIMEOUT = (10.0, 30.0)
+
+
+def _resolve_alpaca_http_timeout():
+    raw = os.environ.get("ALPACA_HTTP_TIMEOUT_SECONDS")
+    if raw:
+        try:
+            parsed = float(raw)
+            if math.isfinite(parsed) and parsed > 0:
+                return (min(10.0, parsed), parsed)
+        except ValueError:
+            pass
+    return DEFAULT_ALPACA_HTTP_TIMEOUT
+
+
+def _apply_default_http_timeout(client, timeout=None) -> None:
+    """Attach a default HTTP timeout to adapter-owned alpaca-py REST clients."""
+    session = getattr(client, "_session", None)
+    request_fn = getattr(session, "request", None)
+    if not callable(request_fn) or getattr(request_fn, "_lumibot_timeout_wrapped", False):
+        return
+    resolved_timeout = timeout if timeout is not None else _resolve_alpaca_http_timeout()
+
+    def _request_with_default_timeout(method, url, *args, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = resolved_timeout
+        return request_fn(method, url, *args, **kwargs)
+
+    _request_with_default_timeout._lumibot_timeout_wrapped = True
+    try:
+        session.request = _request_with_default_timeout
+    except Exception:
+        pass
+
+
+def _close_client_session(client) -> None:
+    """Best-effort close of an adapter-owned alpaca-py requests.Session."""
+    if client is None:
+        return
+    session = getattr(client, "_session", None)
+    close_fn = getattr(session, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
+
+
+def _is_transient_transport_error(exc: BaseException) -> bool:
+    """Return True for transient TLS/EOF/timeout/connection drops safe to retry on read-only data calls."""
     transient_markers = (
         "ssleoferror",
         "unexpected_eof_while_reading",
@@ -41,6 +94,8 @@ def _is_transient_option_transport_error(exc: BaseException) -> bool:
         "connection aborted",
         "connection reset by peer",
         "broken pipe",
+        "read timed out",
+        "connect timed out",
     )
     permanent_tls_markers = (
         "certificate verify failed",
@@ -99,6 +154,9 @@ def _is_transient_option_transport_error(exc: BaseException) -> bool:
         if any(marker in msg for marker in transient_markers):
             return True
     return False
+
+
+_is_transient_option_transport_error = _is_transient_transport_error
 
 
 def _shared_alpaca_bars(client, request, method):
@@ -380,57 +438,176 @@ class AlpacaData(DataSource):
             # Re-raise the original exception for other errors
             raise e
 
+    _CLIENT_SLOTS = {
+        "stock": (0, "_stock_client"),
+        "crypto": (1, "_crypto_client"),
+        "option": (2, "_option_client"),
+    }
+
+    def _has_injected_client(self, client_kind: str) -> bool:
+        slot_idx, _ = self._CLIENT_SLOTS[client_kind]
+        provided_clients = getattr(self, "_provided_clients", None)
+        return (
+            isinstance(provided_clients, tuple)
+            and len(provided_clients) > slot_idx
+            and provided_clients[slot_idx] is not None
+        )
+
+    def _use_worker_thread_client(self, client_kind: str) -> bool:
+        if self._has_injected_client(client_kind):
+            return False
+        owner_tid = getattr(self, "_client_owner_thread_id", None)
+        if owner_tid is None or threading.get_ident() == owner_tid:
+            return False
+        _, attr_name = self._CLIENT_SLOTS[client_kind]
+        owner_client = getattr(self, attr_name, None)
+        adapter_created = getattr(self, "_adapter_created_clients", None)
+        # Respect caller/test monkeypatches assigned directly to self._<kind>_client.
+        if owner_client is not None and (
+            not isinstance(adapter_created, dict) or adapter_created.get(client_kind) is not owner_client
+        ):
+            return False
+        return True
+
+    def _get_or_create_client(self, client_kind: str, create_fn):
+        _, attr_name = self._CLIENT_SLOTS[client_kind]
+        if self._use_worker_thread_client(client_kind):
+            local_store = getattr(self, "_thread_local_clients", None)
+            if local_store is None:
+                local_store = threading.local()
+                self._thread_local_clients = local_store
+            cache = getattr(local_store, "clients", None)
+            if cache is None:
+                cache = {}
+                local_store.clients = cache
+            generation = getattr(self, "_client_generation", 0)
+            entry = cache.get(client_kind)
+            if entry is not None and entry[0] == generation and entry[1] is not None:
+                return entry[1]
+            if entry is not None and entry[1] is not None:
+                _close_client_session(entry[1])
+            client = create_fn()
+            _apply_default_http_timeout(client)
+            cache[client_kind] = (generation, client)
+            return client
+
+        client = getattr(self, attr_name, None)
+        if client is None:
+            client = create_fn()
+            _apply_default_http_timeout(client)
+            setattr(self, attr_name, client)
+            adapter_created = getattr(self, "_adapter_created_clients", None)
+            if not isinstance(adapter_created, dict):
+                adapter_created = {}
+                self._adapter_created_clients = adapter_created
+            adapter_created[client_kind] = client
+        return client
+
+    def _reset_adapter_client(self, client_kind: str) -> None:
+        if self._has_injected_client(client_kind):
+            return
+        if self._use_worker_thread_client(client_kind):
+            local_store = getattr(self, "_thread_local_clients", None)
+            cache = getattr(local_store, "clients", None) if local_store is not None else None
+            if isinstance(cache, dict):
+                entry = cache.pop(client_kind, None)
+                if entry is not None:
+                    _close_client_session(entry[1])
+            return
+        _, attr_name = self._CLIENT_SLOTS[client_kind]
+        old_client = getattr(self, attr_name, None)
+        adapter_created = getattr(self, "_adapter_created_clients", None)
+        if old_client is not None and (
+            not isinstance(adapter_created, dict) or adapter_created.get(client_kind) is not old_client
+        ):
+            return
+        _close_client_session(old_client)
+        setattr(self, attr_name, None)
+        if isinstance(adapter_created, dict):
+            adapter_created.pop(client_kind, None)
+
+    def _clear_adapter_clients_for_reauth(self) -> None:
+        adapter_created = getattr(self, "_adapter_created_clients", None)
+        if isinstance(adapter_created, dict):
+            for client in list(adapter_created.values()):
+                _close_client_session(client)
+            adapter_created.clear()
+        self._stock_client, self._crypto_client, self._option_client = self._provided_clients
+        self._client_generation = getattr(self, "_client_generation", 0) + 1
+
     def _get_stock_client(self):
-        """Lazily initialize and return the stock client."""
-        if self._stock_client is None:
-            try:
+        """Lazily initialize and return the stock client (thread-isolated on worker threads)."""
+        try:
+            def _build_stock_client():
                 client_cls = StockHistoricalDataClient
                 if client_cls is None:
                     from alpaca.data.historical import StockHistoricalDataClient as client_cls
-
                 if self.oauth_token:
-                    self._stock_client = client_cls(oauth_token=self.oauth_token)
-                else:
-                    self._stock_client = client_cls(self.api_key, self.api_secret)
-            except Exception as e:
-                # Check if this is specifically an authentication error
-                error_message = str(e).lower()
-                if any(auth_keyword in error_message for auth_keyword in [
-                    "unauthorized", "401", "403", "invalid credentials", 
-                    "authentication failed", "invalid api key", "invalid token"
-                ]):
-                    self._handle_auth_error(e, "stock client initialization")
-                else:
-                    # For other errors, log and re-raise without marking as auth failed
-                    logger.warning(f"Error initializing stock client (will retry): {e}")
-                    raise e
-        return self._stock_client
+                    return client_cls(oauth_token=self.oauth_token)
+                return client_cls(self.api_key, self.api_secret)
+
+            return self._get_or_create_client("stock", _build_stock_client)
+        except Exception as e:
+            error_message = str(e).lower()
+            if any(auth_keyword in error_message for auth_keyword in [
+                "unauthorized", "401", "403", "invalid credentials",
+                "authentication failed", "invalid api key", "invalid token"
+            ]):
+                self._handle_auth_error(e, "stock client initialization")
+            else:
+                logger.warning(f"Error initializing stock client (will retry): {e}")
+                raise e
 
     def _get_crypto_client(self):
-        """Lazily initialize and return the crypto client."""
-        if self._crypto_client is None:
-            try:
+        """Lazily initialize and return the crypto client (thread-isolated on worker threads)."""
+        try:
+            def _build_crypto_client():
                 client_cls = CryptoHistoricalDataClient
                 if client_cls is None:
                     from alpaca.data.historical import CryptoHistoricalDataClient as client_cls
-
                 if self.oauth_token:
-                    self._crypto_client = client_cls(oauth_token=self.oauth_token)
-                else:
-                    self._crypto_client = client_cls(self.api_key, self.api_secret)
-            except Exception as e:
-                # Check if this is specifically an authentication error
-                error_message = str(e).lower()
-                if any(auth_keyword in error_message for auth_keyword in [
-                    "unauthorized", "401", "403", "invalid credentials", 
-                    "authentication failed", "invalid api key", "invalid token"
-                ]):
-                    self._handle_auth_error(e, "crypto client initialization")
-                else:
-                    # For other errors, log and re-raise without marking as auth failed
-                    logger.warning(f"Error initializing crypto client (will retry): {e}")
-                    raise e
-        return self._crypto_client
+                    return client_cls(oauth_token=self.oauth_token)
+                return client_cls(self.api_key, self.api_secret)
+
+            return self._get_or_create_client("crypto", _build_crypto_client)
+        except Exception as e:
+            error_message = str(e).lower()
+            if any(auth_keyword in error_message for auth_keyword in [
+                "unauthorized", "401", "403", "invalid credentials",
+                "authentication failed", "invalid api key", "invalid token"
+            ]):
+                self._handle_auth_error(e, "crypto client initialization")
+            else:
+                logger.warning(f"Error initializing crypto client (will retry): {e}")
+                raise e
+
+    def _call_client_with_retry(
+        self,
+        client_kind: str,
+        operation_name: str,
+        call_fn,
+        *,
+        max_attempts: int = 3,
+        base_delay: float = 0.25,
+        reset_client: bool = True,
+    ):
+        """Retry read-only Alpaca market-data calls on transient TLS/timeout/connection EOF errors."""
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return call_fn()
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_attempts or not _is_transient_transport_error(exc):
+                    raise
+                logger.warning(
+                    f"Transient Alpaca {client_kind} transport error during {operation_name} "
+                    f"(attempt {attempt}/{max_attempts}); resetting client and retrying: {exc}"
+                )
+                if reset_client:
+                    self._reset_adapter_client(client_kind)
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+        raise last_exc  # pragma: no cover
 
     def _call_option_client_with_retry(
         self,
@@ -442,55 +619,37 @@ class AlpacaData(DataSource):
         reset_client: bool = True,
     ):
         """Retry read-only Alpaca option snapshot/chain calls on transient TLS/connection EOF errors."""
-        last_exc: Exception | None = None
-        for attempt in range(1, max_attempts + 1):
-            try:
-                return call_fn()
-            except Exception as exc:
-                last_exc = exc
-                if attempt >= max_attempts or not _is_transient_option_transport_error(exc):
-                    raise
-                logger.warning(
-                    f"Transient Alpaca option transport error during {operation_name} "
-                    f"(attempt {attempt}/{max_attempts}); resetting client and retrying: {exc}"
-                )
-                provided_clients = getattr(self, "_provided_clients", None)
-                has_injected_option_client = (
-                    isinstance(provided_clients, tuple)
-                    and len(provided_clients) >= 3
-                    and provided_clients[2] is not None
-                )
-                if reset_client and not has_injected_option_client:
-                    self._option_client = None
-                time.sleep(base_delay * (2 ** (attempt - 1)))
-        raise last_exc  # pragma: no cover
+        return self._call_client_with_retry(
+            "option",
+            operation_name,
+            call_fn,
+            max_attempts=max_attempts,
+            base_delay=base_delay,
+            reset_client=reset_client,
+        )
 
     def _get_option_client(self):
-        """Lazily initialize and return the option client."""
-        if self._option_client is None:
-            try:
+        """Lazily initialize and return the option client (thread-isolated on worker threads)."""
+        try:
+            def _build_option_client():
                 client_cls = OptionHistoricalDataClient
                 if client_cls is None:
                     from alpaca.data.historical import OptionHistoricalDataClient as client_cls
-
                 if self.oauth_token:
-                    self._option_client = client_cls(oauth_token=self.oauth_token)
-                else:
-                    self._option_client = client_cls(self.api_key, self.api_secret)
-            except Exception as e:
-                # Log the actual error without going through auth error handler immediately
-                logger.error(f"Error initializing option client: {e}")
-                # Only call auth error handler for actual auth errors
-                error_message = str(e).lower()
-                if any(auth_keyword in error_message for auth_keyword in [
-                    "unauthorized", "401", "403", "invalid credentials", 
-                    "authentication failed", "invalid api key", "invalid token"
-                ]):
-                    self._handle_auth_error(e, "option client initialization")
-                else:
-                    # For other errors, just re-raise so the actual error is visible
-                    raise e
-        return self._option_client
+                    return client_cls(oauth_token=self.oauth_token)
+                return client_cls(self.api_key, self.api_secret)
+
+            return self._get_or_create_client("option", _build_option_client)
+        except Exception as e:
+            logger.error(f"Error initializing option client: {e}")
+            error_message = str(e).lower()
+            if any(auth_keyword in error_message for auth_keyword in [
+                "unauthorized", "401", "403", "invalid credentials",
+                "authentication failed", "invalid api key", "invalid token"
+            ]):
+                self._handle_auth_error(e, "option client initialization")
+            else:
+                raise e
 
     def __init__(
             self,
@@ -568,6 +727,10 @@ class AlpacaData(DataSource):
             configured_client(option_client, "OPTION_CLIENT"),
         )
         self._stock_client, self._crypto_client, self._option_client = self._provided_clients
+        self._client_owner_thread_id = threading.get_ident()
+        self._thread_local_clients = threading.local()
+        self._client_generation = 0
+        self._adapter_created_clients = {}
 
         # Initialize authentication credentials
         self.api_key = None
@@ -626,7 +789,7 @@ class AlpacaData(DataSource):
         This allows the data source to retry authentication after a failure.
         """
         self._auth_failed = False
-        self._stock_client, self._crypto_client, self._option_client = self._provided_clients
+        self._clear_adapter_clients_for_reauth()
         logger.info("Authentication failure state has been reset - will retry API calls")
 
     def _sanitize_base_and_quote_asset(self, base_asset, quote_asset) -> tuple[Asset, Asset]:
@@ -717,7 +880,7 @@ class AlpacaData(DataSource):
             # Instead of immediately failing, reset the flag and let the actual error show
             self._auth_failed = False
             # Recreate adapter-owned clients; retain caller-owned authentication.
-            self._stock_client, self._crypto_client, self._option_client = self._provided_clients
+            self._clear_adapter_clients_for_reauth()
 
         try:
             # Use OptionChainRequest with underlying_symbol for stock assets
@@ -1082,7 +1245,6 @@ class AlpacaData(DataSource):
 
         # Stocks batching
         if stock_assets:
-            client = self._get_stock_client()
             for chunk in _chunks(stock_assets, chunk_size):
                 syms = [a.symbol for a in chunk]
                 params = StockBarsRequest(
@@ -1093,7 +1255,11 @@ class AlpacaData(DataSource):
                     adjustment=adjustment,
                 )
                 try:
-                    barset = _shared_alpaca_bars(client, params, client.get_stock_bars)
+                    def _fetch_stock_chunk(req=params):
+                        current_client = self._get_stock_client()
+                        return _shared_alpaca_bars(current_client, req, current_client.get_stock_bars)
+
+                    barset = self._call_client_with_retry("stock", "get_stock_bars", _fetch_stock_chunk)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -1133,7 +1299,6 @@ class AlpacaData(DataSource):
 
         # Options batching
         if option_assets:
-            client = self._get_option_client()
             for chunk in _chunks(option_assets, chunk_size):
                 syms = [_option_symbol(a) for a in chunk]
                 params = OptionBarsRequest(
@@ -1143,7 +1308,11 @@ class AlpacaData(DataSource):
                     end=end_dt,
                 )
                 try:
-                    barset = _shared_alpaca_bars(client, params, client.get_option_bars)
+                    def _fetch_option_chunk(req=params):
+                        current_client = self._get_option_client()
+                        return _shared_alpaca_bars(current_client, req, current_client.get_option_bars)
+
+                    barset = self._call_client_with_retry("option", "get_option_bars", _fetch_option_chunk)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -1182,7 +1351,6 @@ class AlpacaData(DataSource):
 
         # Crypto batching (requires quote asset formatting BASE/QUOTE)
         if crypto_assets:
-            client = self._get_crypto_client()
             for chunk in _chunks(crypto_assets, chunk_size):
                 syms = []
                 asset_map = {}
@@ -1199,7 +1367,11 @@ class AlpacaData(DataSource):
                     end=end_dt,
                 )
                 try:
-                    barset = _shared_alpaca_bars(client, params, client.get_crypto_bars)
+                    def _fetch_crypto_chunk(req=params):
+                        current_client = self._get_crypto_client()
+                        return _shared_alpaca_bars(current_client, req, current_client.get_crypto_bars)
+
+                    barset = self._call_client_with_retry("crypto", "get_crypto_bars", _fetch_crypto_chunk)
                     df_multi = getattr(barset, 'df', None)
                     if df_multi is None:
                         continue
@@ -1327,7 +1499,6 @@ class AlpacaData(DataSource):
         try:
             if asset.asset_type == Asset.AssetType.CRYPTO:
                 symbol = f"{asset.symbol}/{quote.symbol}"
-                client = self._get_crypto_client()
 
                 # noinspection PyArgumentList
                 params = CryptoBarsRequest(
@@ -1336,13 +1507,17 @@ class AlpacaData(DataSource):
                     start=start_dt,
                     end=end_dt,
                 )
-                barset = _shared_alpaca_bars(client, params, client.get_crypto_bars)
+
+                def _fetch_crypto_bars():
+                    current_client = self._get_crypto_client()
+                    return _shared_alpaca_bars(current_client, params, current_client.get_crypto_bars)
+
+                barset = self._call_client_with_retry("crypto", "get_crypto_bars", _fetch_crypto_bars)
 
             elif asset.asset_type == Asset.AssetType.OPTION:
                 strike_formatted = f"{asset.strike:08.3f}".replace('.', '').rjust(8, '0')
                 date = asset.expiration.strftime("%y%m%d")
                 symbol = f"{index_option_root(asset.symbol, asset.expiration)}{date}{asset.right[0]}{strike_formatted}"
-                client = self._get_option_client()
 
                 # noinspection PyArgumentList
                 params = OptionBarsRequest(
@@ -1351,11 +1526,15 @@ class AlpacaData(DataSource):
                     start=start_dt,
                     end=end_dt,
                 )
-                barset = _shared_alpaca_bars(client, params, client.get_option_bars)
+
+                def _fetch_option_bars():
+                    current_client = self._get_option_client()
+                    return _shared_alpaca_bars(current_client, params, current_client.get_option_bars)
+
+                barset = self._call_client_with_retry("option", "get_option_bars", _fetch_option_bars)
 
             else:  # Stock/ETF
                 symbol = asset.symbol
-                client = self._get_stock_client()
 
                 # noinspection PyArgumentList
                 params = StockBarsRequest(
@@ -1365,7 +1544,12 @@ class AlpacaData(DataSource):
                     end=end_dt,
                     adjustment=Adjustment.ALL if self._auto_adjust else Adjustment.RAW
                 )
-                barset = _shared_alpaca_bars(client, params, client.get_stock_bars)
+
+                def _fetch_stock_bars():
+                    current_client = self._get_stock_client()
+                    return _shared_alpaca_bars(current_client, params, current_client.get_stock_bars)
+
+                barset = self._call_client_with_retry("stock", "get_stock_bars", _fetch_stock_bars)
 
             df = barset.df
 
@@ -1435,15 +1619,18 @@ class AlpacaData(DataSource):
             # Instead of immediately failing, reset the flag and let the actual error show
             self._auth_failed = False
             # Recreate adapter-owned clients; retain caller-owned authentication.
-            self._stock_client, self._crypto_client, self._option_client = self._provided_clients
+            self._clear_adapter_clients_for_reauth()
 
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
         if asset.asset_type == Asset.AssetType.CRYPTO:
             symbol = f"{asset.symbol}/{quote.symbol if quote else 'USD'}"
-            client = self._get_crypto_client()
             from alpaca.data.requests import CryptoLatestQuoteRequest
             req = CryptoLatestQuoteRequest(symbol_or_symbols=symbol)
-            result = client.get_crypto_latest_quote(req)
+            result = self._call_client_with_retry(
+                "crypto",
+                "get_crypto_latest_quote",
+                lambda: self._get_crypto_client().get_crypto_latest_quote(req),
+            )
             q = result[list(result.keys())[0]]
 
             # Calculate mid price if both bid and ask are available
@@ -1467,18 +1654,24 @@ class AlpacaData(DataSource):
             # Note: Alpaca only supports "market" and "limit" as valid order types for multi-leg orders.
             # If you pass "credit" or "debit" as the type, Alpaca will return an "invalid order type" error.
             symbol = self._latest_quote_option_symbol(asset)
-            client = self._get_option_client()
             from alpaca.data.requests import OptionLatestQuoteRequest
             req = OptionLatestQuoteRequest(symbol_or_symbols=symbol)
-            trade = client.get_option_latest_quote(req)
+            trade = self._call_client_with_retry(
+                "option",
+                "get_option_latest_quote",
+                lambda: self._get_option_client().get_option_latest_quote(req),
+            )
             return self._option_latest_quote(asset, symbol, trade[symbol])
         else:
             # Stocks
             symbol = asset.symbol
-            client = self._get_stock_client()
             from alpaca.data.requests import StockLatestQuoteRequest
             req = StockLatestQuoteRequest(symbol_or_symbols=symbol)
-            q = client.get_stock_latest_quote(req)[symbol]
+            q = self._call_client_with_retry(
+                "stock",
+                "get_stock_latest_quote",
+                lambda: self._get_stock_client().get_stock_latest_quote(req),
+            )[symbol]
 
             # Calculate mid price if both bid and ask are available
             last_price = None
@@ -1543,13 +1736,17 @@ class AlpacaData(DataSource):
         if options:
             from alpaca.data.requests import OptionLatestQuoteRequest
 
-            client = self._get_option_client()
             symbols = {a: self._latest_quote_option_symbol(a) for a in options}
             step = self.LATEST_QUOTE_SYMBOLS_PER_REQUEST
             for offset in range(0, len(options), step):
                 batch = options[offset:offset + step]
                 wanted = list(dict.fromkeys(symbols[a] for a in batch))
-                response = client.get_option_latest_quote(OptionLatestQuoteRequest(symbol_or_symbols=wanted))
+                req = OptionLatestQuoteRequest(symbol_or_symbols=wanted)
+                response = self._call_client_with_retry(
+                    "option",
+                    "get_option_latest_quote",
+                    lambda r=req: self._get_option_client().get_option_latest_quote(r),
+                )
                 for a in batch:
                     t = response.get(symbols[a])
                     result[a] = self._option_latest_quote(a, symbols[a], t) if t is not None else None
@@ -1586,7 +1783,11 @@ class AlpacaData(DataSource):
                 client = client_cls(oauth_token=self.oauth_token)
             else:
                 client = client_cls(self.api_key, self.api_secret)
-            return client.get_option_snapshot(request)
+            _apply_default_http_timeout(client)
+            try:
+                return client.get_option_snapshot(request)
+            finally:
+                _close_client_session(client)
 
         try:
             snapshots = self._call_option_client_with_retry(

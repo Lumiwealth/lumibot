@@ -1,9 +1,10 @@
 # Changelog
 
-## 4.6.138 - Unreleased
+## 4.6.138 - 2026-12-21
 
 ### Fixed
 - **Tearsheet HTML Two-Decimal Total Return (`create_tearsheet`, `lumibot/tools/indicators.py`):** Refine QuantStats's whole-percent rounded `Total Return` (`"40%"` / `"2%"`) to two decimals (`"39.93%"` / `"1.67%"`) inside `tearsheet.html` (both the summary KPI tile and the metrics table row) using `_total_return_with_two_decimals`, keeping `tearsheet.html`, `tearsheet.csv`, and `tearsheet_metrics.json` in exact agreement.
+- **Alpaca Stock/Option/Crypto Quote & Bars Transient SSL/Timeout Retry, Default HTTP Timeout, and Thread-Isolated Sessions (`AlpacaData`):** Extend bounded transient TLS/EOF/timeout retry (`SSLEOFError`, `UNEXPECTED_EOF_WHILE_READING`, `ReadTimeout`, `ConnectionError`, `RemoteDisconnected`) across all read-only Alpaca market-data paths (`get_quote()` for stocks, options, and crypto, `get_quotes()` batch options, `get_bars()`, `get_historical_prices()`, `get_chains()`, `get_chain_full_info()`, and `query_greeks()`) while failing fast on auth errors, `InvalidBars`, and permanent TLS certificate errors; apply a default `(10.0, 30.0)` HTTP timeout on adapter-owned `alpaca-py` sessions so half-open sockets do not stall indefinitely; and isolate adapter-owned sessions per worker thread with clean session closure on retry/reauth while preserving caller-injected clients.
 
 ## 4.6.137 - 2026-12-21
 

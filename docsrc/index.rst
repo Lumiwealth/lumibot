@@ -140,6 +140,20 @@ on its first iteration and holds them. Save it as ``my_strategy.py``:
 See :doc:`getting_started` for setup and :doc:`examples` for indicators,
 options and other Python strategies.
 
+Recommended market data providers
+---------------------------------
+
+Yahoo Finance is great for free daily stock tests. When you need minute-level history, options chains, fundamentals, or global equity data:
+
+* **#1 Historical Options, Stocks & Indexes (Native LumiBot Data Source):** :doc:`ThetaData <backtesting.thetadata>` plugs directly into LumiBot (``BACKTESTING_DATA_SOURCE=thetadata``). Sign up at `thetadata.net <https://www.thetadata.net/>`_ and use promo code ``BotSpot10`` for **10% off your first order**.
+* **Stocks & Options REST API:** `MarketData.app <https://www.marketdata.app/marketdata/aff/go/o0f-tYtAu-BbwA>`_ provides fast stocks, options chains, and candle endpoints over HTTPS with zero desktop gateway required.
+* **Fundamentals, Earnings & SEC Filings API:** `Financial Modeling Prep (FMP) <https://site.financialmodelingprep.com/>`_ covers financial statements, SEC filings, earnings calendars, and stock screeners.
+* **Global Equities & Fundamentals REST API:** `EODHD APIs <https://eodhd.com?via=lumibot>`_ covers 60+ global exchanges, ETFs, splits, dividends, and fundamentals.
+
+Compare all providers at `botspot.trade/data-providers <https://botspot.trade/data-providers>`_. **Run a broker, data feed, or AI API?** `Apply to become a partner in 30 seconds <https://botspot.trade/partners/apply>`_ (no GitHub PR required).
+
+*Disclosure: Lumiwealth may earn a referral commission when you sign up through partner links or promo codes such as* ``BotSpot10`` *, at no extra cost to you.*
+
 .. _connect-your-ai-assistant:
 .. _strategy-botspot-research:
 
@@ -257,6 +271,7 @@ Table of Contents
    AI Examples <agents_examples>
    Backtest, Paper, or Live <strategy_run_modes>
    For Coding Agents <agent_start_here>
+   Become a Partner <partner_connectors>
 
 .. toctree::
    :maxdepth: 1
@@ -317,7 +332,6 @@ Table of Contents
    :caption: Community and learning
 
    Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=free_challenge>
-   Add Your Broker or Data Source <partner_connectors>
    Partnerships and Sponsorship <PARTNERSHIPS>
    Migrate from Backtrader <MIGRATING_FROM_BACKTRADER>
    GitHub <https://github.com/Lumiwealth/lumibot>

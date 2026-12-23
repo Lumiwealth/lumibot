@@ -14,7 +14,7 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Deploy on BotSpot Cloud:** [24/7 Managed Hosting](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **BotSpot MCP:** [Claude, Codex & Antigravity](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Deploy on BotSpot Cloud:** [24/7 Managed Hosting](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **BotSpot MCP:** [Claude, Codex & Antigravity](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Become a Partner:** [Add Your Broker or Data Feed](https://botspot.trade/partners/apply)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -197,11 +197,14 @@ python my_strategy.py
 
 ### Recommended Market Data Providers
 
-Yahoo Finance is great for free daily stock tests. When you need minute-level history, options chains, or global equity data:
+Yahoo Finance is great for free daily stock tests. When you need minute-level history, options chains, fundamentals, or global equity data:
 
-- **Historical Options, Stocks & Indexes (Native LumiBot Data Source):** [ThetaData](https://www.thetadata.net/) plugs directly into LumiBot (`BACKTESTING_DATA_SOURCE=thetadata`). Use promo code **`BotSpot10`** at checkout for **10% off your first order**. (Note: ThetaData's [coverage FAQ](https://www.thetadata.net/faq) currently excludes CME futures; use Interactive Brokers or Databento for futures.)
-- **Stocks & Options REST API:** [MarketData.app](https://www.marketdata.app/marketdata/aff/go/o0f-tYtAu-BbwA) provides fast stocks, options chains, and candle endpoints you can query from Python strategies.
-- **Global End-of-Day, Intraday & Fundamentals REST API:** [EODHD APIs](https://eodhd.com?via=lumibot) covers global equities, ETFs, and fundamentals over REST.
+- **#1 Historical Options, Stocks & Indexes (Native LumiBot Data Source):** [ThetaData](https://www.thetadata.net/) plugs directly into LumiBot (`BACKTESTING_DATA_SOURCE=thetadata`). Use promo code **`BotSpot10`** at checkout for **10% off your first order**. (Note: ThetaData's [coverage FAQ](https://www.thetadata.net/faq) currently excludes CME futures; use Interactive Brokers or Databento for futures.)
+- **Stocks & Options REST API:** [MarketData.app](https://www.marketdata.app/marketdata/aff/go/o0f-tYtAu-BbwA) provides fast stocks, options chains, and candle endpoints with zero desktop gateway required.
+- **Fundamentals, Earnings & SEC Filings API:** [Financial Modeling Prep (FMP)](https://site.financialmodelingprep.com/) delivers clean JSON endpoints for financial statements, earnings calendars, analyst estimates, and stock screeners.
+- **Global End-of-Day, Intraday & Fundamentals REST API:** [EODHD APIs](https://eodhd.com?via=lumibot) covers 60+ global equity exchanges, ETFs, splits, dividends, and fundamentals over REST.
+
+Compare all data providers at [botspot.trade/data-providers](https://botspot.trade/data-providers). **Run a broker, data API, or AI tool?** [Apply to become a partner in 30 seconds](https://botspot.trade/partners/apply) (no pull request required).
 
 *Disclosure: LumiWealth may earn a referral commission when you sign up through partner links or promo codes such as `BotSpot10`, at no extra cost to you.*
 
@@ -341,6 +344,7 @@ For full setup guides, broker tutorials, AI-agent docs, examples, and deployment
 - [Compare frameworks](https://lumibot.lumiwealth.com/ai_trading_project_comparison.html) and [migrate from Backtrader](docsrc/MIGRATING_FROM_BACKTRADER.rst)
 - [CLI setup](https://lumibot.lumiwealth.com/cli.html), including `lumibot demo` and `lumibot init`
 - [Run locally or deploy 24/7](https://lumibot.lumiwealth.com/deployment.html) and [cash accounting](https://lumibot.lumiwealth.com/cash_accounting.html)
+- **Become a partner:** [Add your broker, data API, or AI tool in 30 seconds](https://botspot.trade/partners/apply) (no PR required) or see our [Partner Guide](https://lumibot.lumiwealth.com/partner_connectors.html)
 
 <p align="center">
   <strong>🌐 Community</strong><br><br>
@@ -409,7 +413,7 @@ LumiBot is open-source software provided for educational and software tooling pu
 
 Trading involves substantial risk of loss, including the possibility of losses greater than your initial investment, and software bugs or market disruptions can lead to rapid financial losses. Backtested and historical results are hypothetical (`17 CFR 4.41`) and do not guarantee future performance. Use this software at your own risk. You are solely responsible for your trading decisions and for compliance with all applicable laws and regulations. Full [Terms of Service, Official Competition Rules, and Risk Disclosures](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=readme_disclaimer_terms).
 
-Affiliate disclosure: some provider links or promo codes, including ThetaData (`BotSpot10`), MarketData.app, and EODHD, may earn a referral commission that supports continued LumiBot development at no extra cost to you.
+Affiliate disclosure: some provider links or promo codes, including ThetaData (`BotSpot10`), MarketData.app, Financial Modeling Prep (FMP), and EODHD, may earn a referral commission that supports continued LumiBot development at no extra cost to you.
 
 ## License
 

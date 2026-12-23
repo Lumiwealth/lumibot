@@ -42,8 +42,12 @@ def test_thetadata_docs_preserve_partner_callout_and_omit_legacy_warning():
 def test_partner_connectors_guide_exists_and_is_linked():
     guide = (ROOT / "docsrc" / "partner_connectors.rst").read_text(encoding="utf-8")
     assert "extras_require" in guide
+    assert "no github pr required" in guide.lower()
     urls = _extract_parsed_rst_urls(guide)
-    assert any(u.scheme == "https" and u.hostname == "botspot.trade" and u.path == "/contact" for u in urls)
+    assert any(
+        u.scheme == "https" and u.hostname == "botspot.trade" and u.path == "/partners/apply"
+        for u in urls
+    )
     assert "partner_connectors" in (ROOT / "docsrc" / "index.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "brokers.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "PARTNERSHIPS.rst").read_text(encoding="utf-8")

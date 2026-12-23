@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "119038edbcdc45f48ed8cb6b1677cc0dcf0f6408c4efa32c6182e03e46b8c924",
+    "candidate_runtime_fingerprint": "25baea719349d287ace431a272a5c59d4fc41ec3cde5804325745e5e7771b268",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.140 AlpacaData.query_greeks injected-client authentication fix (Dec 22 2026): AlpacaData.query_greeks now reuses self._get_option_client() inside self._call_option_client_with_retry() instead of constructing a raw OptionHistoricalDataClient(self.api_key, self.api_secret), fixing ValueError('You must supply a method of authentication') when caller-injected option clients (such as managed paper accounts without direct API keys) call query_greeks(). Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures with analyze_backtest=False; none invoke AlpacaData.query_greeks(), and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic Alpaca client injection, SSL retry, auth, and full non-apitest Alpaca test suite (400 passed, 0 failed; $0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.141 docs and partner onboarding update (Dec 23 2026): only setup.py version metadata (4.6.140 -> 4.6.141), documentation, README checksums, CHANGELOG, and partner docs unit tests changed; zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract code changed. Verified by deterministic docs, SEO, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

@@ -12,7 +12,7 @@ ThetaData Options and Stock Backtesting with LumiBot
 
 .. tip::
 
-   **Native LumiBot Options & Stocks Data Partner:** `ThetaData <https://www.thetadata.net/>`_ plugs directly into LumiBot via ``ThetaDataBacktesting`` or ``BACKTESTING_DATA_SOURCE=thetadata`` for historical stocks, options, and index backtesting. Use promo code **``BotSpot10``** at checkout for **10% off your first order** *(affiliate disclosure: Lumiwealth may earn a referral commission at no extra cost to you)*. For CME futures, pair with :doc:`Interactive Brokers <backtesting.ibkr>` or :doc:`Databento <backtesting.databento>`.
+   **Native LumiBot Options & Stocks Data Partner:** `ThetaData <https://www.thetadata.net/>`_ plugs directly into LumiBot via ``ThetaDataBacktesting`` or ``BACKTESTING_DATA_SOURCE=thetadata`` for historical stocks, options, and index backtesting. Use promo code ``BotSpot10`` at checkout for **10% off your first order** *(affiliate disclosure: Lumiwealth may earn a referral commission at no extra cost to you)*. For CME futures, pair with :doc:`Interactive Brokers <backtesting.ibkr>` or :doc:`Databento <backtesting.databento>`.
 
 ThetaData backtester allows for flexible and robust backtesting. It uses the thetadata API to fetch pricing data for stocks, options, forex, and cryptocurrencies. This backtester simplifies the process of getting pricing data; simply use the thetadata DataSource and it will automatically fetch pricing data when you call `get_last_price()` or `get_historical_prices()`.
 
@@ -150,7 +150,7 @@ Here's the full code (with explicit dates):
 
 .. tip::
 
-   New to ThetaData? Sign up at `thetadata.net <https://www.thetadata.net/>`_ and enter promo code **``BotSpot10``** at checkout for **10% off your first order** (affiliate code). You can also combine providers in a single backtest, such as :doc:`Polygon <backtesting.polygon>` or :doc:`Alpaca <backtesting.alpaca>` for equities alongside ThetaData for historical options chains.
+   New to ThetaData? Sign up at `thetadata.net <https://www.thetadata.net/>`_ and enter promo code ``BotSpot10`` at checkout for **10% off your first order** (affiliate code). You can also combine providers in a single backtest, such as :doc:`Polygon <backtesting.polygon>` or :doc:`Alpaca <backtesting.alpaca>` for equities alongside ThetaData for historical options chains.
 
 Optional: Environment Variables
 -------------------------------
@@ -212,7 +212,7 @@ Frequently asked questions
 Is there a ThetaData promo code for LumiBot users?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use promo code **``BotSpot10``** at `thetadata.net <https://www.thetadata.net/>`__ for **10% off your first order** *(affiliate disclosure: Lumiwealth may earn a referral commission at no extra cost to you)*. For CME futures or additional multi-asset feeds, you can also pair ThetaData with :doc:`Interactive Brokers <backtesting.ibkr>`, :doc:`Databento <backtesting.databento>`, :doc:`Alpaca <backtesting.alpaca>`, or :doc:`Polygon <backtesting.polygon>`.
+Yes. Use promo code ``BotSpot10`` at `thetadata.net <https://www.thetadata.net/>`__ for **10% off your first order** *(affiliate disclosure: Lumiwealth may earn a referral commission at no extra cost to you)*. For CME futures or additional multi-asset feeds, you can also pair ThetaData with :doc:`Interactive Brokers <backtesting.ibkr>`, :doc:`Databento <backtesting.databento>`, :doc:`Alpaca <backtesting.alpaca>`, or :doc:`Polygon <backtesting.polygon>`.
 
 Does ThetaData have a free plan?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

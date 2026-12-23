@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6.141 - 2026-12-23
+
+### Changed
+- **Zero-Friction Partner Onboarding & Market Data Placement (`README.md`, `docsrc/index.rst`, `docsrc/partner_connectors.rst`, `docsrc/PARTNERSHIPS.rst`, `docsrc/backtesting.thetadata.rst`):** Promoted **Become a Partner** to top-level navigation across LumiBot docs and GitHub README linking directly to the 30-second zero-CAPTCHA form at `https://botspot.trade/partners/apply` (no GitHub PR required), added a prominent **Recommended Market Data Providers** section below the Python quickstart (#1 ThetaData `BotSpot10`, MarketData.app, FMP, and EODHD), fixed `BotSpot10` RST backtick formatting on the ThetaData docs page, and synced all 8 localized README entry-source checksums.
+
 ## 4.6.140 - 2026-12-22
 
 ### Fixed

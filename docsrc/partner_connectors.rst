@@ -1,19 +1,34 @@
-:seo_title: Add Your Broker, Data Source, or AI Provider to LumiBot
+:seo_title: Become a LumiBot & BotSpot Partner (Brokers, Data Feeds & AI APIs)
 
 .. _partner_connectors:
 
-Add Your Broker, Data Source, or AI Provider to LumiBot
-=======================================================
+Become a LumiBot & BotSpot Partner
+==================================
 
 .. meta::
-   :description: How brokers, market data providers, and AI vendors can integrate with LumiBot via an opt-in pull request and join the LumiBot and BotSpot partner directory.
+   :description: List your broker, market data API, or AI provider across LumiBot (21,400+ monthly installs) and BotSpot in 30 seconds. No GitHub pull request required.
 
-LumiBot welcomes integrations from **trading brokers, crypto exchanges, market and macro data providers, and AI model vendors**. Every connector added to LumiBot makes it easier for `21,400+` monthly Python installers and BotSpot traders to connect their strategies to your platform.
+LumiBot welcomes **trading brokers, crypto exchanges, market and macro data providers, and AI model vendors**. Joining takes 30 seconds and puts your platform in front of **21,400+ monthly Python installers** and BotSpot traders.
 
-How to Submit a Connector Pull Request
---------------------------------------
+Apply in 30 Seconds (No GitHub PR Required)
+-------------------------------------------
 
-We keep LumiBot fast, safe, and lightweight for core users by making third-party connectors **opt-in**:
+.. tip::
+
+   **Fastest way to join:** Submit the 30-second partner form at `botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_ (no CAPTCHA and no GitHub PR required).
+
+1. **Submit the 30-second form:** Share your company name, website, API docs, and preferred referral or affiliate structure at `botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_.
+2. **Share your referral link or promo code:** We handle setup asynchronously over email so you can get listed quickly with zero friction.
+3. **Get featured across LumiBot & BotSpot:**
+
+   * Dedicated listing on `botspot.trade/integrations <https://botspot.trade/integrations>`_ and `botspot.trade/data-providers <https://botspot.trade/data-providers>`_.
+   * Prominent placement in the LumiBot GitHub README, documentation, and Python quickstarts.
+   * Reciprocal links from your integrations page, docs, or launch post to `lumibot.lumiwealth.com <https://lumibot.lumiwealth.com/>`_ and `botspot.trade <https://botspot.trade>`_ are warmly encouraged (never required to join).
+
+Optional: Contribute an Open-Source Connector PR
+------------------------------------------------
+
+You do **not** need to open a GitHub pull request to become a partner. If your engineering team also wants to contribute a native Python connector directly to ``Lumiwealth/lumibot``, here is the lightweight opt-in pattern we use so core installs stay fast and safe:
 
 1. **Choose the right integration point:**
 
@@ -21,31 +36,13 @@ We keep LumiBot fast, safe, and lightweight for core users by making third-party
    * **Market or macro data provider:** add a data source under ``lumibot/data_sources/`` (or macro/fundamental helper under ``lumibot/macro/`` or ``lumibot/fundamentals/``) with point-in-time / look-ahead guards for backtesting.
    * **AI decision or research provider:** add an opt-in provider route under ``lumibot/components/agents/`` gated on your provider environment variable (for example ``YOUR_API_KEY``).
 
-2. **Keep dependencies strictly opt-in:**
+2. **Keep dependencies opt-in:**
 
-   * Never add a third-party vendor SDK or compiled binary to core ``install_requires`` in ``setup.py``.
-   * Declare vendor SDKs under ``extras_require`` (for example ``pip install "lumibot[yourvendor]"``) and import them lazily inside the adapter class or method with a clear install hint.
+   * Add vendor SDKs under ``extras_require`` in ``setup.py`` (for example ``pip install "lumibot[yourvendor]"``) instead of core ``install_requires``, and import them lazily inside the adapter.
 
-3. **Include security-clean, offline unit tests:**
+3. **Include offline unit tests and a short guide:**
 
-   * Mock all HTTP/SDK calls so tests run offline in CI with zero live credentials or network calls.
-   * Use HTTPS endpoints with TLS verification enabled, never leak API keys across HTTP redirects, and enforce backtest timestamp boundaries so strategies never see future data.
-
-4. **Add a concise documentation page:**
-
-   * Add a dedicated ``docsrc/brokers.<vendor>.rst`` or ``docsrc/backtesting.<vendor>.rst`` page showing install steps, environment variables, supported asset classes, and a runnable strategy example.
-
-5. **Open a pull request against ``dev``:**
-
-   * Submit your PR at `github.com/Lumiwealth/lumibot <https://github.com/Lumiwealth/lumibot/pulls>`_ with a short summary of tested endpoints and asset classes.
-
-Join the Partner Directory & Co-Marketing Program
--------------------------------------------------
-
-Want featured placement in the LumiBot README, documentation, and BotSpot ecosystem?
-
-* **Dedicated integration guide & directory listing:** high-intent documentation pages indexed for developers and AI assistants.
-* **Reciprocal links & joint tutorials:** cross-link from your docs/integrations directory and collaborate on runnable strategy examples or video walkthroughs.
-* **Affiliate, referral, or sponsored integration partnerships:** reach out via `botspot.trade/contact <https://botspot.trade/contact>`_ with your integration PR link, partner/referral terms, and developer contact.
+   * Mock HTTP/SDK calls so CI tests run offline with zero live credentials, use HTTPS with TLS verification enabled, and add a concise ``docsrc/brokers.<vendor>.rst`` or ``docsrc/backtesting.<vendor>.rst`` page.
+   * Open a pull request against ``dev`` at `github.com/Lumiwealth/lumibot <https://github.com/Lumiwealth/lumibot/pulls>`_.
 
 See :doc:`PARTNERSHIPS` for sponsored integrations and strategic collaborations.

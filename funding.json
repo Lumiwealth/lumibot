@@ -15,7 +15,7 @@
     {
       "guid": "lumibot",
       "name": "Lumibot",
-      "description": "Lumibot is an open-source Python framework (GPL-3.0, maintained since 2020, past 2,000 GitHub stars) for building, backtesting, and running trading strategies. One interface covers strategy structure, historical simulation, and live execution across broker adapters for Alpaca, Charles Schwab, Tradier, Tradovate, Interactive Brokers, prop-futures rails, Bitunix, Polymarket, and 100+ crypto exchanges through CCXT. It ships an agent runtime that runs language-model agents inside strategies and inside the backtest loop, multi-provider, with look-ahead bias prevention and replay caching, plus an 11-case real-model evaluation suite that gates every release. Lumibot gives no investment advice and promises no returns; it is infrastructure.",
+      "description": "Lumibot is an open-source Python framework (GPL-3.0, maintained since 2020, 2,300+ GitHub stars) for building, backtesting, and running trading strategies across Alpaca, Schwab, Tradier, Tradovate, Interactive Brokers, prop-futures rails, Bitunix, Polymarket, and 100+ CCXT exchanges. It includes an AI-agent runtime with look-ahead bias prevention, replay caching, and release-gating evals. Lumibot gives no investment advice; it is public trading infrastructure.",
       "webpageUrl": {
         "url": "https://lumibot.lumiwealth.com"
       },
@@ -54,7 +54,7 @@
         "guid": "adapters-and-evals",
         "status": "active",
         "name": "Broker adapter maintenance and the agent evaluation suite",
-        "description": "Twelve months of funded maintainer time on the public repository. Deliverables: keep the nine broker and venue adapters plus CCXT current as those APIs change, with regression tests per adapter; grow the real-model agent evaluation suite from 11 cases to cover the options, futures, and research skills; land Kalshi and finish the Interactive Brokers and Binance adapters already in progress; and bring documentation and contributor onboarding up to date. Everything funded is public and usable without any commercial service.",
+        "description": "Twelve months of funded maintainer time on the public repository: maintain our broker adapters and CCXT integrations with regression tests as APIs evolve; expand the real-model agent evaluation suite across options, futures, and research skills; strengthen Interactive Brokers, Kalshi, and crypto venue support; and keep documentation and contributor onboarding current. All funded work is public and usable standalone.",
         "amount": 100000,
         "currency": "USD",
         "frequency": "one-time",

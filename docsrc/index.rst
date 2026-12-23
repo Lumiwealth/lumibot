@@ -148,7 +148,7 @@ Yahoo Finance is great for free daily stock tests. When you need minute-level hi
 * **#1 Historical Options, Stocks & Indexes (Native LumiBot Data Source):** :doc:`ThetaData <backtesting.thetadata>` plugs directly into LumiBot (``BACKTESTING_DATA_SOURCE=thetadata``). Sign up at `thetadata.net <https://www.thetadata.net/>`_ and use promo code ``BotSpot10`` for **10% off your first order**.
 * **Stocks & Options REST API:** `MarketData.app <https://www.marketdata.app/marketdata/aff/go/o0f-tYtAu-BbwA>`_ provides fast stocks, options chains, and candle endpoints over HTTPS with zero desktop gateway required.
 * **Fundamentals, Earnings & SEC Filings API:** `Financial Modeling Prep (FMP) <https://site.financialmodelingprep.com/>`_ covers financial statements, SEC filings, earnings calendars, and stock screeners.
-* **Global Equities & Fundamentals REST API:** `EODHD APIs <https://eodhd.com?via=lumibot>`_ covers 60+ global exchanges, ETFs, splits, dividends, and fundamentals.
+* **Global Equities & Fundamentals REST API:** `EODHD APIs <https://eodhd.com?via=lumibot&utm_source=lumibot_docs&utm_medium=homepage>`_ covers 60+ global exchanges, ETFs, splits, dividends, and fundamentals.
 
 Compare all providers at `botspot.trade/data-providers <https://botspot.trade/data-providers>`_. **Run a broker, data feed, or AI API?** `Apply to become a partner in 30 seconds <https://botspot.trade/partners/apply>`_ (no GitHub PR required).
 

@@ -18,7 +18,7 @@ cash transactions are separate data from the daily balance series.
 Getting Started
 ---------------
 
-To get started, you will need to create a Tradier account and get your Account Number and API Secret. You can do this by visiting the `Tradier website <https://www.tradier.com/>`__.
+To get started, you will need to create a Tradier account and get your Account Number and API Secret. You can open an account through our `Tradier partner page <https://trade.tradier.com/lumiwealth/>`__ *(LumiWealth cash bonus offer; affiliate link at no extra cost to you)*.
 
 Once you have an account and you've logged in you can find your Account Number and API Secret by visiting the `API Access page <https://dash.tradier.com/settings/api>`__. For broker-side endpoints and permissions, see the `Tradier API documentation <https://docs.tradier.com/>`__.
 

@@ -271,6 +271,7 @@ Table of Contents
    AI Examples <agents_examples>
    Backtest, Paper, or Live <strategy_run_modes>
    For Coding Agents <agent_start_here>
+   Become a Partner <partner_connectors>
 
 .. toctree::
    :maxdepth: 1
@@ -331,7 +332,6 @@ Table of Contents
    :caption: Community and learning
 
    Free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=sidebar&utm_campaign=lumibot_ai_trading&utm_content=free_challenge>
-   Become a Partner (30-Second Form) <partner_connectors>
    Partnerships and Sponsorship <PARTNERSHIPS>
    Migrate from Backtrader <MIGRATING_FROM_BACKTRADER>
    GitHub <https://github.com/Lumiwealth/lumibot>

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.141",
+  "package_version": "4.6.142",
   "cases": [],
-  "no_cases_reason": "4.6.141 docs and partner onboarding update (Dec 23 2026): updated README.md, localized README entry-source checksums, docsrc/index.rst, docsrc/partner_connectors.rst, docsrc/PARTNERSHIPS.rst, docsrc/backtesting.thetadata.rst, and tests/test_perplexity_and_partner_docs.py to make Become a Partner top-level, link directly to botspot.trade/partners/apply with no GitHub PR required, showcase Recommended Market Data Providers below the Python quickstart, and fix BotSpot10 RST formatting. Zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract files changed. Verified by deterministic docs, SEO, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.142 funding.json and partner referral link update (Dec 23 2026): shortened funding.json descriptions below 500 chars for FLOSS/Fund validation, updated Tradier docs/FAQ to live LumiWealth partner URL, added EODHD UTM tracking in README/index.rst, refreshed localized README checksums, and bumped setup.py to 4.6.142. Zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract code changed. Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

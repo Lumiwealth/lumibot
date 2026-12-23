@@ -62,7 +62,7 @@ The fastest path is a Yahoo Finance backtest -- it requires no API keys or broke
 What broker should I start with?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-We recommend **Alpaca** for beginners because they offer free paper trading accounts with API access, commission-free stock trading, and a simple signup process. Create a free account at `alpaca.markets <https://alpaca.markets/>`_, get your API keys, and you can be trading in minutes. For options-heavy strategies, consider **Tradier** which offers $10/month commission-free options.
+We recommend **Alpaca** for beginners because they offer free paper trading accounts with API access, commission-free stock trading, and a simple signup process. Create a free account at `alpaca.markets <https://alpaca.markets/>`_, get your API keys, and you can be trading in minutes. For options-heavy strategies, consider `Tradier <https://trade.tradier.com/lumiwealth/>`_ *(LumiWealth partner offer; affiliate link)*, which offers $10/month commission-free options.
 
 Do I need a broker account to backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

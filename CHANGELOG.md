@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.6.142 - 2026-12-23
+
+### Fixed
+- **FLOSS/Fund Manifest Schema Compliance (`funding.json`):** Shortened `plans[adapters-and-evals].description` and `projects[lumibot].description` below the 500-character FLOSS/Fund directory limit so `https://lumibot.lumiwealth.com/funding.json` validates cleanly.
+
+### Changed
+- **Live Partner Referral Links (`docsrc/brokers.tradier.rst`, `docsrc/faq.rst`, `README.md`, `docsrc/index.rst`):** Replaced bare `tradier.com` links with the live LumiWealth Tradier partner URL (`https://trade.tradier.com/lumiwealth/`) with clear affiliate disclosure, added UTM tracking tags to EODHD partner links (`utm_source=github` / `utm_source=lumibot_docs`), and refreshed localized README entry-source checksums.
+
 ## 4.6.141 - 2026-12-23
 
 ### Changed

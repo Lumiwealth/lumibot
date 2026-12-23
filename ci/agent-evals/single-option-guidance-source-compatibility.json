@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "119038edbcdc45f48ed8cb6b1677cc0dcf0f6408c4efa32c6182e03e46b8c924",
+    "candidate_runtime_fingerprint": "25baea719349d287ace431a272a5c59d4fc41ec3cde5804325745e5e7771b268",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.141 docs and partner onboarding update (Dec 23 2026): documentation, README checksums, and partner docs unit tests only; zero Python runtime, option, agent, skill, prompt, tool, or approval files changed (candidate_runtime_fingerprint unchanged from 4.6.140). Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.141 docs and partner onboarding update (Dec 23 2026): only setup.py version metadata (4.6.140 -> 4.6.141), documentation, README checksums, CHANGELOG, and partner docs unit tests changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code changed. Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

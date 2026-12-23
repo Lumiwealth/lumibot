@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "95c7be28b41589b8d80e61df9062b918329806e46bb19e4ac53889fb8a6f1da7",
+    "candidate_runtime_fingerprint": "119038edbcdc45f48ed8cb6b1677cc0dcf0f6408c4efa32c6182e03e46b8c924",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.139 partner integrations, ProjectX contract/timeout diagnostics, Perplexity integration header, Polygon LUMI10 cleanup, quantstats-lumi>=1.1.7 floor bump, ThetaData docs restoration, Partner Connectors guide, docs nav fix, and README compliance disclosures (Dec 21 2026): PerplexityHelper sends X-Pplx-Integration; ProjectXData/ProjectXClient/ProjectX add live=True contract fallback, cached per-contract live propagation (including public search_contracts and contract_search), ProjectXAccountInactiveError diagnostics, finite 15s HTTP timeouts, sanitized debug logging, safe config access, and resilient optional tick-size lookup in _modify_order; Polygon runtime messages remove retired LUMI10 strings while keeping ThetaData BotSpot10 guidance; setup.py/requirements.txt require quantstats-lumi>=1.1.7,<1.2.0. Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures with analyze_backtest=False; none invoke PerplexityHelper, ProjectX, Polygon runtime error messages, or quantstats tearsheets, and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic Perplexity, ProjectX, Polygon partner message, dependency-bound, docs nav, partner docs, and README compliance unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.140 AlpacaData.query_greeks injected-client authentication fix (Dec 22 2026): AlpacaData.query_greeks now reuses self._get_option_client() inside self._call_option_client_with_retry() instead of constructing a raw OptionHistoricalDataClient(self.api_key, self.api_secret), fixing ValueError('You must supply a method of authentication') when caller-injected option clients (such as managed paper accounts without direct API keys) call query_greeks(). Of the 9 retained agent-eval cases, prediction_kalshi_discover_quote_order runs KalshiBacktesting and the other 8 run synthetic PandasDataBacktesting fixtures with analyze_backtest=False; none invoke AlpacaData.query_greeks(), and zero agent runtime, skill, prompt, tool, approval, or model contract changes were made. Verified by deterministic Alpaca client injection, SSL retry, auth, and full non-apitest Alpaca test suite (400 passed, 0 failed; $0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

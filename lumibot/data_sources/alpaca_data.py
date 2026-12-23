@@ -1822,31 +1822,16 @@ class AlpacaData(DataSource):
         date = asset.expiration.strftime("%y%m%d")
         option_symbol = f"{index_option_root(asset.symbol, asset.expiration)}{date}{asset.right[0]}{strike_formatted}"
 
-        # Initialize the historical data client
+        # Reuse the adapter's thread-isolated/injected option client so caller-owned
+        # clients (e.g. managed paper accounts without direct API keys) work cleanly.
         from alpaca.data.requests import OptionSnapshotRequest
 
-        client_cls = OptionHistoricalDataClient
-        if client_cls is None:
-            from alpaca.data.historical import OptionHistoricalDataClient as client_cls
-
         request = OptionSnapshotRequest(symbol_or_symbols=option_symbol)
-
-        def _fetch_option_snapshot():
-            if self.oauth_token:
-                client = client_cls(oauth_token=self.oauth_token)
-            else:
-                client = client_cls(self.api_key, self.api_secret)
-            _apply_default_http_timeout(client)
-            try:
-                return client.get_option_snapshot(request)
-            finally:
-                _close_client_session(client)
 
         try:
             snapshots = self._call_option_client_with_retry(
                 "get_option_snapshot",
-                _fetch_option_snapshot,
-                reset_client=False,
+                lambda: self._get_option_client().get_option_snapshot(request),
             )
             snapshot = snapshots.get(option_symbol)
             if not snapshot or not snapshot.greeks:

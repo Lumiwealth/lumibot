@@ -1,6 +1,9 @@
 # Changelog
 
-## 4.6.140 - Unreleased
+## 4.6.140 - 2026-12-22
+
+### Fixed
+- **Alpaca Option Greeks Injected-Client Auth (`AlpacaData.query_greeks`):** Reuse `self._get_option_client()` inside `query_greeks()` instead of constructing a raw `OptionHistoricalDataClient(self.api_key, self.api_secret)`, so caller-injected option clients (such as managed paper connections without direct API keys) fetch Alpaca option Greeks cleanly instead of failing with `ValueError: You must supply a method of authentication`.
 
 ## 4.6.139 - 2026-12-21
 

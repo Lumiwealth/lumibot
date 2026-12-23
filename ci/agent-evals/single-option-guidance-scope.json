@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.139",
+  "package_version": "4.6.140",
   "cases": [],
-  "no_cases_reason": "4.6.139 partner integrations, ProjectX contract/timeout diagnostics, Perplexity integration header, Polygon LUMI10 cleanup, quantstats-lumi>=1.1.7 floor bump, ThetaData docs restoration, Partner Connectors guide, docs nav fix, and README compliance disclosures (Dec 21 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with analyze_backtest=False and zero PerplexityHelper, ProjectX, Polygon runtime error message, quantstats tearsheet, agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Perplexity, ProjectX, Polygon partner message, dependency-bound, docs nav, partner docs, and README compliance unit/regression tests ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.140 AlpacaData.query_greeks injected-client authentication fix (Dec 22 2026). The retained options_unequal_call_ratio_atomic_open case uses synthetic PandasDataBacktesting option bars with analyze_backtest=False and zero agent runtime, skill, prompt, tool, or approval changes. Verified by deterministic Alpaca client injection, SSL retry, auth, and full non-apitest Alpaca test suite (400 passed, 0 failed; $0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

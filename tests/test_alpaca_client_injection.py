@@ -127,3 +127,31 @@ def test_explicit_clients_take_precedence_over_configured_clients():
                     data_source=data, connect_stream=False, start_orders_thread=False)
     assert broker.api is replacement
     assert broker.data_source is data
+
+
+def test_query_greeks_uses_injected_option_client_without_extra_credentials():
+    supplied = clients()
+    option_asset = Asset(
+        "SPY",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=date(2027, 6, 17),
+        strike=500.0,
+        right="CALL",
+    )
+    greeks_ns = SimpleNamespace(delta=0.61, gamma=0.012, theta=-0.04, vega=0.35, rho=0.22)
+    supplied["option_client"].get_option_snapshot.return_value = {
+        "SPY270617C00500000": SimpleNamespace(greeks=greeks_ns),
+    }
+    data = AlpacaData({"PAPER": True}, **supplied)
+
+    result = data.query_greeks(option_asset)
+
+    assert result == {
+        "delta": 0.61,
+        "gamma": 0.012,
+        "theta": -0.04,
+        "vega": 0.35,
+        "rho": 0.22,
+    }
+    supplied["option_client"].get_option_snapshot.assert_called_once()
+

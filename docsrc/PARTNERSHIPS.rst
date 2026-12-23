@@ -84,4 +84,4 @@ Tell us what your team builds, the integration or developer outcome you want,
 your timing, and the kind of support you have in mind. If you have a budget range,
 include it so we can propose an appropriately sized first project.
 
-`Apply in 30 seconds at botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_ (or email ``rob@botspot.trade`` directly).
+`Apply in 30 seconds at botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_ (no GitHub PR required).

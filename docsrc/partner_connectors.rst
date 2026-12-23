@@ -15,7 +15,7 @@ Apply in 30 Seconds (No GitHub PR Required)
 
 .. tip::
 
-   **Fastest way to join:** Submit the 30-second partner form at `botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_ (no CAPTCHA and no GitHub PR required), or email ``rob@botspot.trade`` directly.
+   **Fastest way to join:** Submit the 30-second partner form at `botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_ (no CAPTCHA and no GitHub PR required).
 
 1. **Submit the 30-second form:** Share your company name, website, API docs, and preferred referral or affiliate structure at `botspot.trade/partners/apply <https://botspot.trade/partners/apply>`_.
 2. **Share your referral link or promo code:** We handle setup asynchronously over email so you can get listed quickly with zero friction.

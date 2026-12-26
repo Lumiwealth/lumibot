@@ -1628,12 +1628,10 @@ class TestBacktestingFinal90Push:
             "has_quotes": True,
         }
         # require_ohlc_data=False, require_quote_data=True -> L1764 returns None without fetching!
-        monkeypatch.setattr(
-            thetadata_helper,
-            "get_price_data",
-            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should return early at L1764")),
-        )
+        no_fetch_mock = MagicMock()
+        monkeypatch.setattr(thetadata_helper, "get_price_data", no_fetch_mock)
         assert ds._update_pandas_data(spy, usd, 5, "minute", start_dt=dt, require_quote_data=True, require_ohlc_data=False) is None
+        no_fetch_mock.assert_not_called()
 
         # require_ohlc_data=True when has_ohlc=False -> L1761-1762 passes through to fetch!
         monkeypatch.setattr(thetadata_helper, "get_price_data", lambda *a, **k: _ohlc_df([pd.Timestamp("2025-01-02 15:00:00+00:00"), pd.Timestamp("2025-01-10 21:00:00+00:00")]))

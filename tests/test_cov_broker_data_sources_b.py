@@ -329,6 +329,8 @@ class TestYahooData:
         # Float and None passthrough
         with patch.object(ds, "_pull_source_symbol_bars", return_value=42.0):
             assert ds.get_historical_prices("AAPL", 1, timestep="day") == 42.0
+        with patch.object(ds, "_pull_source_symbol_bars", return_value=None):
+            assert ds.get_historical_prices("AAPL", 1, timestep="day") is None
 
     @pytest.mark.xfail(
         strict=True,
@@ -347,8 +349,6 @@ class TestYahooData:
             bars = ds.get_historical_prices("ESZ25.CME", 2)
         assert isinstance(bars, Bars)
         assert len(bars.df) == 2
-        with patch.object(ds, "_pull_source_symbol_bars", return_value=None):
-            assert ds.get_historical_prices("AAPL", 1, timestep="day") is None
 
 
 # =============================================================================

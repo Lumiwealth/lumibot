@@ -1435,8 +1435,6 @@ class TestPandasData:
             assert ds.get_last_price(spx) is None
             fake_data.get_last_price.return_value = -5.0
             assert ds.get_last_price(spx) is None
-            fake_data.get_last_price.return_value = "opaque_price"
-            assert ds.get_last_price(spx) == "opaque_price"
             fake_data.get_last_price.side_effect = RuntimeError("broken")
             assert ds.get_last_price(spx) is None
 
@@ -1526,6 +1524,30 @@ class TestPandasData:
             assert ds.get_yesterday_dividends([aapl])[aapl] == 0.25
             with patch.object(ds, "get_historical_prices", return_value=Bars(df_day, "PANDAS", aapl)):
                 assert ds.get_yesterday_dividend(aapl) == 0.0
+        finally:
+            ds.shutdown()
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Production bug in PandasData.get_last_price: non-numeric underlying values are returned verbatim instead of None",
+    )
+    def test_get_last_price_non_numeric_should_return_none(self):
+        spx = Asset("SPX", asset_type=Asset.AssetType.INDEX)
+        usd = Asset("USD", "forex")
+        ds = PandasData(
+            datetime_start=NY_TZ.localize(datetime(2024, 1, 2, 9, 30)),
+            datetime_end=NY_TZ.localize(datetime(2024, 1, 2, 10, 0)),
+            pandas_data={},
+            show_progress_bar=False,
+        )
+        try:
+            ds._datetime = NY_TZ.localize(datetime(2024, 1, 2, 9, 45))
+            fake_data = MagicMock()
+            fake_data.timestep = "minute"
+            fake_data.get_last_price.return_value = "opaque_price"
+            ds._data_store[(spx, usd)] = fake_data
+            ds._find_asset_in_data_store_cache.clear()
+            assert ds.get_last_price(spx) is None
         finally:
             ds.shutdown()
 

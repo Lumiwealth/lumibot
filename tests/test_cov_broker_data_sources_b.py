@@ -315,10 +315,6 @@ class TestYahooData:
         dates = pd.date_range("2025-01-02", periods=6, freq="D", tz="America/New_York")
         df = _make_yahoo_df(dates)
 
-        # String futures symbol path (existing yahoo_data passes invalid 'futures' alias to Asset)
-        with pytest.raises(ValueError, match="asset_type"):
-            ds.get_historical_prices("ESZ25.CME", 2)
-
         with patch("lumibot.data_sources.yahoo_data.YahooHelper.get_symbol_data", return_value=df.copy()):
             # Empty timestep defaults to self.get_timestep()
             bars_default_ts = ds.get_historical_prices("AAPL", 2)
@@ -333,6 +329,24 @@ class TestYahooData:
         # Float and None passthrough
         with patch.object(ds, "_pull_source_symbol_bars", return_value=42.0):
             assert ds.get_historical_prices("AAPL", 1, timestep="day") == 42.0
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Known YahooData defect: string futures symbol passes invalid asset_type='futures' to Asset.",
+    )
+    def test_yahoo_historical_prices_futures_string_returns_bars(self):
+        tz = pytz.timezone("America/New_York")
+        ds = YahooData(
+            datetime_start=tz.localize(datetime(2025, 1, 6, 10, 0)),
+            datetime_end=tz.localize(datetime(2025, 1, 20, 16, 0)),
+            show_progress_bar=False,
+        )
+        dates = pd.date_range("2025-01-02", periods=6, freq="D", tz="America/New_York")
+        df = _make_yahoo_df(dates)
+        with patch("lumibot.data_sources.yahoo_data.YahooHelper.get_symbol_data", return_value=df.copy()):
+            bars = ds.get_historical_prices("ESZ25.CME", 2)
+        assert isinstance(bars, Bars)
+        assert len(bars.df) == 2
         with patch.object(ds, "_pull_source_symbol_bars", return_value=None):
             assert ds.get_historical_prices("AAPL", 1, timestep="day") is None
 

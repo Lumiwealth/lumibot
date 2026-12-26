@@ -20,8 +20,20 @@ from lumibot.brokers.broker import Broker, LumibotBrokerAPIError, ORDER_NATIVE, 
 
 @pytest.fixture(autouse=True)
 def _disable_broker_orders_thread(monkeypatch):
-    """Prevent Broker.__init__ from spawning lingering daemon order-polling threads."""
+    """Prevent Broker.__init__ from spawning lingering threads or using inherited Tradier OAuth env."""
     monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
+    for env_key in (
+        "TRADIER_TOKEN",
+        "TRADIER_TOKEN_PATH",
+        "TRADIER_ACCESS_TOKEN",
+        "TRADIER_ACCOUNT_NUMBER",
+        "TRADIER_REFRESH_TOKEN",
+        "TRADIER_CLIENT_ID",
+        "TRADIER_CLIENT_SECRET",
+        "BOTSPOT_FORCE_BROKER_TOKEN_REFRESH",
+        "LUMIBOT_OAUTH_REFRESH_MODE",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
 from lumibot.brokers.ccxt import Ccxt, _slim_ccxt_order_row, colored as ccxt_colored
 from lumibot.brokers.tradier import (
     Tradier,

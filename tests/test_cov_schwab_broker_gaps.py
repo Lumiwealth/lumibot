@@ -56,7 +56,9 @@ def _block_network(monkeypatch):
     monkeypatch.delenv("SCHWAB_CANCEL_DIAGNOSTICS", raising=False)
     monkeypatch.delenv("SCHWAB_TOKEN", raising=False)
     monkeypatch.delenv("SCHWAB_TOKEN_PATH", raising=False)
+    monkeypatch.delenv("SCHWAB_APP_KEY", raising=False)
     monkeypatch.delenv("SCHWAB_APP_SECRET", raising=False)
+    monkeypatch.delenv("SCHWAB_BACKEND_CALLBACK_URL", raising=False)
     monkeypatch.delenv("SCHWAB_ACCOUNT_NUMBER", raising=False)
 
 

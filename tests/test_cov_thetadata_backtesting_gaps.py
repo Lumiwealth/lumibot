@@ -79,6 +79,10 @@ def _ohlc_df(timestamps, close_base=100.0, with_quotes=False, with_missing=False
 def _isolate_env(monkeypatch, tmp_path):
     monkeypatch.setattr(thetadata_helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
     monkeypatch.delenv("THETADATA_OPTION_MTM_OHLC_FALLBACK", raising=False)
+    monkeypatch.setattr(
+        "lumibot.tools.data_downloader_queue_client.queue_request",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline unit test: unmocked queue_request")),
+    )
     yield
 
 
@@ -1332,11 +1336,11 @@ class TestBacktestingFinal90Push:
 
         # _frame_has_ohlc_columns exception fallback (pd.to_numeric raises -> falls back to series.notna().any())
         df_obj = pd.DataFrame({"open": ["1.0"], "high": ["2.0"], "low": ["0.5"], "close": ["1.5"]})
-        monkeypatch.setattr(pd, "to_numeric", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("num fail")))
-        assert ds._frame_has_ohlc_columns(df_obj) is True
-        df_obj_na = pd.DataFrame({"open": [None], "high": [None], "low": [None], "close": [None]})
-        assert ds._frame_has_ohlc_columns(df_obj_na) is False
-        monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            mp.setattr(pd, "to_numeric", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("num fail")))
+            assert ds._frame_has_ohlc_columns(df_obj) is True
+            df_obj_na = pd.DataFrame({"open": [None], "high": [None], "low": [None], "close": [None]})
+            assert ds._frame_has_ohlc_columns(df_obj_na) is False
 
         # Pre-seed canonical day data and run day update with DEBUG logging (covers L1184-1200 + fast-reuse L1242-1279!)
         spy = Asset("SPY")
@@ -1611,19 +1615,24 @@ class TestBacktestingFinal90Push:
         # 1) Fast-reuse: missing quotes/OHLC, OPTION_SKIP when dataset_key[0] is not an Asset, and start_buffer_ok fallback L1759-1764
         df_q_only = pd.DataFrame(
             {"bid": [100.0, 101.0], "ask": [100.2, 101.2]},
-            index=pd.DatetimeIndex(["2025-01-02 15:00:00+00:00", "2025-01-10 21:00:00+00:00"], name="datetime"),
+            index=pd.DatetimeIndex(["2024-12-29 15:00:00+00:00", "2025-01-11 21:00:00+00:00"], name="datetime"),
         )
         d_q = SimpleNamespace(df=df_q_only, timestep="minute", datetime_start=None, datetime_end=None)
         ds.pandas_data[(spy, usd, "minute")] = d_q
         ds._dataset_metadata[(spy, usd, "minute")] = {
             "timestep": "minute",
-            "start": NY_TZ.localize(datetime(2025, 1, 2, 10, 0)),
-            "end": NY_TZ.localize(datetime(2025, 1, 10, 16, 0)),
+            "start": NY_TZ.localize(datetime(2024, 12, 29, 10, 0)),
+            "end": NY_TZ.localize(datetime(2025, 1, 11, 16, 0)),
             "rows": 1,  # < requested_length=5 so cache_covers=False -> reaches L1758!
             "has_ohlc": False,
             "has_quotes": True,
         }
-        # require_ohlc_data=False, require_quote_data=True -> L1764 returns None!
+        # require_ohlc_data=False, require_quote_data=True -> L1764 returns None without fetching!
+        monkeypatch.setattr(
+            thetadata_helper,
+            "get_price_data",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should return early at L1764")),
+        )
         assert ds._update_pandas_data(spy, usd, 5, "minute", start_dt=dt, require_quote_data=True, require_ohlc_data=False) is None
 
         # require_ohlc_data=True when has_ohlc=False -> L1761-1762 passes through to fetch!

@@ -19,6 +19,17 @@ from lumibot.components.agents.runtime import BoundTool, StubAgentRuntime, agent
 from lumibot.components.agents.schemas import AgentRunResult, AgentTraceEvent
 
 
+@pytest.fixture(autouse=True)
+def _isolate_hosted_research_env(monkeypatch):
+    """Prevent inherited BotSpot hosted research MCP config from making live calls."""
+    for key in (
+        "BOTSPOT_RESEARCH_MCP_URL",
+        "BOTSPOT_RESEARCH_MCP_TOKEN",
+        "BOTSPOT_RESEARCH_MCP_TOKEN_RENEWAL_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
 class _Vars(dict):
     def set(self, key, value):
         self[key] = value

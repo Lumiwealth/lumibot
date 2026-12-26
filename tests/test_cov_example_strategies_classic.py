@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import runpy
 import sys
 import types
@@ -22,6 +23,21 @@ EXAMPLES_DIR = ROOT / "lumibot" / "example_strategies"
 INDICATORS_DIR = ROOT / "lumibot" / "example_indicators"
 
 pytestmark = pytest.mark.filterwarnings("ignore:.*found in sys.modules:RuntimeWarning")
+
+
+@pytest.fixture(autouse=True)
+def _restore_example_env():
+    """Prevent example scripts that mutate os.environ at import/run time from leaking across tests."""
+    tracked = ("BACKTESTING_DATA_SOURCE", "IS_BACKTESTING")
+    saved = {k: os.environ.get(k) for k in tracked}
+    try:
+        yield
+    finally:
+        for k, val in saved.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
 
 
 def _make_stub(cls, parameters=None):

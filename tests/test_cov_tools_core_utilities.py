@@ -119,12 +119,13 @@ def test_decorators_static_frames_snatch_append_and_execute_after(monkeypatch):
         computed = a * b + 1
         return computed
 
+    orig_profile = sys.getprofile()
     sys.setprofile(prev_prof)
     try:
         frame_snap, res = decorators.call_function_get_frame(sample_fn, 3, 5)
-    finally:
         restored = sys.getprofile()
-        sys.setprofile(None)
+    finally:
+        sys.setprofile(orig_profile)
 
     assert restored is prev_prof
     assert res == 16
@@ -182,13 +183,14 @@ def test_decorators_static_frames_snatch_append_and_execute_after(monkeypatch):
             captured_hook.append(fn)
         real_setprofile(fn)
 
+    orig_profile_2 = sys.getprofile()
     sys.setprofile(prev_hook)
     monkeypatch.setattr(sys, "setprofile", spy_setprofile)
     try:
         decorators.call_function_get_frame(sample_fn, 2, 4)
     finally:
         monkeypatch.setattr(sys, "setprofile", real_setprofile)
-        sys.setprofile(None)
+        sys.setprofile(orig_profile_2)
 
     assert len(captured_hook) == 1
     fake_frame = SimpleNamespace(f_code=sample_fn.__code__, f_locals={"a": 2, "b": 4})
@@ -1396,21 +1398,22 @@ def test_helpers_print_progress_bar_modes_throttling_and_fallback(monkeypatch):
     # After 1s, prints with datetime value, portfolio_value, eta_override, and auto terminal length
     mono[0] = 102.0
     monkeypatch.setenv("BACKTESTING_QUIET_LOGS", "false")
-    monkeypatch.setattr(os, "get_terminal_size", lambda: os.terminal_size((120, 40)))
-    t_start = dt.datetime(2024, 1, 1)
-    t_mid = dt.datetime(2024, 1, 15)
-    t_end = dt.datetime(2024, 1, 31)
-    helpers.print_progress_bar(
-        t_mid,
-        t_start,
-        t_end,
-        started,
-        file=buf,
-        length=None,
-        prefix="TestP",
-        portfolio_value=125000,
-        eta_override=dt.timedelta(seconds=10),
-    )
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "get_terminal_size", lambda *_a, **_kw: os.terminal_size((120, 40)))
+        t_start = dt.datetime(2024, 1, 1)
+        t_mid = dt.datetime(2024, 1, 15)
+        t_end = dt.datetime(2024, 1, 31)
+        helpers.print_progress_bar(
+            t_mid,
+            t_start,
+            t_end,
+            started,
+            file=buf,
+            length=None,
+            prefix="TestP",
+            portfolio_value=125000,
+            eta_override=dt.timedelta(seconds=10),
+        )
     out2 = buf.getvalue()
     assert "Sim Time: 2024-01-15" in out2
     assert "Val: $125,000" in out2
@@ -1418,8 +1421,9 @@ def test_helpers_print_progress_bar_modes_throttling_and_fallback(monkeypatch):
 
     # 100% bypasses throttle even if < 1s; also test os.get_terminal_size OSError fallback
     mono[0] = 102.1
-    monkeypatch.setattr(os, "get_terminal_size", lambda: (_ for _ in ()).throw(OSError("no tty")))
-    helpers.print_progress_bar(100, 0, 100, started, file=buf, length=None, prefix="TestP")
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "get_terminal_size", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("no tty")))
+        helpers.print_progress_bar(100, 0, 100, started, file=buf, length=None, prefix="TestP")
     assert "100.00%" in buf.getvalue()
 
     # 2. Non-weakrefable file-like object hits _PROGRESS_LAST_PRINT_FALLBACK

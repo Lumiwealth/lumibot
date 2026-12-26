@@ -199,18 +199,27 @@ class TestDataBentoClient:
             client.get_historical_data("GLBX.MDP3", "MESH5", "ohlcv-1m", "2025-01-02", "2025-01-03")
         assert fake_hist.timeseries.get_range.call_count == 1
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Known DataBentoClient defect: late `from datetime import timedelta` triggers UnboundLocalError when reference_date=None.",
+    )
+    def test_get_instrument_definition_default_reference_date(self, mod, monkeypatch):
+        fake_hist = MagicMock()
+        monkeypatch.setattr(mod, "Historical", lambda key=None: fake_hist)
+        client = mod.DataBentoClient(api_key="k")
+        def_df = pd.DataFrame([{"unit_of_measure_qty": 5.0, "expiration": "2025-03-21T00:00:00Z"}])
+        fake_hist.timeseries.get_range.return_value = _FakeDataResult(def_df)
+        result = client.get_instrument_definition("GLBX.MDP3", "MESH5")
+        assert result is not None and result["unit_of_measure_qty"] == 5.0
+
     def test_get_instrument_definition_all_date_types_and_edges(self, mod, monkeypatch):
         fake_hist = MagicMock()
         monkeypatch.setattr(mod, "Historical", lambda key=None: fake_hist)
         client = mod.DataBentoClient(api_key="k")
 
-        # 1. reference_date=None currently hits UnboundLocalError due to late
-        # `from datetime import timedelta` inside get_instrument_definition and returns None
+        # 2. reference_date as datetime + to_df() with unit_of_measure_qty
         def_df = pd.DataFrame([{"unit_of_measure_qty": 5.0, "expiration": "2025-03-21T00:00:00Z"}])
         fake_hist.timeseries.get_range.return_value = _FakeDataResult(def_df)
-        assert client.get_instrument_definition("GLBX.MDP3", "MESH5") is None
-
-        # 2. reference_date as datetime + to_df() with unit_of_measure_qty
         d2 = client.get_instrument_definition("GLBX.MDP3", "MESH5", reference_date=datetime(2025, 2, 10, 9, 30))
         assert d2["unit_of_measure_qty"] == 5.0
         assert fake_hist.timeseries.get_range.call_args.kwargs["start"] == "2025-02-10"

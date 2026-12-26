@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import inspect
+import os
 import runpy
 from decimal import Decimal
 from types import SimpleNamespace
@@ -18,6 +19,21 @@ from lumibot.strategies._strategy import Vars
 from lumibot.strategies.strategy import Strategy
 
 pytestmark = pytest.mark.filterwarnings("ignore:.*found in sys.modules:RuntimeWarning")
+
+
+@pytest.fixture(autouse=True)
+def _restore_example_env():
+    """Prevent example scripts that mutate os.environ at import/run time from leaking across tests."""
+    tracked = ("BACKTESTING_DATA_SOURCE", "IS_BACKTESTING")
+    saved = {k: os.environ.get(k) for k in tracked}
+    try:
+        yield
+    finally:
+        for k, val in saved.items():
+            if val is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = val
 
 
 def _make_stub(cls, parameters=None):
@@ -709,11 +725,13 @@ def test_polymarket_prediction_contract(monkeypatch):
     with pytest.raises(SystemExit):
         runpy.run_module(mod_name, run_name="__main__")
 
-    # __main__ backtest path
+    # __main__ backtest path (example mutates BACKTESTING_DATA_SOURCE directly)
+    monkeypatch.setenv("BACKTESTING_DATA_SOURCE", "none")
     monkeypatch.setenv("POLYMARKET_TEST_TOKEN_ID", "tok-123")
     monkeypatch.setenv("IS_BACKTESTING", "1")
     monkeypatch.setattr(Strategy, "backtest", classmethod(lambda cls, *a, **kw: {}))
     runpy.run_module(mod_name, run_name="__main__")
+    monkeypatch.setenv("BACKTESTING_DATA_SOURCE", "none")
 
     # __main__ live path
     monkeypatch.setenv("IS_BACKTESTING", "0")

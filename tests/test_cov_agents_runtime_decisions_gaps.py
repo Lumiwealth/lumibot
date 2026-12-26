@@ -1144,15 +1144,17 @@ def test_runtime_model_limits_pruning_and_thought_stripping(monkeypatch):
     assert rt_mod._model_context_string_limit_chars(None) is None
     assert rt_mod._model_max_output_tokens("") is None
     assert rt_mod._model_requires_max_output_tokens(123) is False
-    assert rt_mod._effective_max_output_tokens("openai/unknown-test-model-xyz", "bad") is None
-
-    # _model_max_output_tokens when litellm raises
+    # _model_max_output_tokens when litellm raises (patch sys.modules["litellm"] before any lookup so
+    # importing real litellm does not execute load_dotenv() and pollute os.environ on dev machines)
     rt_mod._MODEL_OUTPUT_LIMIT_CACHE.pop("gemini-99-fake-test", None)
+    rt_mod._MODEL_OUTPUT_LIMIT_CACHE.pop("openai/unknown-test-model-xyz", None)
     fake_ll = types.ModuleType("litellm")
     fake_ll.get_model_info = lambda c: (_ for _ in ()).throw(RuntimeError("not found"))  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "litellm", fake_ll)
+    assert rt_mod._effective_max_output_tokens("openai/unknown-test-model-xyz", "bad") is None
     assert rt_mod._model_max_output_tokens("gemini-99-fake-test") is None
     rt_mod._MODEL_OUTPUT_LIMIT_CACHE.pop("gemini-99-fake-test", None)
+    rt_mod._MODEL_OUTPUT_LIMIT_CACHE.pop("openai/unknown-test-model-xyz", None)
 
     # _truncate_preserving_edges short max_chars notice fallback
     short = rt_mod._truncate_preserving_edges("A" * 500, 40, label="x")
@@ -1658,10 +1660,15 @@ def test_runtime_mcp_errors_secrets_auth_refresh_and_legacy_http(monkeypatch):
     assert "tok_initial" in secrets and "k_secret" in secrets and "env_secret" in secrets
     assert "public" not in secrets
 
-    # _single_mcp_exception_leaf & _is_mcp_auth_failure
-    eg_single = BaseExceptionGroup("g", [RemoteMCPToolError("t", {"structuredContent": {"code": "E", "message": "m"}})])
+    # _single_mcp_exception_leaf & _is_mcp_auth_failure (Python 3.10 compatible BaseExceptionGroup)
+    try:
+        from builtins import BaseExceptionGroup as _BaseExceptionGroup  # type: ignore[attr-defined]
+    except ImportError:
+        from exceptiongroup import BaseExceptionGroup as _BaseExceptionGroup
+
+    eg_single = _BaseExceptionGroup("g", [RemoteMCPToolError("t", {"structuredContent": {"code": "E", "message": "m"}})])
     assert isinstance(rt_mod._single_mcp_exception_leaf(eg_single), RemoteMCPToolError)
-    eg_multi = BaseExceptionGroup("g", [RuntimeError("a"), RuntimeError("b")])
+    eg_multi = _BaseExceptionGroup("g", [RuntimeError("a"), RuntimeError("b")])
     assert rt_mod._single_mcp_exception_leaf(eg_multi) is None
 
     assert rt_mod._is_mcp_auth_failure(RuntimeError("HTTP 401 Unauthorized")) is True
@@ -1731,15 +1738,15 @@ def test_runtime_mcp_errors_secrets_auth_refresh_and_legacy_http(monkeypatch):
 
     # _with_mcp_session unwraps single RemoteMCPToolError & re-raises multi-exception group
     async def raise_eg_remote(s, cb):
-        raise BaseExceptionGroup("g", [RemoteMCPToolError("t", {"structuredContent": {"code": "E", "message": "m"}})])
+        raise _BaseExceptionGroup("g", [RemoteMCPToolError("t", {"structuredContent": {"code": "E", "message": "m"}})])
 
     monkeypatch.setattr(rt_mod, "_with_mcp_session_once", raise_eg_remote)
     with pytest.raises(RemoteMCPToolError):
         asyncio.run(rt_mod._with_mcp_session(srv, lambda s: None))
 
     async def raise_eg_multi(s, cb):
-        raise BaseExceptionGroup("g", [RuntimeError("a"), RuntimeError("b")])
+        raise _BaseExceptionGroup("g", [RuntimeError("a"), RuntimeError("b")])
 
     monkeypatch.setattr(rt_mod, "_with_mcp_session_once", raise_eg_multi)
-    with pytest.raises(BaseExceptionGroup):
+    with pytest.raises(_BaseExceptionGroup):
         asyncio.run(rt_mod._with_mcp_session(srv, lambda s: None))

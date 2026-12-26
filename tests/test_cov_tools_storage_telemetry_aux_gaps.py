@@ -262,35 +262,48 @@ class TestRuntimeTelemetryGaps:
         e2._maybe_add_deep_snapshot(p_low)
         assert "deep" not in p_low
 
-        # RSS fallback triggers tracemalloc (handle both already tracing and starting fresh)
-        was_tracing = tracemalloc.is_tracing()
-        try:
-            if was_tracing:
-                tracemalloc.stop()
-            monkeypatch.setenv("LUMIBOT_TELEMETRY_DEEP_RSS_BYTES", "100")
+        # RSS fallback triggers tracemalloc using controlled doubles so any pre-existing caller session is untouched
+        fake_stat = SimpleNamespace(
+            traceback=[SimpleNamespace(filename="demo.py", lineno=42)],
+            size=1024,
+            count=3,
+        )
+        fake_snap = SimpleNamespace(statistics=lambda _key: [fake_stat])
+        tracing_state = {"active": False, "started_with": []}
+
+        def _fake_start(nframe=1):
+            tracing_state["active"] = True
+            tracing_state["started_with"].append(nframe)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(tracemalloc, "is_tracing", lambda: tracing_state["active"])
+            mp.setattr(tracemalloc, "start", _fake_start)
+            mp.setattr(tracemalloc, "take_snapshot", lambda: fake_snap)
+
+            mp.setenv("LUMIBOT_TELEMETRY_DEEP_RSS_BYTES", "100")
             p_rss = {"ru_maxrss_bytes": 200}
             e2._maybe_add_deep_snapshot(p_rss)
             assert "deep" in p_rss and p_rss["deep"]["mode"] == "tracemalloc"
+            assert tracing_state["started_with"] == [10]
 
             # Cooldown blocks immediate second trigger
             p_cool = {"cgroup_mem_pct": 0.95}
             e2._maybe_add_deep_snapshot(p_cool)
             assert "deep" not in p_cool
 
-            # Reset cooldown & test when tracemalloc is ALREADY tracing + take_snapshot fails
+            # Reset cooldown & test when tracemalloc is ALREADY tracing (start() not called again)
             e2._last_deep_snapshot_s = 0.0
             p_cg = {"cgroup_mem_pct": 0.95}
             e2._maybe_add_deep_snapshot(p_cg)
             assert "deep" in p_cg
+            assert tracing_state["started_with"] == [10]
 
+            # take_snapshot failure is swallowed gracefully
             e2._last_deep_snapshot_s = 0.0
-            monkeypatch.setattr(tracemalloc, "take_snapshot", lambda: (_ for _ in ()).throw(RuntimeError("snap fail")))
+            mp.setattr(tracemalloc, "take_snapshot", lambda: (_ for _ in ()).throw(RuntimeError("snap fail")))
             p_err = {"cgroup_mem_pct": 0.95}
             e2._maybe_add_deep_snapshot(p_err)
             assert "deep" not in p_err
-        finally:
-            if not was_tracing and tracemalloc.is_tracing():
-                tracemalloc.stop()
 
         # _emit normal + serialization error
         e2._emit({"ok": True})

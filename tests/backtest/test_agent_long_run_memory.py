@@ -100,6 +100,17 @@ def test_long_two_agent_backtest_memory_stays_flat_and_keeps_every_detail_row(mo
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
     LargeResultRuntime.calls = 0
     TwoAgentMemoryStrategy.samples = []
+    # Pause coverage.py tracing while tracemalloc measures LumiBot memory retention so
+    # coverage arc bookkeeping does not inflate traced heap growth per agent call.
+    active_cov = None
+    try:
+        import coverage as _coverage
+
+        active_cov = _coverage.Coverage.current()
+    except Exception:
+        active_cov = None
+    if active_cov is not None:
+        active_cov.stop()
     tracemalloc.start()
     try:
         _, strategy = TwoAgentMemoryStrategy.run_backtest(
@@ -119,6 +130,8 @@ def test_long_two_agent_backtest_memory_stays_flat_and_keeps_every_detail_row(mo
         )
     finally:
         tracemalloc.stop()
+        if active_cov is not None:
+            active_cov.start()
 
     samples = TwoAgentMemoryStrategy.samples
     assert len(samples) >= 30

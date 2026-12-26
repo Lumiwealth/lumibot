@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.6.143 - 2026-12-26
+
+### Added
+- **Comprehensive Library Test Coverage Expansion (`96.52%` combined line+branch coverage):** Added 53 deterministic, offline unit test suites (`1,348` new passing tests plus `7` strict `xfail` defect reproducers) covering every LumiBot subsystem, lifting full-suite combined line+branch coverage from `74.06%` to **`96.52%`** (`97.55%` line, `93.98%` branch) with every package directory at or above `94.5%`.
+- **Automated Sharded CI Coverage Aggregation & Badge Publishing (`.github/workflows/cicd.yaml`, `scripts/generate_coverage_badge.py`, `setup.cfg`):** Restored per-shard coverage collection across all 6 unit shards and 4 backtest shards, added a `coverage` job that combines shards with `coverage combine`, enforces `fail_under = 90` in `setup.cfg`, and automatically publishes the updated flat SVG badge to the `badge` branch using a zero-dependency in-repo generator (replacing the retired external badge action).
+
+### Fixed
+- **Coverage Instrumentation Compatibility (`tests/backtest/test_agent_long_run_memory.py`):** Pause active `coverage.py` tracing strictly around the `tracemalloc` retention window so memory-leak assertions measure LumiBot allocations accurately under `pytest --cov`.
+- **README Partner Link UTM Tracking (`README.md`, `README.*.md`):** Added distinct `utm_source`/`utm_medium`/`utm_campaign`/`utm_content` parameters to the `botspot.trade/partners/apply` and `botspot.trade/data-providers` links in `README.md` and synced localized README checksums.
+
 ## 4.6.142 - 2026-12-23
 
 ### Fixed

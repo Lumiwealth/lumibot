@@ -14,7 +14,7 @@ Write your own trading rules, let AI agents make decisions, or combine both.
 Backtest on historical data, inspect trades and results, and use the same
 strategy class with a supported broker for paper or live trading.
 
-**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Deploy on BotSpot Cloud:** [24/7 Managed Hosting](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **BotSpot MCP:** [Claude, Codex & Antigravity](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Become a Partner:** [Add Your Broker or Data Feed](https://botspot.trade/partners/apply)
+**Free Weekly Competition (Win $50):** [Join Free](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Full docs:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Deploy on BotSpot Cloud:** [24/7 Managed Hosting](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **BotSpot MCP:** [Claude, Codex & Antigravity](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link) · **Become a Partner:** [Add Your Broker or Data Feed](https://botspot.trade/partners/apply?utm_source=github&utm_medium=readme&utm_campaign=partners&utm_content=readme_top_partners)
 
 Read this in [中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -204,7 +204,7 @@ Yahoo Finance is great for free daily stock tests. When you need minute-level hi
 - **Fundamentals, Earnings & SEC Filings API:** [Financial Modeling Prep (FMP)](https://site.financialmodelingprep.com/) delivers clean JSON endpoints for financial statements, earnings calendars, analyst estimates, and stock screeners.
 - **Global End-of-Day, Intraday & Fundamentals REST API:** [EODHD APIs](https://eodhd.com?via=lumibot&utm_source=github&utm_medium=readme) covers 60+ global equity exchanges, ETFs, splits, dividends, and fundamentals over REST.
 
-Compare all data providers at [botspot.trade/data-providers](https://botspot.trade/data-providers). **Run a broker, data API, or AI tool?** [Apply to become a partner in 30 seconds](https://botspot.trade/partners/apply) (no pull request required).
+Compare all data providers at [botspot.trade/data-providers](https://botspot.trade/data-providers?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_data_providers_link). **Run a broker, data API, or AI tool?** [Apply to become a partner in 30 seconds](https://botspot.trade/partners/apply?utm_source=github&utm_medium=readme&utm_campaign=partners&utm_content=readme_data_providers_partner) (no pull request required).
 
 *Disclosure: LumiWealth may earn a referral commission when you sign up through partner links or promo codes such as `BotSpot10`, at no extra cost to you.*
 
@@ -344,7 +344,7 @@ For full setup guides, broker tutorials, AI-agent docs, examples, and deployment
 - [Compare frameworks](https://lumibot.lumiwealth.com/ai_trading_project_comparison.html) and [migrate from Backtrader](docsrc/MIGRATING_FROM_BACKTRADER.rst)
 - [CLI setup](https://lumibot.lumiwealth.com/cli.html), including `lumibot demo` and `lumibot init`
 - [Run locally or deploy 24/7](https://lumibot.lumiwealth.com/deployment.html) and [cash accounting](https://lumibot.lumiwealth.com/cash_accounting.html)
-- **Become a partner:** [Add your broker, data API, or AI tool in 30 seconds](https://botspot.trade/partners/apply) (no PR required) or see our [Partner Guide](https://lumibot.lumiwealth.com/partner_connectors.html)
+- **Become a partner:** [Add your broker, data API, or AI tool in 30 seconds](https://botspot.trade/partners/apply?utm_source=github&utm_medium=readme&utm_campaign=partners&utm_content=readme_footer_partners) (no PR required) or see our [Partner Guide](https://lumibot.lumiwealth.com/partner_connectors.html)
 
 <p align="center">
   <strong>🌐 Community</strong><br><br>

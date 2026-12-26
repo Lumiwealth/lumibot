@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import threading
 from types import SimpleNamespace
 import time
 
@@ -12,16 +13,28 @@ class _FakeRuntime:
     def __init__(self, delay: float = 0.0):
         self.calls = 0
         self.delay = delay
+        self.active = 0
+        self.peak_active = 0
+        self._lock = threading.Lock()
 
     def run(self, request):
-        self.calls += 1
-        if self.delay:
-            time.sleep(self.delay)
+        with self._lock:
+            self.calls += 1
+            call_index = self.calls
+            self.active += 1
+            if self.active > self.peak_active:
+                self.peak_active = self.active
+        try:
+            if self.delay:
+                time.sleep(self.delay)
+        finally:
+            with self._lock:
+                self.active -= 1
         return AgentRunResult(
-            summary=f"memo-{self.calls}:{request.task_prompt}",
+            summary=f"memo-{call_index}:{request.task_prompt}",
             model=request.model,
             events=[],
-            payload={"call_index": self.calls},
+            payload={"call_index": call_index},
         )
 
 
@@ -128,7 +141,9 @@ def test_run_batch_executes_bounded_parallel_in_input_order(tmp_path, monkeypatc
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
     monkeypatch.setenv("LUMIBOT_AGENT_REPLAY_CACHE", "0")
     strat = _make_fake_strategy(tmp_path)
-    rt = _FakeRuntime(delay=0.08)
+    # Use 0.25s per task (serial >= 1.00s) and verify true concurrent overlap so
+    # 4-way parallel execution stays immune to --cov-branch + xdist CI jitter.
+    rt = _FakeRuntime(delay=0.25)
     mgr = AgentManager(strat)
     mgr.create(
         name="scanner",
@@ -157,5 +172,6 @@ def test_run_batch_executes_bounded_parallel_in_input_order(tmp_path, monkeypatc
         "Analyze NVDA",
         "Analyze AMZN",
     ]
-    # Serial would take >= 0.32s; 4-way parallel should finish well under 0.25s.
-    assert elapsed < 0.25, f"Expected parallel speedup, took {elapsed:.3f}s"
+    assert rt.peak_active >= 2, f"Expected concurrent execution, peak_active={rt.peak_active}"
+    # Serial would take >= 1.00s; 4-way parallel finishes well under 0.85s.
+    assert elapsed < 0.85, f"Expected parallel speedup, took {elapsed:.3f}s"

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.142",
+  "package_version": "4.6.143",
   "cases": [],
-  "no_cases_reason": "4.6.142 funding.json and partner referral link update (Dec 23 2026): only setup.py version metadata (4.6.141 -> 4.6.142), funding.json, documentation, CHANGELOG, and README checksums changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code changed. Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.143 comprehensive test coverage expansion and CI badge automation (Dec 26 2026): only setup.py version metadata (4.6.142 -> 4.6.143), offline tests under tests/, CI coverage workflow/config, coverage badge script/SVG, and CHANGELOG changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code under lumibot/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

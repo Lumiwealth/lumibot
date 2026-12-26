@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "ed072d2b860b56c384291874256e6e11b510349b1f14dd855db91d118688d7a8",
+    "candidate_runtime_fingerprint": "d6ebeb448b3f70900aef943f8f3761ed6124cea787a9da93637ed7cbcea98087",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.142 funding.json and partner referral link update (Dec 23 2026): only setup.py version metadata (4.6.141 -> 4.6.142), funding.json, documentation, CHANGELOG, and README checksums changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code changed. Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.143 comprehensive test coverage expansion and CI badge automation (Dec 26 2026): only setup.py version metadata (4.6.142 -> 4.6.143), offline tests under tests/, CI coverage workflow/config, coverage badge script/SVG, and CHANGELOG changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code under lumibot/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

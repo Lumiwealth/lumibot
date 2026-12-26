@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.143",
+  "package_version": "4.6.144",
   "cases": [],
-  "no_cases_reason": "4.6.143 comprehensive test coverage expansion and CI badge automation (Dec 26 2026): only setup.py version metadata (4.6.142 -> 4.6.143), offline tests under tests/, CI coverage workflow/config, coverage badge script/SVG, and CHANGELOG changed; zero Python runtime, option, agent, skill, prompt, tool, or approval code under lumibot/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.144 production bugfix release (Dec 26 2026): targeted broker, data-source, backtesting, indicator, and utility bugfixes uncovered by the 4.6.143 test expansion; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

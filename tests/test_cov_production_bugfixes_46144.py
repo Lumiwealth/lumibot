@@ -1,0 +1,260 @@
+"""Regression tests for real production bugs fixed in v4.6.144."""
+
+from __future__ import annotations
+
+import copy
+import threading
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pandas as pd
+import pytest
+import pytz
+
+from lumibot._lazy_imports import LazyLogger, LazyStrategyLogger
+from lumibot.backtesting.backtesting_broker import (
+    TYPICAL_FUTURES_MARGINS,
+    BacktestingBroker,
+    get_futures_margin_requirement,
+)
+from lumibot.backtesting.databento_backtesting_pandas import DataBentoDataBacktestingPandas
+from lumibot.backtesting.databento_backtesting_polars import DataBentoDataBacktestingPolars
+from lumibot.backtesting.thetadata_backtesting_pandas import ThetaDataBacktestingPandas
+from lumibot.entities import Asset, Data, Order, Position
+from lumibot.indicators.indicators import Indicators
+from lumibot.strategies._strategy import _Strategy
+from lumibot.tools import black_scholes, databento_helper_polars, polygon_helper, thetadata_helper
+from lumibot.tools.helpers import ComparaisonMixin
+from lumibot.tools.projectx_helpers import _projectx_firm_display_name
+from lumibot.trading_builtins import SafeList
+
+
+def test_backtesting_broker_futures_margin_and_lookup_fixes():
+    # ESH4 / MESZ25 resolve to ES / MES margins instead of $5,000 DEFAULT
+    assert get_futures_margin_requirement(Asset("ESH4", asset_type=Asset.AssetType.FUTURE)) == TYPICAL_FUTURES_MARGINS["ES"]
+    assert get_futures_margin_requirement(Asset("MESZ25", asset_type=Asset.AssetType.FUTURE)) == TYPICAL_FUTURES_MARGINS["MES"]
+
+    broker = BacktestingBroker.__new__(BacktestingBroker)
+    broker._lock = threading.RLock()
+    broker._filled_positions = SafeList(None)
+    pos = Position("strat", Asset("AAPL"), 10)
+    broker._filled_positions.append(pos)
+    assert broker._pull_broker_positions() == [pos]
+
+    broker._new_orders = SafeList(None)
+    broker._unprocessed_orders = SafeList(None)
+    broker._partially_filled_orders = SafeList(None)
+    broker._filled_orders = SafeList(None)
+    broker._canceled_orders = SafeList(None)
+    broker._error_orders = SafeList(None)
+    broker._placeholder_orders = SafeList(None)
+    broker._tracked_orders_cache = None
+    broker._tracked_orders_cache_key = None
+    order = Order("strat", Asset("AAPL"), 10, "buy")
+    broker._new_orders.append(order)
+    assert broker._pull_broker_order(order.identifier) is order
+    assert broker._pull_broker_order("missing") is None
+
+
+def test_safe_list_remove_all_and_position_hold_deleter():
+    sl = SafeList(None, [1, 2, 3, 4, 5])
+    sl.remove_all()
+    assert len(sl) == 0
+
+    pos = Position("strat", Asset("BTC", asset_type=Asset.AssetType.CRYPTO), Decimal("2.0"))
+    pos._available = Decimal("1.5")
+    pos._hold = Decimal("0.5")
+    del pos.hold
+    assert pos.hold == Decimal("0")
+    assert pos.available == Decimal("1.5")
+
+
+def test_comparaison_mixin_le_and_projectx_firm_display_name():
+    class _Item(ComparaisonMixin):
+        COMPARAISON_PROP = "v"
+
+        def __init__(self, v):
+            self.v = v
+
+    assert _Item(1) <= _Item(2)
+    assert _Item(2) <= _Item(2)
+    assert not (_Item(3) <= _Item(2))
+
+    assert _projectx_firm_display_name("MyFirm") == "MyFirm"
+    assert _projectx_firm_display_name("TOPSTEPX") == "TopstepX"
+    assert _projectx_firm_display_name("APEX") == "Apex"
+
+
+def test_lazy_logger_deepcopy_and_black_scholes_gk_put_rho_f():
+    ll = LazyLogger("test.mod")
+    ll_copy = copy.deepcopy(ll)
+    assert isinstance(ll_copy, LazyLogger) and ll_copy is not ll
+
+    lsl = LazyStrategyLogger("test.mod", "MyStrat")
+    lsl_copy = copy.deepcopy(lsl)
+    assert isinstance(lsl_copy, LazyStrategyLogger) and lsl_copy is not lsl
+
+    gk = black_scholes.GK([1.4565, 1.45, 1, 2, 30])
+    assert hasattr(gk, "putRhoF") and gk.putRhoF is None
+
+
+def test_polygon_get_trading_dates_accepts_date_objects():
+    days = polygon_helper.get_trading_dates(Asset("AAPL"), date(2025, 1, 2), date(2025, 1, 6))
+    assert date(2025, 1, 2) in days
+
+
+def test_indicators_calculate_window_naive_index_raises_value_error():
+    idx = pd.date_range("2025-01-02 09:30", periods=5, freq="1min")
+    df = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0}, index=idx)
+    strat = SimpleNamespace(
+        get_datetime=lambda: datetime(2025, 1, 2, 14, 34, tzinfo=timezone.utc),
+        get_historical_prices=lambda *a, **k: SimpleNamespace(df=df),
+    )
+    ind = Indicators(strat)
+    ind._full_history = lambda *a, **k: df
+    with pytest.raises(ValueError, match="timezone-aware"):
+        ind.calculate_window(
+            Asset("AAPL"),
+            "sma",
+            start=datetime(2025, 1, 2, 14, 30, tzinfo=timezone.utc),
+            end=datetime(2025, 1, 2, 14, 34, tzinfo=timezone.utc),
+            timestep="minute",
+            parameters={"length": 3},
+        )
+
+
+def test_databento_polars_pandas_data_branch_and_cache_index(monkeypatch, tmp_path):
+    idx = pd.date_range("2025-01-02 14:30", periods=5, freq="1min", tz="UTC")
+    pdf = pd.DataFrame(
+        {"open": [100.0] * 5, "high": [101.0] * 5, "low": [99.0] * 5, "close": [100.5] * 5, "volume": [10.0] * 5},
+        index=idx,
+    )
+    cache_file = tmp_path / "tz_cache.parquet"
+    pdf.reset_index().rename(columns={"index": "datetime"}).to_parquet(cache_file)
+    loaded = databento_helper_polars._load_cache(cache_file)
+    assert isinstance(loaded.index, pd.DatetimeIndex)
+
+    es = Asset("ES", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21))
+    ds = DataBentoDataBacktestingPolars.__new__(DataBentoDataBacktestingPolars)
+    ds._datetime = datetime(2025, 1, 2, 14, 34, tzinfo=timezone.utc)
+    ds._cache_datetime = ds._datetime
+    ds._api_key = "test"
+    ds._filtered_bars_cache = {}
+    ds._datetime_ns_cache = {}
+    ds._last_price_cache = {}
+    ds._last_price_cache_dt = None
+    ds._multiplier_fetched_assets = set()
+    data_obj = Data(es, pdf, timestep="minute")
+    ds.pandas_data = {es: data_obj, (es, Asset("USD", "forex")): data_obj}
+    ds._update_pandas_data = lambda *a, **k: None
+    res = ds._pull_source_symbol_bars(es, 2, timestep="minute")
+    assert res is not None and len(res) == 2
+
+    # Tuple asset logging on direct fetch fallback does not raise AttributeError
+    monkeypatch.setattr(databento_helper_polars, "get_last_price_from_databento", lambda **k: 123.45, raising=False)
+    monkeypatch.setattr("lumibot.backtesting.databento_backtesting_polars.databento_helper.get_last_price_from_databento", lambda **k: 123.45)
+    ds.pandas_data = {}
+    assert ds.get_last_price((es, Asset("USD", "forex"))) == pytest.approx(123.45)
+
+    ds_pd = DataBentoDataBacktestingPandas.__new__(DataBentoDataBacktestingPandas)
+    ds_pd._datetime = datetime(2025, 1, 2, 14, 34, tzinfo=timezone.utc)
+    ds_pd._cache_datetime = ds_pd._datetime
+    ds_pd._api_key = "test"
+    ds_pd._last_price_cache = {}
+    ds_pd._multiplier_fetched_assets = set()
+    ds_pd.pandas_data = {}
+    monkeypatch.setattr("lumibot.backtesting.databento_backtesting_pandas.databento_helper.get_last_price_from_databento", lambda **k: 123.45)
+    assert ds_pd.get_last_price((es, Asset("USD", "forex"))) == pytest.approx(123.45)
+
+
+def test_thetadata_http_200_non_json_stops_after_retry_limit_and_date_validation(monkeypatch, tmp_path):
+    # Non-JSON / empty-CSV HTTP 200 terminates with ThetaRequestError instead of looping forever
+    bad_resp = SimpleNamespace(status_code=200, text="", json=lambda: (_ for _ in ()).throw(ValueError("no json")))
+    monkeypatch.setattr(thetadata_helper, "HTTP_RETRY_LIMIT", 2)
+    monkeypatch.setattr(thetadata_helper, "check_connection", lambda **k: True)
+    monkeypatch.setattr(thetadata_helper.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(thetadata_helper.requests, "get", lambda *a, **k: bad_resp)
+    monkeypatch.delenv("DATADOWNLOADER_BASE_URL", raising=False)
+
+    with pytest.raises(thetadata_helper.ThetaRequestError):
+        thetadata_helper.get_request(
+            "http://127.0.0.1:25510/v2/hist/stock/eod",
+            headers={},
+            querystring={},
+            username="u",
+            password="p",
+        )
+
+    # get_price_data validates cached frame with date-only start/end without AttributeError
+    monkeypatch.setattr(thetadata_helper, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "cache"))
+    aapl = Asset("AAPL")
+    cache_file = thetadata_helper.build_cache_filename(aapl, "day", "ohlc")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    idx = pd.DatetimeIndex(["2025-01-02 21:00:00+00:00"], name="datetime")
+    frame = pd.DataFrame(
+        {"open": [100.0], "high": [101.0], "low": [99.0], "close": [100.5], "volume": [10], "missing": [False]},
+        index=idx,
+    )
+    frame.reset_index().to_parquet(cache_file)
+    loaded_td = thetadata_helper.get_price_data(
+        username="u",
+        password="p",
+        asset=aapl,
+        start=date(2025, 1, 2),
+        end=date(2025, 1, 2),
+        timespan="day",
+        datastyle="ohlc",
+    )
+    assert loaded_td is not None and not loaded_td.empty
+
+    # Non-option fast-reuse block in ThetaDataBacktestingPandas is reachable for stocks
+    ny = pytz.timezone("America/New_York")
+    monkeypatch.setenv("DATADOWNLOADER_BASE_URL", "http://127.0.0.1:8080")
+    monkeypatch.setattr(thetadata_helper, "reset_theta_terminal_tracking", lambda: None)
+    monkeypatch.setattr("lumibot.tools.data_downloader_queue_client.set_queue_client_id", lambda _c: None)
+    ds = ThetaDataBacktestingPandas(
+        datetime_start=datetime(2025, 1, 2),
+        datetime_end=datetime(2025, 1, 10),
+        username="u",
+        password="p",
+        use_quote_data=False,
+    )
+    ds._datetime = ny.localize(datetime(2025, 1, 6, 10, 0))
+    spy = Asset("SPY")
+    usd = Asset("USD", "forex")
+    day_idx = pd.DatetimeIndex(["2024-12-26 21:00:00+00:00", "2025-01-13 21:00:00+00:00"], name="datetime")
+    day_df = pd.DataFrame({"open": [500.0, 505.0], "high": [502.0, 507.0], "low": [499.0, 504.0], "close": [501.0, 506.0], "volume": [100, 100]}, index=day_idx)
+    d = Data(spy, day_df, timestep="day", quote=usd)
+    ds.pandas_data[(spy, usd, "day")] = d
+    ds._dataset_metadata[(spy, usd, "day")] = {
+        "timestep": "day",
+        "start": ny.localize(datetime(2024, 12, 26, 16, 0)),
+        "end": ny.localize(datetime(2025, 1, 13, 16, 0)),
+        "rows": 2,
+        "has_ohlc": True,
+        "has_quotes": False,
+        "prefetch_complete": True,
+        "ffilled": True,
+    }
+    fetch_spy = MagicMock()
+    monkeypatch.setattr(thetadata_helper, "get_price_data", fetch_spy)
+    assert ds._update_pandas_data(spy, usd, 2, "day", require_quote_data=False, require_ohlc_data=True) is None
+    fetch_spy.assert_not_called()
+
+
+def test_strategy_discord_summary_missing_attr_and_run_backtest_none_default(monkeypatch):
+    strat = _Strategy.__new__(_Strategy)
+    strat.discord_webhook_url = "https://discord.test/hook"
+    strat.logger = MagicMock()
+    assert strat.should_send_account_summary_to_discord() is False
+
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCE", raising=False)
+    monkeypatch.setattr("lumibot.credentials.BACKTESTING_DATA_SOURCE", None, raising=False)
+    with pytest.raises(ValueError, match="No backtesting data source provided"):
+        _Strategy.run_backtest(
+            datasource_class=None,
+            backtesting_start=datetime(2025, 1, 2),
+            backtesting_end=datetime(2025, 1, 3),
+        )

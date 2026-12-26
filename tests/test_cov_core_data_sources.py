@@ -508,10 +508,6 @@ class TestDataSourceCore:
         assert ds.prefetch_backtest_as_traded_daily_closes([aapl]) is None
         assert ds.query_greeks(aapl) == {}
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Known bug in DataSource.get_strikes: loop variable `strikes` shadows outer accumulator, dropping CALL strikes.",
-    )
     def test_get_strikes_unions_call_and_put_rights(self):
         ds = DummyDataSource()
         aapl = Asset("AAPL")
@@ -1527,10 +1523,6 @@ class TestPandasData:
         finally:
             ds.shutdown()
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Production bug in PandasData.get_last_price: non-numeric underlying values are returned verbatim instead of None",
-    )
     def test_get_last_price_non_numeric_should_return_none(self):
         spx = Asset("SPX", asset_type=Asset.AssetType.INDEX)
         usd = Asset("USD", "forex")

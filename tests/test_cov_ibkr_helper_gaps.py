@@ -1646,10 +1646,6 @@ def test_futures_conid_lookup_same_month_tws_and_front_month(monkeypatch):
     assert ibkr_helper._lookup_conid_future(asset=fut_no_exp, exchange="CME") == 9002
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Production bug in ibkr_helper._lookup_conid_future: _exp_key returns 0 on unparseable dates so min() picks malformed contract over valid dates",
-)
 def test_lookup_conid_future_malformed_expiration_date_should_not_win(monkeypatch):
     fut_no_exp = Asset("ES", asset_type=Asset.AssetType.CONT_FUTURE)
     monkeypatch.setattr(

@@ -173,11 +173,11 @@ class SafeList:
     def remove_all(self):
         lock = self.__lock
         if lock is None:
-            for item in self.__items:
+            for item in list(self.__items):
                 self.remove(item)
             return
         with lock:
-            for item in self.__items:
+            for item in list(self.__items):
                 self.remove(item)
 
     def trim_to_last(self, keep_last: int) -> int:

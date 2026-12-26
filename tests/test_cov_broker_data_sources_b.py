@@ -332,10 +332,6 @@ class TestYahooData:
         with patch.object(ds, "_pull_source_symbol_bars", return_value=None):
             assert ds.get_historical_prices("AAPL", 1, timestep="day") is None
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Known YahooData defect: string futures symbol passes invalid asset_type='futures' to Asset.",
-    )
     def test_yahoo_historical_prices_futures_string_returns_bars(self):
         tz = pytz.timezone("America/New_York")
         ds = YahooData(

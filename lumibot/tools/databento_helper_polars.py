@@ -226,7 +226,6 @@ class DataBentoClient:
 
             # Fetch instrument definition using 'definition' schema
             # DataBento requires end > start, so add 1 day to end
-            from datetime import timedelta
             if isinstance(reference_date, datetime):
                 end_date = (reference_date + timedelta(days=1)).strftime("%Y-%m-%d")
             elif isinstance(reference_date, date):
@@ -552,8 +551,8 @@ def _load_cache(cache_file: Path) -> Optional[pd.DataFrame]:
             if 'ts_event' in df.columns:
                 df.set_index('ts_event', inplace=True)
             elif not isinstance(df.index, pd.DatetimeIndex):
-                # Try to find a datetime column to use as index
-                datetime_cols = df.select_dtypes(include=['datetime64']).columns
+                # Try to find a datetime column to use as index (including tz-aware datetimetz)
+                datetime_cols = df.select_dtypes(include=['datetime64', 'datetimetz']).columns
                 if len(datetime_cols) > 0:
                     df.set_index(datetime_cols[0], inplace=True)
 
@@ -1132,9 +1131,11 @@ def get_last_price_from_databento(
                     available_end = range_result.end if range_result.end.tz else range_result.end.tz_localize('UTC')
                 else:
                     # Convert to pandas Timestamp
-                    available_end = pd.to_datetime(range_result.end).tz_localize('UTC')
+                    ts = pd.to_datetime(range_result.end)
+                    available_end = ts if ts.tz is not None else ts.tz_localize('UTC')
             elif isinstance(range_result, dict) and 'end' in range_result:
-                available_end = pd.to_datetime(range_result['end']).tz_localize('UTC')
+                ts = pd.to_datetime(range_result['end'])
+                available_end = ts if ts.tz is not None else ts.tz_localize('UTC')
             else:
                 logger.warning(f"Could not parse dataset range for {dataset}: {range_result}")
                 # Fallback: use a recent date that's likely to have data

@@ -145,7 +145,7 @@ class Position:
         if self.asset.asset_type != "crypto":
             return 0
         else:
-            self._available = Decimal("0")
+            self._hold = Decimal("0")
 
     @property
     def available(self):

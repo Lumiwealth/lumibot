@@ -6846,12 +6846,13 @@ def _lookup_conid_future(
             _record_negative_conid(key=neg_target_key, reason="no_conid", message=msg)
         raise IbkrFuturesConidLookupError(msg)
 
-    # Default: earliest expiration (front month) – used for smoke tests like MES.
+    # Default: earliest valid expiration (front month) – used for smoke tests like MES.
     def _exp_key(item: Dict[str, Any]) -> int:
         try:
-            return int(item.get("expirationDate") or 0)
+            parsed = int(item.get("expirationDate") or 0)
+            return parsed if parsed > 0 else 99999999
         except Exception:
-            return 0
+            return 99999999
 
     chosen = min(contracts, key=_exp_key)
     return int(chosen["conid"])

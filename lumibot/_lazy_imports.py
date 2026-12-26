@@ -215,7 +215,17 @@ class LazyLogger:
             return self._load().isEnabledFor(level)
         return level >= _configured_log_level()
 
+    def __copy__(self):
+        return LazyLogger(self._name)
+
+    def __deepcopy__(self, memo):
+        copied = LazyLogger(self._name)
+        memo[id(self)] = copied
+        return copied
+
     def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
         return getattr(self._load(), name)
 
 
@@ -266,7 +276,17 @@ class LazyStrategyLogger:
         if self._logger is not None:
             self._logger.update_strategy_name(strategy_name)
 
+    def __copy__(self):
+        return LazyStrategyLogger(self._name, self._strategy_name)
+
+    def __deepcopy__(self, memo):
+        copied = LazyStrategyLogger(self._name, self._strategy_name)
+        memo[id(self)] = copied
+        return copied
+
     def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
         return getattr(self._load(), name)
 
 

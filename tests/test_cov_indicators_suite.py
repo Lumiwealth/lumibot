@@ -1264,12 +1264,10 @@ class TestIndicatorsAccessor:
         with pytest.raises(ValueError, match="Unknown window indicator"):
             inds.calculate_window(asset, "bogus", start=df.index[1], end=df.index[5])
 
-        # Naive history df fails window check:
-        # 1) calculate_window with aware now + naive df raises TypeError in _position_at
-        # 2) _dispatch with naive now + naive df reaches the explicit ValueError check
+        # Naive history df fails window check cleanly with ValueError on both paths
         naive_df = _make_ohlcv(10, tz=None)
         strat_naive_aware = _DummyStrategy(df.index[9], naive_df)
-        with pytest.raises(TypeError):
+        with pytest.raises(ValueError, match="timezone-aware"):
             Indicators(strat_naive_aware).calculate_window(asset, "sma", start=df.index[1], end=df.index[5])
         strat_naive = _DummyStrategy(naive_df.index[9], naive_df)
         with pytest.raises(ValueError, match="timezone-aware"):

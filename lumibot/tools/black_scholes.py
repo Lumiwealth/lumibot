@@ -382,7 +382,7 @@ class GK:
             "callRhoD",
             "putRhoD",
             "callRhoF",
-            "callRhoF",
+            "putRhoF",
             "vega",
             "gamma",
             "impliedVolatility",

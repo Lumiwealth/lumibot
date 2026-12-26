@@ -1334,25 +1334,25 @@ class ThetaDataBacktestingPandas(PandasData):
                                 getattr(asset_separated, 'expiration', None),
                             )
                             return None
-                    else:
-                        # Non-option asset - use standard fast-reuse
-                        meta = self._dataset_metadata.get(canonical_key, {}) or {}
-                        if not meta.get("ffilled"):
-                            meta["ffilled"] = True
-                        if meta.get("prefetch_complete") is None:
-                            meta["prefetch_complete"] = True
-                        self._dataset_metadata[canonical_key] = meta
-                        logger.debug(
-                            "[THETA][CACHE][FAST_REUSE] asset=%s/%s (%s) covers start=%s end=%s needed_start=%s needed_end=%s -> reuse (date-level comparison)",
-                            asset_separated,
-                            quote_asset,
-                            ts_unit,
-                            coverage_start,
-                            coverage_end,
-                            requested_start,
-                            end_requirement,
-                        )
-                        return None
+                else:
+                    # Non-option asset - use standard fast-reuse
+                    meta = self._dataset_metadata.get(canonical_key, {}) or {}
+                    if not meta.get("ffilled"):
+                        meta["ffilled"] = True
+                    if meta.get("prefetch_complete") is None:
+                        meta["prefetch_complete"] = True
+                    self._dataset_metadata[canonical_key] = meta
+                    logger.debug(
+                        "[THETA][CACHE][FAST_REUSE] asset=%s/%s (%s) covers start=%s end=%s needed_start=%s needed_end=%s -> reuse (date-level comparison)",
+                        asset_separated,
+                        quote_asset,
+                        ts_unit,
+                        coverage_start,
+                        coverage_end,
+                        requested_start,
+                        end_requirement,
+                    )
+                    return None
 
         if cached_data is not None and existing_meta is None:
             has_quotes = self._frame_has_quote_columns(cached_data.df)

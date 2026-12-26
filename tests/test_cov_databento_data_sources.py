@@ -155,10 +155,6 @@ class TestDataBentoDataPandas:
             bars_aware_now = ds.get_historical_prices(fut, 2, timestep="minute")
             assert isinstance(bars_aware_now, Bars) and len(bars_aware_now.df) == 2
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Known bug in DataBentoDataPandas.get_historical_prices: empty cutoff filter falls back to future bars.",
-    )
     def test_pandas_historical_prices_rejects_future_only_frame(self, monkeypatch):
         ds = DataBentoDataPandas(api_key="k")
         cont = Asset("MES", Asset.AssetType.CONT_FUTURE)

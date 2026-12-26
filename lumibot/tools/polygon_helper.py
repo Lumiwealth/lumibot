@@ -387,7 +387,9 @@ def get_trading_dates(asset: Asset, start: datetime, end: datetime):
         raise ValueError(f"Unsupported asset type for polygon: {asset.asset_type}")
 
     # Get the trading days between the start and end dates
-    df = get_cached_schedule(cal, start.date(), end.date())
+    start_date = start.date() if isinstance(start, datetime) else start
+    end_date = end.date() if isinstance(end, datetime) else end
+    df = get_cached_schedule(cal, start_date, end_date)
     trading_days = df.index.date.tolist()
     return trading_days
 

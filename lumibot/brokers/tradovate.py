@@ -439,7 +439,7 @@ class Tradovate(Broker):
                                          response_text=getattr(e.response, 'text', None),
                                      original_exception=e)
 
-    def _check_and_renew_token(self):
+    def _check_and_renew_token(self, force: bool = False):
         """
         Check if the token is expired or about to expire and renew it if necessary.
         """
@@ -450,8 +450,8 @@ class Tradovate(Broker):
         current_time = time.time()
         token_age = current_time - self.token_acquired_time
 
-        # Renew token if it's older than 90% of its lifetime (72 minutes for 80 minute tokens)
-        if token_age > (self.token_lifetime * 0.9):
+        # Renew token if forced (e.g. after HTTP 401) or older than 90% of its lifetime
+        if force or token_age > (self.token_lifetime * 0.9):
             logger.info(colored("Token is about to expire, renewing...", "yellow"))
             try:
                 tokens = self._get_tokens()
@@ -477,9 +477,9 @@ class Tradovate(Broker):
         try:
             return request_func(*args, **kwargs)
         except requests.exceptions.HTTPError as e:
-            if e.response.status_code == 401:
+            if e.response is not None and e.response.status_code == 401:
                 logger.warning(colored("Received 401 error, attempting to renew token...", "yellow"))
-                self._check_and_renew_token()
+                self._check_and_renew_token(force=True)
                 # Retry the request once after renewal
                 return request_func(*args, **kwargs)
             else:

@@ -199,10 +199,6 @@ class TestDataBentoClient:
             client.get_historical_data("GLBX.MDP3", "MESH5", "ohlcv-1m", "2025-01-02", "2025-01-03")
         assert fake_hist.timeseries.get_range.call_count == 1
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="Known DataBentoClient defect: late `from datetime import timedelta` triggers UnboundLocalError when reference_date=None.",
-    )
     def test_get_instrument_definition_default_reference_date(self, mod, monkeypatch):
         fake_hist = MagicMock()
         monkeypatch.setattr(mod, "Historical", lambda key=None: fake_hist)
@@ -380,12 +376,8 @@ class TestCacheAndNormalization:
         loaded = mod._load_cache(cache_path)
         assert loaded is not None
         assert len(loaded) == 2
-        if mod is databento_helper:
-            assert str(loaded.index.tz) == "UTC"
-        else:
-            # In databento_helper_polars, _save_cache resets index to 'datetime' (tz-aware),
-            # which select_dtypes(include=['datetime64']) does not match in _load_cache.
-            assert "datetime" in loaded.columns
+        assert isinstance(loaded.index, pd.DatetimeIndex)
+        assert str(loaded.index.tz) == "UTC"
 
         # Parquet saved with DatetimeIndex directly (no reset_index)
         idx_path = tmp_path / "direct_dt_index.parquet"

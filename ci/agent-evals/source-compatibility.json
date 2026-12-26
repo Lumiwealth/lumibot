@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "ed072d2b860b56c384291874256e6e11b510349b1f14dd855db91d118688d7a8",
+    "candidate_runtime_fingerprint": "d6ebeb448b3f70900aef943f8f3761ed6124cea787a9da93637ed7cbcea98087",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.142 funding.json and partner referral link update (Dec 23 2026): shortened funding.json descriptions below 500 chars for FLOSS/Fund validation, updated Tradier docs/FAQ to live LumiWealth partner URL, added EODHD UTM tracking in README/index.rst, refreshed localized README checksums, and bumped setup.py to 4.6.142. Zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract code changed. Verified by deterministic docs, README compliance, public hygiene, release-scope, and source-compatibility pytest suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.143 comprehensive test coverage expansion and CI badge automation (Dec 26 2026): added 53 offline unit test suites under tests/, added scripts/generate_coverage_badge.py, wired sharded coverage aggregation and fail_under=90 into .github/workflows/cicd.yaml and setup.cfg, paused coverage tracing during tracemalloc in tests/backtest/test_agent_long_run_memory.py, updated coverage.svg and CHANGELOG.md, and bumped setup.py to 4.6.143. Zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract code under lumibot/ changed. Verified by full deterministic unit/backtest pytest suites, ruff, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

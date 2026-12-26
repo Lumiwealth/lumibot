@@ -15,7 +15,9 @@ on:
       - "tests/**"
       - "requirements*.txt"
       - "pyproject.toml"
+      - "setup.cfg"
       - "setup.py"
+      - "scripts/generate_coverage_badge.py"
       - ".github/workflows/cicd.yaml"
   workflow_dispatch:
 
@@ -111,6 +113,7 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: "6"
+          COVERAGE_FILE: .coverage.unit.${{ matrix.shard }}
         run: |
           set -euo pipefail
 
@@ -170,7 +173,17 @@ jobs:
           echo "Running $(wc -l shard_files.txt | awk '{print $1}') files"
           selected_files=()
           while IFS= read -r file; do selected_files+=("$file"); done < shard_files.txt
-          python -m pytest -n2 --dist loadfile -m "${PYTEST_MARKERS}" --tb=short -q --durations=30 -x "${selected_files[@]}"
+          python -m pytest -n2 --dist loadfile -m "${PYTEST_MARKERS}" --tb=short -q --durations=30 -x \
+            --cov=lumibot --cov-branch --cov-fail-under=0 --cov-report= "${selected_files[@]}"
+
+      - name: Upload unit shard coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-unit-${{ matrix.shard }}
+          path: .coverage.unit.${{ matrix.shard }}
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
 
   backtest-tests:
     name: Backtest Tests (shard ${{ matrix.shard }}/4)
@@ -203,6 +216,7 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_TOTAL: "4"
+          COVERAGE_FILE: .coverage.backtest.${{ matrix.shard }}
         run: |
           set -euo pipefail
 
@@ -250,19 +264,122 @@ jobs:
           echo "Running $(wc -l shard_nodeids.txt | awk '{print $1}') nodeids"
           selected_nodeids=()
           while IFS= read -r nodeid; do selected_nodeids+=("$nodeid"); done < shard_nodeids.txt
-          python -m pytest -m "${PYTEST_MARKERS}" --tb=short -q --durations=30 -x "${selected_nodeids[@]}"
+          python -m pytest -m "${PYTEST_MARKERS}" --tb=short -q --durations=30 -x \
+            --cov=lumibot --cov-branch --cov-fail-under=0 --cov-report= "${selected_nodeids[@]}"
+
+      - name: Upload backtest shard coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-backtest-${{ matrix.shard }}
+          path: .coverage.backtest.${{ matrix.shard }}
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  coverage:
+    name: Coverage Report & Badge
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [unit-tests, backtest-tests]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install coverage
+        run: python -m pip install coverage
+
+      - name: Download shard coverage artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+          path: .cov-shards
+
+      - name: Combine coverage and enforce threshold
+        run: |
+          set -euo pipefail
+          coverage combine .cov-shards/.coverage.*
+          coverage json -o coverage.json
+          python scripts/generate_coverage_badge.py --json coverage.json --output coverage.svg
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          data = json.loads(Path("coverage.json").read_text(encoding="utf-8"))
+          t = data["totals"]
+          cl, nl = t["covered_lines"], t["num_statements"]
+          cb, nb = t["covered_branches"], t["num_branches"]
+          line_pct = (cl / nl * 100.0) if nl else 100.0
+          branch_pct = (cb / nb * 100.0) if nb else 100.0
+          combined_pct = t["percent_covered"]
+          summary = (
+              f"## LumiBot Coverage Summary\n\n"
+              f"| Metric | Covered | Total | Percent |\n"
+              f"| --- | ---: | ---: | ---: |\n"
+              f"| **Combined (Line + Branch)** | {cl + cb:,} | {nl + nb:,} | **{combined_pct:.2f}%** |\n"
+              f"| Statements (Lines) | {cl:,} | {nl:,} | {line_pct:.2f}% |\n"
+              f"| Branches | {cb:,} | {nb:,} | {branch_pct:.2f}% |\n"
+          )
+          print(summary)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary)
+          PY
+          coverage report --skip-covered
+
+      - name: Upload combined coverage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage.json
+            coverage.svg
+          retention-days: 7
+
+      - name: Publish coverage badge to badge branch
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
+        run: |
+          set -euo pipefail
+          cp coverage.svg /tmp/coverage.svg
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          if git fetch origin badge; then
+            git switch -C badge origin/badge
+          else
+            git switch --orphan badge
+            git rm -rf . || true
+          fi
+          cp /tmp/coverage.svg coverage.svg
+          git add coverage.svg
+          if ! git diff --cached --quiet; then
+            git commit -m "ci: update coverage badge"
+            git push origin badge
+          else
+            echo "Coverage badge unchanged; nothing to push."
+          fi
 
   LintAndTest:
     name: LintAndTest
     runs-on: ubuntu-latest
     if: always()
-    needs: [lint, unit-tests, backtest-tests]
+    needs: [lint, unit-tests, backtest-tests, coverage]
     steps:
       - name: Check results
         run: |
           echo "lint: ${{ needs.lint.result }}"
           echo "unit-tests: ${{ needs.unit-tests.result }}"
           echo "backtest-tests: ${{ needs.backtest-tests.result }}"
+          echo "coverage: ${{ needs.coverage.result }}"
 
           if [ "${{ needs.lint.result }}" != "success" ]; then
             exit 1
@@ -271,5 +388,8 @@ jobs:
             exit 1
           fi
           if [ "${{ needs.backtest-tests.result }}" != "success" ]; then
+            exit 1
+          fi
+          if [ "${{ needs.coverage.result }}" != "success" ]; then
             exit 1
           fi

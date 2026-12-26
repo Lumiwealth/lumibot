@@ -163,10 +163,10 @@ def test_decorators_static_frames_snatch_append_and_execute_after(monkeypatch):
     assert appended(9) == "val-9"
     assert appended.locals["tag"] == "val-9"
 
-    monkeypatch.setattr(decorators, "call_function_get_frame", lambda f, *a, **k: (None, f(*a, **k)))
-    assert appended(10) == "val-10"
-    assert appended.locals is None
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(decorators, "call_function_get_frame", lambda f, *a, **k: (None, f(*a, **k)))
+        assert appended(10) == "val-10"
+        assert appended.locals is None
 
     # Verify profiler hook protocol directly (covers non-return, target return, and previous_profile chaining)
     chained = []
@@ -638,10 +638,10 @@ def test_csv_error_handler_dedup_normalization_and_critical_shutdown(tmp_path, m
     monkeypatch.setattr(builtins, "open", real_open)
 
     # Temp file cleanup when os.replace raises (swallowed by emit)
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(OSError("disk full")))
-    handler.emit(rec3)
-    assert not os.path.exists(str(csv_path) + ".tmp")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(OSError("disk full")))
+        handler.emit(rec3)
+        assert not os.path.exists(str(csv_path) + ".tmp")
 
     # CRITICAL triggers emergency shutdown (mock sys.exit, logging.shutdown, time.sleep!)
     shutdown_called = []
@@ -1075,6 +1075,7 @@ def test_helpers_timezone_localization_flooring_and_datetime_utils():
     # Cache overflow clearing (> 512 entries)
     saved_cache = dict(helpers._UTC_FLOOR_OFFSET_ALIGNED_CACHE)
     try:
+        helpers._UTC_FLOOR_OFFSET_ALIGNED_CACHE.clear()
         for i in range(515):
             helpers._UTC_FLOOR_OFFSET_ALIGNED_CACHE[(f"Dummy/{i}", 60)] = True
         idx_chi = pd.date_range("2024-06-01 09:30", periods=2, freq="5min", tz=pytz.timezone("America/Chicago"))

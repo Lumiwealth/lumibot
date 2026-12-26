@@ -128,7 +128,9 @@ def test_run_batch_executes_bounded_parallel_in_input_order(tmp_path, monkeypatc
     monkeypatch.setenv("LUMIBOT_CACHE_FOLDER", str(tmp_path))
     monkeypatch.setenv("LUMIBOT_AGENT_REPLAY_CACHE", "0")
     strat = _make_fake_strategy(tmp_path)
-    rt = _FakeRuntime(delay=0.08)
+    # Use 0.12s per task (serial >= 0.48s) so 4-way parallel execution stays well
+    # below the threshold even under --cov-branch tracing on 2-vCPU CI runners.
+    rt = _FakeRuntime(delay=0.12)
     mgr = AgentManager(strat)
     mgr.create(
         name="scanner",
@@ -157,5 +159,5 @@ def test_run_batch_executes_bounded_parallel_in_input_order(tmp_path, monkeypatc
         "Analyze NVDA",
         "Analyze AMZN",
     ]
-    # Serial would take >= 0.32s; 4-way parallel should finish well under 0.25s.
-    assert elapsed < 0.25, f"Expected parallel speedup, took {elapsed:.3f}s"
+    # Serial would take >= 0.48s; 4-way parallel should finish well under 0.36s.
+    assert elapsed < 0.36, f"Expected parallel speedup, took {elapsed:.3f}s"

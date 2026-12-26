@@ -508,18 +508,24 @@ class TestDataSourceCore:
         assert ds.prefetch_backtest_as_traded_daily_closes([aapl]) is None
         assert ds.query_greeks(aapl) == {}
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Known bug in DataSource.get_strikes: loop variable `strikes` shadows outer accumulator, dropping CALL strikes.",
+    )
+    def test_get_strikes_unions_call_and_put_rights(self):
+        ds = DummyDataSource()
+        aapl = Asset("AAPL")
+        ds._chains_map["AAPL"] = {
+            "Multiplier": 100,
+            "Chains": {"CALL": {"2025-01-17": {150.0, 155.0}}, "PUT": {"2025-01-17": {145.0, 150.0}}},
+        }
+        assert ds.get_strikes(aapl) == [145.0, 150.0, 155.0]
+
     def test_strikes_dividends_splits_and_corporate_action_helpers(self):
         ds = DummyDataSource()
         aapl = Asset("AAPL")
         usd = Asset("USD", "forex")
         eur = Asset("EUR", "forex")
-
-        # get_strikes with set values (note: list values hit existing variable-shadowing bug in data_source.py)
-        ds._chains_map["AAPL"] = {
-            "Multiplier": 100,
-            "Chains": {"CALL": {"2025-01-17": {150.0, 155.0}}, "PUT": {"2025-01-17": {145.0, 150.0}}},
-        }
-        assert ds.get_strikes(aapl) == [145.0, 150.0]
 
         # _normalize_stock_split_ratio
         assert DataSource._normalize_stock_split_ratio(None) == 0.0

@@ -105,6 +105,12 @@ class TestExampleBrokerData:
 
 
 class TestExampleBroker:
+    @pytest.fixture(autouse=True)
+    def _disable_orders_thread(self, monkeypatch):
+        from lumibot.brokers.broker import Broker
+
+        monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
+
     def test_init_default_and_custom_data_source(self):
         broker = ExampleBroker()
         assert broker.name == "ExampleBroker"
@@ -853,7 +859,8 @@ class TestSlackNotificationProvider:
         assert r429.status_code == 429
         assert sleeps == [0.1]
 
-        # Missing channel raises ValueError
+        # Missing channel raises ValueError (clear inherited env var first)
+        monkeypatch.delenv("SLACK_CHANNEL_ID", raising=False)
         p_no_ch = SlackNotificationProvider(bot_token="xoxb-1", default_channel=None)
         with pytest.raises(ValueError, match="Slack channel is required"):
             p_no_ch.send_message("hi")

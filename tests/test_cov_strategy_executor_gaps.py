@@ -727,20 +727,26 @@ def test_priority_drain_empty_and_prefetch_live_quotes():
     good_src.prefetch_quotes.assert_called_once()
 
     # _run_live_trading_iteration_with_priority_drains hits Empty in worker wait loop
+    drain_seen = threading.Event()
+
     def slow_body():
-        time.sleep(0.08)
+        drain_seen.wait(timeout=2.0)
 
     pq_calls = {"n": 0}
 
     def pq_side():
         pq_calls["n"] += 1
         if pq_calls["n"] == 2:
+            drain_seen.set()
             raise Empty()
 
     ex.process_queue = MagicMock(side_effect=pq_side)
     ex._process_smart_limit_orders = MagicMock()
-    with patch.object(se_mod, "_PRIORITY_DRAIN_INTERVAL_SECONDS", 0.01):
-        ex._run_live_trading_iteration_with_priority_drains(slow_body)
+    try:
+        with patch.object(se_mod, "_PRIORITY_DRAIN_INTERVAL_SECONDS", 0.005):
+            ex._run_live_trading_iteration_with_priority_drains(slow_body)
+    finally:
+        drain_seen.set()
     assert pq_calls["n"] >= 2
 
 

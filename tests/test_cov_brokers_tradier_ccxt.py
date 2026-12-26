@@ -15,7 +15,13 @@ import pandas as pd
 import pytest
 import requests
 
-from lumibot.brokers.broker import LumibotBrokerAPIError, ORDER_NATIVE, ORDER_UNSUPPORTED
+from lumibot.brokers.broker import Broker, LumibotBrokerAPIError, ORDER_NATIVE, ORDER_UNSUPPORTED
+
+
+@pytest.fixture(autouse=True)
+def _disable_broker_orders_thread(monkeypatch):
+    """Prevent Broker.__init__ from spawning lingering daemon order-polling threads."""
+    monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
 from lumibot.brokers.ccxt import Ccxt, _slim_ccxt_order_row, colored as ccxt_colored
 from lumibot.brokers.tradier import (
     Tradier,

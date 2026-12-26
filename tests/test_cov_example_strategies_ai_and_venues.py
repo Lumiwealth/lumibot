@@ -498,7 +498,10 @@ def test_ccxt_backtesting_example(monkeypatch):
     assert strat.last_trade == Order.OrderSide.SELL
     assert strat.order_quantity == 0.0
 
-    # __main__
+    # __main__ (restore shared CcxtBacktesting.MIN_TIMESTEP mutated by the example module)
+    from lumibot.backtesting import CcxtBacktesting
+
+    monkeypatch.setattr(CcxtBacktesting, "MIN_TIMESTEP", CcxtBacktesting.MIN_TIMESTEP)
     monkeypatch.setattr(Strategy, "run_backtest", classmethod(lambda cls, *a, **kw: ({}, SimpleNamespace())))
     runpy.run_module("lumibot.example_strategies.ccxt_backtesting_example", run_name="__main__")
 

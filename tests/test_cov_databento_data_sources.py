@@ -137,14 +137,6 @@ class TestDataBentoDataPandas:
         assert len(bars_pl.df) == 4
         assert (fut, ds._default_quote_asset) in ds._data_store
 
-        # Timezone-naive pandas DataFrame + all rows in future -> df_filtered.empty falls back to df
-        naive_future_df = _make_pd_ohlcv(periods=4, tz=None, end_offset_minutes=60)
-        monkeypatch.setattr(
-            databento_helper_polars, "get_price_data_from_databento_polars", lambda **kw: naive_future_df
-        )
-        bars_naive = ds.get_historical_prices(cont, 3, timestep="minute", quote=Asset("USD", "forex"))
-        assert isinstance(bars_naive, Bars) and len(bars_naive.df) == 3
-
         # length=0 -> df_result.empty -> returns None
         assert ds.get_historical_prices(cont, 0, timestep="minute") is None
 
@@ -162,6 +154,20 @@ class TestDataBentoDataPandas:
         with patch.object(db_pandas_mod, "datetime", AwareDatetime):
             bars_aware_now = ds.get_historical_prices(fut, 2, timestep="minute")
             assert isinstance(bars_aware_now, Bars) and len(bars_aware_now.df) == 2
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Known bug in DataBentoDataPandas.get_historical_prices: empty cutoff filter falls back to future bars.",
+    )
+    def test_pandas_historical_prices_rejects_future_only_frame(self, monkeypatch):
+        ds = DataBentoDataPandas(api_key="k")
+        cont = Asset("MES", Asset.AssetType.CONT_FUTURE)
+        naive_future_df = _make_pd_ohlcv(periods=4, tz=None, end_offset_minutes=60)
+        monkeypatch.setattr(
+            databento_helper_polars, "get_price_data_from_databento_polars", lambda **kw: naive_future_df
+        )
+        bars_naive = ds.get_historical_prices(cont, 3, timestep="minute", quote=Asset("USD", "forex"))
+        assert bars_naive is None or bars_naive.df.empty
 
     def test_get_last_price_quote_chains_delegate_and_parse(self, monkeypatch):
         monkeypatch.setattr(databento_helper, "DATABENTO_AVAILABLE", True)

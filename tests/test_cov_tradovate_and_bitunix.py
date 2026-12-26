@@ -759,16 +759,25 @@ def test_bitunix_contract_rules_cache_only_valid_responses(bit):
 
 
 def test_bitunix_equity_and_position_snapshots(bit):
-    bit.api.get_account.side_effect = [
-        success(
-            dict(available="80", frozen="5", margin="15", crossUnrealizedPNL="-6", isolationUnrealizedPNL="1")
-        ),
-        None,
-    ]
+    bit.api.get_account.return_value = success(
+        dict(available="80", frozen="5", margin="15", crossUnrealizedPNL="-6", isolationUnrealizedPNL="1")
+    )
     assert bit._get_balances_at_broker(None, "algo") == (80, 310, 95)
-    assert bit._get_balances_at_broker(None, "algo") == (0, 310, 0)
     with pytest.raises(ValueError, match="Multiple positions"):
         bit._pull_position("algo", perpetual())
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Known Bitunix defect: _get_balances_at_broker returns fabricated zero balances instead of raising when get_account returns None.",
+)
+def test_bitunix_balances_fail_loudly_when_account_unavailable(bit):
+    bit.api.get_account.return_value = None
+    with pytest.raises(LumibotBrokerAPIError):
+        bit._get_balances_at_broker(None, "algo")
+
+
+def test_bitunix_position_lookup_and_damaged_snapshots(bit):
     short = bit._pull_position("algo", perpetual(), position_side="SHORT", position_id="S")
     assert (short.quantity, short.avg_fill_price) == (-1, 110)
     assert bit._pull_position("algo", perpetual(), position_id="missing") is None

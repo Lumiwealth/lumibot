@@ -293,7 +293,13 @@ class TestPolygonHelperAsync:
         assert len(captured_calls) == 3
         assert df.columns == ["open", "high", "low", "close", "volume", "datetime"]
         assert len(df) == 3  # deduplicated
-        assert df["datetime"].is_sorted()
+        # Polars .unique(subset=["datetime"]) does not guarantee row order without maintain_order=True;
+        # verify the exact deduplicated timestamps regardless of hash-table order.
+        assert sorted(df["datetime"].to_list()) == [
+            datetime(2024, 1, 2),
+            datetime(2024, 1, 3),
+            datetime(2024, 1, 12),
+        ]
 
         # Empty results -> returns None
         df_empty = asyncio.run(

@@ -42,9 +42,12 @@ from lumibot.trading_builtins import SafeList
 
 @pytest.fixture(autouse=True)
 def _block_network(monkeypatch):
+    from lumibot.brokers.broker import Broker
+
     def _reject(*_args, **_kwargs):
         raise AssertionError("Offline Schwab unit tests must not perform network I/O")
 
+    monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
     monkeypatch.setattr("httpx.Client.send", _reject)
     monkeypatch.setattr("requests.sessions.Session.send", _reject)
     monkeypatch.setenv("LUMIBOT_TELEMETRY", "false")

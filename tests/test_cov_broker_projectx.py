@@ -16,6 +16,13 @@ import requests
 
 import lumibot.brokers.projectx as projectx_mod
 import lumibot.tools.projectx_helpers as px_helpers
+from lumibot.brokers.broker import Broker
+
+
+@pytest.fixture(autouse=True)
+def _disable_broker_orders_thread(monkeypatch):
+    """Prevent Broker.__init__ from spawning lingering daemon order-polling threads."""
+    monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
 from lumibot.brokers.projectx import ProjectX as ProjectXBroker
 from lumibot.brokers.projectx import _LazyProjectXClient
 from lumibot.data_sources.projectx_data import ProjectXData

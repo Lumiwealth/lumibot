@@ -1421,7 +1421,9 @@ def test_underscore_strategy_tearsheet_returns_and_run_backtest_validation(monke
     s._backtest_time_seconds = None
     s._backtest_time_start_monotonic = time.monotonic() - 1.0
     s.tearsheet_custom_metrics = Strategy.tearsheet_custom_metrics.__get__(s, Strategy)
-    with patch("lumibot.tools.indicators.create_tearsheet") as mock_ct:
+    with patch.object(_strat_mod, "create_tearsheet") as mock_ct, patch(
+        "lumibot.tools.indicators.create_tearsheet", mock_ct
+    ):
         s.tearsheet(show_tearsheet=False, save_tearsheet=True, tearsheet_file=str(tmp_path / "ts.html"))
     mock_ct.assert_called_once()
 
@@ -1452,6 +1454,8 @@ def test_underscore_strategy_tearsheet_returns_and_run_backtest_validation(monke
         pass
 
     monkeypatch.delenv("POLYGON_API_KEY", raising=False)
+    monkeypatch.setattr(creds_mod, "POLYGON_API_KEY", None, raising=False)
+    monkeypatch.setattr(_strat_mod, "POLYGON_API_KEY", None, raising=False)
     with pytest.raises(ValueError, match="POLYGON_API_KEY"):
         Strategy.run_backtest(
             datasource_class=PolygonDataBacktesting,
@@ -1462,6 +1466,20 @@ def test_underscore_strategy_tearsheet_returns_and_run_backtest_validation(monke
     class ThetaDataBacktesting:
         pass
 
+    monkeypatch.delenv("THETADATA_USERNAME", raising=False)
+    monkeypatch.delenv("THETADATA_PASSWORD", raising=False)
+    monkeypatch.setattr(
+        creds_mod,
+        "THETADATA_CONFIG",
+        {"THETADATA_USERNAME": None, "THETADATA_PASSWORD": None},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        _strat_mod,
+        "THETADATA_CONFIG",
+        {"THETADATA_USERNAME": None, "THETADATA_PASSWORD": None},
+        raising=False,
+    )
     with pytest.raises(ValueError, match="thetadata_username"):
         Strategy.run_backtest(
             datasource_class=ThetaDataBacktesting,
@@ -1485,7 +1503,7 @@ def test_underscore_strategy_tearsheet_returns_and_run_backtest_validation(monke
             is None
         )
 
-    # IS_BACKTESTABLE = False returns None
+    # IS_BACKTESTABLE = False returns None (fixed risk_free_rate keeps test 100% offline)
     class NonBacktestable(Strategy):
         IS_BACKTESTABLE = False
 
@@ -1496,6 +1514,7 @@ def test_underscore_strategy_tearsheet_returns_and_run_backtest_validation(monke
             backtesting_start=datetime.datetime(2025, 1, 2),
             backtesting_end=datetime.datetime(2025, 1, 5),
             logdir=str(tmp_path),
+            risk_free_rate=0.0,
         )
         is None
     )

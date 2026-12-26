@@ -277,12 +277,12 @@ jobs:
           if-no-files-found: error
 
   coverage:
-    name: Coverage Report & Badge
+    name: Coverage Report
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [unit-tests, backtest-tests]
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -304,15 +304,17 @@ jobs:
       - name: Combine coverage and enforce threshold
         run: |
           set -euo pipefail
+          out_dir="${RUNNER_TEMP}/coverage-report"
+          mkdir -p "${out_dir}"
           coverage combine .cov-shards/.coverage.*
-          coverage json -o coverage.json
-          python scripts/generate_coverage_badge.py --json coverage.json --output coverage.svg
+          coverage json -o "${out_dir}/coverage.json"
+          python scripts/generate_coverage_badge.py --json "${out_dir}/coverage.json" --output "${out_dir}/coverage.svg"
           python - <<'PY'
           import json
           import os
           from pathlib import Path
 
-          data = json.loads(Path("coverage.json").read_text(encoding="utf-8"))
+          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "coverage-report" / "coverage.json").read_text(encoding="utf-8"))
           t = data["totals"]
           cl, nl = t["covered_lines"], t["num_statements"]
           cb, nb = t["covered_branches"], t["num_branches"]
@@ -340,17 +342,32 @@ jobs:
         with:
           name: coverage-report
           path: |
-            coverage.json
-            coverage.svg
+            ${{ runner.temp }}/coverage-report/coverage.json
+            ${{ runner.temp }}/coverage-report/coverage.svg
           retention-days: 7
 
+  publish-coverage-badge:
+    name: Publish Coverage Badge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [coverage]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download coverage badge artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-report
+          path: ${{ runner.temp }}/coverage-report
+
       - name: Publish coverage badge to badge branch
-        if: >-
-          (github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) ||
-          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
         run: |
           set -euo pipefail
-          cp coverage.svg /tmp/coverage.svg
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           if git fetch origin badge; then
@@ -359,7 +376,7 @@ jobs:
             git switch --orphan badge
             git rm -rf . || true
           fi
-          cp /tmp/coverage.svg coverage.svg
+          cp "${RUNNER_TEMP}/coverage-report/coverage.svg" coverage.svg
           git add coverage.svg
           if ! git diff --cached --quiet; then
             git commit -m "ci: update coverage badge"

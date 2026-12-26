@@ -9,6 +9,7 @@ writes a crisp flat SVG badge suitable for README display.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -68,6 +69,7 @@ def render_badge_svg(percent: float, label: str = "coverage") -> str:
     clamped = max(0.0, min(100.0, float(percent)))
     value_text = f"{clamped:.2f}%"
     color = pick_badge_color(clamped)
+    escaped_label = html.escape(label, quote=True)
 
     label_width = max(58, len(label) * 6 + 15)
     value_width = max(46, len(value_text) * 7 + 8)
@@ -78,8 +80,8 @@ def render_badge_svg(percent: float, label: str = "coverage") -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_width}" height="20" role="img" '
-        f'aria-label="{label}: {value_text}">\n'
-        f"    <title>{label}: {value_text}</title>\n"
+        f'aria-label="{escaped_label}: {value_text}">\n'
+        f"    <title>{escaped_label}: {value_text}</title>\n"
         '    <linearGradient id="b" x2="0" y2="100%">\n'
         '        <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>\n'
         '        <stop offset="1" stop-opacity=".1"/>\n'
@@ -93,8 +95,8 @@ def render_badge_svg(percent: float, label: str = "coverage") -> str:
         f'        <path fill="url(#b)" d="M0 0h{total_width}v20H0z"/>\n'
         "    </g>\n"
         '    <g fill="#fff" text-anchor="middle" font-family="DejaVu Sans,Verdana,Geneva,sans-serif" font-size="11">\n'
-        f'        <text x="{label_x:.1f}" y="15" fill="#010101" fill-opacity=".3">{label}</text>\n'
-        f'        <text x="{label_x:.1f}" y="14">{label}</text>\n'
+        f'        <text x="{label_x:.1f}" y="15" fill="#010101" fill-opacity=".3">{escaped_label}</text>\n'
+        f'        <text x="{label_x:.1f}" y="14">{escaped_label}</text>\n'
         f'        <text x="{value_x:.1f}" y="15" fill="#010101" fill-opacity=".3">{value_text}</text>\n'
         f'        <text x="{value_x:.1f}" y="14">{value_text}</text>\n'
         "    </g>\n"

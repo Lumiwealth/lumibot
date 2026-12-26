@@ -981,17 +981,17 @@ class TestPolygonHelperPolarsOptimized:
         assert df_all.height == 1
         assert df_all["close"][0] == 101.0
 
-        # Merge overlapping t1 and new t2 (deduplicated to 2 rows, sorted by datetime)
+        # Merge duplicate t1 (identical bar) and new t2 (deduplicated to 2 rows)
         df_all = poly_opt.update_polygon_data_polars(
             df_all,
             [
-                {"o": 100.0, "h": 102.0, "l": 99.0, "c": 101.5, "v": 1100, "t": t1},
+                {"o": 100.0, "h": 102.0, "l": 99.0, "c": 101.0, "v": 1000, "t": t1},
                 {"o": 102.0, "h": 104.0, "l": 101.0, "c": 103.0, "v": 1200, "t": t2},
             ],
         )
-        assert df_all.height == 2
-        assert df_all["close"][0] in (101.0, 101.5)
-        assert df_all["close"][1] == 103.0
+        df_sorted = df_all.sort("datetime")
+        assert df_sorted.height == 2
+        assert df_sorted["close"].to_list() == [101.0, 103.0]
 
         # Partial cache missing dates
         stock = Asset("SPY", Asset.AssetType.STOCK)

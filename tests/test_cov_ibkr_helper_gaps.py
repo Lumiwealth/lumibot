@@ -29,10 +29,15 @@ from lumibot.tools.ibkr_secdef import IbkrFuturesExchangeAmbiguousError
 
 
 @pytest.fixture(autouse=True)
-def _isolate_ibkr_state(monkeypatch, tmp_path):
-    """Keep all ibkr_helper tests 100% offline and isolated in tmp_path."""
+def _isolate_ibkr_state(tmp_path):
+    """Keep all ibkr_helper tests 100% offline and isolated in tmp_path.
+
+    Uses a dedicated MonkeyPatch instance so function-level monkeypatch.undo()
+    calls inside tests can never revert the tmp_path cache root or network guards.
+    """
+    mp = pytest.MonkeyPatch()
     reset_ibkr_history_health_for_testing()
-    monkeypatch.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
+    mp.setattr(ibkr_helper, "LUMIBOT_CACHE_FOLDER", tmp_path.as_posix())
 
     # Reset module-level caches/state before and after each test
     def _clear_all():
@@ -65,21 +70,24 @@ def _isolate_ibkr_state(monkeypatch, tmp_path):
 
     _clear_all()
     # Prevent accidental network calls if a test forgets to mock queue_request / YahooHelper
-    monkeypatch.setattr(
+    mp.setattr(
         ibkr_helper,
         "queue_request",
         Mock(side_effect=AssertionError("Unexpected live queue_request in offline unit test")),
     )
     from lumibot.tools.yahoo_helper import YahooHelper
 
-    monkeypatch.setattr(
+    mp.setattr(
         YahooHelper,
         "get_symbol_data",
         staticmethod(Mock(side_effect=AssertionError("Unexpected live YahooHelper.get_symbol_data in offline unit test"))),
     )
-    yield
-    _clear_all()
-    reset_ibkr_history_health_for_testing()
+    try:
+        yield
+    finally:
+        mp.undo()
+        _clear_all()
+        reset_ibkr_history_health_for_testing()
 
 
 def _make_basis(coverage: str = "2026-10-09", split_rows=None) -> EquityBasisSnapshot:

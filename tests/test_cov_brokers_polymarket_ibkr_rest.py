@@ -10,7 +10,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lumibot.brokers.broker import LumibotBrokerAPIError
+from lumibot.brokers.broker import Broker, LumibotBrokerAPIError
+
+
+@pytest.fixture(autouse=True)
+def _disable_broker_orders_thread(monkeypatch):
+    """Prevent Broker.__init__ from spawning lingering daemon order-polling threads."""
+    monkeypatch.setattr(Broker, "_start_orders_thread", lambda self: None)
 from lumibot.brokers.interactive_brokers_rest import (
     InteractiveBrokersREST,
     _floor_to_increment,
@@ -128,6 +134,15 @@ class TestPolymarketBroker:
         assert b_own._data_api_client.close.called
 
     def test_initialize_clients_signature_types_and_approvals(self, monkeypatch):
+        # Clear inherited Polymarket env credentials before missing-key assertions
+        for env_key in (
+            "POLYMARKET_PRIVATE_KEY",
+            "POLYMARKET_API_KEY",
+            "POLYMARKET_API_SECRET",
+            "POLYMARKET_API_PASSPHRASE",
+            "POLYMARKET_WALLET_ADDRESS",
+        ):
+            monkeypatch.delenv(env_key, raising=False)
         # Missing private key raises
         b_no_pk, _, _ = _make_polymarket_broker(config={"WALLET_ADDRESS": "0x1"})
         with pytest.raises(LumibotBrokerAPIError, match="POLYMARKET_PRIVATE_KEY"):

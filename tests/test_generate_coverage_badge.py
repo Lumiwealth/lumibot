@@ -71,12 +71,18 @@ def test_read_percent_from_xml_variants(tmp_path: Path):
 
 
 def test_render_badge_svg_clamps_and_renders_valid_svg():
+    import xml.etree.ElementTree as ET
+
     svg = render_badge_svg(78.345)
     assert "78.34%" in svg or "78.35%" in svg
     assert "#a4a61d" in svg
     assert svg.startswith('<?xml version="1.0" encoding="UTF-8"?>')
     assert "100.00%" in render_badge_svg(150.0)
     assert "0.00%" in render_badge_svg(-10.0)
+    # XML-escape special characters in custom labels so SVG remains well-formed
+    escaped_svg = render_badge_svg(95.0, label='line & "branch"')
+    ET.fromstring(escaped_svg)
+    assert "line &amp; &quot;branch&quot;" in escaped_svg
 
 
 def test_cli_main_from_json_xml_and_percent(tmp_path: Path):

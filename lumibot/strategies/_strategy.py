@@ -2346,19 +2346,36 @@ class _Strategy:
                 self._dividend_entitled_quantity = {
                     getattr(p.asset, "symbol", str(p.asset)): p.quantity for p in positions
                 }
+                self._dividends_checked_today = set()
             entitled_quantity = self._dividend_entitled_quantity
+            checked_today = getattr(self, "_dividends_checked_today", None)
+            if checked_today is None:
+                checked_today = set()
+                self._dividends_checked_today = checked_today
 
             assets = []
             for position in positions:
                 if position.asset != self._quote_asset and position.asset.asset_type != "option":
-                    if getattr(position.asset, "symbol", str(position.asset)) in entitled_quantity:
+                    sym = getattr(position.asset, "symbol", str(position.asset))
+                    if sym in entitled_quantity and sym not in checked_today:
                         assets.append(position.asset)
 
-            # Early return if no assets - avoid expensive dividend API calls
+            # Early return if no unchecked entitled assets - avoid expensive per-minute dividend lookups
             if not assets:
-                return self.cash
+                if hasattr(self, "cash"):
+                    return self.cash
+                cash_position = self._get_cash_position()
+                return cash_position.quantity if cash_position is not None else 0.0
 
             dividends_per_share = self.get_yesterday_dividends(assets)
+            if dividends_per_share is not None:
+                data_source = getattr(self.broker, "data_source", None)
+                unverified_getter = getattr(data_source, "unverified_dividend_symbols", None)
+                unverified_syms = unverified_getter(current_date) if callable(unverified_getter) else ()
+                for asset in assets:
+                    sym = getattr(asset, "symbol", str(asset))
+                    if sym not in unverified_syms:
+                        checked_today.add(sym)
             cash_position = self._get_cash_position()
             cash = cash_position.quantity if cash_position is not None else 0.0
             cash_delta = 0.0
@@ -2424,6 +2441,10 @@ class _Strategy:
 
             current_dt = self.get_datetime()
             current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
+            if getattr(self, "_stock_splits_checked_date", None) != current_date:
+                self._stock_splits_checked_date = current_date
+                self._stock_splits_checked_today = set()
+            splits_checked_today = self._stock_splits_checked_today
             positions = self.broker.get_tracked_positions(self._name)
 
             stock_positions = {}
@@ -2439,7 +2460,8 @@ class _Strategy:
                 if not position.quantity:
                     continue
                 stock_positions[asset] = position
-                assets.append(asset)
+                if asset not in splits_checked_today:
+                    assets.append(asset)
 
             carried_orders = {}
             for order in self.broker.get_active_tracked_orders(strategy=self._name):
@@ -2454,7 +2476,7 @@ class _Strategy:
                 if created is not None and created.date() >= current_date:
                     continue
                 carried_orders.setdefault(asset, []).append(order)
-                if asset not in assets:
+                if asset not in assets and asset not in splits_checked_today:
                     assets.append(asset)
 
             if not assets:
@@ -2478,6 +2500,7 @@ class _Strategy:
                 if callable(should_apply_splits):
                     try:
                         if not should_apply_splits(asset, quote=self._quote_asset):
+                            splits_checked_today.add(asset)
                             continue
                     except Exception:
                         self.logger.debug(
@@ -2488,6 +2511,7 @@ class _Strategy:
                         )
                         continue
 
+                splits_checked_today.add(asset)
                 raw_ratio = 0 if split_ratios is None else split_ratios.get(asset, 0)
                 try:
                     split_ratio = float(raw_ratio)

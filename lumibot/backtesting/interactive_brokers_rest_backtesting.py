@@ -45,9 +45,26 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         record_required_history(asset=asset, timestep=timestep, requested_bars=requested_bars,
                                 frame=frame, when=self.get_datetime())
 
+    def mark_continuous_future_root(self, symbol: object) -> None:
+        root = str(symbol or "").strip().upper()
+        if root:
+            roots = getattr(self, "_cont_future_roots", None)
+            if roots is None:
+                roots = set()
+                self._cont_future_roots = roots
+            roots.add(root)
+
     def resolve_order_asset(self, order, positions):
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
+        order_asset = getattr(order, "asset", None)
+        order_type = self._normalize_asset_type(getattr(order_asset, "asset_type", ""))
+        if order_type == "cont_future" or (
+            order_type == "future"
+            and getattr(order_asset, "expiration", None) is None
+            and getattr(order_asset, "auto_expiry", None)
+        ):
+            self.mark_continuous_future_root(getattr(order_asset, "symbol", ""))
         return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
                                       positions=positions, when=self.get_datetime())
 
@@ -94,7 +111,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         # forward-filling the last available price for the rest of the run.
         self._fully_loaded_series: set[tuple] = set()
         self._prefetch_start_by_series: dict[tuple, datetime] = {}
+        self._prefetch_end_by_series: dict[tuple, datetime] = {}
         self._empty_prefetch_series: set[tuple] = set()
+        self._cont_future_roots: set[str] = set()
 
     @staticmethod
     def _normalize_exchange_key(exchange: Optional[str]) -> str:
@@ -201,6 +220,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             end_dt = min(self.datetime_end, dt + timedelta(days=1))
         except Exception:
             end_dt = dt + timedelta(days=1)
+        use_roll_bound = self._should_clamp_dated_future_to_roll(asset, dt)
+        end_dt = self._explicit_future_history_end(asset, end_dt, current_dt=dt, use_roll_bound=use_roll_bound)
         if start_dt >= end_dt:
             end_dt = dt
         self._update_pandas_data(
@@ -376,7 +397,15 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return None
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        data = self._data_store.get(minute_key)
+        roll_crossed = self._is_past_prefetch_end(minute_key, now)
+        if roll_crossed:
+            # A roll-bounded dated future crossed its roll date: do NOT return a stale pre-roll
+            # close from `_data_store`; keep `_prefetch_end_by_series[minute_key]` until the
+            # replacement fetch actually returns bars past the roll boundary.
+            self._fully_loaded_series.discard(minute_key)
+            data = None
+        else:
+            data = self._data_store.get(minute_key)
         if data is not None:
             try:
                 return data.get_last_price(now)
@@ -402,6 +431,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 pass
 
         data = self._data_store.get(minute_key)
+        if roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, data):
+            return None
         if data is not None:
             try:
                 return data.get_last_price(now)
@@ -666,7 +697,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return Quote(asset=base_asset)
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        minute_data = self._data_store.get(minute_key)
+        roll_crossed = self._is_past_prefetch_end(minute_key, now)
+        if roll_crossed:
+            self._fully_loaded_series.discard(minute_key)
+            minute_data = None
+        else:
+            minute_data = self._data_store.get(minute_key)
         if minute_data is None:
             if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
@@ -682,12 +718,17 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 except Exception:
                     return Quote(asset=base_asset)
             minute_data = self._data_store.get(minute_key)
+            if roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, minute_data):
+                return Quote(asset=base_asset)
             if minute_data is None:
                 return Quote(asset=base_asset)
 
         try:
             ohlcv_bid_ask_dict = minute_data.get_quote(now)
         except Exception:
+            retry_roll_crossed = self._is_past_prefetch_end(minute_key, now)
+            if minute_key in self._fully_loaded_series and retry_roll_crossed:
+                self._fully_loaded_series.discard(minute_key)
             if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
                     self._refresh_window_around_datetime(
@@ -699,6 +740,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                         include_after_hours=True,
                     )
                     minute_data = self._data_store.get(minute_key)
+                    if retry_roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, minute_data):
+                        return Quote(asset=base_asset)
                     if minute_data is not None:
                         ohlcv_bid_ask_dict = minute_data.get_quote(now)
                     else:
@@ -837,13 +880,88 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             self._data_store[legacy_key] = data
         self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
+    def _is_past_prefetch_end(self, series_key: tuple, when: datetime, *, margin: timedelta = timedelta(0)) -> bool:
+        loaded_end = getattr(self, "_prefetch_end_by_series", {}).get(series_key)
+        if loaded_end is None:
+            return False
+        try:
+            when_ts = pd.Timestamp(when) + margin
+            end_ts = pd.Timestamp(loaded_end)
+            if when_ts.tzinfo is not None and end_ts.tzinfo is not None:
+                when_ts = when_ts.tz_convert("UTC")
+                end_ts = end_ts.tz_convert("UTC")
+            return bool(when_ts >= end_ts)
+        except Exception:
+            return False
+
+    def _advance_prefetch_end_if_covered(self, series_key: tuple, data: Optional[Data]) -> bool:
+        """Clear a roll-bounded prefetch endpoint only once ``data`` actually extends past it."""
+        old_end = getattr(self, "_prefetch_end_by_series", {}).get(series_key)
+        if old_end is None:
+            return True
+        df = getattr(data, "df", None) if data is not None else None
+        if df is None or df.empty:
+            return False
+        try:
+            max_ts = pd.Timestamp(df.index.max())
+            old_ts = pd.Timestamp(old_end)
+            if max_ts.tzinfo is not None and old_ts.tzinfo is not None:
+                max_ts = max_ts.tz_convert("UTC")
+                old_ts = old_ts.tz_convert("UTC")
+            if max_ts <= old_ts:
+                return False
+        except Exception:
+            return False
+        self._prefetch_end_by_series.pop(series_key, None)
+        return True
+
+    def _should_clamp_dated_future_to_roll(self, asset, current_dt: Optional[datetime]) -> bool:
+        """Clamp dated future prefetch to roll date when continuous futures are in play or mid-run.
+
+        Standalone explicit dated-future runs accessed right at backtest start without any
+        continuous-future wrapper still prefetch through expiration + 1 day in a single call.
+        Continuous-futures runs (``CONT_FUTURE`` / ``auto_expiry``) and dated contracts first
+        entered mid-run clamp to the roll date so post-roll tails are never downloaded unused.
+        """
+        if self._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
+            return False
+        if getattr(asset, "expiration", None) is None:
+            return False
+        root = str(getattr(asset, "symbol", "") or "").strip().upper()
+        if root and root in getattr(self, "_cont_future_roots", ()):
+            return True
+        if current_dt is None:
+            return False
+        try:
+            cur_ts = pd.Timestamp(current_dt)
+            start_ts = pd.Timestamp(self.datetime_start)
+            if cur_ts.tzinfo is not None and start_ts.tzinfo is not None:
+                cur_ts = cur_ts.tz_convert("UTC")
+                start_ts = start_ts.tz_convert("UTC")
+            return (cur_ts - start_ts) > timedelta(days=7)
+        except Exception:
+            return False
+
     @staticmethod
-    def _explicit_future_history_end(asset, end_dt: datetime) -> datetime:
-        """Clamp a history request for a dated futures contract to its last trading day.
+    def _explicit_future_history_end(
+        asset,
+        end_dt: datetime,
+        *,
+        current_dt: Optional[datetime] = None,
+        use_roll_bound: bool = True,
+    ) -> datetime:
+        """Clamp a history request for a dated futures contract to its roll or expiry bound.
 
         IBKR pages history backward from the requested end. A request that starts after a
         contract's expiration returns an empty page, so asking for the full run window loaded
         none of the contract's final weeks and left orders on it pending until the run ended.
+
+        When ``use_roll_bound`` is True and ``current_dt`` is before the continuous-futures roll
+        date for this contract, clamp the initial prefetch to the roll boundary so continuous-
+        futures backtests reuse the warmed roll-aligned cache without downloading 10 to 40 days
+        of unused post-roll tail bars per contract. If the simulation later advances to or past
+        the roll date on that same dated contract, ``current_dt >= roll_end`` automatically
+        expands the bound to ``expiration + 1 day``.
         """
         if InteractiveBrokersRESTBacktesting._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
             return end_dt
@@ -855,7 +973,26 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         tz = end_dt.tzinfo or LUMIBOT_DEFAULT_PYTZ
         last_day_end = datetime.combine(expiration + timedelta(days=1), datetime.min.time())
         last_day_end = tz.localize(last_day_end) if hasattr(tz, "localize") else last_day_end.replace(tzinfo=tz)
-        return min(end_dt, last_day_end)
+        clamped = min(end_dt, last_day_end)
+        if use_roll_bound and current_dt is not None:
+            from lumibot.tools import futures_roll
+
+            roll_dt = futures_roll.contract_roll_date(getattr(asset, "symbol", ""), expiration)
+            if roll_dt is not None:
+                try:
+                    cur_ts = pd.Timestamp(current_dt)
+                    roll_ts = pd.Timestamp(roll_dt)
+                    if cur_ts.tzinfo is not None and roll_ts.tzinfo is not None:
+                        cur_utc = cur_ts.tz_convert("UTC")
+                        roll_utc = roll_ts.tz_convert("UTC")
+                    else:
+                        cur_utc, roll_utc = cur_ts, roll_ts
+                    if cur_utc < roll_utc:
+                        roll_bound = roll_dt.astimezone(tz) if (roll_dt.tzinfo is not None and tz is not None) else roll_dt
+                        clamped = min(clamped, roll_bound)
+                except Exception:
+                    pass
+        return clamped
 
     def _pull_source_symbol_bars(
         self,
@@ -879,6 +1016,30 @@ class InteractiveBrokersRESTBacktesting(PandasData):
 
         dataset_key = self._normalize_timestep_key(timestep)
         end_dt = self.get_datetime()
+        execution_shift = (
+            timeshift.total_seconds() < 0
+            if isinstance(timeshift, timedelta)
+            else timeshift is not None and timeshift < 0
+        )
+        if execution_shift:
+            if isinstance(timeshift, timedelta):
+                shift_span = abs(timeshift)
+            else:
+                shift_qty, shift_unit = parse_timestep_qty_and_unit(dataset_key)
+                unit_l = str(shift_unit or "").strip().lower()
+                if "day" in unit_l:
+                    bar_td = timedelta(days=max(1, int(shift_qty)))
+                elif "hour" in unit_l:
+                    bar_td = timedelta(hours=max(1, int(shift_qty)))
+                elif "second" in unit_l:
+                    bar_td = timedelta(seconds=max(1, int(shift_qty)))
+                else:
+                    bar_td = timedelta(minutes=max(1, int(shift_qty)))
+                shift_span = bar_td * abs(timeshift)
+            end_margin = max(timedelta(minutes=60), shift_span + timedelta(minutes=5))
+        else:
+            end_margin = timedelta(0)
+        effective_horizon_dt = end_dt + end_margin
 
         # PERF: warm-cache minute backtests call `_pull_source_symbol_bars()` in tight loops. Once a
         # (asset, quote, timestep) series has been prefetched for the full backtest window, we can
@@ -889,56 +1050,60 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         fully_loaded_key = (asset_separated, quote_key, dataset_key, exchange_key)
         if fully_loaded_key in self._empty_prefetch_series:
             return None
+        roll_crossed = self._is_past_prefetch_end(fully_loaded_key, effective_horizon_dt)
         if fully_loaded_key in self._fully_loaded_series:
-            canonical_key, legacy_key = self._build_dataset_keys(asset_separated, quote_asset, dataset_key, effective_exchange)
-            data = self._data_store.get(canonical_key)
-            if data is None and dataset_key == "minute":
-                data = self._data_store.get(legacy_key)
-            if data is None:
-                return None
-            now = self.get_datetime()
-            execution_shift = (timeshift.total_seconds() < 0 if isinstance(timeshift, timedelta)
-                               else timeshift is not None and timeshift < 0)
-            bars = None
-            try:
-                bars = data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
-                if execution_shift:
-                    return bars
-                if bars is not None and len(bars) >= length:
-                    return bars
-            except ValueError:
-                if execution_shift:
+            now = end_dt
+            if roll_crossed:
+                # Keep `_prefetch_end_by_series[fully_loaded_key]` intact until a replacement fetch
+                # proves coverage past the roll boundary (avoids falling through to a stale pre-roll frame).
+                self._fully_loaded_series.discard(fully_loaded_key)
+            else:
+                canonical_key, legacy_key = self._build_dataset_keys(asset_separated, quote_asset, dataset_key, effective_exchange)
+                data = self._data_store.get(canonical_key)
+                if data is None and dataset_key == "minute":
+                    data = self._data_store.get(legacy_key)
+                if data is None:
                     return None
                 bars = None
-            loaded_start = self._prefetch_start_by_series.get(fully_loaded_key)
-            if loaded_start is not None:
-                req_start, req_unit = self.get_start_datetime_and_ts_unit(
-                    length, timestep, start_dt=now, start_buffer=timedelta(0)
-                )
-                req_unit = str(req_unit or "").strip().lower()
-                req_asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
-                if req_asset_type in {"future", "cont_future"} and req_unit == "day":
-                    req_start -= timedelta(days=5)
-                elif req_asset_type in {"future", "cont_future"} and req_unit in {"minute", "hour"}:
-                    fut_start = ibkr_helper._futures_history_start_for_bars(now, length, dataset_key)
-                    req_start = min(req_start, fut_start.astimezone(req_start.tzinfo))
                 try:
-                    req_ts = pd.Timestamp(req_start)
-                    loaded_ts = pd.Timestamp(loaded_start)
-                    if req_ts.tzinfo is not None and loaded_ts.tzinfo is not None:
-                        req_ts = req_ts.tz_convert("UTC")
-                        loaded_ts = loaded_ts.tz_convert("UTC")
-                    if req_ts >= loaded_ts:
-                        # The requested lookback already lies within the prefetched window
-                        # (e.g., before the earliest resolvable futures contract or near a
-                        # symbol's history start). Refetching cannot produce earlier bars.
+                    bars = data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
+                    if execution_shift:
                         return bars
-                except Exception:
-                    pass
-            # A later strategy request can need a longer lookback than the
-            # initial prefetch. Full simulation coverage does not prove that
-            # every possible lookback is loaded.
-            self._fully_loaded_series.discard(fully_loaded_key)
+                    if bars is not None and len(bars) >= length:
+                        return bars
+                except ValueError:
+                    if execution_shift:
+                        return None
+                    bars = None
+                loaded_start = self._prefetch_start_by_series.get(fully_loaded_key)
+                if loaded_start is not None:
+                    req_start, req_unit = self.get_start_datetime_and_ts_unit(
+                        length, timestep, start_dt=now, start_buffer=timedelta(0)
+                    )
+                    req_unit = str(req_unit or "").strip().lower()
+                    req_asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
+                    if req_asset_type in {"future", "cont_future"} and req_unit == "day":
+                        req_start -= timedelta(days=5)
+                    elif req_asset_type in {"future", "cont_future"} and req_unit in {"minute", "hour"}:
+                        fut_start = ibkr_helper._futures_history_start_for_bars(now, length, dataset_key)
+                        req_start = min(req_start, fut_start.astimezone(req_start.tzinfo))
+                    try:
+                        req_ts = pd.Timestamp(req_start)
+                        loaded_ts = pd.Timestamp(loaded_start)
+                        if req_ts.tzinfo is not None and loaded_ts.tzinfo is not None:
+                            req_ts = req_ts.tz_convert("UTC")
+                            loaded_ts = loaded_ts.tz_convert("UTC")
+                        if req_ts >= loaded_ts:
+                            # The requested lookback already lies within the prefetched window
+                            # (e.g., before the earliest resolvable futures contract or near a
+                            # symbol's history start). Refetching cannot produce earlier bars.
+                            return bars
+                    except Exception:
+                        pass
+                # A later strategy request can need a longer lookback than the
+                # initial prefetch. Full simulation coverage does not prove that
+                # every possible lookback is loaded.
+                self._fully_loaded_series.discard(fully_loaded_key)
 
         # IBKR crypto/futures trade outside equity calendars; do not add the default 5-day padding.
         start_dt, ts_unit = self.get_start_datetime_and_ts_unit(
@@ -946,6 +1111,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         )
         ts_unit = str(ts_unit or "").strip().lower()
         asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
+        if asset_type == "cont_future" or (
+            asset_type == "future"
+            and getattr(asset_separated, "expiration", None) is None
+            and getattr(asset_separated, "auto_expiry", None)
+        ):
+            self.mark_continuous_future_root(getattr(asset_separated, "symbol", ""))
         include_after_hours = self._ibkr_include_after_hours(asset_type, ts_unit)
         if asset_type in {"stock", "index"} and ts_unit in {"day", "minute", "hour"}:
             session_start = ibkr_helper._equity_history_start_for_bars(
@@ -995,7 +1166,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 coverage_start = prefetch_start
                 if ts_unit in {"minute", "hour"}:
                     coverage_start = min(counted_start, prev_open or (anchor - timedelta(days=1)))
-                prefetch_end = self._explicit_future_history_end(asset_separated, self.datetime_end)
+                use_roll_bound = self._should_clamp_dated_future_to_roll(asset_separated, end_dt)
+                prefetch_end = self._explicit_future_history_end(
+                    asset_separated,
+                    self.datetime_end,
+                    current_dt=effective_horizon_dt,
+                    use_roll_bound=use_roll_bound,
+                )
                 self._update_pandas_data(
                     asset_separated,
                     quote_asset,
@@ -1027,6 +1204,16 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 ):
                     self._fully_loaded_series.add(key)
                     self._prefetch_start_by_series[key] = prefetch_start
+                    full_expiry_end = self._explicit_future_history_end(
+                        asset_separated, self.datetime_end, use_roll_bound=False
+                    )
+                    try:
+                        if pd.Timestamp(prefetch_end).tz_convert("UTC") < pd.Timestamp(full_expiry_end).tz_convert("UTC"):
+                            self._prefetch_end_by_series[key] = prefetch_end
+                        else:
+                            self._prefetch_end_by_series.pop(key, None)
+                    except Exception:
+                        self._prefetch_end_by_series.pop(key, None)
         elif asset_type in {"stock", "index"} and ts_unit in {"minute", "hour"}:
             # Match futures/crypto reuse for historical stock strategies. Keep
             # the endpoint fixed to the simulation, never the wall clock.
@@ -1151,6 +1338,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if data is None and dataset_key == "minute":
             data = self._data_store.get(legacy_key)
         if data is None:
+            return None
+        if roll_crossed and not self._advance_prefetch_end_if_covered(fully_loaded_key, data):
             return None
 
         now = self.get_datetime()

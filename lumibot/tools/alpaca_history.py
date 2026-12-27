@@ -250,6 +250,7 @@ def _fetch_alpaca_bars(client, request, method, *, now=None, refresh=False, empt
                                 coverage_start=request.start,
                                 coverage_end=request.end,
                                 publish_remote=publish_remote,
+                                async_publish=publish_remote,
                             )
             except Exception:
                 pass

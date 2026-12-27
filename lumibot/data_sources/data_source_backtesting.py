@@ -201,6 +201,8 @@ class DataSourceBacktesting(DataSource, ABC):
         bars = self.get_historical_prices(asset, 2, timestep=timestep, timeshift=self.get_datetime() - at)
         if bars is not None and not bars.df.empty:
             duration, _ = self.convert_timestep_str_to_timedelta(timestep)
+            if duration is None:
+                duration, _ = DataSource.convert_timestep_str_to_timedelta(timestep)
             closed = bars.df[bars.df.index + duration <= at]
             if not closed.empty:
                 return closed.iloc[-1]["close"], False

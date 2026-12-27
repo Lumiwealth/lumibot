@@ -60,6 +60,10 @@ class PerpetualAccount:
             if bars is None:
                 return None
             duration, _ = data.convert_timestep_str_to_timedelta(timestep)
+            if duration is None:
+                from lumibot.data_sources import DataSource
+
+                duration, _ = DataSource.convert_timestep_str_to_timedelta(timestep)
             closed = bars.df[bars.df.index + duration <= at]
             return None if closed.empty else closed.iloc[-1]["close"]
         rate = historical_rate(*pair)

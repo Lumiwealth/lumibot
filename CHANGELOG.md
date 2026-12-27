@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.6.145 - 2026-12-27
+
+### Fixed
+- **Dated Futures Expiration Settlement (`lumibot/backtesting/backtesting_broker.py`):** Cash-settle expired dated `FUTURE` positions at their final causal pre-expiry price, release locked margin and realize FIFO futures P&L with contract multiplier, cancel any remaining working orders on expired dated futures (with or without an open position), and trigger settlement across all backtesting data sources so expired dated contracts never stay open and trigger missing-valuation failures on subsequent dates.
+- **CME Equity-Index National Day of Mourning Early Closes (`lumibot/tools/ibkr_helper.py`):** Clamp `"CME Globex Equity"` session closes to `09:30 ET` (`08:30 CT`) on U.S. National Days of Mourning (`2025-01-09` and `2018-12-05`) in `_futures_holiday_session_bounds` so `closed_futures_mark` and `_futures_minute_interior_gaps` recognize the `09:30 ET -> 18:00 ET` halt cleanly without flagging open-position valuations or false missing-data gaps.
+- **IBKR Short Timestep Aliases & Timestep Duration Safety (`lumibot/tools/ibkr_helper.py`, `lumibot/data_sources/data_source_backtesting.py`, `lumibot/backtesting/perpetuals.py`):** Support short hour/minute/day aliases (`4h`, `4H`, `2h`, `8h`, `4hr`, `5m`, `15m`, `30m`, `60m`, `60M`, `2d`) in `_timestep_to_ibkr_bar` while rejecting zero/non-positive quantities, and fall back to `DataSource.convert_timestep_str_to_timedelta` when custom subclasses return `None` duration in perpetual mark/currency conversion helpers.
+
+### Performance
+- **Alpaca Options Speed & OOM Protection (`lumibot/backtesting/alpaca_backtesting.py`, `lumibot/backtesting/backtesting_broker.py`, `lumibot/tools/option_bar_bundle.py`, `lumibot/tools/alpaca_history.py`, `lumibot/tools/shared_bar_cache.py`):** Raised `OPTION_SCAN_DETECT_MISSES` to `3` to avoid false sibling-strike dumps on vertical spreads and condors, added `length=2` probing and 90-day chunked backfills for sparse minute options, added expired-option cache eviction (>5 days past expiry), converted `option_bar_bundle._MEMORY_CACHE` to a 64 MB byte-capped LRU, moved opportunistic bundle writes to an async uploader thread with `atexit` flush, and cut redundant remote cache 404 lookups with conditional `IfNoneMatch="*"` PUTs.
+- **Universal Backtesting Hotpaths (`lumibot/tools/futures_roll.py`, `lumibot/backtesting/interactive_brokers_rest_backtesting.py`, `lumibot/data_sources/ccxt_backtesting_data.py`, `lumibot/tools/ccxt_data_store.py`, `lumibot/backtesting/routed_backtesting.py`, `lumibot/strategies/_strategy.py`, `lumibot/strategies/strategy_executor.py`, `lumibot/tools/indicators.py`, `lumibot/backtesting/market_input_evidence.py`):** Clamped IBKR dated-future prefetches to contract roll dates while `current_dt < roll_dt`, replaced O(N^2) CCXT bar slicing with O(log N) `searchsorted` + `.iloc`, bisected cached run-window funding events and prefetched perpetual mark candles, memoized once-per-day dividend/split checks and Alpaca trading times, cached unchanged `_trace_stats` position snapshots, vectorized `plot_indicators` hover formatting, and upgraded `MarketInputEvidence._SeenRows` to amortized in-place buffers.
+
 ## 4.6.144 - 2026-12-26
 
 ### Fixed

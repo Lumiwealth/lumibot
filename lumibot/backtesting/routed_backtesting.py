@@ -1305,19 +1305,41 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
             ) from exc
 
     def funding_events(self, asset, start, end):
-        # Prefetch the run window once through the shared owner. Querying each
-        # empty simulated minute must not repeat HTTP or hide later settlements.
-        rows = self._cache_for(asset).get_funding_events(
-            asset, self._router.datetime_start, self._router.datetime_end)
-        if rows is None:
+        # Prefetch the run window once through the shared owner, then bisect in-memory on
+        # every simulated bar instead of calling get_funding_events / iterrows() every minute.
+        cache = self._cache_for(asset)
+        getter = cache.__dict__.get("get_funding_events")
+        win_start, win_end = self._router.datetime_start, self._router.datetime_end
+        memo_key = (id(cache), getter, asset, win_start, win_end)
+        memo = self.__dict__.setdefault("_funding_sorted", {})
+        if memo_key not in memo:
+            rows = cache.get_funding_events(asset, win_start, win_end)
+            if rows is None:
+                memo[memo_key] = None
+            else:
+                sorted_rows = sorted(rows, key=lambda r: r["timestamp"])
+                memo[memo_key] = (sorted_rows, [row["timestamp"] for row in sorted_rows])
+        hit = memo[memo_key]
+        if hit is None:
             return None
-        return [row for row in rows if start <= row["timestamp"] <= end]
+        sorted_rows, stamps = hit
+        lo = bisect.bisect_left(stamps, pd.Timestamp(start)) if stamps else 0
+        out = []
+        for row in sorted_rows[lo:]:
+            if not row["timestamp"] <= end:
+                break
+            if start <= row["timestamp"]:
+                out.append(dict(row))
+        return out
 
     def funding_coverage(self, asset):
         return self._cache_for(asset).get_funding_coverage(asset)
 
     def mark_at(self, asset, at):
-        return self._cache_for(asset).get_perpetual_mark(asset, at)
+        cache = self._cache_for(asset)
+        if getattr(cache, "_mark_prefetch_window", None) is None and self._router.datetime_start and self._router.datetime_end:
+            cache._mark_prefetch_window = (self._router.datetime_start, self._router.datetime_end)
+        return cache.get_perpetual_mark(asset, at)
 
     def _fetch_df(
         self,
@@ -1446,8 +1468,24 @@ class _BitunixPerpetualRoutingAdapter(_DataFrameRoutingAdapter):
             raise self._unavailable(exc, symbol) from exc
 
     def funding_events(self, asset: Asset, start, end):
-        rows = self._funding_rows(self.symbol_for(asset))
-        return [row for row in DataSourceBacktesting._perpetual_rows(rows) if start <= row["timestamp"] <= end]
+        symbol = self.symbol_for(asset)
+        fetcher = self.__dict__.get("_funding_rows")
+        cache = self.__dict__.setdefault("_funding_sorted", {})
+        hit = cache.get(symbol)
+        if hit is None or hit[0] is not fetcher:
+            rows = self._funding_rows(symbol)
+            normalized = DataSourceBacktesting._perpetual_rows(rows)
+            hit = (fetcher, normalized, [row["timestamp"] for row in normalized])
+            cache[symbol] = hit
+        _, normalized, stamps = hit
+        lo = bisect.bisect_left(stamps, pd.Timestamp(start)) if stamps else 0
+        out = []
+        for row in normalized[lo:]:
+            if not row["timestamp"] <= end:
+                break
+            if start <= row["timestamp"]:
+                out.append(dict(row))
+        return out
 
     def funding_coverage(self, asset: Asset) -> dict:
         """First and last settlement Bitunix publishes in the run window, and the usual spacing.
@@ -2294,8 +2332,23 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                                 frame=frame, when=self.get_datetime())
 
     def resolve_order_asset(self, order, positions):
-        if self._provider_spec_for_asset(order.asset).provider != "ibkr":
+        spec = self._provider_spec_for_asset(order.asset)
+        if spec.provider != "ibkr":
             return order.asset
+        order_asset = getattr(order, "asset", None)
+        order_type = _normalize_asset_type(getattr(order_asset, "asset_type", ""))
+        if order_type == "cont_future" or (
+            order_type == "future"
+            and getattr(order_asset, "expiration", None) is None
+            and getattr(order_asset, "auto_expiry", None)
+        ):
+            try:
+                adapter = self._registry.adapter_for_spec(spec)
+                marker = getattr(adapter, "mark_continuous_future_root", None)
+                if callable(marker):
+                    marker(getattr(order_asset, "symbol", ""))
+            except Exception:
+                pass
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
         return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
@@ -2441,6 +2494,24 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             index = index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
         return index.max().date()
 
+    def unverified_dividend_symbols(self, current_date) -> set[str]:
+        """Return stock symbols whose dividend lookup failed verification on ``current_date``."""
+        record = getattr(self, "_routed_dividend_unverified_by_date", None)
+        if record is not None and record[0] == current_date:
+            return set(record[1])
+        return set()
+
+    def _mark_dividend_verification(self, current_date, asset, *, verified: bool) -> None:
+        sym = getattr(asset, "symbol", str(asset))
+        record = getattr(self, "_routed_dividend_unverified_by_date", None)
+        if record is None or record[0] != current_date:
+            record = (current_date, set())
+            self._routed_dividend_unverified_by_date = record
+        if verified:
+            record[1].discard(sym)
+        else:
+            record[1].add(sym)
+
     def get_yesterday_dividends(self, assets, quote=None):
         """Return each asset's dividend for the current backtest date from the provider of its bars.
 
@@ -2518,6 +2589,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                             symbol=asset.symbol, when=ibkr_helper._ibkr_history_now_utc())
                         logger.warning("Optional dividend history unavailable for %s; cash dividends "
                                        "remain unverified.", asset.symbol)
+                        self._mark_dividend_verification(current_date, asset, verified=False)
                         result[asset] = 0.0
                         continue
                     frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
@@ -2560,6 +2632,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                     "checked_date": current_date,
                 }
                 cache[asset] = cached
+            self._mark_dividend_verification(current_date, asset, verified=True)
             dividend = cached["by_date"].get(current_date, 0.0)
             if dividend:
                 logger.info(

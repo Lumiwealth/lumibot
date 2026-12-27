@@ -111,3 +111,72 @@ class TestPerContractFeeCalculation:
         for side in ("buy_to_open", "buy_to_close", "sell_to_open", "sell_to_close"):
             order = self._make_order(side=side, order_type="market", quantity=10)
             assert broker.calculate_trade_cost(order, strategy, price=1.0) == Decimal("6.50"), side
+
+    def test_percent_fee_uses_option_multiplier(self):
+        """Percent fee must use the full contract value: price * qty * multiplier.
+
+        2 option contracts at $5 with multiplier=100 have a notional of $1,000.
+        A 1% percent fee should be $10, not $0.10.
+        """
+        from lumibot.backtesting.backtesting_broker import BacktestingBroker
+        from lumibot.entities import Asset
+
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        fee = TradingFee(percent_fee=0.01)  # 1%
+        order = self._make_order(side="buy_to_open", order_type="market", quantity=2)
+        # Set up asset with multiplier=100 (default for options)
+        order.asset = MagicMock()
+        order.asset.asset_type = Asset.AssetType.OPTION
+        order.asset.multiplier = 100
+        strategy = self._make_strategy(buy_fees=[fee])
+
+        cost = broker.calculate_trade_cost(order, strategy, price=5.00)
+        # notional = $5 * 2 * 100 = $1000
+        # fee = 1% of $1000 = $10
+        assert cost == Decimal("10.00"), f"Expected $10.00, got ${cost}"
+
+    def test_percent_fee_uses_future_multiplier(self):
+        """Percent fee must use the full contract value for futures.
+
+        1 future at $5,000 with multiplier=50 has a notional of $250,000.
+        A 1% percent fee should be $2,500, not $50.
+        """
+        from lumibot.backtesting.backtesting_broker import BacktestingBroker
+        from lumibot.entities import Asset
+
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        fee = TradingFee(percent_fee=0.01)  # 1%
+        order = self._make_order(side="buy_to_open", order_type="market", quantity=1)
+        # Set up asset with multiplier=50
+        order.asset = MagicMock()
+        order.asset.asset_type = Asset.AssetType.FUTURE
+        order.asset.multiplier = 50
+        strategy = self._make_strategy(buy_fees=[fee])
+
+        cost = broker.calculate_trade_cost(order, strategy, price=5000.00)
+        # notional = $5000 * 1 * 50 = $250,000
+        # fee = 1% of $250,000 = $2,500
+        assert cost == Decimal("2500.00"), f"Expected $2,500.00, got ${cost}"
+
+    def test_percent_fee_stock_no_multiplier(self):
+        """Stocks should not have a multiplier applied (multiplier=1).
+
+        200 shares at $5 have a notional of $1,000.
+        A 1% percent fee should be $10.
+        """
+        from lumibot.backtesting.backtesting_broker import BacktestingBroker
+        from lumibot.entities import Asset
+
+        broker = BacktestingBroker.__new__(BacktestingBroker)
+        fee = TradingFee(percent_fee=0.01)  # 1%
+        order = self._make_order(side="buy", order_type="market", quantity=200)
+        # Set up asset with multiplier=1 (default for stocks)
+        order.asset = MagicMock()
+        order.asset.asset_type = Asset.AssetType.STOCK
+        order.asset.multiplier = 1
+        strategy = self._make_strategy(buy_fees=[fee])
+
+        cost = broker.calculate_trade_cost(order, strategy, price=5.00)
+        # notional = $5 * 200 = $1000
+        # fee = 1% of $1000 = $10
+        assert cost == Decimal("10.00"), f"Expected $10.00, got ${cost}"

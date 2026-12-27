@@ -1049,8 +1049,24 @@ def get_last_price_from_databento(
             # Fallback: use a recent date that's likely to have data
             available_end = datetime.now(tz=timezone.utc) - timedelta(days=1)
         
-        # Request the most recent available data (work backwards from available end)
-        end_date = available_end
+        # Request the most recent available data, bounded to reference_date when provided
+        # so historical backtests never receive future bars.
+        available_end_ts = pd.Timestamp(available_end)
+        if available_end_ts.tzinfo is None:
+            available_end_ts = available_end_ts.tz_localize('UTC')
+        else:
+            available_end_ts = available_end_ts.tz_convert('UTC')
+
+        ref_ts = None
+        if reference_date is not None:
+            ref_ts = pd.Timestamp(reference_date)
+            if ref_ts.tzinfo is None:
+                ref_ts = ref_ts.tz_localize('UTC')
+            else:
+                ref_ts = ref_ts.tz_convert('UTC')
+            end_date = min(available_end_ts, ref_ts)
+        else:
+            end_date = available_end_ts
         start_date = end_date - timedelta(hours=6)  # Get last 6 hours of available data
         
         # Ensure we don't go too far back
@@ -1080,6 +1096,21 @@ def get_last_price_from_databento(
                     else:
                         df = pd.DataFrame(data)
                     
+                    if not df.empty and ref_ts is not None:
+                        if isinstance(df.index, pd.DatetimeIndex):
+                            idx_utc = (
+                                df.index.tz_convert('UTC')
+                                if df.index.tz is not None
+                                else df.index.tz_localize('UTC')
+                            )
+                            df = df[idx_utc <= ref_ts]
+                        elif 'ts_event' in df.columns:
+                            ts_utc = pd.to_datetime(df['ts_event'], utc=True)
+                            df = df[ts_utc <= ref_ts]
+                        elif 'datetime' in df.columns:
+                            dt_utc = pd.to_datetime(df['datetime'], utc=True)
+                            df = df[dt_utc <= ref_ts]
+
                     if not df.empty:
                         if 'close' in df.columns:
                             closes = df['close'].dropna()

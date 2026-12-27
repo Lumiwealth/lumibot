@@ -3988,17 +3988,31 @@ class _Strategy:
             if not use_other_option_source:
                 backtesting_broker = BacktestingBroker(data_source)
             else:
-                options_source = optionsource_class(
-                    backtesting_start,
-                    backtesting_end,
-                    config=config,
-                    auto_adjust=auto_adjust,
-                    username=thetadata_username,
-                    password=thetadata_password,
-                    pandas_data=pandas_data,
-                    show_progress_bar=show_progress_bar,
-                    **kwargs,
-                )
+                if optionsource_class.__name__ == 'PolygonDataBacktesting':
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        api_key=polygon_api_key,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
+                        max_memory=default_polygon_max_memory_bytes,
+                        log_backtest_progress_to_file=default_log_backtest_progress_to_file,
+                        **kwargs,
+                    )
+                else:
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        username=thetadata_username,
+                        password=thetadata_password,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
+                        **kwargs,
+                    )
                 backtesting_broker = BacktestingBroker(data_source, options_source)
 
             strategy = self(

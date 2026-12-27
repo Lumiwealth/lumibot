@@ -258,3 +258,217 @@ def test_strategy_discord_summary_missing_attr_and_run_backtest_none_default(mon
             backtesting_start=datetime(2025, 1, 2),
             backtesting_end=datetime(2025, 1, 3),
         )
+
+
+def test_databento_direct_fetch_bounded_to_simulated_time(monkeypatch):
+    from types import SimpleNamespace
+
+    from lumibot.backtesting.databento_backtesting_polars import DataBentoDataBacktestingPolars
+    from lumibot.tools import databento_helper
+
+    asset = Asset("ES", asset_type=Asset.AssetType.CONT_FUTURE)
+    sim_dt = datetime(2025, 1, 2, 15, 0, tzinfo=timezone.utc)
+    future_end = pd.Timestamp("2025-06-01 20:00:00", tz="UTC")
+
+    def _make_hist_cls(captured_dict, future_only=False):
+        class _FakeHist:
+            def __init__(self, _key):
+                self.metadata = SimpleNamespace(get_dataset_range=lambda dataset: SimpleNamespace(end=future_end))
+                self.timeseries = SimpleNamespace(get_range=self._get_range)
+
+            def _get_range(self, **kw):
+                captured_dict.update(kw)
+                if future_only:
+                    return pd.DataFrame(
+                        {"close": [5099.0]},
+                        index=pd.DatetimeIndex(["2025-01-02 15:05:00+00:00"], name="ts_event"),
+                    )
+                return pd.DataFrame(
+                    {"close": [5010.0, 5099.0]},
+                    index=pd.DatetimeIndex(
+                        ["2025-01-02 14:59:00+00:00", "2025-01-02 15:05:00+00:00"],
+                        name="ts_event",
+                    ),
+                )
+
+        return _FakeHist
+
+    for helper in (databento_helper, databento_helper_polars):
+        captured = {}
+        monkeypatch.setattr(helper, "DATABENTO_AVAILABLE", True)
+        monkeypatch.setattr(helper, "Historical", _make_hist_cls(captured, future_only=False))
+        price = helper.get_last_price_from_databento("k", asset, reference_date=sim_dt)
+        assert price == 5010.0
+        assert pd.Timestamp(captured["end"]) <= pd.Timestamp(sim_dt)
+
+        # If provider only returns bars after reference_date, must return None
+        monkeypatch.setattr(helper, "Historical", _make_hist_cls({}, future_only=True))
+        assert helper.get_last_price_from_databento("k", asset, reference_date=sim_dt) is None
+
+    # DataBentoDataBacktestingPolars fallback forwards simulated time as reference_date
+    seen_ref = {}
+    ds = DataBentoDataBacktestingPolars(
+        datetime_start=datetime(2025, 1, 2, 14, 0, tzinfo=timezone.utc),
+        datetime_end=datetime(2025, 1, 3, 14, 0, tzinfo=timezone.utc),
+        api_key="k",
+        enable_cache=False,
+    )
+    ds._datetime = sim_dt
+    monkeypatch.setattr(
+        databento_helper_polars,
+        "get_last_price_from_databento",
+        lambda **kw: seen_ref.setdefault("ref", kw.get("reference_date")) and 5010.0,
+    )
+    assert ds.get_last_price(asset) == 5010.0
+    assert seen_ref["ref"] == sim_dt
+
+
+def test_thetadata_intraday_fast_reuse_requires_full_timestamp_coverage(monkeypatch):
+    ny = pytz.timezone("America/New_York")
+    monkeypatch.setenv("DATADOWNLOADER_BASE_URL", "http://127.0.0.1:8080")
+    monkeypatch.setattr(thetadata_helper, "reset_theta_terminal_tracking", lambda: None)
+    monkeypatch.setattr("lumibot.tools.data_downloader_queue_client.set_queue_client_id", lambda _c: None)
+    ds = ThetaDataBacktestingPandas(
+        datetime_start=datetime(2025, 1, 2),
+        datetime_end=datetime(2025, 1, 10),
+        username="u",
+        password="p",
+        use_quote_data=False,
+    )
+    ds._datetime = ny.localize(datetime(2025, 1, 6, 11, 0))
+    spy = Asset("SPY")
+    usd = Asset("USD", "forex")
+    min_idx = pd.DatetimeIndex(
+        [ny.localize(datetime(2025, 1, 6, 9, 30)), ny.localize(datetime(2025, 1, 6, 10, 0))],
+        name="datetime",
+    )
+    min_df = pd.DataFrame(
+        {"open": [500.0, 501.0], "high": [502.0, 503.0], "low": [499.0, 500.0], "close": [501.0, 502.0], "volume": [10, 10]},
+        index=min_idx,
+    )
+    ds.pandas_data[(spy, usd, "minute")] = Data(spy, min_df, timestep="minute", quote=usd)
+    ds._dataset_metadata[(spy, usd, "minute")] = {
+        "timestep": "minute",
+        "start": ny.localize(datetime(2025, 1, 6, 9, 30)),
+        "end": ny.localize(datetime(2025, 1, 6, 10, 0)),
+        "data_start": ny.localize(datetime(2025, 1, 6, 9, 30)),
+        "data_end": ny.localize(datetime(2025, 1, 6, 10, 0)),
+        "rows": 2,
+        "has_ohlc": True,
+        "has_quotes": False,
+        "prefetch_complete": True,
+        "ffilled": True,
+    }
+    fetch_spy = MagicMock(return_value=None)
+    monkeypatch.setattr(thetadata_helper, "get_price_data", fetch_spy)
+    with pytest.raises(ValueError, match="No OHLC data returned"):
+        ds._update_pandas_data(spy, usd, 2, "minute", require_quote_data=False, require_ohlc_data=True)
+    assert fetch_spy.call_count >= 1
+
+    # When intraday cache covers >= current_dt (12:00 >= 11:00) and start, fast-reuse skips fetch
+    fetch_spy.reset_mock()
+    ds._dataset_metadata[(spy, usd, "minute")]["start"] = ny.localize(datetime(2024, 12, 26, 9, 30))
+    ds._dataset_metadata[(spy, usd, "minute")]["data_start"] = ny.localize(datetime(2024, 12, 26, 9, 30))
+    ds._dataset_metadata[(spy, usd, "minute")]["end"] = ny.localize(datetime(2025, 1, 6, 12, 0))
+    ds._dataset_metadata[(spy, usd, "minute")]["data_end"] = ny.localize(datetime(2025, 1, 6, 12, 0))
+    assert ds._update_pandas_data(spy, usd, 2, "minute", require_quote_data=False, require_ohlc_data=True) is None
+    fetch_spy.assert_not_called()
+
+
+def test_ibkr_position_symbol_normalization_and_stop_limit_children():
+    from lumibot.brokers.interactive_brokers import IBApp, InteractiveBrokers
+    from lumibot.entities import Order
+
+    broker = InteractiveBrokers.__new__(InteractiveBrokers)
+    broker.name = "interactive_brokers"
+    broker.ib = MagicMock()
+    broker.ib.get_positions.return_value = [
+        {"symbol": "BRK B", "asset_type": "stock", "position": 5.0},
+    ]
+    matched = broker._pull_broker_position(Asset("BRK.B", asset_type="stock"))
+    assert matched is not None and matched["position"] == 5.0
+
+    app = IBApp.__new__(IBApp)
+    ids = iter(range(100, 120))
+    app.nextOrderId = lambda: next(ids)
+
+    oto_stop_limit = Order(
+        strategy="s",
+        asset=Asset("AAPL"),
+        quantity=10,
+        side="buy",
+        limit_price=100.0,
+        order_class=Order.OrderClass.OTO,
+        secondary_stop_price=90.0,
+        secondary_stop_limit_price=89.0,
+    )
+    oto_orders = app.create_order(oto_stop_limit)
+    assert len(oto_orders) == 2
+    assert oto_orders[1].orderType == "STP LMT"
+    assert oto_orders[1].auxPrice == 90.0
+    assert oto_orders[1].lmtPrice == 89.0
+
+    bracket_stop_limit = Order(
+        strategy="s",
+        asset=Asset("AAPL"),
+        quantity=10,
+        side="buy",
+        limit_price=100.0,
+        order_class=Order.OrderClass.BRACKET,
+        secondary_limit_price=110.0,
+        secondary_stop_price=90.0,
+        secondary_stop_limit_price=89.0,
+    )
+    bracket_orders = app.create_order(bracket_stop_limit)
+    assert len(bracket_orders) == 3
+    assert bracket_orders[1].orderType == "LMT"
+    assert bracket_orders[1].lmtPrice == 110.0
+    assert bracket_orders[2].orderType == "STP LMT"
+    assert bracket_orders[2].auxPrice == 90.0
+    assert bracket_orders[2].lmtPrice == 89.0
+
+
+def test_strategy_run_backtest_forwards_polygon_api_key_to_option_source(monkeypatch):
+    captured_option_kwargs = {}
+
+    class FakeStockSource:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class PolygonDataBacktesting:
+        def __init__(self, *args, **kwargs):
+            captured_option_kwargs.update(kwargs)
+
+    class _SentinelStop(Exception):
+        pass
+
+    class FakeBroker:
+        def __init__(self, data_source, option_source=None):
+            raise _SentinelStop("constructed")
+
+    class FakeTrader:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(
+        "lumibot.strategies._strategy._get_backtesting_class",
+        lambda name: FakeBroker if name == "BacktestingBroker" else type(name, (), {}),
+    )
+    monkeypatch.setattr("lumibot.tools.report_speedups.prefetch_risk_free_rate", lambda *_a, **_kw: None)
+
+    class DummyStrategy(_Strategy):
+        IS_BACKTESTABLE = True
+
+    with pytest.raises(_SentinelStop):
+        DummyStrategy.run_backtest(
+            datasource_class={"STOCK": FakeStockSource, "OPTION": PolygonDataBacktesting},
+            backtesting_start=datetime(2025, 1, 2),
+            backtesting_end=datetime(2025, 1, 3),
+            polygon_api_key="explicit-poly-key",
+            trader_class=FakeTrader,
+            show_plot=False,
+            show_tearsheet=False,
+            save_tearsheet=False,
+            show_indicators=False,
+        )
+    assert captured_option_kwargs.get("api_key") == "explicit-poly-key"

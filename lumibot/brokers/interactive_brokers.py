@@ -197,10 +197,13 @@ class InteractiveBrokers(Broker):
         """Given an asset, get the broker representation
         of the corresponding asset"""
         positions = self._pull_broker_positions()
-        target_symbol = asset.symbol if hasattr(asset, "symbol") else asset
+        raw_target_symbol = asset.symbol if hasattr(asset, "symbol") else asset
         target_type = getattr(asset, "asset_type", None)
+        target_symbol = self._normalize_symbol_for_internal(raw_target_symbol, asset_type=target_type)
         for pos in positions:
-            if pos.get("symbol") != target_symbol:
+            pos_type = pos.get("asset_type")
+            pos_symbol = self._normalize_symbol_for_internal(pos.get("symbol"), asset_type=pos_type or target_type)
+            if pos_symbol != target_symbol:
                 continue
             if target_type and pos.get("asset_type") and pos.get("asset_type") != target_type:
                 continue
@@ -1613,12 +1616,23 @@ class IBApp(IBWrapper, IBClient):
                 if getattr(order, "secondary_stop_price", None) is not None
                 else order.stop_price
             )
+            stop_loss_limit_price = getattr(order, "secondary_stop_limit_price", None)
+            stop_is_stop_limit = stop_loss_limit_price is not None
             if getattr(order, "child_orders", None):
                 for child_order in order.child_orders:
                     if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
                         take_profit_price = child_order.limit_price
                     elif child_order.order_type in (OrderLum.OrderType.STOP, OrderLum.OrderType.STOP_LIMIT) and child_order.stop_price is not None:
                         stop_loss_price = child_order.stop_price
+                        if child_order.order_type == OrderLum.OrderType.STOP_LIMIT:
+                            stop_is_stop_limit = True
+                            child_stop_limit = (
+                                child_order.stop_limit_price
+                                if getattr(child_order, "stop_limit_price", None) is not None
+                                else getattr(child_order, "limit_price", None)
+                            )
+                            if child_stop_limit is not None:
+                                stop_loss_limit_price = child_stop_limit
 
             takeProfit = Order()
             takeProfit.orderId = self.nextOrderId()
@@ -1633,8 +1647,13 @@ class IBApp(IBWrapper, IBClient):
             stopLoss = Order()
             stopLoss.orderId = self.nextOrderId()
             stopLoss.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
-            stopLoss.orderType = "STP"
-            stopLoss.auxPrice = stop_loss_price
+            if stop_is_stop_limit and stop_loss_limit_price is not None:
+                stopLoss.orderType = "STP LMT"
+                stopLoss.auxPrice = stop_loss_price
+                stopLoss.lmtPrice = stop_loss_limit_price
+            else:
+                stopLoss.orderType = "STP"
+                stopLoss.auxPrice = stop_loss_price
             stopLoss.totalQuantity = order.quantity
             stopLoss.parentId = parent.orderId
             stopLoss.transmit = True
@@ -1663,12 +1682,23 @@ class IBApp(IBWrapper, IBClient):
 
             oto_limit_price = getattr(order, "secondary_limit_price", None)
             oto_stop_price = getattr(order, "secondary_stop_price", None)
+            oto_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
+            oto_is_stop_limit = oto_stop_limit_price is not None
             if getattr(order, "child_orders", None):
                 for child_order in order.child_orders:
                     if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
                         oto_limit_price = child_order.limit_price
                     elif child_order.order_type in (OrderLum.OrderType.STOP, OrderLum.OrderType.STOP_LIMIT) and child_order.stop_price is not None:
                         oto_stop_price = child_order.stop_price
+                        if child_order.order_type == OrderLum.OrderType.STOP_LIMIT:
+                            oto_is_stop_limit = True
+                            child_stop_limit = (
+                                child_order.stop_limit_price
+                                if getattr(child_order, "stop_limit_price", None) is not None
+                                else getattr(child_order, "limit_price", None)
+                            )
+                            if child_stop_limit is not None:
+                                oto_stop_limit_price = child_stop_limit
 
             if oto_limit_price is not None:
                 takeProfit = Order()
@@ -1686,8 +1716,14 @@ class IBApp(IBWrapper, IBClient):
                 stopLoss = Order()
                 stopLoss.orderId = self.nextOrderId()
                 stopLoss.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
-                stopLoss.orderType = "STP"
-                stopLoss.auxPrice = oto_stop_price if oto_stop_price is not None else order.stop_price
+                resolved_stop_price = oto_stop_price if oto_stop_price is not None else order.stop_price
+                if oto_is_stop_limit and oto_stop_limit_price is not None:
+                    stopLoss.orderType = "STP LMT"
+                    stopLoss.auxPrice = resolved_stop_price
+                    stopLoss.lmtPrice = oto_stop_limit_price
+                else:
+                    stopLoss.orderType = "STP"
+                    stopLoss.auxPrice = resolved_stop_price
                 stopLoss.totalQuantity = order.quantity
                 stopLoss.parentId = parent.orderId
                 stopLoss.transmit = True

@@ -1267,16 +1267,30 @@ class ThetaDataBacktestingPandas(PandasData):
                     self._dataset_metadata[canonical_key] = meta
                     cached_meta = meta
 
-            if coverage_end is not None and end_requirement is not None:
-                try:
-                    coverage_end_cmp = coverage_end.date()
-                    end_requirement_cmp = end_requirement.date()
-                except Exception:
-                    coverage_end_cmp = coverage_end
-                    end_requirement_cmp = end_requirement
+            if ts_unit == "day":
+                if coverage_end is not None and end_requirement is not None:
+                    try:
+                        coverage_end_cmp = coverage_end.date()
+                        end_requirement_cmp = end_requirement.date()
+                    except Exception:
+                        coverage_end_cmp = coverage_end
+                        end_requirement_cmp = end_requirement
+                else:
+                    coverage_end_cmp = coverage_end.date() if coverage_end is not None else None
+                    end_requirement_cmp = end_requirement.date() if end_requirement is not None else None
             else:
-                coverage_end_cmp = coverage_end.date() if coverage_end is not None else None
-                end_requirement_cmp = end_requirement.date() if end_requirement is not None else None
+                # For intraday bars, require full timestamp coverage so an incomplete
+                # same-day cache (e.g. ending at 10:00) cannot satisfy a later request.
+                if (
+                    coverage_end is not None
+                    and end_requirement is not None
+                    and getattr(coverage_end, "tzinfo", None) is not None
+                    and getattr(end_requirement, "tzinfo", None) is not None
+                ):
+                    coverage_end_cmp = coverage_end.astimezone(end_requirement.tzinfo)
+                else:
+                    coverage_end_cmp = coverage_end
+                end_requirement_cmp = end_requirement
 
             end_ok = (
                 coverage_end_cmp is not None

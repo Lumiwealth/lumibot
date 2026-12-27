@@ -554,6 +554,7 @@ class DataBentoDataBacktestingPolars(PolarsData):
             # OPTIMIZATION: Check cache first
             self._check_and_clear_cache()
             current_dt = self.get_datetime()
+            current_dt_aware = to_datetime_aware(current_dt)
 
             # Try to get data from our cached pandas_data first
             search_asset = asset
@@ -646,12 +647,13 @@ class DataBentoDataBacktestingPolars(PolarsData):
                                 self._last_price_cache[cache_key] = price
                                 return price
             
-            # If no cached data, try to get recent data
+            # If no cached data, try to get historical data bounded to simulated time
             logger.warning(f"No cached data for {asset_separated.symbol}, attempting direct fetch")
             return databento_helper.get_last_price_from_databento(
                 api_key=self._api_key,
                 asset=asset_separated,
-                venue=exchange
+                venue=exchange,
+                reference_date=current_dt_aware,
             )
             
         except DataBentoAuthenticationError as e:

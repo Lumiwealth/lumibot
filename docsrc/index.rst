@@ -150,9 +150,16 @@ Yahoo Finance is great for free daily stock tests. When you need minute-level hi
 * **Fundamentals, Earnings & SEC Filings API:** `Financial Modeling Prep (FMP) <https://site.financialmodelingprep.com/>`_ covers financial statements, SEC filings, earnings calendars, and stock screeners.
 * **Global Equities & Fundamentals REST API:** `EODHD APIs <https://eodhd.com?via=lumibot&utm_source=lumibot_docs&utm_medium=homepage>`_ covers 60+ global exchanges, ETFs, splits, dividends, and fundamentals.
 
-Compare all providers at `botspot.trade/data-providers <https://botspot.trade/data-providers>`_. **Run a broker, data feed, or AI API?** `Apply to become a partner in 30 seconds <https://botspot.trade/partners/apply>`_ (no GitHub PR required).
+Partner trading tools
+---------------------
 
-*Disclosure: Lumiwealth may earn a referral commission when you sign up through partner links or promo codes such as* ``BotSpot10`` *, at no extra cost to you.*
+* **Charting & Pine Script:** `TradingView <https://www.tradingview.com/?aff_id=1178316>`_ for interactive multi-asset charts, screeners, and visual strategy research alongside LumiBot.
+* **Live Trade Journaling:** `Tradoshi <https://tradoshi.com/en/?ref=botspot>`_ for automated live trade tracking and execution analytics.
+* **AI Market Briefings:** `TradeAI News <https://tradeainews.com/partners/botspot>`_ (partner code ``BOTSPOT``) for AI-curated market news and catalysts. BotSpot is a TradeAI News partner and receives a commission.
+
+Compare all providers at `botspot.trade/data-providers <https://botspot.trade/data-providers>`_ and `botspot.trade/integrations <https://botspot.trade/integrations>`_. **Run a broker, data feed, or AI API?** `Apply to become a partner in 30 seconds <https://botspot.trade/partners/apply>`_ (no GitHub PR required).
+
+*Disclosure: Lumiwealth may earn a referral commission when you sign up through partner links or promo codes such as* ``BotSpot10`` *or* ``BOTSPOT`` *, at no extra cost to you.*
 
 .. _connect-your-ai-assistant:
 .. _strategy-botspot-research:

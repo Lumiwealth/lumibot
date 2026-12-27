@@ -290,14 +290,25 @@ class CcxtBacktestingData(DataSourceBacktesting):
         if timestep is None:
             timestep = self.get_timestep()
 
-        response = self._pull_source_symbol_bars(
-            asset,
-            1,
-            timestep=timestep,
-            timeshift=None,
-            quote=quote,
-            exchange=exchange,
-        )
+        if (
+            "get_historical_prices" not in self.__dict__
+            and type(self).get_historical_prices is CcxtBacktestingData.get_historical_prices
+        ):
+            response = self._pull_source_symbol_bars(
+                asset,
+                1,
+                timestep=timestep,
+                timeshift=None,
+                quote=quote,
+                exchange=exchange,
+            )
+        else:
+            bars = self.get_historical_prices(asset, 1, timestep=timestep, quote=quote)
+            if isinstance(bars, float):
+                return bars
+            if bars is None:
+                return None
+            response = bars.df
 
         if isinstance(response, float):
             return response

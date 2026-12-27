@@ -2131,6 +2131,47 @@ class BacktestingBroker(Broker):
         timestep = getattr(getattr(self, "data_source", None), "_timestep", None)
         if timestep == "day":
             self.process_expired_option_contracts(strategy)
+            return
+
+        # Intraday / continuous-market backtests can step past a dated future's expiration
+        # date without passing through a non-continuous end-of-day hook. Check cheaply
+        # whether any open dated future position or active order is strictly past expiry.
+        now = getattr(self, "datetime", None)
+        if now is None:
+            return
+        try:
+            today = now.astimezone(LUMIBOT_DEFAULT_PYTZ).date()
+        except Exception:
+            today = now.date()
+        strategy_name = getattr(strategy, "name", None)
+        has_past_expiry_future = False
+        for position in self.get_tracked_positions(strategy_name):
+            asset = getattr(position, "asset", None)
+            if (
+                getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
+                and getattr(asset, "expiration", None) is not None
+                and float(getattr(position, "quantity", 0) or 0) != 0.0
+            ):
+                exp = asset.expiration.date() if isinstance(asset.expiration, datetime) else asset.expiration
+                if exp < today:
+                    has_past_expiry_future = True
+                    break
+        if not has_past_expiry_future:
+            try:
+                for order in self.get_active_tracked_orders(strategy=strategy_name):
+                    asset = getattr(order, "asset", None)
+                    if (
+                        getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
+                        and getattr(asset, "expiration", None) is not None
+                    ):
+                        exp = asset.expiration.date() if isinstance(asset.expiration, datetime) else asset.expiration
+                        if exp < today:
+                            has_past_expiry_future = True
+                            break
+            except Exception:
+                pass
+        if has_past_expiry_future:
+            self.process_expired_option_contracts(strategy)
 
     def process_early_assignment_contracts(self, strategy, force: bool = False) -> None:
         enabled, max_dte_days, max_extrinsic = self._resolve_early_assignment_config(strategy)
@@ -2326,8 +2367,225 @@ class BacktestingBroker(Broker):
             filled_quantity=abs(float(position.quantity)),
         )
 
+    def _get_futures_settlement_price(self, asset: Asset, position, strategy) -> Optional[float]:
+        """Resolve the final real causal settlement price on or before a dated future's expiry.
+
+        Never reads bars after ``min(self.datetime, end_of_expiration_day)`` so settlement has
+        zero look-ahead bias.
+        """
+        expiration = getattr(asset, "expiration", None)
+        if expiration is None:
+            return None
+        exp_date = expiration.date() if isinstance(expiration, datetime) else expiration
+
+        now = self.datetime
+        try:
+            now_local = now.astimezone(LUMIBOT_DEFAULT_PYTZ)
+        except Exception:
+            now_local = now
+        exp_end = datetime(exp_date.year, exp_date.month, exp_date.day, 23, 59, 59, 999999)
+        if getattr(now_local, "tzinfo", None) is not None:
+            try:
+                exp_end = LUMIBOT_DEFAULT_PYTZ.localize(exp_end)
+            except Exception:
+                exp_end = exp_end.replace(tzinfo=now_local.tzinfo)
+        cutoff = now_local if now_local <= exp_end else exp_end
+
+        def _valid_price(val) -> Optional[float]:
+            if val is None:
+                return None
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                return None
+            return num if math.isfinite(num) and num > 0 else None
+
+        # 1. If we are still on or before expiration date, try the broker's current last price.
+        if now_local.date() <= exp_date:
+            try:
+                current = _valid_price(self.get_last_price(asset))
+                if current is not None:
+                    return current
+            except Exception:
+                pass
+
+        # 2. Scan loaded data-store series for this exact contract up to `cutoff` (preferring finest intraday).
+        store = getattr(self.data_source, "_data_store", None)
+        if isinstance(store, dict):
+            candidates = []
+            for key, data_obj in list(store.items()):
+                key_asset = key[0] if isinstance(key, tuple) and key else key
+                if key_asset != asset:
+                    continue
+                df = getattr(data_obj, "df", None)
+                if df is None or df.empty or "close" not in df.columns:
+                    continue
+                ts_label = str(getattr(data_obj, "timestep", "") or "").lower()
+                priority = 0 if "minute" in ts_label or "second" in ts_label else (1 if "hour" in ts_label else 2)
+                candidates.append((priority, df))
+            candidates.sort(key=lambda item: item[0])
+            cutoff_ts = pd.Timestamp(cutoff)
+            for _priority, df in candidates:
+                try:
+                    idx = df.index
+                    if getattr(idx, "tz", None) is not None:
+                        bound = cutoff_ts.tz_convert(idx.tz) if cutoff_ts.tzinfo is not None else cutoff_ts.tz_localize(idx.tz)
+                    else:
+                        bound = cutoff_ts.tz_localize(None) if cutoff_ts.tzinfo is not None else cutoff_ts
+                    eligible = df.loc[idx <= bound]
+                    if eligible.empty:
+                        continue
+                    if "missing" in eligible.columns:
+                        eligible = eligible.loc[~eligible["missing"].fillna(False).astype(bool)]
+                    if eligible.empty:
+                        continue
+                    closes = pd.to_numeric(eligible["close"], errors="coerce").dropna()
+                    if not closes.empty:
+                        val = _valid_price(closes.iloc[-1])
+                        if val is not None:
+                            return val
+                except Exception:
+                    continue
+
+        # 3. Try a strictly causal historical lookup anchored at `cutoff`.
+        get_hist = getattr(self.data_source, "get_historical_prices", None)
+        if callable(get_hist):
+            shift = max(timedelta(0), now_local - cutoff)
+            for ts in ("minute", "day"):
+                try:
+                    bars = get_hist(asset, 5, timestep=ts, timeshift=shift if shift > timedelta(0) else None)
+                    df = getattr(bars, "df", None) if bars is not None else None
+                    if df is None or df.empty or "close" not in df.columns:
+                        continue
+                    idx = df.index
+                    cutoff_ts = pd.Timestamp(cutoff)
+                    if getattr(idx, "tz", None) is not None:
+                        bound = cutoff_ts.tz_convert(idx.tz) if cutoff_ts.tzinfo is not None else cutoff_ts.tz_localize(idx.tz)
+                    else:
+                        bound = cutoff_ts.tz_localize(None) if cutoff_ts.tzinfo is not None else cutoff_ts
+                    eligible = df.loc[idx <= bound]
+                    if "missing" in eligible.columns:
+                        eligible = eligible.loc[~eligible["missing"].fillna(False).astype(bool)]
+                    closes = pd.to_numeric(eligible["close"], errors="coerce").dropna() if not eligible.empty else pd.Series(dtype=float)
+                    if not closes.empty:
+                        val = _valid_price(closes.iloc[-1])
+                        if val is not None:
+                            return val
+                except Exception:
+                    continue
+
+        # 4. Last real valuation mark recorded by the strategy earlier in the run.
+        last_known = getattr(strategy, "_last_known_prices", None)
+        if isinstance(last_known, dict):
+            val = _valid_price(last_known.get(asset))
+            if val is not None:
+                return val
+
+        # 5. Final fallback to entry basis so an expired dated contract never stays stuck open.
+        avg_fill = _valid_price(getattr(position, "avg_fill_price", None))
+        if avg_fill is not None:
+            logger.warning(
+                "[FUTURES_EXPIRY] No final mark available for expired contract %s; settling at entry price %.4f.",
+                asset,
+                avg_fill,
+            )
+            return avg_fill
+
+        return None
+
+    def settle_expired_futures_contract(self, position, strategy) -> bool:
+        """Cash-settle an expired dated futures contract cleanly at its final causal price.
+
+        Cancels remaining active orders on the contract, realizes FIFO futures P&L with
+        contract multiplier, releases locked margin back to strategy cash, and dispatches a
+        ``CASH_SETTLED`` lifecycle event so the expired position is closed and removed.
+        """
+        if not self.IS_BACKTESTING_BROKER:
+            logger.error("Cannot cash settle futures contract in live trading")
+            return False
+        asset = getattr(position, "asset", None)
+        if asset is None or getattr(asset, "asset_type", None) != Asset.AssetType.FUTURE:
+            logger.error("Cannot settle non-future contract %s", asset)
+            return False
+        if getattr(asset, "expiration", None) is None:
+            return False
+
+        signed_qty = float(position.quantity)
+        qty = abs(signed_qty)
+        if qty <= 0:
+            return False
+
+        settlement_price = self._get_futures_settlement_price(asset, position, strategy)
+        if settlement_price is None:
+            logger.error("Cannot settle expired futures contract %s: unable to resolve settlement price.", asset)
+            return False
+
+        self._cancel_open_orders_for_asset(strategy.name, asset, set())
+
+        side = Order.OrderSide.SELL if signed_qty > 0 else Order.OrderSide.BUY
+        order = strategy.create_order(asset, qty, side)
+
+        multiplier = float(getattr(asset, "multiplier", 1) or 1)
+        margin_per_contract = get_futures_margin_requirement(asset)
+        key = self._get_futures_ledger_key(strategy, asset)
+        ledger = self._futures_lot_ledgers.get(key)
+
+        current_cash = float(strategy.get_cash() or 0.0)
+        new_cash = current_cash
+        closing_qty = 0.0
+
+        if ledger:
+            net_before = sum(lot["qty"] for lot in ledger)
+            signed_close_qty = qty if order.is_buy_order() else -qty
+            if net_before and signed_close_qty and net_before * signed_close_qty < 0:
+                closing_qty = min(abs(net_before), qty)
+                realized_pnl = self._realize_futures_pnl(ledger, closing_qty, settlement_price, multiplier)
+                new_cash += margin_per_contract * closing_qty + realized_pnl
+            if not ledger:
+                self._futures_lot_ledgers.pop(key, None)
+
+        untracked_qty = qty - closing_qty
+        if untracked_qty > 1e-9:
+            avg_fill = getattr(position, "avg_fill_price", None)
+            if avg_fill is not None:
+                try:
+                    avg_fill_float = float(avg_fill)
+                    if math.isfinite(avg_fill_float):
+                        pos_sign = 1.0 if signed_qty > 0 else -1.0
+                        new_cash += (settlement_price - avg_fill_float) * pos_sign * untracked_qty * multiplier
+                except (TypeError, ValueError):
+                    pass
+
+        strategy._set_cash_position(new_cash)
+        if hasattr(strategy, "_portfolio_value_cache_key"):
+            strategy._portfolio_value_cache_key = None
+
+        logger.info(
+            "[FUTURES_EXPIRY][CASH_SETTLED] Settling expired future %s (%s %.4f @ %.4f)",
+            asset,
+            side,
+            qty,
+            settlement_price,
+        )
+        try:
+            strategy.log_message(
+                f"[FUTURES_EXPIRY] Settled expired contract {asset}: {side} {qty:g} @ {settlement_price:.4f}",
+                color="yellow",
+            )
+        except Exception:
+            pass
+
+        self.stream.dispatch(
+            self.CASH_SETTLED,
+            wait_until_complete=True,
+            order=order,
+            price=float(settlement_price),
+            filled_quantity=qty,
+        )
+        return True
+
     def process_expired_option_contracts(self, strategy):
-        """Process expiration lifecycle events for options contracts.
+        """Process expiration lifecycle events for expiring option and dated futures contracts.
 
         Parameters
         ----------
@@ -2338,66 +2596,78 @@ class BacktestingBroker(Broker):
         --------
             List of orders
         """
-        # Options settle on every backtesting source: settlement prices off the underlying's
-        # real close, so trade-only option data (Alpaca) does not block it. Before 2026-11-11
-        # this returned unless SOURCE == "PANDAS", so Alpaca backtests kept expired contracts
-        # (and orders on them) forever. Other expiring assets (futures) keep the old scope:
-        # only pandas-based sources auto-close them here.
-        pandas_source = self.data_source.SOURCE == "PANDAS"
-
-        # If it's the same day as the expiration, we need to check the time to see if it's after market close
+        # Options and dated futures settle on every backtesting source: options price off
+        # the underlying's real close and dated futures settle at their final real price
+        # on/before expiration.
         time_to_close = self.get_time_to_close()
-
-        # If the time to close is None, then the market is not open so we should not sell the contracts
-        if time_to_close is None:
-            return
-
-        # Calculate the number of seconds before market close
         seconds_before_closing = strategy.minutes_before_closing * 60
+
+        try:
+            today = self.datetime.astimezone(LUMIBOT_DEFAULT_PYTZ).date()
+        except Exception:
+            today = self.datetime.date()
 
         self._cancel_working_orders_on_expired_options(strategy, time_to_close, seconds_before_closing)
 
         positions = self.get_tracked_positions(strategy.name)
         expiring_options = []
+        expiring_futures = []
         for position in positions:
-            if not pandas_source and position.asset.asset_type != Asset.AssetType.OPTION:
+            asset_type = getattr(position.asset, "asset_type", None)
+            if asset_type not in (Asset.AssetType.OPTION, Asset.AssetType.FUTURE):
                 continue
-            if position.asset.expiration is not None and position.asset.expiration <= self.datetime.date():
-                # If the contract has expired, we should sell it
-                if position.asset.expiration == self.datetime.date() and time_to_close > seconds_before_closing:
-                    continue
+            expiration = getattr(position.asset, "expiration", None)
+            if expiration is None:
+                continue
+            exp_date = expiration.date() if isinstance(expiration, datetime) else expiration
+            if exp_date > today:
+                continue
+            if exp_date == today and (time_to_close is None or time_to_close > seconds_before_closing):
+                continue
 
-                logger.info(f"Automatically selling expired contract for asset {position.asset}")
+            logger.info(f"Automatically selling expired contract for asset {position.asset}")
 
-                # If there are still active orders working this asset (e.g., a market order that never
-                # filled due to missing bid/ask/trades data), a live broker would not leave them
-                # active after expiration. Cancel them and proceed to settlement so positions cannot
-                # get "stuck" indefinitely in long daily-cadence backtests.
-                self._cancel_open_orders_for_asset(strategy.name, position.asset, set())
+            # If there are still active orders working this asset (e.g., a market/limit/stop order
+            # that never filled), cancel them and proceed to settlement so expired positions
+            # cannot stay stuck open after expiration.
+            self._cancel_open_orders_for_asset(strategy.name, position.asset, set())
 
-                if position.asset.asset_type == Asset.AssetType.OPTION:
-                    expiring_options.append(position)
+            if asset_type == Asset.AssetType.OPTION:
+                expiring_options.append(position)
+            elif asset_type == Asset.AssetType.FUTURE:
+                expiring_futures.append(position)
 
         for position in self._cash_settle_offsetting_expiring_options(expiring_options, strategy):
             self.settle_expired_option_contract(position, strategy)
 
+        for position in expiring_futures:
+            self.settle_expired_futures_contract(position, strategy)
+
     def _cancel_working_orders_on_expired_options(self, strategy, time_to_close, seconds_before_closing) -> None:
-        """Cancel working orders on option contracts that have expired.
+        """Cancel working orders on option or dated futures contracts that have expired.
 
         Expiry handling above works from positions, so an order that never filled (no prints
         for the contract, or a limit never reached) had nothing behind it and stayed active
         forever: no fill, no rejection, no cancel. A broker cancels it when the contract
         expires. Multi-leg packages are canceled as a whole when any leg has expired.
         """
-        today = self.datetime.date()
+        try:
+            today = self.datetime.astimezone(LUMIBOT_DEFAULT_PYTZ).date()
+        except Exception:
+            today = self.datetime.date()
 
         def _expired(asset) -> bool:
-            if getattr(asset, "asset_type", None) != Asset.AssetType.OPTION:
+            if getattr(asset, "asset_type", None) not in (Asset.AssetType.OPTION, Asset.AssetType.FUTURE):
                 return False
             expiration = getattr(asset, "expiration", None)
-            if expiration is None or expiration > today:
+            if expiration is None:
                 return False
-            return not (expiration == today and time_to_close > seconds_before_closing)
+            exp_date = expiration.date() if isinstance(expiration, datetime) else expiration
+            if exp_date > today:
+                return False
+            if exp_date == today:
+                return time_to_close is not None and time_to_close <= seconds_before_closing
+            return True
 
         try:
             open_orders = self.get_active_tracked_orders(strategy=strategy.name)
@@ -2416,10 +2686,12 @@ class BacktestingBroker(Broker):
             expired_leg = next((leg for leg in legs if _expired(getattr(leg, "asset", None))), None)
             if expired_leg is None:
                 continue
-            reason = f"option contract {expired_leg.asset} expired before the order filled"
-            logger.warning("[OPTION_EXPIRY][CANCEL] Canceling order %s: %s", order.identifier, reason)
+            asset_kind = "futures" if getattr(expired_leg.asset, "asset_type", None) == Asset.AssetType.FUTURE else "option"
+            tag = "FUTURES_EXPIRY" if asset_kind == "futures" else "OPTION_EXPIRY"
+            reason = f"{asset_kind} contract {expired_leg.asset} expired before the order filled"
+            logger.warning("[%s][CANCEL] Canceling order %s: %s", tag, order.identifier, reason)
             try:
-                strategy.log_message(f"[OPTION_EXPIRY] Order {order.identifier} canceled: {reason}", color="yellow")
+                strategy.log_message(f"[{tag}] Order {order.identifier} canceled: {reason}", color="yellow")
             except Exception:
                 pass
             for target in legs:

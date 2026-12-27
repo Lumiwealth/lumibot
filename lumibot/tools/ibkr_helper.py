@@ -597,6 +597,16 @@ _FUTURES_HOLIDAY_CALENDAR_BY_ROOT = {
 }
 _DAILY_HOLIDAY_FILTERED_FUTURES_CALENDARS = frozenset({"CME_Agriculture"})
 
+# Historical ad-hoc exchange early closes omitted from pandas_market_calendars
+# (e.g., US National Days of Mourning where CME Globex US equity index futures
+# halted early at 08:30 CT / 09:30 ET and reopened at 17:00 CT / 18:00 ET).
+_FUTURES_SPECIAL_EARLY_CLOSES: Dict[str, Dict[date, Tuple[int, int]]] = {
+    "CME Globex Equity": {
+        date(2018, 12, 5): (9, 30),  # National Day of Mourning (George H.W. Bush)
+        date(2025, 1, 9): (9, 30),   # National Day of Mourning (Jimmy Carter)
+    },
+}
+
 
 @lru_cache(maxsize=64)
 def _futures_holiday_session_bounds(calendar_name: str, year: int) -> tuple[np.ndarray, np.ndarray]:
@@ -605,8 +615,25 @@ def _futures_holiday_session_bounds(calendar_name: str, year: int) -> tuple[np.n
 
     schedule = get_market_calendar(calendar_name, mcal.get_calendar).schedule(
         start_date=f"{int(year) - 1}-12-20", end_date=f"{int(year) + 1}-01-10")
-    opens = pd.DatetimeIndex(pd.to_datetime(schedule["market_open"], utc=True)).as_unit("ns").asi8
-    closes = pd.DatetimeIndex(pd.to_datetime(schedule["market_close"], utc=True)).as_unit("ns").asi8
+    opens_idx = pd.DatetimeIndex(pd.to_datetime(schedule["market_open"], utc=True))
+    closes_idx = pd.DatetimeIndex(pd.to_datetime(schedule["market_close"], utc=True))
+    opens = opens_idx.as_unit("ns").asi8.copy()
+    closes = closes_idx.as_unit("ns").asi8.copy()
+
+    special_closes = _FUTURES_SPECIAL_EARLY_CLOSES.get(calendar_name)
+    if special_closes and len(schedule):
+        session_dates = pd.DatetimeIndex(schedule.index).date
+        for pos, session_day in enumerate(session_dates):
+            hm = special_closes.get(session_day)
+            if hm is None:
+                continue
+            early_local = LUMIBOT_DEFAULT_PYTZ.localize(
+                datetime(session_day.year, session_day.month, session_day.day, hm[0], hm[1])
+            )
+            early_ns = pd.Timestamp(early_local).tz_convert("UTC").as_unit("ns").value
+            if opens[pos] < early_ns < closes[pos]:
+                closes[pos] = early_ns
+
     order = np.argsort(opens)
     return opens[order], closes[order]
 
@@ -6975,42 +7002,63 @@ def _timestep_to_ibkr_bar(timestep: str) -> Tuple[str, int, str]:
         return "1sec", 1, "second"
     if raw.endswith("second"):
         qty = raw.removesuffix("second") or "1"
-        seconds = int(qty)
-        return f"{seconds}sec", seconds, f"{seconds}second"
+        if qty.isdigit() and int(qty) > 0:
+            seconds = int(qty)
+            return f"{seconds}sec", seconds, f"{seconds}second"
     if raw.endswith("sec"):
-        seconds = int(raw.removesuffix("sec") or "1")
-        return f"{seconds}sec", seconds, f"{seconds}second"
-    if raw.endswith("s") and raw[:-1].isdigit():
-        seconds = int(raw[:-1] or "1")
+        qty = raw.removesuffix("sec") or "1"
+        if qty.isdigit() and int(qty) > 0:
+            seconds = int(qty)
+            return f"{seconds}sec", seconds, f"{seconds}second"
+    if raw.endswith("s") and raw[:-1].isdigit() and int(raw[:-1]) > 0:
+        seconds = int(raw[:-1])
         return f"{seconds}sec", seconds, f"{seconds}second"
 
-    if raw in {"minute", "1minute", "m", "1m"}:
+    if raw in {"minute", "1minute", "m", "1m", "min", "1min"}:
         return "1min", 60, "minute"
     if raw.endswith("minute"):
         qty = raw.removesuffix("minute") or "1"
-        minutes = int(qty)
-        hours, extra = divmod(minutes, 60)
-        if not extra and hours in IBKR_LEGAL_HOUR_BARS:
-            # IBKR has no "60min" bar; it is "1h". One name also keeps one cache file.
-            return f"{hours}h", minutes * 60, "hour" if hours == 1 else f"{hours}hour"
-        return f"{minutes}min", minutes * 60, f"{minutes}minute"
+        if qty.isdigit() and int(qty) > 0:
+            minutes = int(qty)
+            hours, extra = divmod(minutes, 60)
+            if not extra and hours in IBKR_LEGAL_HOUR_BARS:
+                # IBKR has no "60min" bar; it is "1h". One name also keeps one cache file.
+                return f"{hours}h", minutes * 60, "hour" if hours == 1 else f"{hours}hour"
+            return f"{minutes}min", minutes * 60, f"{minutes}minute"
+    if raw.endswith("min"):
+        qty = raw.removesuffix("min") or "1"
+        if qty.isdigit() and int(qty) > 0:
+            return _timestep_to_ibkr_bar(f"{int(qty)}minute")
+    if raw.endswith("m") and raw[:-1].isdigit() and int(raw[:-1]) > 0:
+        return _timestep_to_ibkr_bar(f"{int(raw[:-1])}minute")
 
-    if raw in {"hour", "1hour", "h", "1h"}:
+    if raw in {"hour", "1hour", "h", "1h", "hr", "1hr", "hrs", "1hrs"}:
         return "1h", 60 * 60, "hour"
     if raw.endswith("hour"):
         qty = raw.removesuffix("hour") or "1"
-        hours = int(qty)
-        return f"{hours}h", hours * 60 * 60, f"{hours}hour"
+        if qty.isdigit() and int(qty) > 0:
+            hours = int(qty)
+            return f"{hours}h", hours * 60 * 60, f"{hours}hour"
+    if raw.endswith("hrs"):
+        qty = raw.removesuffix("hrs") or "1"
+        if qty.isdigit() and int(qty) > 0:
+            return _timestep_to_ibkr_bar(f"{int(qty)}hour")
+    if raw.endswith("hr"):
+        qty = raw.removesuffix("hr") or "1"
+        if qty.isdigit() and int(qty) > 0:
+            return _timestep_to_ibkr_bar(f"{int(qty)}hour")
+    if raw.endswith("h") and raw[:-1].isdigit() and int(raw[:-1]) > 0:
+        return _timestep_to_ibkr_bar(f"{int(raw[:-1])}hour")
 
     if raw in {"day", "1day", "d", "1d"}:
         return "1d", 24 * 60 * 60, "day"
     if raw.endswith("day"):
         qty = raw.removesuffix("day") or "1"
-        days = int(qty)
-        return f"{days}d", days * 24 * 60 * 60, f"{days}day"
-
-    if raw.endswith("min"):
-        return _timestep_to_ibkr_bar(f"{int(raw.removesuffix('min') or '1')}minute")
+        if qty.isdigit() and int(qty) > 0:
+            days = int(qty)
+            return f"{days}d", days * 24 * 60 * 60, f"{days}day"
+    if raw.endswith("d") and raw[:-1].isdigit() and int(raw[:-1]) > 0:
+        return _timestep_to_ibkr_bar(f"{int(raw[:-1])}day")
 
     raise ValueError(f"Unsupported IBKR timestep: {timestep}")
 

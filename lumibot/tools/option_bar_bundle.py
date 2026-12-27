@@ -62,6 +62,10 @@ def _estimate_bundle_bytes(
     return rows + 4096 + 96 * (len(empty_syms) + len(coverage))
 
 
+def _entry_bytes(entry: tuple) -> int:
+    return int(entry[4]) if len(entry) > 4 else 0
+
+
 def _remember_bundle(
     path: Path,
     mtime: float | None,
@@ -75,13 +79,13 @@ def _remember_bundle(
     with _MEMORY_LOCK:
         prev = _MEMORY_CACHE.pop(path, None)
         if prev is not None:
-            _MEMORY_BYTES -= prev[4]
+            _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(prev))
         _MEMORY_CACHE[path] = (mtime, df, empty_syms, coverage, size)
         _MEMORY_CACHE.move_to_end(path)
         _MEMORY_BYTES += size
         while len(_MEMORY_CACHE) > 1 and (len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX or _MEMORY_BYTES > budget):
             _, evicted = _MEMORY_CACHE.popitem(last=False)
-            _MEMORY_BYTES -= evicted[4]
+            _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(evicted))
 
 
 class _BundleUploader:

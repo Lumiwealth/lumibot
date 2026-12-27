@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "dc63259d068efbb9269cb103b33ab8ad4452baeb1a27fc74ede32924db1f71bd",
+    "candidate_runtime_fingerprint": "2fc7afd58a26b535437e4d657a7d8cf1f71626e2e3911ffb30f1fe1e5cc00426",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.144 production bugfix release (Dec 26 2026): fixed 26 deterministic bugs uncovered by the 4.6.143 coverage suite across legacy Interactive Brokers, Bitunix, Tradovate, Databento, BacktestingBroker, ThetaData, DataSource/PandasData/YahooData, IBKR helper, _Strategy, _lazy_imports, Indicators, polygon_helper, black_scholes, SafeList, Position, helpers, and projectx_helpers, and converted all 14 strict xfail defect reproducers into passing tests. Zero AI agent runtime, skill, prompt, tool, approval, or model contract files under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, ruff, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): ported Alpaca options spread speed/OOM fixes and universal IBKR/CCXT/loop/plot backtesting speedups, added causal cash settlement for expired dated futures contracts in BacktestingBroker, added CME Equity-Index National Day of Mourning early closes (2025-01-09, 2018-12-05) to ibkr_helper, and added IBKR short timestep aliases plus None-duration guards in perpetual helpers. Zero AI agent runtime, skill, prompt, tool, approval, or model contract files under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, ruff, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

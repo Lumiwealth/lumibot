@@ -2362,7 +2362,10 @@ class _Strategy:
 
             # Early return if no unchecked entitled assets - avoid expensive per-minute dividend lookups
             if not assets:
-                return self.cash
+                if hasattr(self, "cash"):
+                    return self.cash
+                cash_position = self._get_cash_position()
+                return cash_position.quantity if cash_position is not None else 0.0
 
             dividends_per_share = self.get_yesterday_dividends(assets)
             for asset in assets:

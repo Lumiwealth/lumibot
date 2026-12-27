@@ -10,8 +10,10 @@ class Bar(ComparaisonMixin):
 
     Attributes
     ----------
-    timestamp : datetime.datetime
-        The timestamp of the bar.
+    timestamp : int
+        The Unix timestamp of the bar in seconds.
+    datetime : datetime.datetime
+        The same instant in LumiBot's default timezone.
     open : float
         The opening price of the bar.
     high : float
@@ -81,9 +83,7 @@ class Bar(ComparaisonMixin):
 
     @property
     def datetime(self):
-        result = datetime.fromtimestamp(self._timestamp)
-        result = self.DEFAULT_PYTZ.localize(result, is_dst=None)
-        return result
+        return datetime.fromtimestamp(self._timestamp, tz=self.DEFAULT_PYTZ)
 
     @datetime.setter
     def datetime(self, input):

@@ -226,10 +226,10 @@ class DataBentoDataPandas(DataSource):
         # Filter data to the current time (for live trading)
         # Handle timezone consistency for comparison
         if hasattr(df.index, 'tz') and df.index.tz is not None:
-            # DataFrame has timezone-aware index, convert current_dt to match
+            # DataFrame has timezone-aware index; convert local naive current_dt to UTC
             if current_dt.tzinfo is None:
                 import pytz
-                current_dt = current_dt.replace(tzinfo=pytz.UTC)
+                current_dt = current_dt.astimezone(pytz.UTC)
         else:
             # DataFrame has timezone-naive index, ensure current_dt is also naive
             if current_dt.tzinfo is not None:
@@ -237,7 +237,8 @@ class DataBentoDataPandas(DataSource):
 
         df_filtered = df[df.index <= current_dt]
         if df_filtered.empty:
-            df_filtered = df
+            logger.warning(f"No data available for {asset.symbol} up to {current_dt}")
+            return None
 
         # Take the last 'length' bars
         df_result = df_filtered.tail(length)

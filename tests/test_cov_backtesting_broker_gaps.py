@@ -182,8 +182,7 @@ def test_pull_position_netting_and_order_lookup(broker):
     assert net.quantity == 2 and net.orders == [first, second]
     assert broker._parse_broker_position(net, "net").strategy == "net"
     broker._new_orders.append(first)
-    # The legacy pull API expects an external broker ID on the tracked order.
-    first.id = "abc"
+    first.identifier = "abc"
     assert broker._pull_broker_order("abc") is first
     assert broker._pull_broker_order("missing") is None
     broker.get_all_orders = Mock(return_value=[first])

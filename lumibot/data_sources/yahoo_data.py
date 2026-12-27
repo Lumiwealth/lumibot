@@ -497,7 +497,7 @@ class YahooData(DataSourceBacktesting):
         if isinstance(asset, str):
             # Create Asset with futures type if it appears to be a futures symbol
             if '.' in asset and any(exchange in asset for exchange in ['CME', 'NYMEX', 'CBOT', 'NYBOT', 'COMEX']):
-                asset = Asset(symbol=asset, asset_type='futures')
+                asset = Asset(symbol=asset, asset_type=Asset.AssetType.FUTURE)
             else:
                 asset = Asset(symbol=asset)
 

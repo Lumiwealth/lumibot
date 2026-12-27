@@ -120,12 +120,13 @@ def test_tradovate_lookup_failures_and_backoff(trad, monkeypatch):
 def test_tradovate_balance_cache_survives_rate_limit(trad):
     tv.requests.request.side_effect = [
         response(status=401),
+        response(dict(accessToken="renewed", mdAccessToken="md")),
         response(dict(totalCashValue=150, netLiq=125)),
     ] + [response(status=429)] * 5
     for now in (10000, 10001, 10100, 10101):
         tv.time.time.return_value = now
         assert trad._get_balances_at_broker(None, None) == (150, -25, 125)
-    assert tv.requests.request.call_count == 7
+    assert tv.requests.request.call_count == 8
     assert trad._balance_backoff_until == 10400
     assert tv.requests.request.call_args.kwargs["json"] == {"accountId": 17}
     # After losing the snapshot, a rate limit must surface instead of inventing zero cash.
@@ -767,10 +768,6 @@ def test_bitunix_equity_and_position_snapshots(bit):
         bit._pull_position("algo", perpetual())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known Bitunix defect: _get_balances_at_broker returns fabricated zero balances instead of raising when get_account returns None.",
-)
 def test_bitunix_balances_fail_loudly_when_account_unavailable(bit):
     bit.api.get_account.return_value = None
     with pytest.raises(LumibotBrokerAPIError):
@@ -1070,11 +1067,6 @@ def test_bitunix_direct_fill_observation_is_idempotent(bit):
     assert bit._process_trade_event.call_args.kwargs["price"] == 101
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Bitunix uses the first ticker even if it belongs to a different symbol",
-)
 def test_bitunix_unrelated_ticker_is_not_used_as_quote(market):
     market.client.get_tickers.return_value = success([dict(symbol="ETHUSDT", lastPrice="25")])
     market.client.get_depth.return_value = success({})
@@ -1082,11 +1074,6 @@ def test_bitunix_unrelated_ticker_is_not_used_as_quote(market):
     assert market.get_quote("BTC").price == 101
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Tradovate retries a 401 with the same token before its scheduled renewal",
-)
 def test_tradovate_unauthorized_request_refreshes_unexpired_token(trad):
     attempts = []
 

@@ -157,7 +157,7 @@ class BitunixData(DataSource):
                 if isinstance(rows, list):
                     ticker = next(
                         (r for r in rows if isinstance(r, dict) and self._normalize_futures_symbol(r.get("symbol", "")) == symbol),
-                        rows[0] if rows and isinstance(rows[0], dict) else None,
+                        None,
                     )
                 elif isinstance(rows, dict):
                     ticker = rows

@@ -634,9 +634,6 @@ def test_tws_status_deduplication_and_incremental_executions(broker, app):
         app.execDetails(1, contract("OPT"), execution)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="TWS bracket copies entry prices into the exit legs"
-)
 def test_tws_bracket_prices(broker, app):
     broker._submit_order(
         Order(
@@ -655,9 +652,6 @@ def test_tws_bracket_prices(broker, app):
     assert (parent.lmtPrice, target.lmtPrice, stop.auxPrice) == (100, 110, 90)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="TWS sends a limit exit instead of the requested OTO stop"
-)
 def test_tws_oto_stop(broker, app):
     broker._submit_order(
         Order("algo", STOCK, 2, "buy", quote=USD, order_class="oto", limit_price=100, secondary_stop_price=90)
@@ -666,9 +660,6 @@ def test_tws_oto_stop(broker, app):
     assert (parent.lmtPrice, stop.orderType, stop.auxPrice) == (100, "STP", 90)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="TWS uses net liquidation for both positions and equity"
-)
 def test_tws_positions_balance(broker, app):
     app.isConnected = Mock(return_value=True)
     app.get_account_summary = Mock(
@@ -680,14 +671,10 @@ def test_tws_positions_balance(broker, app):
     assert broker._get_balances_at_broker(USD, None) == (90, 60, 150)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=TypeError, reason="TWS single position lookup indexes a list as a DataFrame"
-)
 def test_tws_single_position(broker, app):
     app.get_positions = Mock(return_value=[dict(asset_type="stock", symbol="ABC", position=2)])
     assert broker._pull_position("algo", STOCK).quantity == 2
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason="TWS price-only timeout indexes a missing snapshot")
 def test_tws_timeout(app):
     assert app.get_tick(STOCK) is None

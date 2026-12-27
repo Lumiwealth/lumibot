@@ -480,6 +480,8 @@ class Indicators:
         else:
             if not isinstance(df.index, pd.DatetimeIndex) or not df.index.is_monotonic_increasing or not df.index.is_unique:
                 raise ValueError("Indicator history requires a unique, increasing DatetimeIndex.")
+            if window is not None and df.index.tz is None:
+                raise ValueError("Indicator window history requires timezone-aware timestamps.")
             end = self._position_at(df.index, now) + 1
             visible_df = df.iloc[:end]
             self._bar_slice_cache[slice_key] = (df, end, visible_df)

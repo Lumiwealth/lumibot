@@ -117,8 +117,12 @@ def get_futures_margin_requirement(asset: Asset) -> float:
     if symbol in TYPICAL_FUTURES_MARGINS:
         return TYPICAL_FUTURES_MARGINS[symbol]
 
-    # Try base symbol (remove month/year codes like "ESH4" -> "ES")
-    # Most futures symbols are 2-3 characters followed by month/year
+    # Try base symbol (remove month/year codes like "ESH4" or "MESZ25" -> "ES" / "MES")
+    import re
+    contract_root = re.sub(r"[FGHJKMNQUVXZ]\d{1,2}$", "", symbol)
+    if contract_root and contract_root in TYPICAL_FUTURES_MARGINS:
+        return TYPICAL_FUTURES_MARGINS[contract_root]
+
     base_symbol = ''.join(c for c in symbol if c.isalpha())
     if base_symbol in TYPICAL_FUTURES_MARGINS:
         return TYPICAL_FUTURES_MARGINS[base_symbol]
@@ -1088,7 +1092,7 @@ class BacktestingBroker(Broker):
 
     def _pull_broker_positions(self, strategy=None):
         """Get the broker representation of all positions"""
-        response = self._filled_positions.__items
+        response = self._filled_positions.get_list()
         return response
 
     def _parse_broker_position(self, broker_position, strategy, orders=None):
@@ -1108,7 +1112,7 @@ class BacktestingBroker(Broker):
     def _pull_broker_order(self, identifier):
         """Get a broker order representation by its id"""
         for order in self._tracked_orders:
-            if order.id == identifier:
+            if order.identifier == identifier:
                 return order
         return None
 

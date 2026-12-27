@@ -678,12 +678,12 @@ class DataSource(ABC):
     def get_strikes(self, asset) -> list:
         """Return a set of strikes for a given asset"""
         chains = self.get_chains(asset)
-        strikes = set()
+        all_strikes = set()
         for right in chains["Chains"]:
-            for exp_date, strikes in chains["Chains"][right].items():
-                strikes |= set(strikes)
+            for exp_date, exp_strikes in chains["Chains"][right].items():
+                all_strikes |= set(exp_strikes)
 
-        return sorted(strikes)
+        return sorted(all_strikes)
 
     def get_yesterday_dividend(self, asset, quote=None):
         """Return dividend per share for a given

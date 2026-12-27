@@ -226,7 +226,6 @@ class DataBentoClient:
 
             # Fetch instrument definition using 'definition' schema
             # DataBento requires end > start, so add 1 day to end
-            from datetime import timedelta
             if isinstance(reference_date, datetime):
                 end_date = (reference_date + timedelta(days=1)).strftime("%Y-%m-%d")
             elif isinstance(reference_date, date):
@@ -552,8 +551,8 @@ def _load_cache(cache_file: Path) -> Optional[pd.DataFrame]:
             if 'ts_event' in df.columns:
                 df.set_index('ts_event', inplace=True)
             elif not isinstance(df.index, pd.DatetimeIndex):
-                # Try to find a datetime column to use as index
-                datetime_cols = df.select_dtypes(include=['datetime64']).columns
+                # Try to find a datetime column to use as index (including tz-aware datetimetz)
+                datetime_cols = df.select_dtypes(include=['datetime64', 'datetimetz']).columns
                 if len(datetime_cols) > 0:
                     df.set_index(datetime_cols[0], inplace=True)
 
@@ -1076,6 +1075,7 @@ def get_last_price_from_databento(
     api_key: str,
     asset: Asset,
     venue: Optional[str] = None,
+    reference_date: Optional[datetime] = None,
     **kwargs
 ) -> Optional[Union[float, Decimal]]:
     """
@@ -1089,6 +1089,8 @@ def get_last_price_from_databento(
         Lumibot Asset object
     venue : str, optional
         Specific exchange/venue filter
+    reference_date : datetime, optional
+        Reference timestamp to bound contract resolution and returned bars (for backtesting)
     **kwargs
         Additional parameters
 
@@ -1105,10 +1107,12 @@ def get_last_price_from_databento(
         # For last price, get the most recent available data
         dataset = _determine_databento_dataset(asset, venue)
 
-        # For continuous futures, resolve to the current active contract
+        # For continuous futures, resolve to the active contract at reference_date (or now)
         if asset.asset_type == Asset.AssetType.CONT_FUTURE:
-            # Use Asset class method to resolve continuous futures to actual contract (returns string)
-            resolved_symbol = asset.resolve_continuous_futures_contract(year_digits=1)
+            resolved_symbol = _format_futures_symbol_for_databento(
+                asset,
+                reference_date=reference_date,
+            )
             if resolved_symbol is None:
                 logger.error(f"Could not resolve continuous futures contract for {asset.symbol}")
                 return None
@@ -1132,9 +1136,11 @@ def get_last_price_from_databento(
                     available_end = range_result.end if range_result.end.tz else range_result.end.tz_localize('UTC')
                 else:
                     # Convert to pandas Timestamp
-                    available_end = pd.to_datetime(range_result.end).tz_localize('UTC')
+                    ts = pd.to_datetime(range_result.end)
+                    available_end = ts if ts.tz is not None else ts.tz_localize('UTC')
             elif isinstance(range_result, dict) and 'end' in range_result:
-                available_end = pd.to_datetime(range_result['end']).tz_localize('UTC')
+                ts = pd.to_datetime(range_result['end'])
+                available_end = ts if ts.tz is not None else ts.tz_localize('UTC')
             else:
                 logger.warning(f"Could not parse dataset range for {dataset}: {range_result}")
                 # Fallback: use a recent date that's likely to have data
@@ -1144,8 +1150,24 @@ def get_last_price_from_databento(
             # Fallback: use a recent date that's likely to have data
             available_end = datetime.now(tz=timezone.utc) - timedelta(days=1)
 
-        # Request the most recent available data (work backwards from available end)
-        end_date = available_end
+        # Request the most recent available data, bounded to reference_date when provided
+        # so historical backtests never receive future bars.
+        available_end_ts = pd.Timestamp(available_end)
+        if available_end_ts.tzinfo is None:
+            available_end_ts = available_end_ts.tz_localize('UTC')
+        else:
+            available_end_ts = available_end_ts.tz_convert('UTC')
+
+        ref_ts = None
+        if reference_date is not None:
+            ref_ts = pd.Timestamp(reference_date)
+            if ref_ts.tzinfo is None:
+                ref_ts = ref_ts.tz_localize('UTC')
+            else:
+                ref_ts = ref_ts.tz_convert('UTC')
+            end_date = min(available_end_ts, ref_ts)
+        else:
+            end_date = available_end_ts
         start_date = end_date - timedelta(hours=6)  # Get last 6 hours of available data
 
         # Ensure we don't go too far back
@@ -1175,11 +1197,27 @@ def get_last_price_from_databento(
                     else:
                         df = pd.DataFrame(data)
 
+                    if not df.empty and ref_ts is not None:
+                        if isinstance(df.index, pd.DatetimeIndex):
+                            idx_utc = (
+                                df.index.tz_convert('UTC')
+                                if df.index.tz is not None
+                                else df.index.tz_localize('UTC')
+                            )
+                            df = df[idx_utc <= ref_ts]
+                        elif 'ts_event' in df.columns:
+                            ts_utc = pd.to_datetime(df['ts_event'], utc=True)
+                            df = df[ts_utc <= ref_ts]
+                        elif 'datetime' in df.columns:
+                            dt_utc = pd.to_datetime(df['datetime'], utc=True)
+                            df = df[dt_utc <= ref_ts]
+
                     if not df.empty:
                         # Get the last available price (close price of most recent bar)
                         if 'close' in df.columns:
-                            price = df['close'].iloc[-1]
-                            if pd.notna(price):
+                            closes = df['close'].dropna()
+                            if not closes.empty:
+                                price = closes.iloc[-1]
                                 logger.debug(f"✓ SUCCESS: Got last price for {symbol_to_use}: {price}")
                                 return float(price)
 

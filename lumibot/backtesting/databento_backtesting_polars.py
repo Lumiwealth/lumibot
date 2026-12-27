@@ -554,6 +554,7 @@ class DataBentoDataBacktestingPolars(PolarsData):
             # OPTIMIZATION: Check cache first
             self._check_and_clear_cache()
             current_dt = self.get_datetime()
+            current_dt_aware = to_datetime_aware(current_dt)
 
             # Try to get data from our cached pandas_data first
             search_asset = asset
@@ -646,19 +647,22 @@ class DataBentoDataBacktestingPolars(PolarsData):
                                 self._last_price_cache[cache_key] = price
                                 return price
             
-            # If no cached data, try to get recent data
-            logger.warning(f"No cached data for {asset.symbol}, attempting direct fetch")
+            # If no cached data, try to get historical data bounded to simulated time
+            logger.warning(f"No cached data for {asset_separated.symbol}, attempting direct fetch")
             return databento_helper.get_last_price_from_databento(
                 api_key=self._api_key,
                 asset=asset_separated,
-                venue=exchange
+                venue=exchange,
+                reference_date=current_dt_aware,
             )
             
         except DataBentoAuthenticationError as e:
-            logger.error(colored(f"DataBento authentication failed while getting last price for {asset.symbol}: {e}", "red"))
+            sym = getattr(asset[0] if isinstance(asset, tuple) else asset, "symbol", asset)
+            logger.error(colored(f"DataBento authentication failed while getting last price for {sym}: {e}", "red"))
             raise
         except Exception as e:
-            logger.error(f"Error getting last price for {asset.symbol}: {e}")
+            sym = getattr(asset[0] if isinstance(asset, tuple) else asset, "symbol", asset)
+            logger.error(f"Error getting last price for {sym}: {e}")
             return None
 
     def get_chains(self, asset, quote=None):
@@ -862,39 +866,35 @@ class DataBentoDataBacktestingPolars(PolarsData):
         if search_asset in self.pandas_data:
             asset_data = self.pandas_data[search_asset]
 
+            # ========================================================================
+            # CRITICAL: NEGATIVE TIMESHIFT ARITHMETIC FOR LOOKAHEAD (MATCHES PANDAS)
+            # ========================================================================
+            # Negative timeshift allows broker to "peek ahead" for realistic fills.
+            # This arithmetic MUST match pandas exactly: current_dt - timeshift.
+            # Compute before branching so both DataPolars and pandas Data paths share it.
+            # ========================================================================
+            shift_seconds = 0
+            if timeshift:
+                if isinstance(timeshift, int):
+                    shift_seconds = timeshift * 60
+                    current_dt = current_dt - timedelta(minutes=timeshift)
+                else:
+                    shift_seconds = timeshift.total_seconds()
+                    current_dt = current_dt - timeshift
+
+            current_dt_aware = to_datetime_aware(current_dt)
+            bar_delta = timedelta(minutes=1)
+            if asset_data.timestep == "hour":
+                bar_delta = timedelta(hours=1)
+            elif asset_data.timestep == "day":
+                bar_delta = timedelta(days=1)
+            cutoff_dt = current_dt_aware - bar_delta
+
             # OPTIMIZATION: If asset_data is DataPolars, work with polars directly to avoid conversion
             if isinstance(asset_data, DataPolars):
                 polars_df = asset_data.polars_df
 
                 if polars_df.height > 0:
-                    # ========================================================================
-                    # CRITICAL: NEGATIVE TIMESHIFT ARITHMETIC FOR LOOKAHEAD (MATCHES PANDAS)
-                    # ========================================================================
-                    # Negative timeshift allows broker to "peek ahead" for realistic fills.
-                    # This arithmetic MUST match pandas exactly: current_dt - timeshift
-                    # With timeshift=-2: current_dt - (-2) = current_dt + 2 minutes ✓
-                    # ========================================================================
-                    shift_seconds = 0
-                    if timeshift:
-                        if isinstance(timeshift, int):
-                            shift_seconds = timeshift * 60
-                            current_dt = current_dt - timedelta(minutes=timeshift)  # FIXED: was +, now matches pandas
-                        else:
-                            shift_seconds = timeshift.total_seconds()
-                            current_dt = current_dt - timeshift  # FIXED: was +, now matches pandas
-
-                    # Ensure current_dt is timezone-aware for comparison
-                    current_dt_aware = to_datetime_aware(current_dt)
-
-                    # Step back one bar to avoid exposing the in-progress bar
-                    bar_delta = timedelta(minutes=1)
-                    if asset_data.timestep == "hour":
-                        bar_delta = timedelta(hours=1)
-                    elif asset_data.timestep == "day":
-                        bar_delta = timedelta(days=1)
-
-                    cutoff_dt = current_dt_aware - bar_delta
-
                     # Convert to UTC for polars comparison (polars DataFrame datetime is in UTC)
                     # Get the timezone from polars DataFrame
                     polars_tz = polars_df["datetime"].dtype.time_zone

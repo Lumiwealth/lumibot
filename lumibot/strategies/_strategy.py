@@ -3734,7 +3734,7 @@ class _Strategy:
                         env_override_name = trimmed.lower()
                 else:
                     env_override_name = trimmed.lower()
-        elif datasource_class is None:
+        elif datasource_class is None and default_backtesting_data_source:
             # No override provided and no class in code – fall back to the default
             # configured in credentials (ThetaData unless the project overrides it).
             env_override_name = default_backtesting_data_source.lower()
@@ -3809,7 +3809,7 @@ class _Strategy:
 
         # Make sure polygon_api_key is set if using PolygonDataBacktesting
         polygon_api_key = polygon_api_key if polygon_api_key is not None else default_polygon_api_key
-        if datasource_class.__name__ == 'PolygonDataBacktesting' and polygon_api_key is None:
+        if getattr(datasource_class, "__name__", None) == 'PolygonDataBacktesting' and polygon_api_key is None:
             raise ValueError(
                 "Please set `POLYGON_API_KEY` to your API key from polygon.io as an environment variable if "
                 "you are using PolygonDataBacktesting. If you don't have one, you can get a free API key "
@@ -3823,7 +3823,7 @@ class _Strategy:
             thetadata_password = default_thetadata_config.get('THETADATA_PASSWORD')
 
             # Check again if theta data username and pass are set (before checking dict)
-            if datasource_class.__name__ == 'ThetaDataBacktesting' and (thetadata_username is None or thetadata_password is None):
+            if getattr(datasource_class, "__name__", None) == 'ThetaDataBacktesting' and (thetadata_username is None or thetadata_password is None):
                 raise ValueError(
                     "Please set `thetadata_username` and `thetadata_password` in the backtest() function if "
                     "you are using ThetaDataBacktesting. If you don't have one, you can do registeration "
@@ -3988,17 +3988,49 @@ class _Strategy:
             if not use_other_option_source:
                 backtesting_broker = BacktestingBroker(data_source)
             else:
-                options_source = optionsource_class(
-                    backtesting_start,
-                    backtesting_end,
-                    config=config,
-                    auto_adjust=auto_adjust,
-                    username=thetadata_username,
-                    password=thetadata_password,
-                    pandas_data=pandas_data,
-                    show_progress_bar=show_progress_bar,
-                    **kwargs,
-                )
+                if optionsource_class.__name__ == 'PolygonDataBacktesting':
+                    option_kwargs = dict(kwargs)
+                    if "max_memory" not in option_kwargs:
+                        if default_polygon_max_memory_bytes is not None and str(default_polygon_max_memory_bytes).strip() != "":
+                            try:
+                                option_kwargs["max_memory"] = int(default_polygon_max_memory_bytes)
+                            except (TypeError, ValueError) as exc:
+                                raise ValueError(
+                                    f"Invalid POLYGON_MAX_MEMORY_BYTES value: {default_polygon_max_memory_bytes!r}"
+                                ) from exc
+                    option_kwargs.setdefault("log_backtest_progress_to_file", default_log_backtest_progress_to_file)
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        api_key=polygon_api_key,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
+                        **option_kwargs,
+                    )
+                elif issubclass(optionsource_class, ThetaDataBacktestingPandas):
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        username=thetadata_username,
+                        password=thetadata_password,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
+                        **kwargs,
+                    )
+                else:
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
+                        **kwargs,
+                    )
                 backtesting_broker = BacktestingBroker(data_source, options_source)
 
             strategy = self(
@@ -4816,10 +4848,11 @@ class _Strategy:
             return False
 
         # Check if should_send_summary_to_discord has been set, if not, return False
-        if not self.should_send_summary_to_discord:
+        should_send = getattr(self, "should_send_summary_to_discord", False)
+        if not should_send:
             # Log that we are not sending the account summary to Discord
             self.logger.info(
-                f"Not sending account summary to Discord because should_send_summary_to_discord is False or not set. The value is: {self.should_send_summary_to_discord}")
+                f"Not sending account summary to Discord because should_send_summary_to_discord is False or not set. The value is: {should_send}")
             return False
 
         # Check if last_account_summary_dt has been set, if not, set it to None

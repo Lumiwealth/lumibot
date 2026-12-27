@@ -481,12 +481,12 @@ class DataBentoDataBacktestingPandas(PandasData):
             except Exception as exc:
                 logger.debug(
                     "Attempted to hydrate Databento cache for %s but hit error: %s",
-                    asset.symbol,
+                    asset_separated.symbol,
                     exc,
                 )
 
             # If still no data, fall back to direct fetch (live-style)
-            logger.warning(f"No cached data for {asset.symbol}, attempting direct fetch")
+            logger.warning(f"No cached data for {asset_separated.symbol}, attempting direct fetch")
             return databento_helper.get_last_price_from_databento(
                 api_key=self._api_key,
                 asset=asset_separated,
@@ -495,10 +495,12 @@ class DataBentoDataBacktestingPandas(PandasData):
             )
             
         except DataBentoAuthenticationError as e:
-            logger.error(colored(f"DataBento authentication failed while getting last price for {asset.symbol}: {e}", "red"))
+            sym = getattr(asset[0] if isinstance(asset, tuple) else asset, "symbol", asset)
+            logger.error(colored(f"DataBento authentication failed while getting last price for {sym}: {e}", "red"))
             raise
         except Exception as e:
-            logger.error(f"Error getting last price for {asset.symbol}: {e}")
+            sym = getattr(asset[0] if isinstance(asset, tuple) else asset, "symbol", asset)
+            logger.error(f"Error getting last price for {sym}: {e}")
             return None
 
     def get_chains(self, asset, quote=None):

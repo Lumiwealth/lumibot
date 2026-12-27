@@ -196,9 +196,29 @@ class InteractiveBrokers(Broker):
     def _pull_broker_position(self, asset):
         """Given an asset, get the broker representation
         of the corresponding asset"""
-        result = self._pull_broker_positions()
-        result = result[result["Symbol"] == asset].squeeze()
-        return result
+        positions = self._pull_broker_positions()
+        raw_target_symbol = asset.symbol if hasattr(asset, "symbol") else asset
+        target_type = getattr(asset, "asset_type", None)
+        target_symbol = self._normalize_symbol_for_internal(raw_target_symbol, asset_type=target_type)
+        for pos in positions:
+            pos_type = pos.get("asset_type")
+            pos_symbol = self._normalize_symbol_for_internal(pos.get("symbol"), asset_type=pos_type or target_type)
+            if pos_symbol != target_symbol:
+                continue
+            if target_type and pos.get("asset_type") and pos.get("asset_type") != target_type:
+                continue
+            if target_type == "option":
+                if pos.get("strike") != getattr(asset, "strike", None):
+                    continue
+                if pos.get("right") and getattr(asset, "right", None) and pos.get("right").upper() != str(asset.right).upper():
+                    continue
+                if pos.get("expiration") != getattr(asset, "expiration", None):
+                    continue
+            elif target_type == "future" and getattr(asset, "expiration", None) is not None:
+                if pos.get("expiration") != asset.expiration:
+                    continue
+            return pos
+        return None
 
     def _pull_broker_positions(self, strategy=None):
         """Get the broker representation of all positions"""
@@ -247,6 +267,8 @@ class InteractiveBrokers(Broker):
             The position object for the asset and strategy if found, otherwise None
         """
         response = self._pull_broker_position(asset)
+        if response is None:
+            return None
         result = self._parse_broker_position(response, strategy)
         return result
 
@@ -491,8 +513,8 @@ class InteractiveBrokers(Broker):
             return None
 
         total_cash_value = [float(c["Value"]) for c in summary if c["Tag"] == "TotalCashBalance" and c["Currency"] == 'BASE'][0]
-        gross_position_value = [float(c["Value"]) for c in summary if c["Tag"] == "NetLiquidationByCurrency" and c["Currency"] == 'BASE'][0]
         net_liquidation_value = [float(c["Value"]) for c in summary if c["Tag"] == "NetLiquidationByCurrency" and c["Currency"] == 'BASE'][0]
+        gross_position_value = net_liquidation_value - total_cash_value
 
         return (total_cash_value, gross_position_value, net_liquidation_value)
 
@@ -1209,6 +1231,8 @@ class IBClient(EClient):
             logger.error(f"Error: {self.get_error(timeout=5)}")
 
         if greek:
+            if not requested_greek:
+                return None
             keys = [
                 "implied_volatility",
                 "delta",
@@ -1222,7 +1246,7 @@ class IBClient(EClient):
             greeks = dict(zip(keys, requested_greek[0]))
             return greeks
         elif only_price:
-            return requested_tick["price"]
+            return requested_tick["price"] if requested_tick else None
         else:
             return requested_tick
 
@@ -1582,12 +1606,44 @@ class IBApp(IBWrapper, IBClient):
             parent.transmit = False
             self._apply_time_in_force(parent, order)
 
+            take_profit_price = (
+                order.secondary_limit_price
+                if getattr(order, "secondary_limit_price", None) is not None
+                else order.limit_price
+            )
+            stop_loss_price = (
+                order.secondary_stop_price
+                if getattr(order, "secondary_stop_price", None) is not None
+                else order.stop_price
+            )
+            stop_loss_limit_price = getattr(order, "secondary_stop_limit_price", None)
+            stop_is_stop_limit = stop_loss_limit_price is not None
+            if getattr(order, "child_orders", None):
+                for child_order in order.child_orders:
+                    if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
+                        take_profit_price = child_order.limit_price
+                    elif child_order.order_type == OrderLum.OrderType.STOP and child_order.stop_price is not None:
+                        stop_loss_price = child_order.stop_price
+                        stop_is_stop_limit = False
+                        stop_loss_limit_price = None
+                    elif child_order.order_type == OrderLum.OrderType.STOP_LIMIT and child_order.stop_price is not None:
+                        child_stop_limit = getattr(child_order, "stop_limit_price", None)
+                        child_limit = getattr(child_order, "limit_price", None)
+                        if child_stop_limit is not None and child_limit is not None and child_stop_limit != child_limit:
+                            raise ValueError(
+                                f"Conflicting stop_limit_price ({child_stop_limit}) and limit_price ({child_limit}) "
+                                f"on STOP_LIMIT child order for {order.symbol}."
+                            )
+                        stop_loss_price = child_order.stop_price
+                        stop_is_stop_limit = True
+                        stop_loss_limit_price = child_stop_limit if child_stop_limit is not None else child_limit
+
             takeProfit = Order()
             takeProfit.orderId = self.nextOrderId()
             takeProfit.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
             takeProfit.orderType = "LMT"
             takeProfit.totalQuantity = order.quantity
-            takeProfit.lmtPrice = order.limit_price
+            takeProfit.lmtPrice = take_profit_price
             takeProfit.parentId = parent.orderId
             takeProfit.transmit = False
             self._apply_time_in_force(takeProfit, order)
@@ -1595,8 +1651,13 @@ class IBApp(IBWrapper, IBClient):
             stopLoss = Order()
             stopLoss.orderId = self.nextOrderId()
             stopLoss.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
-            stopLoss.orderType = "STP"
-            stopLoss.auxPrice = order.stop_price
+            if stop_is_stop_limit and stop_loss_limit_price is not None:
+                stopLoss.orderType = "STP LMT"
+                stopLoss.auxPrice = stop_loss_price
+                stopLoss.lmtPrice = stop_loss_limit_price
+            else:
+                stopLoss.orderType = "STP"
+                stopLoss.auxPrice = stop_loss_price
             stopLoss.totalQuantity = order.quantity
             stopLoss.parentId = parent.orderId
             stopLoss.transmit = True
@@ -1623,7 +1684,68 @@ class IBApp(IBWrapper, IBClient):
             parent.transmit = False
             self._apply_time_in_force(parent, order)
 
-            if order.limit_price:
+            if getattr(order, "child_orders", None):
+                # Explicit child orders take precedence over parent secondary_* defaults
+                # so an explicit STOP/STOP_LIMIT child cannot be silently turned into a take-profit LMT.
+                oto_limit_price = None
+                oto_stop_price = None
+                oto_stop_limit_price = None
+                oto_is_stop_limit = False
+                for child_order in order.child_orders:
+                    if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
+                        oto_limit_price = child_order.limit_price
+                    elif child_order.order_type == OrderLum.OrderType.STOP and child_order.stop_price is not None:
+                        oto_stop_price = child_order.stop_price
+                        oto_is_stop_limit = False
+                        oto_stop_limit_price = None
+                    elif child_order.order_type == OrderLum.OrderType.STOP_LIMIT and child_order.stop_price is not None:
+                        child_stop_limit = getattr(child_order, "stop_limit_price", None)
+                        child_limit = getattr(child_order, "limit_price", None)
+                        if child_stop_limit is not None and child_limit is not None and child_stop_limit != child_limit:
+                            raise ValueError(
+                                f"Conflicting stop_limit_price ({child_stop_limit}) and limit_price ({child_limit}) "
+                                f"on STOP_LIMIT child order for {order.symbol}."
+                            )
+                        oto_stop_price = child_order.stop_price
+                        oto_is_stop_limit = True
+                        oto_stop_limit_price = child_stop_limit if child_stop_limit is not None else child_limit
+            else:
+                oto_limit_price = getattr(order, "secondary_limit_price", None)
+                oto_stop_price = getattr(order, "secondary_stop_price", None)
+                oto_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
+                oto_is_stop_limit = oto_stop_limit_price is not None
+
+            if oto_limit_price is not None:
+                takeProfit = Order()
+                takeProfit.orderId = self.nextOrderId()
+                takeProfit.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
+                takeProfit.orderType = "LMT"
+                takeProfit.totalQuantity = order.quantity
+                takeProfit.lmtPrice = oto_limit_price
+                takeProfit.parentId = parent.orderId
+                takeProfit.transmit = True
+                self._apply_time_in_force(takeProfit, order)
+                return [parent, takeProfit]
+
+            elif oto_stop_price is not None or order.stop_price is not None:
+                stopLoss = Order()
+                stopLoss.orderId = self.nextOrderId()
+                stopLoss.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
+                resolved_stop_price = oto_stop_price if oto_stop_price is not None else order.stop_price
+                if oto_is_stop_limit and oto_stop_limit_price is not None:
+                    stopLoss.orderType = "STP LMT"
+                    stopLoss.auxPrice = resolved_stop_price
+                    stopLoss.lmtPrice = oto_stop_limit_price
+                else:
+                    stopLoss.orderType = "STP"
+                    stopLoss.auxPrice = resolved_stop_price
+                stopLoss.totalQuantity = order.quantity
+                stopLoss.parentId = parent.orderId
+                stopLoss.transmit = True
+                self._apply_time_in_force(stopLoss, order)
+                return [parent, stopLoss]
+
+            else:
                 takeProfit = Order()
                 takeProfit.orderId = self.nextOrderId()
                 takeProfit.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
@@ -1634,18 +1756,6 @@ class IBApp(IBWrapper, IBClient):
                 takeProfit.transmit = True
                 self._apply_time_in_force(takeProfit, order)
                 return [parent, takeProfit]
-
-            elif order.stop_price:
-                stopLoss = Order()
-                stopLoss.orderId = self.nextOrderId()
-                stopLoss.action = "SELL" if self.get_safe_action(parent.action) == "BUY" else "BUY"
-                stopLoss.orderType = "STP"
-                stopLoss.auxPrice = order.stop_price
-                stopLoss.totalQuantity = order.quantity
-                stopLoss.parentId = parent.orderId
-                stopLoss.transmit = True
-                self._apply_time_in_force(stopLoss, order)
-                return [parent, stopLoss]
 
         elif order.order_class == "oco":
             takeProfit = Order()

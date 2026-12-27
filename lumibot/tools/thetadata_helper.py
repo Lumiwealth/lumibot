@@ -2441,8 +2441,8 @@ def get_price_data(
         placeholder_mask = frame["missing"].astype(bool) if "missing" in frame.columns else pd.Series(False, index=frame.index)
         placeholder_rows = int(placeholder_mask.sum()) if hasattr(placeholder_mask, "sum") else 0
 
-        requested_start_date = requested_start_dt.date()
-        requested_end_date = requested_end_dt.date()
+        requested_start_date = requested_start_dt.date() if isinstance(requested_start_dt, datetime) else requested_start_dt
+        requested_end_date = requested_end_dt.date() if isinstance(requested_end_dt, datetime) else requested_end_dt
 
         # Validate sidecar alignment
         if sidecar_data:
@@ -5444,6 +5444,7 @@ def get_request(
                         HTTP_RETRY_BACKOFF_MAX,
                     )
                 else:
+                    json_payload = None
                     try:
                         json_payload = response.json()
                     except ValueError as exc:
@@ -5467,21 +5468,21 @@ def get_request(
                                 CONNECTION_RETRY_SLEEP * max(counter + 1, 1),
                                 HTTP_RETRY_BACKOFF_MAX,
                             )
-                            break
 
-                    json_resp = _coerce_json_payload(json_payload)
-                    session_reset_in_progress = False
-                    consecutive_disconnects = 0
-                    queue_full_attempts = 0
-                    queue_full_wait_total = 0.0
+                    if json_payload is not None:
+                        json_resp = _coerce_json_payload(json_payload)
+                        session_reset_in_progress = False
+                        consecutive_disconnects = 0
+                        queue_full_attempts = 0
+                        queue_full_wait_total = 0.0
 
-                    if "error_type" in json_resp["header"] and json_resp["header"]["error_type"] != "null":
-                        if json_resp["header"]["error_type"] == "NO_DATA":
-                            return None
-                        error_label = json_resp["header"].get("error_type")
-                        check_connection(username=username, password=password, wait_for_connection=True)
-                        raise ValueError(f"ThetaData returned error_type={error_label}")
-                    break
+                        if "error_type" in json_resp["header"] and json_resp["header"]["error_type"] != "null":
+                            if json_resp["header"]["error_type"] == "NO_DATA":
+                                return None
+                            error_label = json_resp["header"].get("error_type")
+                            check_connection(username=username, password=password, wait_for_connection=True)
+                            raise ValueError(f"ThetaData returned error_type={error_label}")
+                        break
 
             except ThetaDataConnectionError as exc:
                 logger.error("Theta Data connection failed after supervised restarts: %s", exc)
@@ -7155,10 +7156,10 @@ def get_chains_cached(
     def _coerce_date(value: Any) -> Optional[date]:
         if value is None:
             return None
-        if isinstance(value, date):
-            return value
         if isinstance(value, datetime):
             return value.date()
+        if isinstance(value, date):
+            return value
         try:
             return date.fromisoformat(str(value))
         except Exception:

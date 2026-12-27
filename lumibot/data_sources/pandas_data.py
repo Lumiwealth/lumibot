@@ -292,13 +292,18 @@ class PandasData(DataSourceBacktesting):
                 if price is None:
                     return None
 
-                # Treat non-positive prices as missing data.
+                # Treat non-numeric or non-positive prices as missing data.
                 try:
                     numeric_price = float(price)
                 except (TypeError, ValueError):
-                    numeric_price = None
+                    logger.warning(
+                        "Ignoring non-numeric price %r for %s; treating as missing data.",
+                        price,
+                        tuple_to_find,
+                    )
+                    return None
 
-                if numeric_price is not None and numeric_price <= 0:
+                if numeric_price <= 0:
                     logger.warning(
                         "Ignoring non-positive price %.4f for %s; treating as missing data.",
                         numeric_price,

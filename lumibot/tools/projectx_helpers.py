@@ -69,12 +69,13 @@ class ProjectXAccountInactiveError(RuntimeError):
 
 
 def _projectx_firm_display_name(firm: str | None) -> str:
-    key = str(firm or "").strip().upper()
+    raw = str(firm or "").strip()
+    key = raw.upper()
     if key == "TOPSTEPX":
         return "TopstepX"
     if not key:
         return "ProjectX"
-    return key.title() if key.isupper() else str(firm).strip()
+    return key.title() if raw.isupper() else raw
 
 
 class ProjectXAuth:

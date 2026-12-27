@@ -269,8 +269,11 @@ class Bitunix(Broker):
         # ---------- FUTURES wallet only ----------
         # Force margin_coin to USDT
         fut_resp = self.api.get_account(margin_coin="USDT")
+        if not isinstance(fut_resp, dict) or fut_resp.get("code") != 0 or not isinstance(fut_resp.get("data"), dict):
+            raise LumibotBrokerAPIError(f"Failed to retrieve Bitunix futures account balances: {fut_resp}")
+
         try:
-            data = fut_resp.get("data", {})
+            data = fut_resp["data"]
 
             # cash components
             available = Decimal(data.get("available", "0") or "0")
@@ -283,10 +286,8 @@ class Bitunix(Broker):
             fut_equity = available + frozen + margin + cross_pnl + iso_pnl
             net_liquidation = float(fut_equity)
 
-        except Exception:
-            logger.warning("Unexpected futures account response: %s", fut_resp)
-            available = frozen = margin = cross_pnl = iso_pnl = Decimal("0")
-            net_liquidation = 0.0
+        except Exception as exc:
+            raise LumibotBrokerAPIError(f"Unexpected Bitunix futures account balance payload: {fut_resp}") from exc
 
         cash = float(available)
 

@@ -1267,16 +1267,30 @@ class ThetaDataBacktestingPandas(PandasData):
                     self._dataset_metadata[canonical_key] = meta
                     cached_meta = meta
 
-            if coverage_end is not None and end_requirement is not None:
-                try:
-                    coverage_end_cmp = coverage_end.date()
-                    end_requirement_cmp = end_requirement.date()
-                except Exception:
-                    coverage_end_cmp = coverage_end
-                    end_requirement_cmp = end_requirement
+            if ts_unit == "day":
+                if coverage_end is not None and end_requirement is not None:
+                    try:
+                        coverage_end_cmp = coverage_end.date()
+                        end_requirement_cmp = end_requirement.date()
+                    except Exception:
+                        coverage_end_cmp = coverage_end
+                        end_requirement_cmp = end_requirement
+                else:
+                    coverage_end_cmp = coverage_end.date() if coverage_end is not None else None
+                    end_requirement_cmp = end_requirement.date() if end_requirement is not None else None
             else:
-                coverage_end_cmp = coverage_end.date() if coverage_end is not None else None
-                end_requirement_cmp = end_requirement.date() if end_requirement is not None else None
+                # For intraday bars, require full timestamp coverage so an incomplete
+                # same-day cache (e.g. ending at 10:00) cannot satisfy a later request.
+                if (
+                    coverage_end is not None
+                    and end_requirement is not None
+                    and getattr(coverage_end, "tzinfo", None) is not None
+                    and getattr(end_requirement, "tzinfo", None) is not None
+                ):
+                    coverage_end_cmp = coverage_end.astimezone(end_requirement.tzinfo)
+                else:
+                    coverage_end_cmp = coverage_end
+                end_requirement_cmp = end_requirement
 
             end_ok = (
                 coverage_end_cmp is not None
@@ -1334,25 +1348,25 @@ class ThetaDataBacktestingPandas(PandasData):
                                 getattr(asset_separated, 'expiration', None),
                             )
                             return None
-                    else:
-                        # Non-option asset - use standard fast-reuse
-                        meta = self._dataset_metadata.get(canonical_key, {}) or {}
-                        if not meta.get("ffilled"):
-                            meta["ffilled"] = True
-                        if meta.get("prefetch_complete") is None:
-                            meta["prefetch_complete"] = True
-                        self._dataset_metadata[canonical_key] = meta
-                        logger.debug(
-                            "[THETA][CACHE][FAST_REUSE] asset=%s/%s (%s) covers start=%s end=%s needed_start=%s needed_end=%s -> reuse (date-level comparison)",
-                            asset_separated,
-                            quote_asset,
-                            ts_unit,
-                            coverage_start,
-                            coverage_end,
-                            requested_start,
-                            end_requirement,
-                        )
-                        return None
+                else:
+                    # Non-option asset - use standard fast-reuse
+                    meta = self._dataset_metadata.get(canonical_key, {}) or {}
+                    if not meta.get("ffilled"):
+                        meta["ffilled"] = True
+                    if meta.get("prefetch_complete") is None:
+                        meta["prefetch_complete"] = True
+                    self._dataset_metadata[canonical_key] = meta
+                    logger.debug(
+                        "[THETA][CACHE][FAST_REUSE] asset=%s/%s (%s) covers start=%s end=%s needed_start=%s needed_end=%s -> reuse (date-level comparison)",
+                        asset_separated,
+                        quote_asset,
+                        ts_unit,
+                        coverage_start,
+                        coverage_end,
+                        requested_start,
+                        end_requirement,
+                    )
+                    return None
 
         if cached_data is not None and existing_meta is None:
             has_quotes = self._frame_has_quote_columns(cached_data.df)

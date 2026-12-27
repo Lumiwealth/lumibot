@@ -815,7 +815,7 @@ class ComparaisonMixin:
         return getattr(self, self.COMPARAISON_PROP) < getattr(other, self.COMPARAISON_PROP)
 
     def __le__(self, other):
-        return getattr(self, self.COMPARAISON_PROP) >= getattr(other, self.COMPARAISON_PROP)
+        return getattr(self, self.COMPARAISON_PROP) <= getattr(other, self.COMPARAISON_PROP)
 
 
 def print_progress_bar(

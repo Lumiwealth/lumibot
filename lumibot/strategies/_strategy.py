@@ -3989,6 +3989,16 @@ class _Strategy:
                 backtesting_broker = BacktestingBroker(data_source)
             else:
                 if optionsource_class.__name__ == 'PolygonDataBacktesting':
+                    option_kwargs = dict(kwargs)
+                    if "max_memory" not in option_kwargs:
+                        if default_polygon_max_memory_bytes is not None and str(default_polygon_max_memory_bytes).strip() != "":
+                            try:
+                                option_kwargs["max_memory"] = int(default_polygon_max_memory_bytes)
+                            except (TypeError, ValueError) as exc:
+                                raise ValueError(
+                                    f"Invalid POLYGON_MAX_MEMORY_BYTES value: {default_polygon_max_memory_bytes!r}"
+                                ) from exc
+                    option_kwargs.setdefault("log_backtest_progress_to_file", default_log_backtest_progress_to_file)
                     options_source = optionsource_class(
                         backtesting_start,
                         backtesting_end,
@@ -3997,8 +4007,18 @@ class _Strategy:
                         api_key=polygon_api_key,
                         pandas_data=pandas_data,
                         show_progress_bar=show_progress_bar,
-                        max_memory=default_polygon_max_memory_bytes,
-                        log_backtest_progress_to_file=default_log_backtest_progress_to_file,
+                        **option_kwargs,
+                    )
+                elif issubclass(optionsource_class, ThetaDataBacktestingPandas):
+                    options_source = optionsource_class(
+                        backtesting_start,
+                        backtesting_end,
+                        config=config,
+                        auto_adjust=auto_adjust,
+                        username=thetadata_username,
+                        password=thetadata_password,
+                        pandas_data=pandas_data,
+                        show_progress_bar=show_progress_bar,
                         **kwargs,
                     )
                 else:
@@ -4007,8 +4027,6 @@ class _Strategy:
                         backtesting_end,
                         config=config,
                         auto_adjust=auto_adjust,
-                        username=thetadata_username,
-                        password=thetadata_password,
                         pandas_data=pandas_data,
                         show_progress_bar=show_progress_bar,
                         **kwargs,

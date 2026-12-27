@@ -427,6 +427,46 @@ def test_ibkr_position_symbol_normalization_and_stop_limit_children():
     assert bracket_orders[2].auxPrice == 90.0
     assert bracket_orders[2].lmtPrice == 89.0
 
+    # Explicit plain STOP child must override inherited secondary_stop_limit_price (emits STP)
+    explicit_stop_child = Order(strategy="s", asset=Asset("AAPL"), quantity=10, side="sell", stop_price=91.0)
+    oto_override = Order(
+        strategy="s",
+        asset=Asset("AAPL"),
+        quantity=10,
+        side="buy",
+        limit_price=100.0,
+        order_class=Order.OrderClass.OTO,
+        child_orders=[explicit_stop_child],
+    )
+    oto_override.secondary_limit_price = 115.0
+    oto_override.secondary_stop_limit_price = 89.0
+    oto_override_orders = app.create_order(oto_override)
+    assert len(oto_override_orders) == 2
+    assert oto_override_orders[1].orderType == "STP"
+    assert oto_override_orders[1].auxPrice == 91.0
+
+    # Conflicting stop_limit_price vs limit_price on STOP_LIMIT child must fail fast
+    bad_child = Order(
+        strategy="s",
+        asset=Asset("AAPL"),
+        quantity=10,
+        side="sell",
+        stop_price=90.0,
+        stop_limit_price=89.0,
+    )
+    bad_child.limit_price = 88.0
+    oto_conflict = Order(
+        strategy="s",
+        asset=Asset("AAPL"),
+        quantity=10,
+        side="buy",
+        limit_price=100.0,
+        order_class=Order.OrderClass.OTO,
+        child_orders=[bad_child],
+    )
+    with pytest.raises(ValueError, match="Conflicting stop_limit_price"):
+        app.create_order(oto_conflict)
+
 
 def test_strategy_run_backtest_forwards_polygon_api_key_to_option_source(monkeypatch):
     captured_option_kwargs = {}
@@ -436,6 +476,10 @@ def test_strategy_run_backtest_forwards_polygon_api_key_to_option_source(monkeyp
             pass
 
     class PolygonDataBacktesting:
+        def __init__(self, *args, **kwargs):
+            captured_option_kwargs.update(kwargs)
+
+    class CustomOptionSource:
         def __init__(self, *args, **kwargs):
             captured_option_kwargs.update(kwargs)
 
@@ -455,10 +499,12 @@ def test_strategy_run_backtest_forwards_polygon_api_key_to_option_source(monkeyp
         lambda name: FakeBroker if name == "BacktestingBroker" else type(name, (), {}),
     )
     monkeypatch.setattr("lumibot.tools.report_speedups.prefetch_risk_free_rate", lambda *_a, **_kw: None)
+    monkeypatch.setattr("lumibot.credentials.POLYGON_MAX_MEMORY_BYTES", "500000", raising=False)
 
     class DummyStrategy(_Strategy):
         IS_BACKTESTABLE = True
 
+    # 1. Env POLYGON_MAX_MEMORY_BYTES string converted to int; api_key forwarded
     with pytest.raises(_SentinelStop):
         DummyStrategy.run_backtest(
             datasource_class={"STOCK": FakeStockSource, "OPTION": PolygonDataBacktesting},
@@ -472,3 +518,39 @@ def test_strategy_run_backtest_forwards_polygon_api_key_to_option_source(monkeyp
             show_indicators=False,
         )
     assert captured_option_kwargs.get("api_key") == "explicit-poly-key"
+    assert captured_option_kwargs.get("max_memory") == 500000
+
+    # 2. Explicit max_memory kwarg preserved without duplicate-kwarg TypeError
+    captured_option_kwargs.clear()
+    with pytest.raises(_SentinelStop):
+        DummyStrategy.run_backtest(
+            datasource_class={"STOCK": FakeStockSource, "OPTION": PolygonDataBacktesting},
+            backtesting_start=datetime(2025, 1, 2),
+            backtesting_end=datetime(2025, 1, 3),
+            polygon_api_key="explicit-poly-key",
+            max_memory=123456,
+            trader_class=FakeTrader,
+            show_plot=False,
+            show_tearsheet=False,
+            save_tearsheet=False,
+            show_indicators=False,
+        )
+    assert captured_option_kwargs.get("max_memory") == 123456
+
+    # 3. Non-ThetaData, non-Polygon option adapter does NOT receive ThetaData credentials
+    captured_option_kwargs.clear()
+    with pytest.raises(_SentinelStop):
+        DummyStrategy.run_backtest(
+            datasource_class={"STOCK": FakeStockSource, "OPTION": CustomOptionSource},
+            backtesting_start=datetime(2025, 1, 2),
+            backtesting_end=datetime(2025, 1, 3),
+            thetadata_username="td_user",
+            thetadata_password="td_password",
+            trader_class=FakeTrader,
+            show_plot=False,
+            show_tearsheet=False,
+            save_tearsheet=False,
+            show_indicators=False,
+        )
+    assert "username" not in captured_option_kwargs
+    assert "password" not in captured_option_kwargs

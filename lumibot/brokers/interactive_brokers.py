@@ -1622,17 +1622,21 @@ class IBApp(IBWrapper, IBClient):
                 for child_order in order.child_orders:
                     if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
                         take_profit_price = child_order.limit_price
-                    elif child_order.order_type in (OrderLum.OrderType.STOP, OrderLum.OrderType.STOP_LIMIT) and child_order.stop_price is not None:
+                    elif child_order.order_type == OrderLum.OrderType.STOP and child_order.stop_price is not None:
                         stop_loss_price = child_order.stop_price
-                        if child_order.order_type == OrderLum.OrderType.STOP_LIMIT:
-                            stop_is_stop_limit = True
-                            child_stop_limit = (
-                                child_order.stop_limit_price
-                                if getattr(child_order, "stop_limit_price", None) is not None
-                                else getattr(child_order, "limit_price", None)
+                        stop_is_stop_limit = False
+                        stop_loss_limit_price = None
+                    elif child_order.order_type == OrderLum.OrderType.STOP_LIMIT and child_order.stop_price is not None:
+                        child_stop_limit = getattr(child_order, "stop_limit_price", None)
+                        child_limit = getattr(child_order, "limit_price", None)
+                        if child_stop_limit is not None and child_limit is not None and child_stop_limit != child_limit:
+                            raise ValueError(
+                                f"Conflicting stop_limit_price ({child_stop_limit}) and limit_price ({child_limit}) "
+                                f"on STOP_LIMIT child order for {order.symbol}."
                             )
-                            if child_stop_limit is not None:
-                                stop_loss_limit_price = child_stop_limit
+                        stop_loss_price = child_order.stop_price
+                        stop_is_stop_limit = True
+                        stop_loss_limit_price = child_stop_limit if child_stop_limit is not None else child_limit
 
             takeProfit = Order()
             takeProfit.orderId = self.nextOrderId()
@@ -1680,25 +1684,36 @@ class IBApp(IBWrapper, IBClient):
             parent.transmit = False
             self._apply_time_in_force(parent, order)
 
-            oto_limit_price = getattr(order, "secondary_limit_price", None)
-            oto_stop_price = getattr(order, "secondary_stop_price", None)
-            oto_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
-            oto_is_stop_limit = oto_stop_limit_price is not None
             if getattr(order, "child_orders", None):
+                # Explicit child orders take precedence over parent secondary_* defaults
+                # so an explicit STOP/STOP_LIMIT child cannot be silently turned into a take-profit LMT.
+                oto_limit_price = None
+                oto_stop_price = None
+                oto_stop_limit_price = None
+                oto_is_stop_limit = False
                 for child_order in order.child_orders:
                     if child_order.order_type == OrderLum.OrderType.LIMIT and child_order.limit_price is not None:
                         oto_limit_price = child_order.limit_price
-                    elif child_order.order_type in (OrderLum.OrderType.STOP, OrderLum.OrderType.STOP_LIMIT) and child_order.stop_price is not None:
+                    elif child_order.order_type == OrderLum.OrderType.STOP and child_order.stop_price is not None:
                         oto_stop_price = child_order.stop_price
-                        if child_order.order_type == OrderLum.OrderType.STOP_LIMIT:
-                            oto_is_stop_limit = True
-                            child_stop_limit = (
-                                child_order.stop_limit_price
-                                if getattr(child_order, "stop_limit_price", None) is not None
-                                else getattr(child_order, "limit_price", None)
+                        oto_is_stop_limit = False
+                        oto_stop_limit_price = None
+                    elif child_order.order_type == OrderLum.OrderType.STOP_LIMIT and child_order.stop_price is not None:
+                        child_stop_limit = getattr(child_order, "stop_limit_price", None)
+                        child_limit = getattr(child_order, "limit_price", None)
+                        if child_stop_limit is not None and child_limit is not None and child_stop_limit != child_limit:
+                            raise ValueError(
+                                f"Conflicting stop_limit_price ({child_stop_limit}) and limit_price ({child_limit}) "
+                                f"on STOP_LIMIT child order for {order.symbol}."
                             )
-                            if child_stop_limit is not None:
-                                oto_stop_limit_price = child_stop_limit
+                        oto_stop_price = child_order.stop_price
+                        oto_is_stop_limit = True
+                        oto_stop_limit_price = child_stop_limit if child_stop_limit is not None else child_limit
+            else:
+                oto_limit_price = getattr(order, "secondary_limit_price", None)
+                oto_stop_price = getattr(order, "secondary_stop_price", None)
+                oto_stop_limit_price = getattr(order, "secondary_stop_limit_price", None)
+                oto_is_stop_limit = oto_stop_limit_price is not None
 
             if oto_limit_price is not None:
                 takeProfit = Order()

@@ -1433,9 +1433,18 @@ class StrategyExecutor(Thread):
             positions_rev,
             tuple((id(getattr(p, "asset", None)), getattr(p, "quantity", None)) for p in positions),
         )
+        def _clone_positions_list(serialized):
+            return [
+                {
+                    "asset": dict(p["asset"]) if isinstance(p["asset"], dict) else p["asset"],
+                    "quantity": p["quantity"],
+                }
+                for p in serialized
+            ]
+
         cached_positions = getattr(self, "_trace_positions_cache", None)
         if cached_positions is not None and cached_positions[0] == pos_sig:
-            result["positions"] = list(cached_positions[1])
+            result["positions"] = _clone_positions_list(cached_positions[1])
         else:
             positions_list = []
             for position in positions:
@@ -1462,7 +1471,7 @@ class StrategyExecutor(Thread):
                 }
                 positions_list.append(pos_dict)
             self._trace_positions_cache = (pos_sig, tuple(positions_list))
-            result["positions"] = positions_list
+            result["positions"] = _clone_positions_list(positions_list)
 
         self.strategy._append_row(result)
         return result

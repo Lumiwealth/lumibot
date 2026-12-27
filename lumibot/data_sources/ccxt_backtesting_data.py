@@ -287,7 +287,7 @@ class CcxtBacktestingData(DataSourceBacktesting):
         """Takes an asset and returns the last known price of close"""
         if isinstance(asset, str):
             asset = Asset(symbol=asset, asset_type="crypto")
-        if timestep is None:
+        if not timestep:
             timestep = self.get_timestep()
 
         if (

@@ -2996,6 +2996,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
             win_start = win_start.tz_convert(self.tzinfo)
         for loaded_from, members in sorted(groups.items(), key=lambda kv: kv[0]):
             step_start = self._progressive_backfill_start(loaded_from)
+            if step_start >= loaded_from:
+                step_start = win_start
             still_empty: dict = {}
             for offset in range(0, len(members), size):
                 chunk = members[offset:offset + size]
@@ -3029,16 +3031,18 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 for key, asset, quote in chunk:
                     earlier = by_symbol.get(self._occ_symbol(asset))
                     loaded = store.get(key)
+                    has_earlier = earlier is not None and not earlier.empty
+                    if not has_earlier and step_start > win_start:
+                        loaded_from_map[key] = step_start
+                        still_empty[key] = (asset, quote)
+                        continue
                     pieces = []
-                    if earlier is not None and not earlier.empty:
+                    if has_earlier:
                         pieces.append(earlier)
                     if loaded is not None and not loaded.empty:
                         pieces.append(loaded.reset_index())
                     if not pieces:
-                        if step_start > win_start:
-                            loaded_from_map[key] = step_start
-                            still_empty[key] = (asset, quote)
-                        elif key in covered:
+                        if key in covered:
                             self._store_option_rows(key, asset, None, covered_until=covered[key], quiet_empty=True)
                         else:
                             self._store_option_rows(key, asset, None, quiet_empty=True)
@@ -3123,6 +3127,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
         else:
             win_start = win_start.tz_convert(self.tzinfo)
         step_start = self._progressive_backfill_start(loaded_from)
+        if step_start >= loaded_from:
+            step_start = win_start
 
         def _fetch_range(range_start: pd.Timestamp, range_end: pd.Timestamp):
             client, request = self._history_request(
@@ -3193,6 +3199,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
             extend_history: bool = True,
     ) -> Bars | None:
         search_datetime = self._datetime - timeshift if timeshift else self._datetime
+        key, _sanitized, _sanitized_quote = self._fast_option_store_key(asset, quote, source_timestep)
+        loaded_from_map = self._state("_option_loaded_from", dict)
         df = None
         if resample_rule is None:
             # A contract a pick loaded only from a recent month: when that part already holds
@@ -3203,9 +3211,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 partial = self._get_option_bars_frame(asset, quote, source_timestep)
             finally:
                 self.__dict__["_partial_frame_ok"] = False
-            sanitized, sanitized_quote = self._sanitize_base_and_quote_asset(asset, quote)
-            key = self._get_asset_key(base_asset=sanitized, quote_asset=sanitized_quote, timestep=source_timestep)
-            if key not in self._state("_option_loaded_from", dict):
+            if key not in loaded_from_map:
                 df = partial
             elif partial is not None and not partial.empty and self._newest_bar_position(
                 partial.index, search_datetime, timestep, remove_incomplete_current_bar,
@@ -3213,6 +3219,26 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 df = partial
         if df is None:
             df = self._get_option_bars_frame(asset, quote, source_timestep)
+        # Progressive backfill steps 90 days at a time. Keep stepping whenever the contract
+        # still has unloaded earlier months in the window and the loaded portion does not yet
+        # satisfy ``length`` bars at or before ``search_datetime``.
+        while key in loaded_from_map:
+            view = self._resample_ohlcv_dataframe(df, resample_rule) if (
+                df is not None and not df.empty and resample_rule is not None
+            ) else df
+            available = (
+                self._newest_bar_position(
+                    view.index, search_datetime, timestep, remove_incomplete_current_bar,
+                ) + 1
+                if view is not None and not view.empty
+                else 0
+            )
+            if available >= length:
+                break
+            prev_loaded_from = loaded_from_map.get(key)
+            df = self._get_option_bars_frame(asset, quote, source_timestep)
+            if loaded_from_map.get(key) == prev_loaded_from:
+                break
         if extend_history and getattr(self, "_history_before_start", False):
             # Prints from before the window (real trades only) when the request needs more
             # finished bars than the window holds at this time.

@@ -2368,8 +2368,14 @@ class _Strategy:
                 return cash_position.quantity if cash_position is not None else 0.0
 
             dividends_per_share = self.get_yesterday_dividends(assets)
-            for asset in assets:
-                checked_today.add(getattr(asset, "symbol", str(asset)))
+            if dividends_per_share is not None:
+                data_source = getattr(self.broker, "data_source", None)
+                unverified_getter = getattr(data_source, "unverified_dividend_symbols", None)
+                unverified_syms = unverified_getter(current_date) if callable(unverified_getter) else ()
+                for asset in assets:
+                    sym = getattr(asset, "symbol", str(asset))
+                    if sym not in unverified_syms:
+                        checked_today.add(sym)
             cash_position = self._get_cash_position()
             cash = cash_position.quantity if cash_position is not None else 0.0
             cash_delta = 0.0

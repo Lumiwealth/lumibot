@@ -448,3 +448,138 @@ def test_shared_bar_cache_conditional_put_and_dead_legacy_scope_cutoff(monkeypat
     assert len(remote.gets) <= 100, (
         f"Dead legacy scope was not cut off; issued {len(remote.gets)} GETs for 60 contracts (expected <= 100)"
     )
+
+    # 3. Local legacy partitions on disk MUST still be read even after the remote-probe cutoff!
+    local_item = sbc.BarSeries.make(
+        "alpaca", "SPY260320P00777000", "1minute",
+        scope=sbc.shared_scope("alpaca"), legacy_scopes=(dead_legacy,), adjusted=False,
+    )
+    local_legacy = local_item.legacy[0]
+    local_idx = pd.date_range("2026-03-02 14:30:00+00:00", periods=2, freq="1min", tz="UTC")
+    local_df = pd.DataFrame({"open": 3.0, "high": 3.2, "low": 2.9, "close": 3.1, "volume": 11}, index=local_idx)
+    # Seed a local-only legacy partition on disk (bypassing remote S3).
+    orig_getter = parquet_series_cache.get_backtest_cache
+    monkeypatch.setattr(parquet_series_cache, "get_backtest_cache", lambda: None)
+    sbc.read_bars(local_legacy, "2026-03-02", "2026-03-03", lambda _a, _b: local_df, now=now)
+    sbc.flush_shared_bar_writes(5.0)
+    sbc._reset_process_memory()
+    monkeypatch.setattr(parquet_series_cache, "get_backtest_cache", orig_getter)
+    # Re-trigger dead-scope cutoff for remote probes, then read local_item: must adopt local file
+    # WITHOUT issuing a remote GET for the dead legacy scope!
+    sbc._Store._legacy_miss_counts[("alpaca", dead_legacy)] = sbc._Store.LEGACY_SCOPE_MAX_CONSECUTIVE_MISSES
+    remote.gets.clear()
+    got = sbc.read_bars(
+        local_item, "2026-03-02", "2026-03-03",
+        lambda _a, _b: (_ for _ in ()).throw(AssertionError("provider should not be called when local legacy exists")),
+        now=now,
+    )
+    assert got is not None and len(got) == 2
+    assert got["close"].iloc[-1] == pytest.approx(3.1)
+    assert all(dead_legacy not in k for k in remote.gets), f"Dead scope probed remotely: {remote.gets}"
+
+
+def test_alpaca_progressive_backfill_continues_until_requested_bar_count_met(monkeypatch, tmp_path):
+    """Progressive 90-day backfill must keep stepping when the first step returns < length bars."""
+    opt = _opt(550.0, date(2025, 9, 19), "PUT")
+    occ = _occ(550.0, date(2025, 9, 19), "PUT")
+    # Two historical prints: Jul 15 2024 (outside first 90d step) and Jul 25 2025 (inside first 90d step).
+    bars_by_occ = {
+        occ: [
+            ("2024-07-15T14:30:00Z", 1.20, 1.30, 1.15, 1.25, 10),
+            ("2025-07-25T14:30:00Z", 2.40, 2.60, 2.35, 2.50, 12),
+        ]
+    }
+    source = _alpaca_source(monkeypatch, tmp_path, start=datetime(2024, 2, 1), end=datetime(2025, 10, 1))
+    client = _RecordingOptionClient(bars_by_occ)
+    source._option_client = client
+    source._datetime = _NY_TZ.localize(datetime(2025, 9, 10, 11, 0))
+
+    # First read loads from Sep 1 2025 (0 bars) and records loaded_from=Sep 1 2025.
+    # Requesting length=2 bars must step through Jun-Sep 2025 (1 bar) AND continue back to Feb 2024
+    # to return BOTH prints (Jul 2024 and Jul 2025).
+    bars = source.get_historical_prices(opt, 2, timestep="minute")
+    assert bars is not None and len(bars.df) == 2, f"Expected 2 bars across multi-step backfill, got {bars}"
+    assert list(bars.df["close"]) == pytest.approx([1.25, 2.50])
+
+
+def test_option_bar_bundle_budget_single_entry_pending_cap_and_concurrent_read_write(monkeypatch, tmp_path):
+    """Verify option_bar_bundle memory budget on single entry, bounded async pending bytes,
+    daemon uploader threads, and generation safety against overlapping read/write.
+    """
+    from lumibot.tools import option_bar_bundle as obb
+
+    obb.clear_memory_cache()
+
+    def _mk_frame(ts_str: str, close: float, n: int = 1) -> pd.DataFrame:
+        idx = pd.date_range(ts_str, periods=n, freq="1min", tz="UTC")
+        return pd.DataFrame(
+            {"open": close, "high": close, "low": close, "close": close, "volume": 1},
+            index=idx,
+        )
+
+    # 1. Single oversized entry & zero budget must never be retained in _MEMORY_CACHE.
+    monkeypatch.setenv("LUMIBOT_OPTION_BUNDLE_MEMORY_MB", "0.001")  # ~1,048 bytes
+    dest = obb.write_bundle(
+        root="SPY", expiry_month="2025-04", timestep="1minute",
+        frames={"SPY250404P00500000": _mk_frame("2025-03-01T14:30:00Z", 2.0, n=500)},
+        cache_root=tmp_path,
+    )
+    obb._read_bundle_raw(dest)
+    assert obb._MEMORY_BYTES == 0 and len(obb._MEMORY_CACHE) == 0
+
+    monkeypatch.setenv("LUMIBOT_OPTION_BUNDLE_MEMORY_MB", "0")
+    obb._read_bundle_raw(dest)
+    assert obb._MEMORY_BYTES == 0 and len(obb._MEMORY_CACHE) == 0
+    monkeypatch.setenv("LUMIBOT_OPTION_BUNDLE_MEMORY_MB", "64")
+
+    # 2. Overlapping write during read must NOT cache stale table A under B's file signature (A, B, C preserved).
+    obb.clear_memory_cache()
+    dest2 = obb.write_bundle(
+        root="QQQ", expiry_month="2025-04", timestep="1minute",
+        frames={"QQQ250404P00400000": _mk_frame("2025-03-01T14:30:00Z", 1.0)},
+        cache_root=tmp_path,
+    )
+    import pyarrow.parquet as pq
+
+    orig_read_table = pq.read_table
+    injected = {"done": False}
+
+    def overlapping_read(path, *a, **kw):
+        tbl = orig_read_table(path, *a, **kw)
+        if not injected["done"] and path == dest2:
+            injected["done"] = True
+            # Concurrent writer replaces dest2 with A + B before reader publishes cache.
+            obb.write_bundle(
+                root="QQQ", expiry_month="2025-04", timestep="1minute",
+                frames={"QQQ250404P00405000": _mk_frame("2025-03-01T14:31:00Z", 2.0)},
+                cache_root=tmp_path,
+            )
+        return tbl
+
+    monkeypatch.setattr(pq, "read_table", overlapping_read)
+    df_read, _, _ = obb._read_bundle_raw(dest2)
+    assert set(df_read["symbol"]) == {"QQQ250404P00400000", "QQQ250404P00405000"}
+    monkeypatch.setattr(pq, "read_table", orig_read_table)
+    # Subsequent write of C must retain A, B, and C.
+    obb.write_bundle(
+        root="QQQ", expiry_month="2025-04", timestep="1minute",
+        frames={"QQQ250404P00410000": _mk_frame("2025-03-01T14:32:00Z", 3.0)},
+        cache_root=tmp_path,
+    )
+    df_final, _, _ = obb._read_bundle_raw(dest2)
+    assert set(df_final["symbol"]) == {"QQQ250404P00400000", "QQQ250404P00405000", "QQQ250404P00410000"}
+
+    # 3. Bounded pending async writes + daemon threads.
+    uploader = obb._BundleUploader(workers=1)
+    monkeypatch.setenv("LUMIBOT_OPTION_BUNDLE_PENDING_MB", "0.002")  # ~2,097 bytes
+    ran = []
+    uploader.submit("k1", lambda: ran.append("big"), nbytes=10_000)
+    # Oversized single job runs synchronously so pending_bytes never exceeds budget.
+    assert ran == ["big"]
+    assert uploader.pending_bytes == 0
+    done_ev = threading.Event()
+    uploader.submit("k2", lambda: (ran.append("small"), done_ev.set()), nbytes=512)
+    assert done_ev.wait(5.0)
+    assert uploader.flush(5.0)
+    assert uploader.pending_bytes == 0
+    assert all(t is None or t.daemon for t in uploader._threads)

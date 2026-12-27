@@ -2332,8 +2332,23 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                                 frame=frame, when=self.get_datetime())
 
     def resolve_order_asset(self, order, positions):
-        if self._provider_spec_for_asset(order.asset).provider != "ibkr":
+        spec = self._provider_spec_for_asset(order.asset)
+        if spec.provider != "ibkr":
             return order.asset
+        order_asset = getattr(order, "asset", None)
+        order_type = _normalize_asset_type(getattr(order_asset, "asset_type", ""))
+        if order_type == "cont_future" or (
+            order_type == "future"
+            and getattr(order_asset, "expiration", None) is None
+            and getattr(order_asset, "auto_expiry", None)
+        ):
+            try:
+                adapter = self._registry.adapter_for_spec(spec)
+                marker = getattr(adapter, "mark_continuous_future_root", None)
+                if callable(marker):
+                    marker(getattr(order_asset, "symbol", ""))
+            except Exception:
+                pass
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
         return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
@@ -2479,6 +2494,24 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             index = index.tz_convert(LUMIBOT_DEFAULT_PYTZ)
         return index.max().date()
 
+    def unverified_dividend_symbols(self, current_date) -> set[str]:
+        """Return stock symbols whose dividend lookup failed verification on ``current_date``."""
+        record = getattr(self, "_routed_dividend_unverified_by_date", None)
+        if record is not None and record[0] == current_date:
+            return set(record[1])
+        return set()
+
+    def _mark_dividend_verification(self, current_date, asset, *, verified: bool) -> None:
+        sym = getattr(asset, "symbol", str(asset))
+        record = getattr(self, "_routed_dividend_unverified_by_date", None)
+        if record is None or record[0] != current_date:
+            record = (current_date, set())
+            self._routed_dividend_unverified_by_date = record
+        if verified:
+            record[1].discard(sym)
+        else:
+            record[1].add(sym)
+
     def get_yesterday_dividends(self, assets, quote=None):
         """Return each asset's dividend for the current backtest date from the provider of its bars.
 
@@ -2556,6 +2589,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                             symbol=asset.symbol, when=ibkr_helper._ibkr_history_now_utc())
                         logger.warning("Optional dividend history unavailable for %s; cash dividends "
                                        "remain unverified.", asset.symbol)
+                        self._mark_dividend_verification(current_date, asset, verified=False)
                         result[asset] = 0.0
                         continue
                     frame = self._get_backtest_daily_corporate_action_frame(asset, quote=quote)
@@ -2598,6 +2632,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                     "checked_date": current_date,
                 }
                 cache[asset] = cached
+            self._mark_dividend_verification(current_date, asset, verified=True)
             dividend = cached["by_date"].get(current_date, 0.0)
             if dividend:
                 logger.info(

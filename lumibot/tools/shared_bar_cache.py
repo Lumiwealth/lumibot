@@ -1003,8 +1003,8 @@ class _Store:
 
     # Loading ---------------------------------------------------------------
 
-    def _load_bytes(self, path: Path) -> bytes | None:
-        if self.client is not None:
+    def _load_bytes(self, path: Path, *, allow_remote: bool = True) -> bytes | None:
+        if allow_remote and self.client is not None:
             body = _remote_get(self.client, self.manager, path)
             if body is not None:
                 try:
@@ -1088,22 +1088,26 @@ class _Store:
             """
             for old in part.series.legacy:
                 scope_key = (old.provider, str(old.effective_scope or ""))
-                with self._memory_lock:
-                    if (
-                        scope_key not in self._legacy_has_hit
-                        and self._legacy_miss_counts.get(scope_key, 0) >= self.LEGACY_SCOPE_MAX_CONSECUTIVE_MISSES
-                    ):
-                        continue
-                old_path = _series_dir(old) / part.path.name
-                old_body = self._load_bytes(old_path)
-                if not old_body:
+                allow_remote = self.client is not None
+                if allow_remote:
                     with self._memory_lock:
-                        if scope_key not in self._legacy_has_hit:
-                            self._legacy_miss_counts[scope_key] = self._legacy_miss_counts.get(scope_key, 0) + 1
+                        if (
+                            scope_key not in self._legacy_has_hit
+                            and self._legacy_miss_counts.get(scope_key, 0) >= self.LEGACY_SCOPE_MAX_CONSECUTIVE_MISSES
+                        ):
+                            allow_remote = False
+                old_path = _series_dir(old) / part.path.name
+                old_body = self._load_bytes(old_path, allow_remote=allow_remote)
+                if not old_body:
+                    if allow_remote:
+                        with self._memory_lock:
+                            if scope_key not in self._legacy_has_hit:
+                                self._legacy_miss_counts[scope_key] = self._legacy_miss_counts.get(scope_key, 0) + 1
                     continue
-                with self._memory_lock:
-                    self._legacy_has_hit.add(scope_key)
-                    self._legacy_miss_counts.pop(scope_key, None)
+                if allow_remote:
+                    with self._memory_lock:
+                        self._legacy_has_hit.add(scope_key)
+                        self._legacy_miss_counts.pop(scope_key, None)
                 old_part = _decode_partition(_Partition(old, part.start, part.stop, old_path), old_body)
                 if not old_part.coverage and not old_part.empty:
                     continue

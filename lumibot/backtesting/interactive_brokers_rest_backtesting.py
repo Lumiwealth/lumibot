@@ -45,9 +45,26 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         record_required_history(asset=asset, timestep=timestep, requested_bars=requested_bars,
                                 frame=frame, when=self.get_datetime())
 
+    def mark_continuous_future_root(self, symbol: object) -> None:
+        root = str(symbol or "").strip().upper()
+        if root:
+            roots = getattr(self, "_cont_future_roots", None)
+            if roots is None:
+                roots = set()
+                self._cont_future_roots = roots
+            roots.add(root)
+
     def resolve_order_asset(self, order, positions):
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
+        order_asset = getattr(order, "asset", None)
+        order_type = self._normalize_asset_type(getattr(order_asset, "asset_type", ""))
+        if order_type == "cont_future" or (
+            order_type == "future"
+            and getattr(order_asset, "expiration", None) is None
+            and getattr(order_asset, "auto_expiry", None)
+        ):
+            self.mark_continuous_future_root(getattr(order_asset, "symbol", ""))
         return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
                                       positions=positions, when=self.get_datetime())
 
@@ -96,6 +113,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         self._prefetch_start_by_series: dict[tuple, datetime] = {}
         self._prefetch_end_by_series: dict[tuple, datetime] = {}
         self._empty_prefetch_series: set[tuple] = set()
+        self._cont_future_roots: set[str] = set()
 
     @staticmethod
     def _normalize_exchange_key(exchange: Optional[str]) -> str:
@@ -202,7 +220,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             end_dt = min(self.datetime_end, dt + timedelta(days=1))
         except Exception:
             end_dt = dt + timedelta(days=1)
-        end_dt = self._explicit_future_history_end(asset, end_dt, current_dt=dt)
+        use_roll_bound = self._should_clamp_dated_future_to_roll(asset, dt)
+        end_dt = self._explicit_future_history_end(asset, end_dt, current_dt=dt, use_roll_bound=use_roll_bound)
         if start_dt >= end_dt:
             end_dt = dt
         self._update_pandas_data(
@@ -862,12 +881,40 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         except Exception:
             return False
 
+    def _should_clamp_dated_future_to_roll(self, asset, current_dt: Optional[datetime]) -> bool:
+        """Clamp dated future prefetch to roll date when continuous futures are in play or mid-run.
+
+        Standalone explicit dated-future runs accessed right at backtest start without any
+        continuous-future wrapper still prefetch through expiration + 1 day in a single call.
+        Continuous-futures runs (``CONT_FUTURE`` / ``auto_expiry``) and dated contracts first
+        entered mid-run clamp to the roll date so post-roll tails are never downloaded unused.
+        """
+        if self._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
+            return False
+        if getattr(asset, "expiration", None) is None:
+            return False
+        root = str(getattr(asset, "symbol", "") or "").strip().upper()
+        if root and root in getattr(self, "_cont_future_roots", ()):
+            return True
+        if current_dt is None:
+            return False
+        try:
+            cur_ts = pd.Timestamp(current_dt)
+            start_ts = pd.Timestamp(self.datetime_start)
+            if cur_ts.tzinfo is not None and start_ts.tzinfo is not None:
+                cur_ts = cur_ts.tz_convert("UTC")
+                start_ts = start_ts.tz_convert("UTC")
+            return (cur_ts - start_ts) > timedelta(days=7)
+        except Exception:
+            return False
+
     @staticmethod
     def _explicit_future_history_end(
         asset,
         end_dt: datetime,
         *,
         current_dt: Optional[datetime] = None,
+        use_roll_bound: bool = True,
     ) -> datetime:
         """Clamp a history request for a dated futures contract to its roll or expiry bound.
 
@@ -875,12 +922,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         contract's expiration returns an empty page, so asking for the full run window loaded
         none of the contract's final weeks and left orders on it pending until the run ended.
 
-        When ``current_dt`` is before the continuous-futures roll date for this contract, clamp
-        the initial prefetch to the roll boundary so continuous-futures backtests reuse the
-        warmed roll-aligned cache without downloading 10 to 40 days of unused post-roll tail
-        bars per contract. If the simulation later advances to or past the roll date on that
-        same dated contract, ``current_dt >= roll_end`` automatically expands the bound to
-        ``expiration + 1 day``.
+        When ``use_roll_bound`` is True and ``current_dt`` is before the continuous-futures roll
+        date for this contract, clamp the initial prefetch to the roll boundary so continuous-
+        futures backtests reuse the warmed roll-aligned cache without downloading 10 to 40 days
+        of unused post-roll tail bars per contract. If the simulation later advances to or past
+        the roll date on that same dated contract, ``current_dt >= roll_end`` automatically
+        expands the bound to ``expiration + 1 day``.
         """
         if InteractiveBrokersRESTBacktesting._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
             return end_dt
@@ -893,7 +940,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         last_day_end = datetime.combine(expiration + timedelta(days=1), datetime.min.time())
         last_day_end = tz.localize(last_day_end) if hasattr(tz, "localize") else last_day_end.replace(tzinfo=tz)
         clamped = min(end_dt, last_day_end)
-        if current_dt is not None:
+        if use_roll_bound and current_dt is not None:
             from lumibot.tools import futures_roll
 
             roll_dt = futures_roll.contract_roll_date(getattr(asset, "symbol", ""), expiration)
@@ -935,6 +982,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
 
         dataset_key = self._normalize_timestep_key(timestep)
         end_dt = self.get_datetime()
+        execution_shift = (
+            timeshift.total_seconds() < 0
+            if isinstance(timeshift, timedelta)
+            else timeshift is not None and timeshift < 0
+        )
+        end_margin = timedelta(minutes=60) if execution_shift else timedelta(0)
+        effective_horizon_dt = end_dt + end_margin
 
         # PERF: warm-cache minute backtests call `_pull_source_symbol_bars()` in tight loops. Once a
         # (asset, quote, timestep) series has been prefetched for the full backtest window, we can
@@ -946,11 +1000,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if fully_loaded_key in self._empty_prefetch_series:
             return None
         if fully_loaded_key in self._fully_loaded_series:
-            now = self.get_datetime()
-            execution_shift = (timeshift.total_seconds() < 0 if isinstance(timeshift, timedelta)
-                               else timeshift is not None and timeshift < 0)
-            end_margin = timedelta(minutes=60) if execution_shift else timedelta(0)
-            if self._is_past_prefetch_end(fully_loaded_key, now, margin=end_margin):
+            now = end_dt
+            if self._is_past_prefetch_end(fully_loaded_key, effective_horizon_dt):
                 self._fully_loaded_series.discard(fully_loaded_key)
                 self._prefetch_end_by_series.pop(fully_loaded_key, None)
             else:
@@ -1007,6 +1058,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         )
         ts_unit = str(ts_unit or "").strip().lower()
         asset_type = self._normalize_asset_type(getattr(asset_separated, "asset_type", ""))
+        if asset_type == "cont_future" or (
+            asset_type == "future"
+            and getattr(asset_separated, "expiration", None) is None
+            and getattr(asset_separated, "auto_expiry", None)
+        ):
+            self.mark_continuous_future_root(getattr(asset_separated, "symbol", ""))
         include_after_hours = self._ibkr_include_after_hours(asset_type, ts_unit)
         if asset_type in {"stock", "index"} and ts_unit in {"day", "minute", "hour"}:
             session_start = ibkr_helper._equity_history_start_for_bars(
@@ -1056,8 +1113,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 coverage_start = prefetch_start
                 if ts_unit in {"minute", "hour"}:
                     coverage_start = min(counted_start, prev_open or (anchor - timedelta(days=1)))
+                use_roll_bound = self._should_clamp_dated_future_to_roll(asset_separated, end_dt)
                 prefetch_end = self._explicit_future_history_end(
-                    asset_separated, self.datetime_end, current_dt=end_dt
+                    asset_separated,
+                    self.datetime_end,
+                    current_dt=effective_horizon_dt,
+                    use_roll_bound=use_roll_bound,
                 )
                 self._update_pandas_data(
                     asset_separated,
@@ -1090,7 +1151,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 ):
                     self._fully_loaded_series.add(key)
                     self._prefetch_start_by_series[key] = prefetch_start
-                    full_expiry_end = self._explicit_future_history_end(asset_separated, self.datetime_end)
+                    full_expiry_end = self._explicit_future_history_end(
+                        asset_separated, self.datetime_end, use_roll_bound=False
+                    )
                     try:
                         if pd.Timestamp(prefetch_end).tz_convert("UTC") < pd.Timestamp(full_expiry_end).tz_convert("UTC"):
                             self._prefetch_end_by_series[key] = prefetch_end

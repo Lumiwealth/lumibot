@@ -2145,17 +2145,21 @@ class BacktestingBroker(Broker):
             today = now.date()
         strategy_name = getattr(strategy, "name", None)
         has_past_expiry_future = False
-        for position in self.get_tracked_positions(strategy_name):
-            asset = getattr(position, "asset", None)
-            if (
-                getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
-                and getattr(asset, "expiration", None) is not None
-                and float(getattr(position, "quantity", 0) or 0) != 0.0
-            ):
-                exp = asset.expiration.date() if isinstance(asset.expiration, datetime) else asset.expiration
-                if exp < today:
-                    has_past_expiry_future = True
-                    break
+        filled_positions = getattr(self, "_filled_positions", None)
+        if filled_positions is not None:
+            for position in filled_positions:
+                if strategy_name is not None and getattr(position, "strategy", None) != strategy_name:
+                    continue
+                asset = getattr(position, "asset", None)
+                if (
+                    getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
+                    and getattr(asset, "expiration", None) is not None
+                    and float(getattr(position, "quantity", 0) or 0) != 0.0
+                ):
+                    exp = asset.expiration.date() if isinstance(asset.expiration, datetime) else asset.expiration
+                    if exp < today:
+                        has_past_expiry_future = True
+                        break
         if not has_past_expiry_future:
             try:
                 for order in self.get_active_tracked_orders(strategy=strategy_name):
@@ -2409,6 +2413,38 @@ class BacktestingBroker(Broker):
             except Exception:
                 pass
 
+        def _bar_completion_delta(data_obj_or_ts) -> pd.Timedelta | None:
+            if isinstance(data_obj_or_ts, str):
+                qty = 1
+                unit = data_obj_or_ts.strip().lower()
+            else:
+                qty = int(getattr(data_obj_or_ts, "_native_timestep_quantity", 1) or 1)
+                unit = str(
+                    getattr(data_obj_or_ts, "_native_timestep_unit", None)
+                    or getattr(data_obj_or_ts, "timestep", "")
+                    or ""
+                ).strip().lower()
+            if "second" in unit:
+                return pd.Timedelta(seconds=max(1, qty))
+            if "minute" in unit:
+                return pd.Timedelta(minutes=max(1, qty))
+            if "hour" in unit:
+                return pd.Timedelta(hours=max(1, qty))
+            if "day" in unit:
+                return None
+            return pd.Timedelta(minutes=1)
+
+        def _causal_eligible(df: pd.DataFrame, bound: pd.Timestamp, bar_delta: pd.Timedelta | None) -> pd.DataFrame:
+            idx = df.index
+            if bar_delta is None:
+                # Daily bars close at end of session: only include bars whose date is strictly
+                # before today when settling intraday on expiration day, or <= exp_date once
+                # past expiration day (or at/after market close).
+                if now_local.date() > exp_date or now_local.hour >= 16:
+                    return df.loc[idx <= bound]
+                return df.loc[idx.normalize() < bound.normalize()]
+            return df.loc[(idx + bar_delta) <= bound]
+
         # 2. Scan loaded data-store series for this exact contract up to `cutoff` (preferring finest intraday).
         store = getattr(self.data_source, "_data_store", None)
         if isinstance(store, dict):
@@ -2422,17 +2458,17 @@ class BacktestingBroker(Broker):
                     continue
                 ts_label = str(getattr(data_obj, "timestep", "") or "").lower()
                 priority = 0 if "minute" in ts_label or "second" in ts_label else (1 if "hour" in ts_label else 2)
-                candidates.append((priority, df))
+                candidates.append((priority, df, _bar_completion_delta(data_obj)))
             candidates.sort(key=lambda item: item[0])
             cutoff_ts = pd.Timestamp(cutoff)
-            for _priority, df in candidates:
+            for _priority, df, bar_delta in candidates:
                 try:
                     idx = df.index
                     if getattr(idx, "tz", None) is not None:
                         bound = cutoff_ts.tz_convert(idx.tz) if cutoff_ts.tzinfo is not None else cutoff_ts.tz_localize(idx.tz)
                     else:
                         bound = cutoff_ts.tz_localize(None) if cutoff_ts.tzinfo is not None else cutoff_ts
-                    eligible = df.loc[idx <= bound]
+                    eligible = _causal_eligible(df, bound, bar_delta)
                     if eligible.empty:
                         continue
                     if "missing" in eligible.columns:
@@ -2463,7 +2499,7 @@ class BacktestingBroker(Broker):
                         bound = cutoff_ts.tz_convert(idx.tz) if cutoff_ts.tzinfo is not None else cutoff_ts.tz_localize(idx.tz)
                     else:
                         bound = cutoff_ts.tz_localize(None) if cutoff_ts.tzinfo is not None else cutoff_ts
-                    eligible = df.loc[idx <= bound]
+                    eligible = _causal_eligible(df, bound, _bar_completion_delta(ts))
                     if "missing" in eligible.columns:
                         eligible = eligible.loc[~eligible["missing"].fillna(False).astype(bool)]
                     closes = pd.to_numeric(eligible["close"], errors="coerce").dropna() if not eligible.empty else pd.Series(dtype=float)

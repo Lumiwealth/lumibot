@@ -545,6 +545,10 @@ class CcxtCacheDB:
                         mark_cache[cache_key] = None
                     else:
                         idx = pd.to_datetime(frame.index, utc=True)
+                        if hasattr(idx, "as_unit"):
+                            idx = idx.as_unit("ns")
+                        else:
+                            idx = idx.astype("datetime64[ns, UTC]")
                         opens = frame["open"].to_numpy()
                         if not idx.is_monotonic_increasing:
                             order = np.argsort(idx.asi8, kind="mergesort")

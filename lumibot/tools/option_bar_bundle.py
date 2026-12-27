@@ -33,11 +33,15 @@ BUNDLE_SCHEMA = 1
 _OCC_RE = re.compile(r"^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 _BAR_COLUMNS = ("open", "high", "low", "close", "volume")
 DEFAULT_MEMORY_MB = 64.0
+DEFAULT_PENDING_WRITE_MB = 32.0
 _MEMORY_CACHE_MAX = 32
 _MEMORY_LOCK = RLock()
-_MEMORY_CACHE: "OrderedDict[Path, tuple[float | None, pd.DataFrame, set[str], dict[str, tuple[pd.Timestamp, pd.Timestamp]], int]]" = OrderedDict()
+_MEMORY_CACHE: "OrderedDict[Path, tuple[tuple[int, int, int] | float | None, pd.DataFrame, set[str], dict[str, tuple[pd.Timestamp, pd.Timestamp]], int]]" = OrderedDict()
 _MEMORY_BYTES = 0
 _REMOTE_CHECKED: set[Path] = set()
+_PATH_GENERATION: dict[Path, int] = {}
+_WRITE_LOCKS_GUARD = threading.Lock()
+_WRITE_LOCKS: dict[Path, RLock] = {}
 
 
 def memory_budget_bytes() -> int:
@@ -48,6 +52,48 @@ def memory_budget_bytes() -> int:
     except ValueError:
         megabytes = DEFAULT_MEMORY_MB
     return int(max(0.0, megabytes) * 1024 * 1024)
+
+
+def pending_write_budget_bytes() -> int:
+    """Byte cap for queued async bundle snapshots (``LUMIBOT_OPTION_BUNDLE_PENDING_MB``)."""
+    raw = os.environ.get("LUMIBOT_OPTION_BUNDLE_PENDING_MB")
+    try:
+        megabytes = float(raw) if raw is not None and raw != "" else DEFAULT_PENDING_WRITE_MB
+    except ValueError:
+        megabytes = DEFAULT_PENDING_WRITE_MB
+    return int(max(0.0, megabytes) * 1024 * 1024)
+
+
+def _path_write_lock(path: Path) -> RLock:
+    resolved = path.resolve() if path.is_absolute() else path
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.get(resolved)
+        if lock is None:
+            if len(_WRITE_LOCKS) > 4096:
+                _WRITE_LOCKS.clear()
+            lock = RLock()
+            _WRITE_LOCKS[resolved] = lock
+        return lock
+
+
+def _file_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_ino), int(st.st_size))
+
+
+def _estimate_frames_bytes(frames: Mapping[str, pd.DataFrame], empty_count: int = 0) -> int:
+    total = 1024 + 96 * empty_count
+    for frame in frames.values():
+        if frame is None or getattr(frame, "empty", True):
+            continue
+        try:
+            total += int(frame.memory_usage(index=True, deep=False).sum())
+        except Exception:
+            total += 1024
+    return total
 
 
 def _estimate_bundle_bytes(
@@ -68,7 +114,7 @@ def _entry_bytes(entry: tuple) -> int:
 
 def _remember_bundle(
     path: Path,
-    mtime: float | None,
+    file_sig: tuple[int, int, int] | float | None,
     df: pd.DataFrame,
     empty_syms: set[str],
     coverage: dict[str, tuple[pd.Timestamp, pd.Timestamp]],
@@ -80,10 +126,11 @@ def _remember_bundle(
         prev = _MEMORY_CACHE.pop(path, None)
         if prev is not None:
             _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(prev))
-        _MEMORY_CACHE[path] = (mtime, df, empty_syms, coverage, size)
-        _MEMORY_CACHE.move_to_end(path)
-        _MEMORY_BYTES += size
-        while len(_MEMORY_CACHE) > 1 and (len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX or _MEMORY_BYTES > budget):
+        if budget > 0 and size <= budget:
+            _MEMORY_CACHE[path] = (file_sig, df, empty_syms, coverage, size)
+            _MEMORY_CACHE.move_to_end(path)
+            _MEMORY_BYTES += size
+        while _MEMORY_CACHE and (len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX or _MEMORY_BYTES > budget):
             _, evicted = _MEMORY_CACHE.popitem(last=False)
             _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(evicted))
 
@@ -96,31 +143,69 @@ class _BundleUploader:
         self._queues = [queue.Queue() for _ in range(self._workers)]
         self._threads: list[threading.Thread | None] = [None] * self._workers
         self._pending: dict[str, int] = {}
+        self._pending_bytes: int = 0
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
+
+    @property
+    def pending_bytes(self) -> int:
+        with self._lock:
+            return self._pending_bytes
 
     def _slot(self, key: str) -> int:
         return hash(key) % self._workers
 
-    def submit(self, key: str, job: Callable[[], None]) -> None:
-        slot = self._slot(key)
+    def _flush_key(self, key: str, timeout: float | None = 60.0) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
         with self._lock:
-            self._pending[key] = self._pending.get(key, 0) + 1
-            thread = self._threads[slot]
-            if thread is None or not thread.is_alive():
-                thread = threading.Thread(
-                    target=self._run, args=(slot,), name=f"lumibot-option-bundle-upload-{slot}", daemon=False
-                )
-                self._threads[slot] = thread
-                thread.start()
-            self._queues[slot].put((key, job))
+            while self._pending.get(key, 0) > 0:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return False
+                self._idle.wait(remaining)
+        return True
+
+    def submit(self, key: str, job: Callable[[], None], nbytes: int = 0) -> None:
+        size = max(0, int(nbytes))
+        budget = pending_write_budget_bytes()
+        slot = self._slot(key)
+        on_worker = threading.current_thread() in self._threads
+        if not on_worker and (budget <= 0 or size > budget):
+            # Single snapshot exceeds pending budget (or budget is 0): drain prior writes for
+            # this path and run synchronously so queued copies never exceed the memory cap.
+            self._flush_key(key, timeout=60.0)
+            job()
+            return
+        with self._lock:
+            while not on_worker and self._pending_bytes > 0 and (self._pending_bytes + size) > budget:
+                self._idle.wait(timeout=0.5)
+                budget = pending_write_budget_bytes()
+                if budget <= 0 or size > budget:
+                    break
+            if not on_worker and (budget <= 0 or size > budget):
+                run_sync = True
+            else:
+                run_sync = False
+                self._pending[key] = self._pending.get(key, 0) + 1
+                self._pending_bytes += size
+                thread = self._threads[slot]
+                if thread is None or not thread.is_alive():
+                    thread = threading.Thread(
+                        target=self._run, args=(slot,), name=f"lumibot-option-bundle-upload-{slot}", daemon=True
+                    )
+                    self._threads[slot] = thread
+                    thread.start()
+                self._queues[slot].put((key, job, size))
+        if run_sync:
+            self._flush_key(key, timeout=60.0)
+            job()
 
     def _run(self, slot: int) -> None:
         jobs = self._queues[slot]
         idle_since = time.monotonic()
         while True:
             try:
-                key, job = jobs.get(timeout=0.05)
+                key, job, size = jobs.get(timeout=0.05)
             except queue.Empty:
                 if not threading.main_thread().is_alive() or time.monotonic() - idle_since >= 5.0:
                     with self._lock:
@@ -137,6 +222,7 @@ class _BundleUploader:
                     self._pending[key] -= 1
                     if self._pending[key] <= 0:
                         del self._pending[key]
+                    self._pending_bytes = max(0, self._pending_bytes - size)
                     self._idle.notify_all()
                 idle_since = time.monotonic()
 
@@ -180,6 +266,7 @@ def clear_memory_cache() -> None:
         _MEMORY_CACHE.clear()
         _MEMORY_BYTES = 0
         _REMOTE_CHECKED.clear()
+        _PATH_GENERATION.clear()
 
 
 def parse_occ_key(symbol: str) -> tuple[str, date, str] | None:
@@ -290,50 +377,59 @@ def _read_bundle_raw(
     *,
     use_remote_cache: bool = False,
 ) -> tuple[pd.DataFrame, set[str], dict[str, tuple[pd.Timestamp, pd.Timestamp]]]:
-    with _MEMORY_LOCK:
-        hit = _MEMORY_CACHE.get(path)
-        if hit is not None:
-            if hit[0] is None:
-                _MEMORY_CACHE.move_to_end(path)
-                return hit[1], hit[2], hit[3]
-            if path.is_file() and path.stat().st_mtime == hit[0]:
-                _MEMORY_CACHE.move_to_end(path)
-                return hit[1], hit[2], hit[3]
-        if not path.is_file() and use_remote_cache and path not in _REMOTE_CHECKED:
-            _REMOTE_CHECKED.add(path)
-            remote = _get_remote_cache()
-            if remote is not None:
-                try:
-                    remote.ensure_local_file(path)
-                except Exception as exc:
-                    logger.debug("Option bar bundle remote read skipped (%s)", type(exc).__name__)
-
-    if not path.is_file():
-        return pd.DataFrame(columns=["symbol", "timestamp", *_BAR_COLUMNS]), set(), {}
     import pyarrow.parquet as pq
 
-    table = pq.read_table(path)
-    meta = table.schema.metadata or {}
-    empty_raw = meta.get(b"lumibot_confirmed_empty")
-    empty_syms: set[str] = set()
-    if empty_raw:
-        try:
-            parsed = json.loads(empty_raw.decode("utf-8"))
-            if isinstance(parsed, list):
-                empty_syms = {str(s) for s in parsed}
-        except Exception:
-            pass
-    coverage = _parse_coverage(meta.get(b"lumibot_coverage"))
-    df = table.to_pandas()
-    if not df.empty:
-        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+    last_decoded: tuple[pd.DataFrame, set[str], dict[str, tuple[pd.Timestamp, pd.Timestamp]]] | None = None
+    for _attempt in range(3):
+        with _MEMORY_LOCK:
+            hit = _MEMORY_CACHE.get(path)
+            if hit is not None:
+                if hit[0] is None:
+                    _MEMORY_CACHE.move_to_end(path)
+                    return hit[1], hit[2], hit[3]
+                sig = _file_signature(path)
+                if sig is not None and sig == hit[0]:
+                    _MEMORY_CACHE.move_to_end(path)
+                    return hit[1], hit[2], hit[3]
+            if not path.is_file() and use_remote_cache and path not in _REMOTE_CHECKED:
+                _REMOTE_CHECKED.add(path)
+                remote = _get_remote_cache()
+                if remote is not None:
+                    try:
+                        remote.ensure_local_file(path)
+                    except Exception as exc:
+                        logger.debug("Option bar bundle remote read skipped (%s)", type(exc).__name__)
+            gen_before = _PATH_GENERATION.get(path, 0)
+            sig_before = _file_signature(path)
 
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    _remember_bundle(path, mtime, df, empty_syms, coverage)
-    return df, empty_syms, coverage
+        if sig_before is None:
+            return pd.DataFrame(columns=["symbol", "timestamp", *_BAR_COLUMNS]), set(), {}
+
+        table = pq.read_table(path)
+        meta = table.schema.metadata or {}
+        empty_raw = meta.get(b"lumibot_confirmed_empty")
+        empty_syms: set[str] = set()
+        if empty_raw:
+            try:
+                parsed = json.loads(empty_raw.decode("utf-8"))
+                if isinstance(parsed, list):
+                    empty_syms = {str(s) for s in parsed}
+            except Exception:
+                pass
+        coverage = _parse_coverage(meta.get(b"lumibot_coverage"))
+        df = table.to_pandas()
+        if not df.empty:
+            df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+        last_decoded = (df, empty_syms, coverage)
+
+        with _MEMORY_LOCK:
+            gen_after = _PATH_GENERATION.get(path, 0)
+            sig_after = _file_signature(path)
+            if gen_after == gen_before and sig_after == sig_before:
+                _remember_bundle(path, sig_before, df, empty_syms, coverage)
+                return df, empty_syms, coverage
+    assert last_decoded is not None
+    return last_decoded
 
 
 def _write_bundle_sync(
@@ -350,57 +446,59 @@ def _write_bundle_sync(
     import pyarrow.parquet as pq
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    existing_df, existing_empty, existing_cov = _read_bundle_raw(dest, use_remote_cache=publish_remote)
-    pieces = []
-    if not existing_df.empty:
-        pieces.append(existing_df)
-    non_empty_syms: set[str] = set()
-    for sym, frame in frames.items():
-        norm = _normalize_contract_frame(sym, frame)
-        if not norm.empty:
-            pieces.append(norm)
-            non_empty_syms.add(sym)
+    with _path_write_lock(dest):
+        existing_df, existing_empty, existing_cov = _read_bundle_raw(dest, use_remote_cache=publish_remote)
+        pieces = []
+        if not existing_df.empty:
+            pieces.append(existing_df)
+        non_empty_syms: set[str] = set()
+        for sym, frame in frames.items():
+            norm = _normalize_contract_frame(sym, frame)
+            if not norm.empty:
+                pieces.append(norm)
+                non_empty_syms.add(sym)
 
-    merged_empty = (existing_empty | set(confirmed_empty)) - non_empty_syms
-    merged_cov = dict(existing_cov)
-    cov_s = _to_utc_ts(coverage_start)
-    cov_e = _to_utc_ts(coverage_end)
-    if cov_s is not None and cov_e is not None:
-        for sym in set(frames.keys()) | set(confirmed_empty):
-            prev = merged_cov.get(sym)
-            if prev is None:
-                merged_cov[sym] = (cov_s, cov_e)
-            else:
-                merged_cov[sym] = (min(prev[0], cov_s), max(prev[1], cov_e))
+        merged_empty = (existing_empty | set(confirmed_empty)) - non_empty_syms
+        merged_cov = dict(existing_cov)
+        cov_s = _to_utc_ts(coverage_start)
+        cov_e = _to_utc_ts(coverage_end)
+        if cov_s is not None and cov_e is not None:
+            for sym in set(frames.keys()) | set(confirmed_empty):
+                prev = merged_cov.get(sym)
+                if prev is None:
+                    merged_cov[sym] = (cov_s, cov_e)
+                else:
+                    merged_cov[sym] = (min(prev[0], cov_s), max(prev[1], cov_e))
 
-    if pieces:
-        combined = pd.concat(pieces, ignore_index=True)
-        combined = combined.drop_duplicates(subset=["symbol", "timestamp"], keep="last")
-        combined = combined.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
-    else:
-        combined = pd.DataFrame(columns=["symbol", "timestamp", *_BAR_COLUMNS])
+        if pieces:
+            combined = pd.concat(pieces, ignore_index=True)
+            combined = combined.drop_duplicates(subset=["symbol", "timestamp"], keep="last")
+            combined = combined.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
+        else:
+            combined = pd.DataFrame(columns=["symbol", "timestamp", *_BAR_COLUMNS])
 
-    table = pa.Table.from_pandas(combined, preserve_index=False, nthreads=1)
-    metadata = dict(table.schema.metadata or {})
-    metadata[b"lumibot_bundle_schema"] = str(BUNDLE_SCHEMA).encode("utf-8")
-    metadata[b"lumibot_confirmed_empty"] = json.dumps(sorted(merged_empty)).encode("utf-8")
-    if merged_cov:
-        cov_payload = {
-            sym: [bounds[0].isoformat(), bounds[1].isoformat()]
-            for sym, bounds in sorted(merged_cov.items())
-        }
-        metadata[b"lumibot_coverage"] = json.dumps(cov_payload).encode("utf-8")
-    table = table.replace_schema_metadata(metadata)
+        table = pa.Table.from_pandas(combined, preserve_index=False, nthreads=1)
+        metadata = dict(table.schema.metadata or {})
+        metadata[b"lumibot_bundle_schema"] = str(BUNDLE_SCHEMA).encode("utf-8")
+        metadata[b"lumibot_confirmed_empty"] = json.dumps(sorted(merged_empty)).encode("utf-8")
+        if merged_cov:
+            cov_payload = {
+                sym: [bounds[0].isoformat(), bounds[1].isoformat()]
+                for sym, bounds in sorted(merged_cov.items())
+            }
+            metadata[b"lumibot_coverage"] = json.dumps(cov_payload).encode("utf-8")
+        table = table.replace_schema_metadata(metadata)
 
-    tmp_dest = dest.with_suffix(f".parquet.tmp.{os.getpid()}.{threading.get_ident()}")
-    pq.write_table(table, tmp_dest, compression="zstd")
-    os.replace(tmp_dest, dest)
-    with _MEMORY_LOCK:
-        prev = _MEMORY_CACHE.pop(dest, None)
-        if prev is not None:
-            global _MEMORY_BYTES
-            _MEMORY_BYTES -= prev[4]
-        _REMOTE_CHECKED.discard(dest)
+        tmp_dest = dest.with_suffix(f".parquet.tmp.{os.getpid()}.{threading.get_ident()}")
+        pq.write_table(table, tmp_dest, compression="zstd")
+        os.replace(tmp_dest, dest)
+        with _MEMORY_LOCK:
+            _PATH_GENERATION[dest] = _PATH_GENERATION.get(dest, 0) + 1
+            prev = _MEMORY_CACHE.pop(dest, None)
+            if prev is not None:
+                global _MEMORY_BYTES
+                _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(prev))
+            _REMOTE_CHECKED.discard(dest)
     if publish_remote:
         remote = remote_override if remote_override is not None else _get_remote_cache()
         if remote is not None:
@@ -434,6 +532,7 @@ def write_bundle(
         frames_snapshot = {sym: (frame.copy() if frame is not None else frame) for sym, frame in frames.items()}
         empty_snapshot = list(confirmed_empty)
         remote_snapshot = _get_remote_cache() if publish_remote else None
+        snapshot_bytes = _estimate_frames_bytes(frames_snapshot, len(empty_snapshot))
 
         def _job():
             _write_bundle_sync(
@@ -446,7 +545,7 @@ def write_bundle(
                 remote_override=remote_snapshot,
             )
 
-        _BUNDLE_UPLOADER.submit(str(dest), _job)
+        _BUNDLE_UPLOADER.submit(str(dest), _job, nbytes=snapshot_bytes)
         return dest
 
     return _write_bundle_sync(

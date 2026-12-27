@@ -263,6 +263,35 @@ def test_expired_dated_future_settles_on_non_pandas_source_and_leaves_cont_futur
     rem_cont = broker.get_tracked_position(strategy.name, cont)
     assert rem_dated is None or float(rem_dated.quantity) == 0.0
     assert rem_cont is not None and float(rem_cont.quantity) == 1.0
+    # Cash = 50_000 - margin (continuous leg still locked) + 200 realized from 20,000 -> 20,100 settlement.
+    margin = get_futures_margin_requirement(dated)
+    assert strategy.cash == pytest.approx(50_000.0 - margin + 200.0)
+
+
+def test_futures_settlement_fallback_excludes_incomplete_bar_spanning_cutoff():
+    """Loaded-series settlement fallback must require bar completion (bar_start + delta <= cutoff)
+    so an in-progress bar spanning the settlement cutoff never leaks a future close.
+    """
+    dated = Asset("MNQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 9, 18), multiplier=2)
+    bars_df = _minute_frame([
+        (NY.localize(datetime(2026, 9, 18, 9, 0)), 20_050.0),   # 1h bar closes at 10:00 <= 10:15 (causal)
+        (NY.localize(datetime(2026, 9, 18, 10, 0)), 20_999.0),  # 1h bar closes at 11:00 > 10:15 (future!)
+    ])
+    data_obj = Data(dated, bars_df, timestep="minute")
+    data_obj._native_timestep_quantity = 1
+    data_obj._native_timestep_unit = "hour"
+    # Sim clock is 10:15 ET on expiration day; get_last_price returns None so fallback scans _data_store.
+    ds = _MinimalDataSource(
+        now=NY.localize(datetime(2026, 9, 18, 10, 15)),
+        prices={},
+        data_store={(dated, Asset("USD", "forex"), "1hour"): data_obj},
+        source="IBKR",
+    )
+    broker = BacktestingBroker(data_source=ds)
+    strategy = _make_stub_strategy(broker)
+    pos = Position(strategy.name, dated, Decimal("1"), avg_fill_price=20_000.0)
+    price = broker._get_futures_settlement_price(dated, pos, strategy)
+    assert price == pytest.approx(20_050.0)
 
 
 def test_end_to_end_us_futures_backtest_settles_dated_future_across_expiry_without_missing_valuation(
@@ -535,10 +564,11 @@ def test_perpetual_mark_and_convert_guard_none_timestep_duration():
     class _NoneDurationDataSource(DataSourceBacktesting):
         def __init__(self):
             self._timestep = "hour"
-            self._now = ts2 + pd.Timedelta(hours=1)
+            self._now = ts2 + pd.Timedelta(hours=2)
             self.funding_rates = None
             self.mark_prices = None
             self.perpetual_risk = None
+            self.history_calls = 0
 
         def get_datetime(self):
             return self._now
@@ -547,6 +577,7 @@ def test_perpetual_mark_and_convert_guard_none_timestep_duration():
             return 103.5
 
         def get_historical_prices(self, asset, length, timestep="hour", timeshift=None, quote=None, **kwargs):
+            self.history_calls += 1
             return bars
 
         def get_chains(self, asset, quote=None):
@@ -556,7 +587,8 @@ def test_perpetual_mark_and_convert_guard_none_timestep_duration():
             return (None, "hour")
 
     ds = _NoneDurationDataSource()
-    mark, is_explicit = ds.get_perpetual_mark(asset, ts2 + pd.Timedelta(hours=1))
+    at = ts2 + pd.Timedelta(hours=1)
+    mark, is_explicit = ds.get_perpetual_mark(asset, at)
     assert mark == pytest.approx(103.5)
     assert is_explicit is False
 
@@ -567,5 +599,6 @@ def test_perpetual_mark_and_convert_guard_none_timestep_duration():
         get_contract_spec=lambda a: spec,
     )
     perp = PerpetualAccount(broker)
-    converted = perp.convert(Decimal("2"), "ETH", "USDT", asset, Decimal("100"), at=ts2 + pd.Timedelta(hours=1))
+    converted = perp.convert(Decimal("2"), "ETH", "USDT", asset, Decimal("100"), at=at)
     assert converted == Decimal("2") * Decimal("103.5")
+    assert ds.history_calls >= 2

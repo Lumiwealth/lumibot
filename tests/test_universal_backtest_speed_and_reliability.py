@@ -622,3 +622,216 @@ def test_market_input_evidence_sliding_window_compacts_amortized_and_matches_ref
     finally:
         rec.close()
         ref.close()
+
+
+# ---------------------------------------------------------------------------
+# 9. Review-hardening regressions (IBKR pre-roll timeshift=-1, CCXT empty timestep & us marks,
+#    routed dividend retry on transient error, detached trace_stats position dicts)
+# ---------------------------------------------------------------------------
+
+
+def test_ibkr_pre_roll_execution_reads_expand_once_without_refetch_loop():
+    """timeshift=-1 reads within 60 minutes before roll must expand coverage once, not refetch every bar."""
+    tz = pytz.timezone("America/New_York")
+    start = tz.localize(datetime(2025, 1, 2, 9, 30))
+    end = tz.localize(datetime(2025, 4, 1, 16, 0))
+    ds = InteractiveBrokersRESTBacktesting(datetime_start=start, datetime_end=end, exchange="CME")
+    asset = Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21))
+    roll_dt = futures_roll.contract_roll_date("NQ", date(2025, 3, 21))
+    assert roll_dt is not None
+
+    requested_ends: list[datetime] = []
+
+    def fake_get_price_data(*, start_dt, end_dt, **_kwargs):
+        requested_ends.append(end_dt)
+        return _minute_df(
+            pd.Timestamp(start_dt).tz_convert("America/New_York").to_pydatetime(),
+            pd.Timestamp(end_dt).tz_convert("America/New_York").to_pydatetime() + timedelta(minutes=1),
+        )
+
+    with patch("lumibot.tools.ibkr_helper.get_price_data", side_effect=fake_get_price_data) as mocked:
+        # Initial mid-run read well before roll clamps to roll_dt.
+        ds._update_datetime(tz.localize(datetime(2025, 2, 10, 10, 0)))
+        assert ds.get_historical_prices(asset, 5, "minute") is not None
+        assert mocked.call_count == 1
+        assert pd.Timestamp(requested_ends[0]).tz_convert("UTC") <= pd.Timestamp(roll_dt).tz_convert("UTC")
+
+        # 5 consecutive timeshift=-1 execution reads inside the 60m pre-roll window must trigger
+        # exactly ONE expansion to expiration + 1 day, then reuse cache on reads 2..5.
+        base_pre_roll = pd.Timestamp(roll_dt).tz_convert("America/New_York") - timedelta(minutes=30)
+        for i in range(5):
+            ds._update_datetime((base_pre_roll + timedelta(minutes=i)).to_pydatetime())
+            bars = ds._pull_source_symbol_bars(asset, 2, timestep="minute", timeshift=-1)
+            assert bars is not None
+        assert mocked.call_count == 2, f"Expected 1 initial + 1 expansion fetch, got {mocked.call_count}"
+        assert pd.Timestamp(requested_ends[1]).tz_convert("America/New_York").date() == date(2025, 3, 22)
+
+
+def test_ccxt_get_last_price_empty_timestep_uses_default():
+    """get_last_price(asset, timestep='') must normalize empty timestep to get_timestep()."""
+    from lumibot.data_sources.ccxt_backtesting_data import CcxtBacktestingData
+
+    tz = pytz.timezone("America/New_York")
+    idx = pd.date_range("2026-01-01 00:00", periods=5, freq="1min", tz=tz)
+    df = pd.DataFrame(
+        {"open": [2.0] * 5, "high": [2.6] * 5, "low": [1.9] * 5, "close": [2.5] * 5, "volume": [10.0] * 5},
+        index=idx,
+    )
+    ds = CcxtBacktestingData.__new__(CcxtBacktestingData)
+    ds._timestep = "minute"
+    ds._datetime = idx[-1].to_pydatetime()
+    seen_ts = []
+
+    def fake_pull(asset, length, timestep=None, **_kw):
+        seen_ts.append(timestep)
+        if not timestep:
+            raise ValueError("empty timestep")
+        return df.iloc[-length:]
+
+    ds._pull_source_symbol_bars = fake_pull
+    price = ds.get_last_price(Asset("BTC", asset_type="crypto"), timestep="")
+    assert price == pytest.approx(2.5)
+    assert seen_ts == ["minute"]
+
+
+def test_ccxt_data_store_perpetual_mark_handles_microsecond_index():
+    """Prefetched mark frames with datetime64[us, UTC] indices must match nanosecond lookup timestamps."""
+    from lumibot.tools.ccxt_data_store import CcxtCacheDB
+
+    store = CcxtCacheDB.__new__(CcxtCacheDB)
+    store._mark_prefetch_window = (
+        datetime(2026, 1, 1, 0, 0, tzinfo=pytz.UTC),
+        datetime(2026, 1, 1, 1, 0, tzinfo=pytz.UTC),
+    )
+    store.get_market = lambda _asset: {"symbol": "BTC/USDT:USDT"}
+    ts = pd.Timestamp("2026-01-01 00:15:00+00:00")
+    us_idx = pd.DatetimeIndex([ts]).as_unit("us")
+    mark_df = pd.DataFrame(
+        {"open": [20.0], "high": [21.0], "low": [19.0], "close": [20.5], "volume": [1.0]},
+        index=us_idx,
+    )
+    store.download_mark_ohlcv = lambda *_a, **_k: mark_df
+
+    mark, exact = store.get_perpetual_mark(Asset("BTC", asset_type="crypto_future"), ts.to_pydatetime())
+    assert mark == pytest.approx(20.0)
+    assert exact is True
+
+
+def test_strategy_executor_trace_stats_detaches_cached_position_dicts():
+    """Mutating one stats row's serialized positions must not corrupt cached or prior stats rows."""
+    from lumibot.strategies.strategy_executor import StrategyExecutor
+
+    spy = Asset("SPY", asset_type="stock")
+    pos = Position("Strat", spy, 10)
+    rows: list[dict] = []
+
+    class _StubStrat:
+        name = "Strat"
+        _name = "Strat"
+        portfolio_value = 10_000.0
+        cash = 5_000.0
+        _cash_financing_last_credit_rate_used = None
+        _cash_financing_last_debit_rate_used = None
+        broker = SimpleNamespace(_filled_positions=SimpleNamespace(revision=1))
+
+        def get_datetime(self):
+            return datetime(2026, 1, 1, 10, 0)
+
+        def get_positions(self):
+            return [pos]
+
+        def trace_stats(self, context, snapshot_before):
+            return {}
+
+        def _append_row(self, row):
+            rows.append(row)
+
+    executor = StrategyExecutor.__new__(StrategyExecutor)
+    executor.strategy = _StubStrat()
+    executor.broker = executor.strategy.broker
+
+    r1 = executor._trace_stats({}, {})
+    r2 = executor._trace_stats({}, {})
+    r2["positions"][0]["quantity"] = 999.0
+    r2["positions"][0]["asset"]["symbol"] = "MUTATED"
+    r3 = executor._trace_stats({}, {})
+
+    assert r1["positions"][0]["quantity"] == pytest.approx(10.0)
+    assert r1["positions"][0]["asset"]["symbol"] == "SPY"
+    assert r3["positions"][0]["quantity"] == pytest.approx(10.0)
+    assert r3["positions"][0]["asset"]["symbol"] == "SPY"
+
+
+def test_routed_dividend_lookup_retries_same_day_after_transient_history_error():
+    """When routed get_bars raises on an ex-date, _update_cash_with_dividends must NOT mark
+    the symbol checked for the day; a later iteration that succeeds credits the dividend once.
+    """
+    from lumibot.backtesting.routed_backtesting import RoutedBacktestingPandas
+    from lumibot.strategies._strategy import _Strategy
+
+    spy = Asset("SPY", asset_type="stock")
+    usd = Asset("USD", asset_type="forex")
+    ts_ex = pytz.timezone("America/New_York").localize(datetime(2026, 6, 19, 10, 0))
+
+    ds = RoutedBacktestingPandas.__new__(RoutedBacktestingPandas)
+    ds._datetime = ts_ex
+    ds._provider_spec_for_asset = lambda _a: SimpleNamespace(provider="ibkr")
+    ds._backtest_daily_corporate_action_length = lambda: 5
+
+    div_frame = pd.DataFrame(
+        {"close": [500.0], "dividend": [1.50]},
+        index=pd.DatetimeIndex([pd.Timestamp("2026-06-19 00:00:00", tz="America/New_York")]),
+    )
+    calls = {"n": 0}
+    has_frame = {"ready": False}
+
+    def fake_daily_frame(_asset, quote=None):
+        return div_frame if has_frame["ready"] else None
+
+    def fake_get_bars(*_a, **_k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient daily history outage")
+        has_frame["ready"] = True
+
+    ds._get_backtest_daily_corporate_action_frame = fake_daily_frame
+    ds.get_bars = fake_get_bars
+
+    strat = _Strategy.__new__(_Strategy)
+    strat._name = "DivRetryStrat"
+    strat._quote_asset = usd
+    strat.is_backtesting = True
+    strat._dividends_applied_tracker = set()
+    strat._dividend_entitlement_date = None
+    strat._dividend_entitled_quantity = {}
+    import threading
+
+    strat._dividends_checked_today = set()
+    strat._executor_instance = SimpleNamespace(lock=threading.Lock())
+    cash_pos = Position("DivRetryStrat", usd, 10_000.0)
+    stock_pos = Position("DivRetryStrat", spy, 100.0)
+    strat.broker = SimpleNamespace(
+        data_source=ds,
+        get_tracked_positions=lambda _name=None: [cash_pos, stock_pos],
+    )
+    strat.get_datetime = lambda: ts_ex
+    strat.get_positions = lambda include_cash_positions=True: [cash_pos, stock_pos]
+    strat._get_cash_position = lambda: cash_pos
+    strat._set_cash_position = lambda amt: setattr(cash_pos, "quantity", amt)
+    strat.get_yesterday_dividends = lambda assets: ds.get_yesterday_dividends(assets)
+    strat._record_backtest_cash_event = lambda **_k: None
+
+    # Iteration 1: get_bars raises -> dividend unverified -> NOT marked checked_today.
+    strat._update_cash_with_dividends()
+    assert float(cash_pos.quantity) == pytest.approx(10_000.0)
+    assert "SPY" not in strat._dividends_checked_today
+
+    # Iteration 2: get_bars succeeds -> dividend $1.50 * 100 = $150 credited once and marked checked.
+    strat._update_cash_with_dividends()
+    assert float(cash_pos.quantity) == pytest.approx(10_150.0)
+    assert "SPY" in strat._dividends_checked_today
+
+    # Iteration 3: already checked -> no extra get_bars calls and no double credit.
+    strat._update_cash_with_dividends()
+    assert float(cash_pos.quantity) == pytest.approx(10_150.0)
+    assert calls["n"] == 2

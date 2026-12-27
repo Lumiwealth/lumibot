@@ -397,7 +397,14 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return None
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        data = self._data_store.get(minute_key)
+        if self._is_past_prefetch_end(minute_key, now):
+            # A roll-bounded dated future crossed its roll date: do NOT return a stale pre-roll
+            # close from `_data_store`; invalidate and expand through expiration first.
+            self._fully_loaded_series.discard(minute_key)
+            self._prefetch_end_by_series.pop(minute_key, None)
+            data = None
+        else:
+            data = self._data_store.get(minute_key)
         if data is not None:
             try:
                 return data.get_last_price(now)
@@ -409,9 +416,6 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 if closed_mark is not None:
                     return closed_mark
 
-        if minute_key in self._fully_loaded_series and self._is_past_prefetch_end(minute_key, now):
-            self._fully_loaded_series.discard(minute_key)
-            self._prefetch_end_by_series.pop(minute_key, None)
         if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
             try:
                 self._refresh_window_around_datetime(
@@ -690,11 +694,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return Quote(asset=base_asset)
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        minute_data = self._data_store.get(minute_key)
+        if self._is_past_prefetch_end(minute_key, now):
+            self._fully_loaded_series.discard(minute_key)
+            self._prefetch_end_by_series.pop(minute_key, None)
+            minute_data = None
+        else:
+            minute_data = self._data_store.get(minute_key)
         if minute_data is None:
-            if minute_key in self._fully_loaded_series and self._is_past_prefetch_end(minute_key, now):
-                self._fully_loaded_series.discard(minute_key)
-                self._prefetch_end_by_series.pop(minute_key, None)
             if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
                     self._refresh_window_around_datetime(
@@ -987,7 +993,24 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             if isinstance(timeshift, timedelta)
             else timeshift is not None and timeshift < 0
         )
-        end_margin = timedelta(minutes=60) if execution_shift else timedelta(0)
+        if execution_shift:
+            if isinstance(timeshift, timedelta):
+                shift_span = abs(timeshift)
+            else:
+                shift_qty, shift_unit = parse_timestep_qty_and_unit(dataset_key)
+                unit_l = str(shift_unit or "").strip().lower()
+                if "day" in unit_l:
+                    bar_td = timedelta(days=max(1, int(shift_qty)))
+                elif "hour" in unit_l:
+                    bar_td = timedelta(hours=max(1, int(shift_qty)))
+                elif "second" in unit_l:
+                    bar_td = timedelta(seconds=max(1, int(shift_qty)))
+                else:
+                    bar_td = timedelta(minutes=max(1, int(shift_qty)))
+                shift_span = bar_td * abs(timeshift)
+            end_margin = max(timedelta(minutes=60), shift_span + timedelta(minutes=5))
+        else:
+            end_margin = timedelta(0)
         effective_horizon_dt = end_dt + end_margin
 
         # PERF: warm-cache minute backtests call `_pull_source_symbol_bars()` in tight loops. Once a

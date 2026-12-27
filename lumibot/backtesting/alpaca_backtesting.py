@@ -2403,6 +2403,7 @@ class AlpacaBacktesting(DataSourceBacktesting):
                     newly_loaded_speculative.add(key)
                 continue
             if self._load_ohlcv_into_data_store(key):
+                self._track_option_expiration(key, asset)
                 if newly_loaded_speculative is not None:
                     newly_loaded_speculative.add(key)
                 continue
@@ -4665,6 +4666,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
                 data_datetime_end=data_datetime_end,
                 auto_adjust=auto_adjust
             )
+        if self._is_option(asset):
+            self._track_option_expiration(key, asset)
 
         df = self._data_store[key]
         return df

@@ -2413,7 +2413,7 @@ class BacktestingBroker(Broker):
             except Exception:
                 pass
 
-        def _bar_completion_delta(data_obj_or_ts) -> pd.Timedelta | None:
+        def _bar_completion_delta(data_obj_or_ts, df: pd.DataFrame | None = None) -> pd.Timedelta | None:
             if isinstance(data_obj_or_ts, str):
                 qty = 1
                 unit = data_obj_or_ts.strip().lower()
@@ -2424,15 +2424,28 @@ class BacktestingBroker(Broker):
                     or getattr(data_obj_or_ts, "timestep", "")
                     or ""
                 ).strip().lower()
-            if "second" in unit:
-                return pd.Timedelta(seconds=max(1, qty))
-            if "minute" in unit:
-                return pd.Timedelta(minutes=max(1, qty))
-            if "hour" in unit:
-                return pd.Timedelta(hours=max(1, qty))
             if "day" in unit:
                 return None
-            return pd.Timedelta(minutes=1)
+            if "second" in unit:
+                nominal = pd.Timedelta(seconds=max(1, qty))
+            elif "hour" in unit:
+                nominal = pd.Timedelta(hours=max(1, qty))
+            else:
+                nominal = pd.Timedelta(minutes=max(1, qty))
+            # Match Data._intraday_bar_state: multi-minute bars supplied with timestep="minute"
+            # (e.g. 5-minute Pandas Data without private adapter metadata) must not be treated
+            # as closed after 1 minute; use the larger of nominal step and modal positive spacing.
+            if df is not None and len(df.index) >= 2:
+                try:
+                    diffs = df.index.to_series().diff().dropna()
+                    pos = diffs[(diffs > pd.Timedelta(0)) & (diffs <= pd.Timedelta(hours=24))]
+                    if not pos.empty:
+                        modal = pos.mode().iloc[0]
+                        if modal > nominal:
+                            return modal
+                except Exception:
+                    pass
+            return nominal
 
         def _causal_eligible(df: pd.DataFrame, bound: pd.Timestamp, bar_delta: pd.Timedelta | None) -> pd.DataFrame:
             idx = df.index
@@ -2446,19 +2459,32 @@ class BacktestingBroker(Broker):
             return df.loc[(idx + bar_delta) <= bound]
 
         # 2. Scan loaded data-store series for this exact contract up to `cutoff` (preferring finest intraday).
+        # Skip any series whose prefetch window was roll-bounded prior to `cutoff` so settlement
+        # falls through to step 3's expiration-anchored history lookup instead of using a stale roll close.
         store = getattr(self.data_source, "_data_store", None)
-        if isinstance(store, dict):
+        is_past_prefetch = getattr(self.data_source, "_is_past_prefetch_end", None)
+        prefetch_ends = getattr(self.data_source, "_prefetch_end_by_series", None)
+        asset_roll_bounded_before_cutoff = False
+        if callable(is_past_prefetch) and isinstance(prefetch_ends, dict):
+            for pk in list(prefetch_ends.keys()):
+                pk_asset = pk[0] if isinstance(pk, tuple) and pk else pk
+                if pk_asset == asset and is_past_prefetch(pk, cutoff):
+                    asset_roll_bounded_before_cutoff = True
+                    break
+        if isinstance(store, dict) and not asset_roll_bounded_before_cutoff:
             candidates = []
             for key, data_obj in list(store.items()):
                 key_asset = key[0] if isinstance(key, tuple) and key else key
                 if key_asset != asset:
+                    continue
+                if callable(is_past_prefetch) and is_past_prefetch(key, cutoff):
                     continue
                 df = getattr(data_obj, "df", None)
                 if df is None or df.empty or "close" not in df.columns:
                     continue
                 ts_label = str(getattr(data_obj, "timestep", "") or "").lower()
                 priority = 0 if "minute" in ts_label or "second" in ts_label else (1 if "hour" in ts_label else 2)
-                candidates.append((priority, df, _bar_completion_delta(data_obj)))
+                candidates.append((priority, df, _bar_completion_delta(data_obj, df)))
             candidates.sort(key=lambda item: item[0])
             cutoff_ts = pd.Timestamp(cutoff)
             for _priority, df, bar_delta in candidates:
@@ -2499,7 +2525,7 @@ class BacktestingBroker(Broker):
                         bound = cutoff_ts.tz_convert(idx.tz) if cutoff_ts.tzinfo is not None else cutoff_ts.tz_localize(idx.tz)
                     else:
                         bound = cutoff_ts.tz_localize(None) if cutoff_ts.tzinfo is not None else cutoff_ts
-                    eligible = _causal_eligible(df, bound, _bar_completion_delta(ts))
+                    eligible = _causal_eligible(df, bound, _bar_completion_delta(ts, df))
                     if "missing" in eligible.columns:
                         eligible = eligible.loc[~eligible["missing"].fillna(False).astype(bool)]
                     closes = pd.to_numeric(eligible["close"], errors="coerce").dropna() if not eligible.empty else pd.Series(dtype=float)
@@ -2565,6 +2591,7 @@ class BacktestingBroker(Broker):
         margin_per_contract = get_futures_margin_requirement(asset)
         key = self._get_futures_ledger_key(strategy, asset)
         ledger = self._futures_lot_ledgers.get(key)
+        prev_ledger = [dict(lot) for lot in ledger] if ledger is not None else None
 
         current_cash = float(strategy.get_cash() or 0.0)
         new_cash = current_cash
@@ -2618,6 +2645,22 @@ class BacktestingBroker(Broker):
             price=float(settlement_price),
             filled_quantity=qty,
         )
+        rem = self.get_tracked_position(strategy.name, asset)
+        if rem is not None and abs(float(getattr(rem, "quantity", 0) or 0)) > 1e-9:
+            # Stream was stopping or event handler failed before closing the position: roll back
+            # cash and FIFO lots so a subsequent lifecycle pass never double-books P&L or margin.
+            strategy._set_cash_position(current_cash)
+            if prev_ledger is not None:
+                self._futures_lot_ledgers[key] = prev_ledger
+            else:
+                self._futures_lot_ledgers.pop(key, None)
+            if hasattr(strategy, "_portfolio_value_cache_key"):
+                strategy._portfolio_value_cache_key = None
+            logger.error(
+                "[FUTURES_EXPIRY] CASH_SETTLED dispatch left expired future %s open; rolled back cash and ledger.",
+                asset,
+            )
+            return False
         return True
 
     def process_expired_option_contracts(self, strategy):

@@ -835,3 +835,88 @@ def test_routed_dividend_lookup_retries_same_day_after_transient_history_error()
     strat._update_cash_with_dividends()
     assert float(cash_pos.quantity) == pytest.approx(10_150.0)
     assert calls["n"] == 2
+
+
+def test_ibkr_large_negative_timedelta_timeshift_expands_roll_bounded_cache():
+    """timeshift=timedelta(hours=-2) at roll_dt - 90m extends past roll_dt and must expand coverage."""
+    tz = pytz.timezone("America/New_York")
+    start = tz.localize(datetime(2025, 1, 2, 9, 30))
+    end = tz.localize(datetime(2025, 4, 1, 16, 0))
+    ds = InteractiveBrokersRESTBacktesting(datetime_start=start, datetime_end=end, exchange="CME")
+    asset = Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21))
+    roll_dt = futures_roll.contract_roll_date("NQ", date(2025, 3, 21))
+    assert roll_dt is not None
+
+    requested_ends: list[datetime] = []
+
+    def fake_get_price_data(*, start_dt, end_dt, **_kwargs):
+        requested_ends.append(end_dt)
+        return _minute_df(
+            pd.Timestamp(start_dt).tz_convert("America/New_York").to_pydatetime(),
+            pd.Timestamp(end_dt).tz_convert("America/New_York").to_pydatetime() + timedelta(minutes=1),
+        )
+
+    with patch("lumibot.tools.ibkr_helper.get_price_data", side_effect=fake_get_price_data) as mocked:
+        ds._update_datetime(tz.localize(datetime(2025, 2, 10, 10, 0)))
+        assert ds.get_historical_prices(asset, 5, "minute") is not None
+        assert mocked.call_count == 1
+        assert pd.Timestamp(requested_ends[0]).tz_convert("UTC") <= pd.Timestamp(roll_dt).tz_convert("UTC")
+
+        # 90 minutes before roll with a 2-hour forward shift reaches 30m PAST roll_dt -> must expand!
+        ds._update_datetime((pd.Timestamp(roll_dt).tz_convert("America/New_York") - timedelta(minutes=90)).to_pydatetime())
+        bars = ds._pull_source_symbol_bars(asset, 2, timestep="minute", timeshift=timedelta(hours=-2))
+        assert bars is not None
+        assert mocked.call_count == 2
+        assert pd.Timestamp(requested_ends[1]).tz_convert("America/New_York").date() == date(2025, 3, 22)
+
+
+def test_stock_split_accounting_error_remains_retryable_same_day():
+    """If should_apply_stock_splits_to_positions raises transiently on a split date, the asset
+    must NOT be marked checked for the day so a subsequent iteration retries and applies the split.
+    """
+    import threading
+    from lumibot.strategies._strategy import _Strategy
+
+    nvda = Asset("NVDA", asset_type="stock")
+    usd = Asset("USD", asset_type="forex")
+    ts = pytz.timezone("America/New_York").localize(datetime(2026, 6, 10, 10, 0))
+    stock_pos = Position("SplitRetryStrat", nvda, 10)
+    cash_pos = Position("SplitRetryStrat", usd, 10_000.0)
+
+    mode_calls = {"n": 0}
+
+    def flaky_should_apply(_asset, quote=None):
+        mode_calls["n"] += 1
+        if mode_calls["n"] == 1:
+            raise RuntimeError("transient accounting mode lookup failure")
+        return True
+
+    ds = SimpleNamespace(
+        get_yesterday_stock_splits=lambda assets, quote=None: {nvda: 2.0},
+        should_apply_stock_splits_to_positions=flaky_should_apply,
+    )
+    strat = _Strategy.__new__(_Strategy)
+    strat._name = "SplitRetryStrat"
+    strat._quote_asset = usd
+    strat.is_backtesting = True
+    strat._executor_instance = SimpleNamespace(lock=threading.Lock())
+    strat._stock_splits_applied_tracker = set()
+    strat.logger = SimpleNamespace(debug=lambda *a, **k: None, warning=lambda *a, **k: None, info=lambda *a, **k: None)
+    strat.broker = SimpleNamespace(
+        data_source=ds,
+        get_tracked_positions=lambda _name=None: [cash_pos, stock_pos],
+        get_active_tracked_orders=lambda strategy=None: [],
+        cancel_order=lambda _o: None,
+    )
+    strat.get_datetime = lambda: ts
+    strat._record_backtest_cash_event = lambda **_k: None
+
+    # First call hits accounting-mode error: position stays 10 and NVDA stays unchecked.
+    assert strat._update_positions_with_splits() == 0
+    assert float(stock_pos.quantity) == pytest.approx(10.0)
+
+    # Second call succeeds: 2:1 split applied cleanly -> 20 shares, and marked checked.
+    assert strat._update_positions_with_splits() == 1
+    assert float(stock_pos.quantity) == pytest.approx(20.0)
+    assert strat._update_positions_with_splits() == 0
+    assert float(stock_pos.quantity) == pytest.approx(20.0)

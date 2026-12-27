@@ -583,3 +583,62 @@ def test_option_bar_bundle_budget_single_entry_pending_cap_and_concurrent_read_w
     assert uploader.flush(5.0)
     assert uploader.pending_bytes == 0
     assert all(t is None or t.daemon for t in uploader._threads)
+
+
+def test_alpaca_csv_cached_expired_options_are_tracked_and_evicted(monkeypatch, tmp_path):
+    """Expired option frames loaded from CSV cache without provider calls must register
+    expirations and be evicted once past OPTION_STORE_EVICT_GRACE_DAYS.
+    """
+    source = _alpaca_source(monkeypatch, tmp_path, start=datetime(2025, 1, 1), end=datetime(2025, 6, 1))
+    client = _RecordingOptionClient({})
+    source._option_client = client
+    source._datetime = _NY_TZ.localize(datetime(2025, 2, 10, 10, 0))
+    quote = Asset("USD", asset_type="forex")
+    opts = [_opt(500.0 + i, date(2025, 2, 14), "PUT") for i in range(30)]
+    sample_idx = pd.date_range("2025-02-10 14:30:00+00:00", periods=2, freq="1min", tz="UTC")
+    sample_df = pd.DataFrame(
+        {"open": [1.0, 1.1], "high": [1.2, 1.2], "low": [0.9, 1.0], "close": [1.05, 1.15], "volume": [5, 6]},
+        index=sample_idx,
+    )
+
+    def fake_csv_load(key):
+        source._data_store[key] = sample_df.copy()
+        return True
+
+    monkeypatch.setattr(source, "_load_ohlcv_into_data_store", fake_csv_load)
+    source.prefetch_option_bars(opts, quote, "minute", until=source._datetime)
+    assert client.requests == []
+    assert len(source._option_expirations) == 30
+
+    # Advance past expiry + 5d grace -> eviction drops all 30 CSV-loaded expired frames.
+    source._datetime = _NY_TZ.localize(datetime(2025, 2, 25, 10, 0))
+    source._evict_expired_options()
+    assert len(source._option_expirations) == 0
+    assert all(k not in source._data_store for k in list(source._data_store) if "250214" in str(k))
+
+
+def test_option_bar_bundle_uploader_preserves_order_on_flush_timeout(monkeypatch):
+    """When _flush_key times out on an oversized write, the newer write must queue behind the
+    older queued write rather than executing out of order and later being overwritten.
+    """
+    from lumibot.tools import option_bar_bundle as obb
+
+    uploader = obb._BundleUploader(workers=1)
+    monkeypatch.setenv("LUMIBOT_OPTION_BUNDLE_PENDING_MB", "0.002")  # ~2,097 bytes
+    gate = threading.Event()
+    started = threading.Event()
+    order: list[str] = []
+
+    def older_job():
+        started.set()
+        gate.wait(5.0)
+        order.append("older")
+
+    uploader.submit("same-path", older_job, nbytes=256)
+    assert started.wait(5.0)
+    # Simulate _flush_key timeout returning False while older_job is still in flight.
+    monkeypatch.setattr(uploader, "_flush_key", lambda *_a, **_k: False)
+    uploader.submit("same-path", lambda: order.append("newer"), nbytes=50_000)
+    gate.set()
+    assert uploader.flush(5.0)
+    assert order == ["older", "newer"], f"Out-of-order write execution detected: {order}"

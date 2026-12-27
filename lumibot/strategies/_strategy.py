@@ -2492,7 +2492,6 @@ class _Strategy:
             except Exception:
                 self.logger.debug("Unable to read stock split ratios for %s", current_date, exc_info=True)
                 return 0
-            splits_checked_today.update(assets)
 
             applied = 0
             should_apply_splits = getattr(data_source, "should_apply_stock_splits_to_positions", None)
@@ -2501,6 +2500,7 @@ class _Strategy:
                 if callable(should_apply_splits):
                     try:
                         if not should_apply_splits(asset, quote=self._quote_asset):
+                            splits_checked_today.add(asset)
                             continue
                     except Exception:
                         self.logger.debug(
@@ -2511,6 +2511,7 @@ class _Strategy:
                         )
                         continue
 
+                splits_checked_today.add(asset)
                 raw_ratio = 0 if split_ratios is None else split_ratios.get(asset, 0)
                 try:
                     split_ratio = float(raw_ratio)

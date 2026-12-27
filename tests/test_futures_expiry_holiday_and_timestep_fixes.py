@@ -294,6 +294,100 @@ def test_futures_settlement_fallback_excludes_incomplete_bar_spanning_cutoff():
     assert price == pytest.approx(20_050.0)
 
 
+def test_futures_settlement_fallback_infers_five_minute_bar_completion_without_native_metadata():
+    """A 5-minute Pandas Data series supplied with timestep='minute' (no private adapter metadata)
+    must infer 5-minute bar completion from index spacing and exclude an unfinished 10:00 bar at 10:02.
+    """
+    dated = Asset("MNQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 9, 18), multiplier=2)
+    bars_df = _minute_frame([
+        (NY.localize(datetime(2026, 9, 18, 9, 50)), 20_010.0),
+        (NY.localize(datetime(2026, 9, 18, 9, 55)), 20_040.0),  # 5m bar closes at 10:00 <= 10:02
+        (NY.localize(datetime(2026, 9, 18, 10, 0)), 20_999.0),  # 5m bar closes at 10:05 > 10:02 (future!)
+    ])
+    data_obj = Data(dated, bars_df, timestep="minute")
+    ds = _MinimalDataSource(
+        now=NY.localize(datetime(2026, 9, 18, 10, 2)),
+        prices={},
+        data_store={(dated, Asset("USD", "forex"), "minute"): data_obj},
+        source="PANDAS",
+    )
+    broker = BacktestingBroker(data_source=ds)
+    strategy = _make_stub_strategy(broker)
+    pos = Position(strategy.name, dated, Decimal("1"), avg_fill_price=20_000.0)
+    price = broker._get_futures_settlement_price(dated, pos, strategy)
+    assert price == pytest.approx(20_040.0)
+
+
+def test_futures_settlement_rolls_back_cash_and_ledger_if_position_not_closed():
+    """If CASH_SETTLED dispatch does not close the tracked position, settle_expired_futures_contract
+    must restore cash and FIFO lots and return False so retries never double-book P&L or margin.
+    """
+    dated = Asset("MNQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 9, 18), multiplier=2)
+    bars_df = _minute_frame([(NY.localize(datetime(2026, 9, 18, 9, 29)), 20_100.0)])
+    ds = _MinimalDataSource(
+        now=NY.localize(datetime(2026, 9, 21, 10, 0)),
+        prices={},
+        data_store={(dated, Asset("USD", "forex"), "minute"): Data(dated, bars_df, timestep="minute")},
+        source="IBKR",
+    )
+    broker = BacktestingBroker(data_source=ds)
+    strategy = _make_stub_strategy(broker, initial_cash=50_000.0)
+    entry = strategy.create_order(dated, 1, Order.OrderSide.BUY)
+    broker._process_futures_fill(strategy, entry, 20_000.0, 1.0)
+    pos = Position(strategy.name, dated, Decimal("1"), orders=[entry], avg_fill_price=20_000.0)
+    broker._filled_positions.append(pos)
+
+    cash_before = strategy.get_cash()
+    key = broker._get_futures_ledger_key(strategy, dated)
+    ledger_before = [dict(lot) for lot in broker._futures_lot_ledgers[key]]
+
+    # Simulate a stopping stream that drops CASH_SETTLED delivery without closing the position.
+    broker.stream.dispatch = lambda *_a, **_k: None
+    ok = broker.settle_expired_futures_contract(pos, strategy)
+    assert ok is False
+    assert strategy.get_cash() == pytest.approx(cash_before)
+    assert broker._futures_lot_ledgers[key] == ledger_before
+
+
+def test_futures_settlement_refreshes_roll_bounded_ibkr_history_before_settling():
+    """Holding a mid-run roll-bounded IBKR dated future silently through expiry must refresh
+    post-roll bars instead of settling at the stale roll-date close.
+    """
+    from unittest.mock import patch
+    from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
+    from lumibot.tools import futures_roll
+
+    start = NY.localize(datetime(2025, 1, 2, 9, 30))
+    end = NY.localize(datetime(2025, 4, 1, 16, 0))
+    dated = Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21), multiplier=20)
+    roll_dt = futures_roll.contract_roll_date("NQ", date(2025, 3, 21))
+    assert roll_dt is not None
+
+    def fake_get_price_data(*, start_dt, end_dt, **_kw):
+        end_ny = pd.Timestamp(end_dt).tz_convert("America/New_York")
+        roll_ny = pd.Timestamp(roll_dt).tz_convert("America/New_York")
+        rows = [(NY.localize(datetime(2025, 2, 10, 9, 59)), 20_000.0)]
+        rows.append((roll_ny.to_pydatetime() - pd.Timedelta(minutes=1), 20_100.0))
+        if end_ny.date() >= date(2025, 3, 21):
+            rows.append((NY.localize(datetime(2025, 3, 21, 9, 29)), 21_500.0))
+        return _minute_frame(rows)
+
+    ds = InteractiveBrokersRESTBacktesting(datetime_start=start, datetime_end=end, exchange="CME")
+    broker = BacktestingBroker(data_source=ds)
+    strategy = _make_stub_strategy(broker, initial_cash=100_000.0)
+    pos = Position(strategy.name, dated, Decimal("1"), avg_fill_price=20_000.0)
+
+    with patch("lumibot.tools.ibkr_helper.get_price_data", side_effect=fake_get_price_data):
+        # Load mid-run before roll -> clamped to roll_dt (20,100.0 is last cached bar).
+        ds._update_datetime(NY.localize(datetime(2025, 2, 10, 10, 0)))
+        assert ds.get_historical_prices(dated, 1, "minute") is not None
+        # Jump directly to expiry day afternoon with zero post-roll bar calls: settlement must
+        # refresh past roll_dt and observe the real expiry close (21,500.0), NOT stale 20,100.0!
+        ds._update_datetime(NY.localize(datetime(2025, 3, 21, 15, 0)))
+        price_on_expiry = broker._get_futures_settlement_price(dated, pos, strategy)
+        assert price_on_expiry == pytest.approx(21_500.0)
+
+
 def test_end_to_end_us_futures_backtest_settles_dated_future_across_expiry_without_missing_valuation(
     disable_datasource_override,
 ):

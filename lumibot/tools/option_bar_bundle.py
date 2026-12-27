@@ -112,6 +112,13 @@ def _entry_bytes(entry: tuple) -> int:
     return int(entry[4]) if len(entry) > 4 else 0
 
 
+def _trim_memory_cache_locked(budget: int) -> None:
+    global _MEMORY_BYTES
+    while _MEMORY_CACHE and (len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX or _MEMORY_BYTES > budget):
+        _, evicted = _MEMORY_CACHE.popitem(last=False)
+        _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(evicted))
+
+
 def _remember_bundle(
     path: Path,
     file_sig: tuple[int, int, int] | float | None,
@@ -130,9 +137,7 @@ def _remember_bundle(
             _MEMORY_CACHE[path] = (file_sig, df, empty_syms, coverage, size)
             _MEMORY_CACHE.move_to_end(path)
             _MEMORY_BYTES += size
-        while _MEMORY_CACHE and (len(_MEMORY_CACHE) > _MEMORY_CACHE_MAX or _MEMORY_BYTES > budget):
-            _, evicted = _MEMORY_CACHE.popitem(last=False)
-            _MEMORY_BYTES = max(0, _MEMORY_BYTES - _entry_bytes(evicted))
+        _trim_memory_cache_locked(budget)
 
 
 class _BundleUploader:
@@ -165,6 +170,18 @@ class _BundleUploader:
                 self._idle.wait(remaining)
         return True
 
+    def _enqueue_locked(self, slot: int, key: str, job: Callable[[], None], size: int) -> None:
+        self._pending[key] = self._pending.get(key, 0) + 1
+        self._pending_bytes += size
+        thread = self._threads[slot]
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(
+                target=self._run, args=(slot,), name=f"lumibot-option-bundle-upload-{slot}", daemon=True
+            )
+            self._threads[slot] = thread
+            thread.start()
+        self._queues[slot].put((key, job, size))
+
     def submit(self, key: str, job: Callable[[], None], nbytes: int = 0) -> None:
         size = max(0, int(nbytes))
         budget = pending_write_budget_bytes()
@@ -172,9 +189,13 @@ class _BundleUploader:
         on_worker = threading.current_thread() in self._threads
         if not on_worker and (budget <= 0 or size > budget):
             # Single snapshot exceeds pending budget (or budget is 0): drain prior writes for
-            # this path and run synchronously so queued copies never exceed the memory cap.
-            self._flush_key(key, timeout=60.0)
-            job()
+            # this path first. Only execute synchronously once all older writes for `key` have
+            # finished; if the drain times out, queue behind them to preserve strict write order.
+            if self._flush_key(key, timeout=60.0):
+                job()
+                return
+            with self._lock:
+                self._enqueue_locked(slot, key, job, size)
             return
         with self._lock:
             while not on_worker and self._pending_bytes > 0 and (self._pending_bytes + size) > budget:
@@ -186,19 +207,13 @@ class _BundleUploader:
                 run_sync = True
             else:
                 run_sync = False
-                self._pending[key] = self._pending.get(key, 0) + 1
-                self._pending_bytes += size
-                thread = self._threads[slot]
-                if thread is None or not thread.is_alive():
-                    thread = threading.Thread(
-                        target=self._run, args=(slot,), name=f"lumibot-option-bundle-upload-{slot}", daemon=True
-                    )
-                    self._threads[slot] = thread
-                    thread.start()
-                self._queues[slot].put((key, job, size))
+                self._enqueue_locked(slot, key, job, size)
         if run_sync:
-            self._flush_key(key, timeout=60.0)
-            job()
+            if self._flush_key(key, timeout=60.0):
+                job()
+            else:
+                with self._lock:
+                    self._enqueue_locked(slot, key, job, size)
 
     def _run(self, slot: int) -> None:
         jobs = self._queues[slot]
@@ -391,7 +406,8 @@ def _read_bundle_raw(
                 if sig is not None and sig == hit[0]:
                     _MEMORY_CACHE.move_to_end(path)
                     return hit[1], hit[2], hit[3]
-            if not path.is_file() and use_remote_cache and path not in _REMOTE_CHECKED:
+            sig_before = _file_signature(path)
+            if sig_before is None and use_remote_cache and path not in _REMOTE_CHECKED:
                 _REMOTE_CHECKED.add(path)
                 remote = _get_remote_cache()
                 if remote is not None:
@@ -399,10 +415,12 @@ def _read_bundle_raw(
                         remote.ensure_local_file(path)
                     except Exception as exc:
                         logger.debug("Option bar bundle remote read skipped (%s)", type(exc).__name__)
+                sig_before = _file_signature(path)
             gen_before = _PATH_GENERATION.get(path, 0)
-            sig_before = _file_signature(path)
 
         if sig_before is None:
+            if last_decoded is not None:
+                return last_decoded
             return pd.DataFrame(columns=["symbol", "timestamp", *_BAR_COLUMNS]), set(), {}
 
         table = pq.read_table(path)
@@ -427,6 +445,11 @@ def _read_bundle_raw(
             sig_after = _file_signature(path)
             if gen_after == gen_before and sig_after == sig_before:
                 _remember_bundle(path, sig_before, df, empty_syms, coverage)
+                return df, empty_syms, coverage
+            if gen_after == gen_before and sig_after is None:
+                # File could not be re-statted after reading (e.g. unlinked or transient stat
+                # error): return decoded data uncached and enforce memory cache bounds.
+                _trim_memory_cache_locked(memory_budget_bytes())
                 return df, empty_syms, coverage
     assert last_decoded is not None
     return last_decoded

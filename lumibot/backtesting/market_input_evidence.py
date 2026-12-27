@@ -134,19 +134,100 @@ class _SeenRows:
     row is reused, so a reused row is the same row, byte for byte.
     """
 
-    __slots__ = ("rows", "index_dtype", "index", "dtypes", "arrays", "blob", "starts", "ends", "digest", "first_iso", "last_iso")
+    __slots__ = (
+        "rows",
+        "index_dtype",
+        "_index_buf",
+        "index",
+        "dtypes",
+        "_array_bufs",
+        "arrays",
+        "blob",
+        "_starts_buf",
+        "_ends_buf",
+        "starts",
+        "ends",
+        "digest",
+        "first_iso",
+        "last_iso",
+    )
 
     def __init__(self, frame, arrays, blob, starts, ends, digest, first_iso=None, last_iso=None):
-        self.rows = len(frame)
+        n = len(frame)
+        self.rows = n
         self.index_dtype = frame.index.dtype
-        self.index = frame.index.asi8.copy()
+        self._index_buf = frame.index.asi8.copy()
+        self.index = self._index_buf[:n]
         self.dtypes = tuple(array.dtype for array in arrays)
-        self.arrays = [_bits(array).copy() for array in arrays]
+        self._array_bufs = [_bits(array).copy() for array in arrays]
+        self.arrays = [buf[:n] for buf in self._array_bufs]
         # Frame digest after all of these rows, before it closes; a frame that starts with
         # exactly these rows (a growing history) continues it instead of rehashing them.
-        self.blob, self.starts, self.ends, self.digest = blob, starts, ends, digest
+        self.blob = blob
+        self._starts_buf = starts
+        self._ends_buf = ends
+        self.starts = self._starts_buf[:n]
+        self.ends = self._ends_buf[:n]
+        self.digest = digest
         self.first_iso = first_iso
         self.last_iso = last_iso
+
+    def append_rows(self, new_index, new_bit_arrays, added_bytes, new_lengths, digest, *, last_iso=None):
+        """Amortized O(m) append into backing buffers so sliding windows avoid per-tick copies."""
+        m = len(new_index)
+        if m == 0:
+            self.digest = digest
+            if last_iso is not None:
+                self.last_iso = last_iso
+            return
+        old = self.rows
+        new_total = old + m
+        cap = len(self._index_buf)
+        if new_total > cap:
+            new_cap = max(cap * 2, new_total, 64)
+            idx_buf = np.empty(new_cap, dtype=self._index_buf.dtype)
+            idx_buf[:old] = self._index_buf[:old]
+            self._index_buf = idx_buf
+            grown_arrays = []
+            for buf in self._array_bufs:
+                ab = np.empty(new_cap, dtype=buf.dtype)
+                ab[:old] = buf[:old]
+                grown_arrays.append(ab)
+            self._array_bufs = grown_arrays
+            starts_buf = np.empty(new_cap, dtype=np.int64)
+            starts_buf[:old] = self._starts_buf[:old]
+            self._starts_buf = starts_buf
+            ends_buf = np.empty(new_cap, dtype=np.int64)
+            ends_buf[:old] = self._ends_buf[:old]
+            self._ends_buf = ends_buf
+
+        self._index_buf[old:new_total] = new_index
+        for buf, src in zip(self._array_bufs, new_bit_arrays):
+            buf[old:new_total] = src
+
+        offset = len(self.blob) + 1 if self.blob else 0
+        if self.blob:
+            self.blob.append(44)  # b","
+            self.blob.extend(added_bytes)
+        else:
+            self.blob = bytearray(added_bytes)
+
+        if m == 1:
+            self._starts_buf[old] = offset
+            self._ends_buf[old] = offset + int(new_lengths[0])
+        else:
+            new_starts = offset + np.concatenate(([0], np.cumsum(new_lengths[:-1] + 1))).astype(np.int64)
+            self._starts_buf[old:new_total] = new_starts
+            self._ends_buf[old:new_total] = new_starts + new_lengths
+
+        self.rows = new_total
+        self.index = self._index_buf[:new_total]
+        self.arrays = [buf[:new_total] for buf in self._array_bufs]
+        self.starts = self._starts_buf[:new_total]
+        self.ends = self._ends_buf[:new_total]
+        self.digest = digest
+        if last_iso is not None:
+            self.last_iso = last_iso
 
     def row_iso(self, pos):
         """Return the ISO timestamp string for stored row *pos* without boxing a pd.Timestamp."""
@@ -561,19 +642,16 @@ class MarketInputEvidence:
                             # (e.g. multiple self.indicators calls on the same bar): identical rows
                             # and identical observation fingerprint would be an INSERT OR IGNORE no-op.
                             if (
-                                span == (0, len(frame))
-                                and state.rows == len(frame)
-                                and self._last_frame_obs.get((stream, purpose)) == (observed, state)
+                                span[1] == len(frame)
+                                and self._last_frame_obs.get((stream, purpose)) == (observed, state, span)
                             ):
                                 return
-                            replaces = sum(span) >= state.rows and len(frame) >= state.rows
+                            reaches_end = sum(span) == state.rows
+                            replaces = reaches_end and len(frame) >= state.rows
                             # These rows are already in the committed spool; only the digest needs them.
-                            if span == (0, state.rows):
+                            if span == (0, state.rows) and state.digest is not None:
                                 digest = state.digest.copy()
-                                if replaces:
-                                    reused = (state, state.blob, state.starts, state.ends, True, True)
-                                else:
-                                    reused = (state, *state.piece(*span), False, False)
+                                reused = (state, span, True, True)
                             else:
                                 origin, end_off = state.piece_bounds(*span)
                                 digest.update(memoryview(state.blob)[origin:end_off])
@@ -663,10 +741,11 @@ class MarketInputEvidence:
             self._row_count += added_rows
             self._observation_count += inserted
             if stream is not None:
-                self._remember_rows(stream, frame, arrays, reused, new_encoded, open_digest, first_iso=first, last_iso=last)
-                states_for_stream = self._prefix_states.get(stream)
-                if states_for_stream:
-                    self._last_frame_obs[(stream, purpose)] = (observed, states_for_stream[0])
+                remembered = self._remember_rows(
+                    stream, frame, arrays, reused, new_encoded, open_digest, first_iso=first, last_iso=last
+                )
+                if remembered is not None:
+                    self._last_frame_obs[(stream, purpose)] = (observed, remembered[0], remembered[1])
 
     def record_last_price(self, *, asset, quote, exchange, when, value, unavailable_reason=None):
         """Record a literal API return, never a historical bar or a price fetch."""
@@ -766,33 +845,70 @@ class MarketInputEvidence:
         if len(frame) > self.max_prefix_rows:
             if candidates:
                 self._prefix_states[stream] = candidates
-            return
+            return None
         lengths = np.fromiter((len(text) for text in new_encoded), dtype=np.int64, count=len(new_encoded))
         added = ",".join(new_encoded).encode()  # json.dumps output is ASCII: one byte per character
-        if reused is None:
-            blob, starts, ends = bytearray(), np.empty(0, np.int64), np.empty(0, np.int64)
-        elif len(reused) == 4:
-            state, span, replaces, _ = reused
-            blob, starts, ends = state.piece(*span)
-            if replaces:
+        active_state = None
+        active_span = (0, len(frame))
+        if reused is not None:
+            state, span, replaces, grew_from_zero = reused
+            k, n = span
+            m = len(new_encoded)
+            reaches_end = k + n == state.rows
+            # Amortized in-place append: when a sliding or growing window reaches the end of an
+            # existing state, append only the new tail rows without slicing/copying the full buffer
+            # on every tick. Compact once the dropped prefix exceeds ~2x window size.
+            max_retained = min(self.max_prefix_rows, max(4096, len(frame) * 3))
+            if reaches_end and state.rows + m <= max_retained:
+                if m > 0:
+                    state.append_rows(
+                        frame.index.asi8[n:],
+                        [_bits(a)[n:] for a in arrays],
+                        added,
+                        lengths,
+                        open_digest if grew_from_zero else None,
+                        last_iso=last_iso,
+                    )
                 candidates = [entry for entry in candidates if entry is not state]
-        else:
-            state, blob, starts, ends, replaces, in_place_blob = reused
-            if not in_place_blob:
-                blob = bytearray(blob)
-            if replaces:  # the new entry is at least as long and continues past the old one
+                candidates.insert(0, state)
+                active_state = state
+                active_span = (k, len(frame))
+            elif m == 0:
+                # Exact sub-slice already stored inside `state`; no need to duplicate or rewrite it.
                 candidates = [entry for entry in candidates if entry is not state]
-        if added:
-            offset = len(blob) + 1 if blob else 0
-            if blob:
-                blob.append(44)  # b","
-                blob.extend(added)
+                candidates.insert(0, state)
+                active_state = state
+                active_span = (k, len(frame))
             else:
-                blob = bytearray(added)
-            new_starts = offset + np.concatenate(([0], np.cumsum(lengths[:-1] + 1))).astype(np.int64)
-            starts = np.concatenate((starts, new_starts))
-            ends = np.concatenate((ends, new_starts + lengths))
-        candidates.insert(0, _SeenRows(frame, arrays, blob, starts, ends, open_digest, first_iso=first_iso, last_iso=last_iso))
+                blob, starts, ends = state.piece(*span)
+                if replaces or reaches_end:
+                    candidates = [entry for entry in candidates if entry is not state]
+                if added:
+                    offset = len(blob) + 1 if blob else 0
+                    if blob:
+                        blob.append(44)  # b","
+                        blob.extend(added)
+                    else:
+                        blob = bytearray(added)
+                    new_starts = offset + np.concatenate(([0], np.cumsum(lengths[:-1] + 1))).astype(np.int64)
+                    starts = np.concatenate((starts, new_starts))
+                    ends = np.concatenate((ends, new_starts + lengths))
+                active_state = _SeenRows(
+                    frame, arrays, blob, starts, ends, open_digest, first_iso=first_iso, last_iso=last_iso
+                )
+                candidates.insert(0, active_state)
+        else:
+            blob = bytearray(added) if added else bytearray()
+            if added:
+                starts = np.concatenate(([0], np.cumsum(lengths[:-1] + 1))).astype(np.int64)
+                ends = starts + lengths
+            else:
+                starts = np.empty(0, np.int64)
+                ends = np.empty(0, np.int64)
+            active_state = _SeenRows(
+                frame, arrays, blob, starts, ends, open_digest, first_iso=first_iso, last_iso=last_iso
+            )
+            candidates.insert(0, active_state)
         states = self._prefix_states
         states[stream] = candidates[: self.max_prefix_states_per_stream]
         total = sum(state.rows for entries in states.values() for state in entries)
@@ -801,6 +917,7 @@ class MarketInputEvidence:
             total -= sum(state.rows for state in dropped)
             for obs_key in [k for k in self._last_frame_obs if k[0] == dropped_stream]:
                 self._last_frame_obs.pop(obs_key, None)
+        return (active_state, active_span) if active_state is not None else None
 
 
 @contextmanager

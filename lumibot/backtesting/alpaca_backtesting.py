@@ -1183,6 +1183,8 @@ class AlpacaBacktesting(DataSourceBacktesting):
             return TimeFrame(hours, TimeFrameUnit.Hour)
         return TimeFrame(minutes, TimeFrameUnit.Minute)
 
+    _TRADING_TIMES_CACHE: dict[tuple, pd.DatetimeIndex] = {}
+
     @staticmethod
     def _get_trading_times_for_timestep(pcal: pd.DataFrame, timestep: str) -> pd.DatetimeIndex:
         if timestep in ("day", "minute"):
@@ -1191,6 +1193,23 @@ class AlpacaBacktesting(DataSourceBacktesting):
         delta, unit = DataSourceBacktesting.convert_timestep_str_to_timedelta(timestep)
         if unit == "day":
             return get_trading_times(pcal=pcal, timestep="day")
+
+        cache_key = None
+        try:
+            opens_col = pcal["market_open"]
+            closes_col = pcal["market_close"]
+            cache_key = (
+                timestep,
+                str(opens_col.dt.tz),
+                str(closes_col.dt.tz),
+                opens_col.astype("int64").to_numpy().tobytes(),
+                closes_col.astype("int64").to_numpy().tobytes(),
+            )
+            cached = AlpacaBacktesting._TRADING_TIMES_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+        except Exception:
+            cache_key = None
 
         interval = pd.Timedelta(seconds=max(int(delta.total_seconds()), 60))
         trading_times = []
@@ -1202,7 +1221,13 @@ class AlpacaBacktesting(DataSourceBacktesting):
             times = times[times <= end] if is_24_7 else times[times < end]
             trading_times.extend(times)
 
-        return pd.DatetimeIndex(trading_times)
+        result = pd.DatetimeIndex(trading_times)
+        if cache_key is not None:
+            cache = AlpacaBacktesting._TRADING_TIMES_CACHE
+            if len(cache) >= 64:
+                cache.pop(next(iter(cache)))
+            cache[cache_key] = result
+        return result
 
     @staticmethod
     def _resample_ohlcv_dataframe(df: pd.DataFrame, resample_rule: str) -> pd.DataFrame:

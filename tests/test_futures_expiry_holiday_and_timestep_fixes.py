@@ -388,6 +388,69 @@ def test_futures_settlement_refreshes_roll_bounded_ibkr_history_before_settling(
         assert price_on_expiry == pytest.approx(21_500.0)
 
 
+def test_futures_settlement_sparse_24h_overnight_gap_keeps_completed_expiry_print():
+    """Overnight 24h gaps between sparse minute observations must NOT be inferred as 24h bars
+    (matching Data._intraday_bar_state session-gap exclusion).
+    """
+    dated = Asset("MNQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 9, 18), multiplier=2)
+    bars_df = _minute_frame([
+        (NY.localize(datetime(2026, 9, 17, 9, 29)), 20_480.0),
+        (NY.localize(datetime(2026, 9, 18, 9, 29)), 20_500.0),
+    ])
+    ds = _MinimalDataSource(
+        now=NY.localize(datetime(2026, 9, 18, 17, 0)),
+        prices={},
+        data_store={(dated, Asset("USD", "forex"), "minute"): Data(dated, bars_df, timestep="minute")},
+        source="PANDAS",
+    )
+    broker = BacktestingBroker(data_source=ds)
+    strategy = _make_stub_strategy(broker)
+    pos = Position(strategy.name, dated, Decimal("2"), avg_fill_price=20_000.0)
+    price = broker._get_futures_settlement_price(dated, pos, strategy)
+    assert price == pytest.approx(20_500.0)
+
+
+def test_ibkr_failed_post_roll_refresh_keeps_endpoint_and_does_not_return_stale_pre_roll_price():
+    """If post-roll refresh fails or returns empty, IBKR get_last_price/get_quote/history must
+    preserve `_prefetch_end_by_series` and return None instead of serving the stale pre-roll close.
+    """
+    from unittest.mock import patch
+    from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
+    from lumibot.tools import futures_roll
+
+    start = NY.localize(datetime(2025, 1, 2, 9, 30))
+    end = NY.localize(datetime(2025, 4, 1, 16, 0))
+    dated = Asset("NQ", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21), multiplier=20)
+    roll_dt = futures_roll.contract_roll_date("NQ", date(2025, 3, 21))
+    assert roll_dt is not None
+
+    fail_post_roll = {"enabled": False}
+
+    def fake_get_price_data(*, start_dt, end_dt, **_kw):
+        if fail_post_roll["enabled"]:
+            return pd.DataFrame()
+        s = pd.Timestamp(start_dt).tz_convert("America/New_York").floor("min")
+        e = pd.Timestamp(end_dt).tz_convert("America/New_York").floor("min")
+        idx = pd.date_range(s, e, freq="1min")
+        return pd.DataFrame(
+            {"open": 20_100.0, "high": 20_105.0, "low": 20_095.0, "close": 20_100.0, "volume": 100},
+            index=idx,
+        )
+
+    ds = InteractiveBrokersRESTBacktesting(datetime_start=start, datetime_end=end, exchange="CME")
+    with patch("lumibot.tools.ibkr_helper.get_price_data", side_effect=fake_get_price_data):
+        ds._update_datetime(NY.localize(datetime(2025, 2, 10, 10, 0)))
+        assert ds.get_historical_prices(dated, 1, "minute") is not None
+        assert len(ds._prefetch_end_by_series) == 1
+
+        fail_post_roll["enabled"] = True
+        ds._update_datetime(NY.localize(datetime(2025, 3, 21, 15, 0)))
+        assert ds.get_last_price(dated) is None
+        assert ds.get_quote(dated).price is None
+        assert ds.get_historical_prices(dated, 1, "minute") is None
+        assert len(ds._prefetch_end_by_series) == 1
+
+
 def test_end_to_end_us_futures_backtest_settles_dated_future_across_expiry_without_missing_valuation(
     disable_datasource_override,
 ):

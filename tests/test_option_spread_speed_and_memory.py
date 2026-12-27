@@ -608,13 +608,15 @@ def test_alpaca_csv_cached_expired_options_are_tracked_and_evicted(monkeypatch, 
     monkeypatch.setattr(source, "_load_ohlcv_into_data_store", fake_csv_load)
     source.prefetch_option_bars(opts, quote, "minute", until=source._datetime)
     assert client.requests == []
-    assert len(source._option_expirations) == 30
+    tracked_keys = list(source._option_expirations.keys())
+    assert len(tracked_keys) == 30
+    assert all(k in source._data_store for k in tracked_keys)
 
     # Advance past expiry + 5d grace -> eviction drops all 30 CSV-loaded expired frames.
     source._datetime = _NY_TZ.localize(datetime(2025, 2, 25, 10, 0))
     source._evict_expired_options()
     assert len(source._option_expirations) == 0
-    assert all(k not in source._data_store for k in list(source._data_store) if "250214" in str(k))
+    assert all(k not in source._data_store for k in tracked_keys)
 
 
 def test_option_bar_bundle_uploader_preserves_order_on_flush_timeout(monkeypatch):

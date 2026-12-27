@@ -2434,13 +2434,27 @@ class BacktestingBroker(Broker):
                 nominal = pd.Timedelta(minutes=max(1, qty))
             # Match Data._intraday_bar_state: multi-minute bars supplied with timestep="minute"
             # (e.g. 5-minute Pandas Data without private adapter metadata) must not be treated
-            # as closed after 1 minute; use the larger of nominal step and modal positive spacing.
+            # as closed after 1 minute; use the larger of nominal step and modal intraday spacing,
+            # excluding overnight/cross-date gaps > 1h so sparse daily prints never look like 24h bars.
             if df is not None and len(df.index) >= 2:
                 try:
-                    diffs = df.index.to_series().diff().dropna()
-                    pos = diffs[(diffs > pd.Timedelta(0)) & (diffs <= pd.Timedelta(hours=24))]
-                    if not pos.empty:
-                        modal = pos.mode().iloc[0]
+                    idx = pd.DatetimeIndex(df.index)
+                    idx_ns = (
+                        idx.as_unit("ns").asi8
+                        if hasattr(idx, "as_unit")
+                        else idx.astype("datetime64[ns, UTC]" if idx.tz is not None else "datetime64[ns]").asi8
+                    )
+                    diffs = np.diff(np.asarray(idx_ns, dtype="int64"))
+                    if idx.tz is not None:
+                        dates = pd.DatetimeIndex(idx_ns, tz="UTC").tz_convert(idx.tz)
+                    else:
+                        dates = pd.DatetimeIndex(idx_ns)
+                    session_dates = dates.normalize().asi8
+                    intraday = (session_dates[1:] == session_dates[:-1]) | (diffs <= 3_600_000_000_000)
+                    positive = diffs[(diffs > 0) & intraday]
+                    if positive.size:
+                        values, counts = np.unique(positive, return_counts=True)
+                        modal = pd.Timedelta(int(values[int(np.argmax(counts))]), unit="ns")
                         if modal > nominal:
                             return modal
                 except Exception:

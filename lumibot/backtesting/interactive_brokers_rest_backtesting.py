@@ -397,11 +397,12 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return None
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        if self._is_past_prefetch_end(minute_key, now):
+        roll_crossed = self._is_past_prefetch_end(minute_key, now)
+        if roll_crossed:
             # A roll-bounded dated future crossed its roll date: do NOT return a stale pre-roll
-            # close from `_data_store`; invalidate and expand through expiration first.
+            # close from `_data_store`; keep `_prefetch_end_by_series[minute_key]` until the
+            # replacement fetch actually returns bars past the roll boundary.
             self._fully_loaded_series.discard(minute_key)
-            self._prefetch_end_by_series.pop(minute_key, None)
             data = None
         else:
             data = self._data_store.get(minute_key)
@@ -430,6 +431,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 pass
 
         data = self._data_store.get(minute_key)
+        if roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, data):
+            return None
         if data is not None:
             try:
                 return data.get_last_price(now)
@@ -694,9 +697,9 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return Quote(asset=base_asset)
 
         minute_key = (base_asset, quote_asset, "minute", self._normalize_exchange_key(effective_exchange))
-        if self._is_past_prefetch_end(minute_key, now):
+        roll_crossed = self._is_past_prefetch_end(minute_key, now)
+        if roll_crossed:
             self._fully_loaded_series.discard(minute_key)
-            self._prefetch_end_by_series.pop(minute_key, None)
             minute_data = None
         else:
             minute_data = self._data_store.get(minute_key)
@@ -715,15 +718,17 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 except Exception:
                     return Quote(asset=base_asset)
             minute_data = self._data_store.get(minute_key)
+            if roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, minute_data):
+                return Quote(asset=base_asset)
             if minute_data is None:
                 return Quote(asset=base_asset)
 
         try:
             ohlcv_bid_ask_dict = minute_data.get_quote(now)
         except Exception:
-            if minute_key in self._fully_loaded_series and self._is_past_prefetch_end(minute_key, now):
+            retry_roll_crossed = self._is_past_prefetch_end(minute_key, now)
+            if minute_key in self._fully_loaded_series and retry_roll_crossed:
                 self._fully_loaded_series.discard(minute_key)
-                self._prefetch_end_by_series.pop(minute_key, None)
             if minute_key not in self._fully_loaded_series and minute_key not in self._empty_prefetch_series:
                 try:
                     self._refresh_window_around_datetime(
@@ -735,6 +740,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                         include_after_hours=True,
                     )
                     minute_data = self._data_store.get(minute_key)
+                    if retry_roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, minute_data):
+                        return Quote(asset=base_asset)
                     if minute_data is not None:
                         ohlcv_bid_ask_dict = minute_data.get_quote(now)
                     else:
@@ -887,6 +894,27 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         except Exception:
             return False
 
+    def _advance_prefetch_end_if_covered(self, series_key: tuple, data: Optional[Data]) -> bool:
+        """Clear a roll-bounded prefetch endpoint only once ``data`` actually extends past it."""
+        old_end = getattr(self, "_prefetch_end_by_series", {}).get(series_key)
+        if old_end is None:
+            return True
+        df = getattr(data, "df", None) if data is not None else None
+        if df is None or df.empty:
+            return False
+        try:
+            max_ts = pd.Timestamp(df.index.max())
+            old_ts = pd.Timestamp(old_end)
+            if max_ts.tzinfo is not None and old_ts.tzinfo is not None:
+                max_ts = max_ts.tz_convert("UTC")
+                old_ts = old_ts.tz_convert("UTC")
+            if max_ts <= old_ts:
+                return False
+        except Exception:
+            return False
+        self._prefetch_end_by_series.pop(series_key, None)
+        return True
+
     def _should_clamp_dated_future_to_roll(self, asset, current_dt: Optional[datetime]) -> bool:
         """Clamp dated future prefetch to roll date when continuous futures are in play or mid-run.
 
@@ -1022,11 +1050,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         fully_loaded_key = (asset_separated, quote_key, dataset_key, exchange_key)
         if fully_loaded_key in self._empty_prefetch_series:
             return None
+        roll_crossed = self._is_past_prefetch_end(fully_loaded_key, effective_horizon_dt)
         if fully_loaded_key in self._fully_loaded_series:
             now = end_dt
-            if self._is_past_prefetch_end(fully_loaded_key, effective_horizon_dt):
+            if roll_crossed:
+                # Keep `_prefetch_end_by_series[fully_loaded_key]` intact until a replacement fetch
+                # proves coverage past the roll boundary (avoids falling through to a stale pre-roll frame).
                 self._fully_loaded_series.discard(fully_loaded_key)
-                self._prefetch_end_by_series.pop(fully_loaded_key, None)
             else:
                 canonical_key, legacy_key = self._build_dataset_keys(asset_separated, quote_asset, dataset_key, effective_exchange)
                 data = self._data_store.get(canonical_key)
@@ -1308,6 +1338,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if data is None and dataset_key == "minute":
             data = self._data_store.get(legacy_key)
         if data is None:
+            return None
+        if roll_crossed and not self._advance_prefetch_end_if_covered(fully_loaded_key, data):
             return None
 
         now = self.get_datetime()

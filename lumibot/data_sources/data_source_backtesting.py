@@ -449,9 +449,12 @@ class DataSourceBacktesting(DataSource, ABC):
         if not self._show_progress_bar and not self.log_backtest_progress_to_file:
             return
 
-        total_seconds = max((self.datetime_end - self.datetime_start).total_seconds(), 1)
-        current_seconds = max((new_datetime - self.datetime_start).total_seconds(), 0)
-        percent = min((current_seconds / total_seconds) * 100, 100)
+        raw_total_seconds = (self.datetime_end - self.datetime_start).total_seconds()
+        if raw_total_seconds <= 0:
+            percent = 100.0 if new_datetime >= self.datetime_end else 0.0
+        else:
+            current_seconds = max((new_datetime - self.datetime_start).total_seconds(), 0)
+            percent = min((current_seconds / raw_total_seconds) * 100, 100)
         now_wall = dt.datetime.now()
         eta_override = None
 

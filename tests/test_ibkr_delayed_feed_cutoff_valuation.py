@@ -889,17 +889,34 @@ def test_datasource_backtesting_flooring_preserves_short_subminute_window_and_ne
     assert src_short.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 10, 0, 45))
     assert src_short.datetime_end > src_short.datetime_start
 
-    # Sub-1-minute window: never invert datetime_end < datetime_start.
+    # Sub-1-minute window: never invert datetime_end < datetime_start, and direct clock updates
+    # with progress reporting enabled must not raise ZeroDivisionError.
     tiny_start = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 30))
     tiny_end = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 45))
     src_tiny = RoutedBacktestingPandas(
         datetime_start=tiny_start,
         datetime_end=tiny_end,
-        show_progress_bar=False,
+        show_progress_bar=True,
         log_backtest_progress_to_file=False,
     )
     assert src_tiny.datetime_end == tiny_start
     assert src_tiny.datetime_end >= src_tiny.datetime_start
+    src_tiny._update_datetime(tiny_start)
+
+    # Also verify print_progress_bar directly on collapsed datetime and numeric ranges.
+    import io
+
+    from lumibot.tools.helpers import print_progress_bar
+
+    buf = io.StringIO()
+    print_progress_bar(tiny_start, tiny_start, tiny_start, dt.datetime.now(), file=buf)
+    assert "100.00%" in buf.getvalue()
+    buf_before = io.StringIO()
+    print_progress_bar(tiny_start - timedelta(seconds=5), tiny_start, tiny_start, dt.datetime.now(), file=buf_before)
+    assert "0.00%" in buf_before.getvalue()
+    buf_num = io.StringIO()
+    print_progress_bar(5, 5, 5, dt.datetime.now(), file=buf_num)
+    assert "100.00%" in buf_num.getvalue()
 
     # Multi-minute window with sub-minute residue still floors cleanly to the completed minute.
     normal_start = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 0))

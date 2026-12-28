@@ -257,6 +257,50 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             "do not exist yet.", end, self.datetime_end, ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY,
         )
 
+    @staticmethod
+    def _min_utc_datetime(first: Optional[datetime], second: Optional[datetime]) -> Optional[datetime]:
+        if first is None:
+            return second
+        if second is None:
+            return first
+        try:
+            return first if ibkr_helper._to_utc(first) <= ibkr_helper._to_utc(second) else second
+        except Exception:
+            return first
+
+    def _delayed_prefetch_base_end(
+        self,
+        asset: Optional[Asset],
+        dataset_key: str,
+        fallback_end: Optional[datetime],
+    ) -> Optional[datetime]:
+        """Return the fixed delayed-feed safe endpoint for eligible intraday prefetches."""
+        if fallback_end is None:
+            return None
+        if getattr(self, "feed_cutoff_end", None) is None:
+            return fallback_end
+        fixed_safe = getattr(self, "_feed_safe_end", None)
+        if fixed_safe is None:
+            return fallback_end
+        if asset is not None and not ibkr_helper.history_feed_is_delayed(
+            getattr(asset, "asset_type", ""), dataset_key
+        ):
+            return fallback_end
+        try:
+            _, seconds, component = ibkr_helper._timestep_to_ibkr_bar(str(dataset_key or "minute"))
+        except Exception:
+            return fallback_end
+        if str(component).endswith("day") or seconds >= 86400:
+            return fallback_end
+        try:
+            fixed_utc = ibkr_helper._to_utc(fixed_safe)
+            start = getattr(self, "datetime_start", None)
+            if start is not None and fixed_utc <= ibkr_helper._to_utc(start):
+                return fallback_end
+        except Exception:
+            return fallback_end
+        return fixed_utc.astimezone(fallback_end.tzinfo) if fallback_end.tzinfo else fixed_utc
+
     def _clamp_end_to_delayed_tail(
         self,
         df: Optional[pd.DataFrame],
@@ -264,6 +308,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         *,
         asset: Optional[Asset] = None,
         requested_end: Optional[datetime] = None,
+        contract_bound: Optional[datetime] = None,
     ) -> bool:
         """Clamp ``datetime_end`` down to the latest published bar at the live delayed-feed edge."""
         if getattr(self, "feed_cutoff_end", None) is None:
@@ -284,7 +329,18 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if str(component).endswith("day") or seconds >= 86400:
             return False
         bar_step = timedelta(seconds=max(int(seconds), 60))
-        if requested_end is not None:
+        fixed_ref = getattr(self, "_feed_safe_end", None)
+        if fixed_ref is None:
+            fixed_ref = ibkr_helper._to_utc(self.feed_cutoff_end)
+        else:
+            fixed_ref = ibkr_helper._to_utc(fixed_ref)
+        if contract_bound is not None:
+            try:
+                if ibkr_helper._to_utc(contract_bound) < fixed_ref:
+                    return False
+            except Exception:
+                pass
+        elif requested_end is not None:
             try:
                 if ibkr_helper._to_utc(requested_end) < ibkr_helper._to_utc(end):
                     return False
@@ -300,11 +356,6 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return False
         if last_bar_utc >= end_utc:
             return False
-        fixed_ref = getattr(self, "_feed_safe_end", None)
-        if fixed_ref is None:
-            fixed_ref = ibkr_helper._to_utc(self.feed_cutoff_end)
-        else:
-            fixed_ref = ibkr_helper._to_utc(fixed_ref)
         tolerance = max(timedelta(minutes=10), bar_step * 2)
         if (fixed_ref - last_bar_utc) > tolerance:
             return False
@@ -412,14 +463,29 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             start_dt = max(self.datetime_start, dt - timedelta(days=7))
         except Exception:
             start_dt = dt - timedelta(days=7)
+        base_end = self._delayed_prefetch_base_end(asset, dataset_key, self.datetime_end)
         try:
-            end_dt = min(self.datetime_end, dt + timedelta(days=1))
+            end_dt = min(base_end, dt + timedelta(days=1))
         except Exception:
             end_dt = dt + timedelta(days=1)
         use_roll_bound = self._should_clamp_dated_future_to_roll(asset, dt)
+        contract_bound = self._explicit_future_contract_bound(
+            asset,
+            end_dt.tzinfo or LUMIBOT_DEFAULT_PYTZ,
+            current_dt=dt,
+            use_roll_bound=use_roll_bound,
+        )
         end_dt = self._explicit_future_history_end(asset, end_dt, current_dt=dt, use_roll_bound=use_roll_bound)
         if start_dt >= end_dt:
             end_dt = dt
+        effective_bound = contract_bound
+        if base_end is not None:
+            try:
+                if ibkr_helper._to_utc(end_dt) < ibkr_helper._to_utc(base_end):
+                    if effective_bound is None or ibkr_helper._to_utc(end_dt) < ibkr_helper._to_utc(effective_bound):
+                        effective_bound = end_dt
+            except Exception:
+                pass
         self._update_pandas_data(
             asset,
             quote,
@@ -432,7 +498,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         canonical_key, _ = self._build_dataset_keys(asset, quote, dataset_key, exchange)
         data = self._data_store.get(canonical_key)
         df = getattr(data, "df", None) if data is not None else None
-        self._clamp_end_to_delayed_tail(df, dataset_key, asset=asset, requested_end=end_dt)
+        self._clamp_end_to_delayed_tail(df, dataset_key, asset=asset, contract_bound=effective_bound)
         if ibkr_helper.frame_covers_requested_window(
             df,
             asset=asset,
@@ -1148,6 +1214,46 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return False
 
     @staticmethod
+    def _explicit_future_contract_bound(
+        asset,
+        tz,
+        *,
+        current_dt: Optional[datetime] = None,
+        use_roll_bound: bool = True,
+    ) -> Optional[datetime]:
+        """Return the uncapped expiry or roll bound for a dated futures contract, or ``None``."""
+        if InteractiveBrokersRESTBacktesting._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
+            return None
+        expiration = getattr(asset, "expiration", None)
+        if expiration is None:
+            return None
+        if isinstance(expiration, datetime):
+            expiration = expiration.date()
+        tz = tz or LUMIBOT_DEFAULT_PYTZ
+        last_day_end = datetime.combine(expiration + timedelta(days=1), datetime.min.time())
+        last_day_end = tz.localize(last_day_end) if hasattr(tz, "localize") else last_day_end.replace(tzinfo=tz)
+        bound = last_day_end
+        if use_roll_bound and current_dt is not None:
+            from lumibot.tools import futures_roll
+
+            roll_dt = futures_roll.contract_roll_date(getattr(asset, "symbol", ""), expiration)
+            if roll_dt is not None:
+                try:
+                    cur_ts = pd.Timestamp(current_dt)
+                    roll_ts = pd.Timestamp(roll_dt)
+                    if cur_ts.tzinfo is not None and roll_ts.tzinfo is not None:
+                        cur_utc = cur_ts.tz_convert("UTC")
+                        roll_utc = roll_ts.tz_convert("UTC")
+                    else:
+                        cur_utc, roll_utc = cur_ts, roll_ts
+                    if cur_utc < roll_utc:
+                        roll_bound = roll_dt.astimezone(tz) if (roll_dt.tzinfo is not None and tz is not None) else roll_dt
+                        bound = min(bound, roll_bound)
+                except Exception:
+                    pass
+        return bound
+
+    @staticmethod
     def _explicit_future_history_end(
         asset,
         end_dt: datetime,
@@ -1168,36 +1274,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         the roll date on that same dated contract, ``current_dt >= roll_end`` automatically
         expands the bound to ``expiration + 1 day``.
         """
-        if InteractiveBrokersRESTBacktesting._normalize_asset_type(getattr(asset, "asset_type", "")) != "future":
-            return end_dt
-        expiration = getattr(asset, "expiration", None)
-        if expiration is None:
-            return end_dt
-        if isinstance(expiration, datetime):
-            expiration = expiration.date()
-        tz = end_dt.tzinfo or LUMIBOT_DEFAULT_PYTZ
-        last_day_end = datetime.combine(expiration + timedelta(days=1), datetime.min.time())
-        last_day_end = tz.localize(last_day_end) if hasattr(tz, "localize") else last_day_end.replace(tzinfo=tz)
-        clamped = min(end_dt, last_day_end)
-        if use_roll_bound and current_dt is not None:
-            from lumibot.tools import futures_roll
-
-            roll_dt = futures_roll.contract_roll_date(getattr(asset, "symbol", ""), expiration)
-            if roll_dt is not None:
-                try:
-                    cur_ts = pd.Timestamp(current_dt)
-                    roll_ts = pd.Timestamp(roll_dt)
-                    if cur_ts.tzinfo is not None and roll_ts.tzinfo is not None:
-                        cur_utc = cur_ts.tz_convert("UTC")
-                        roll_utc = roll_ts.tz_convert("UTC")
-                    else:
-                        cur_utc, roll_utc = cur_ts, roll_ts
-                    if cur_utc < roll_utc:
-                        roll_bound = roll_dt.astimezone(tz) if (roll_dt.tzinfo is not None and tz is not None) else roll_dt
-                        clamped = min(clamped, roll_bound)
-                except Exception:
-                    pass
-        return clamped
+        bound = InteractiveBrokersRESTBacktesting._explicit_future_contract_bound(
+            asset,
+            end_dt.tzinfo or LUMIBOT_DEFAULT_PYTZ,
+            current_dt=current_dt,
+            use_roll_bound=use_roll_bound,
+        )
+        return min(end_dt, bound) if bound is not None else end_dt
 
     def _pull_source_symbol_bars(
         self,
@@ -1373,12 +1456,26 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                 if ts_unit in {"minute", "hour"}:
                     coverage_start = min(counted_start, prev_open or (anchor - timedelta(days=1)))
                 use_roll_bound = self._should_clamp_dated_future_to_roll(asset_separated, end_dt)
-                prefetch_end = self._explicit_future_history_end(
+                base_end = self._delayed_prefetch_base_end(asset_separated, dataset_key, self.datetime_end)
+                contract_bound = self._explicit_future_contract_bound(
                     asset_separated,
-                    self.datetime_end,
+                    base_end.tzinfo or LUMIBOT_DEFAULT_PYTZ if base_end is not None else LUMIBOT_DEFAULT_PYTZ,
                     current_dt=effective_horizon_dt,
                     use_roll_bound=use_roll_bound,
                 )
+                prefetch_end = self._explicit_future_history_end(
+                    asset_separated,
+                    base_end,
+                    current_dt=effective_horizon_dt,
+                    use_roll_bound=use_roll_bound,
+                )
+                if base_end is not None and prefetch_end is not None:
+                    try:
+                        if ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(base_end):
+                            if contract_bound is None or ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(contract_bound):
+                                contract_bound = prefetch_end
+                    except Exception:
+                        pass
                 self._update_pandas_data(
                     asset_separated,
                     quote_asset,
@@ -1402,16 +1499,16 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     if is_roll_wrapper_asset:
                         self._empty_prefetch_series.add(key)
                 else:
-                    if self._clamp_end_to_delayed_tail(
-                        df_prefetched, dataset_key, asset=asset_separated, requested_end=prefetch_end
-                    ):
-                        prefetch_end = self.datetime_end
+                    self._clamp_end_to_delayed_tail(
+                        df_prefetched, dataset_key, asset=asset_separated, contract_bound=contract_bound
+                    )
+                    coverage_end = self._min_utc_datetime(prefetch_end, self.datetime_end)
                     if ibkr_helper.frame_covers_requested_window(
                         df_prefetched,
                         asset=asset_separated,
                         timestep=dataset_key,
                         start_dt=coverage_start,
-                        end_dt=prefetch_end,
+                        end_dt=coverage_end,
                     ):
                         self._fully_loaded_series.add(key)
                         self._prefetch_start_by_series[key] = prefetch_start
@@ -1432,7 +1529,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             # the endpoint fixed to the simulation, never the wall clock.
             # The buffer supplies completed bars across weekends/holidays.
             prefetch_start = min(start_dt, self.datetime_start) - timedelta(days=5)
-            prefetch_end = self.datetime_end
+            prefetch_end = self._delayed_prefetch_base_end(asset_separated, dataset_key, self.datetime_end)
             self._update_pandas_data(
                 asset_separated, quote_asset, dataset_key,
                 start_dt=prefetch_start, end_dt=prefetch_end,
@@ -1440,13 +1537,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             )
             data_prefetched = self._data_store.get(fully_loaded_key)
             df_prefetched = getattr(data_prefetched, "df", None) if data_prefetched is not None else None
-            if self._clamp_end_to_delayed_tail(
-                df_prefetched, dataset_key, asset=asset_separated, requested_end=prefetch_end
-            ):
-                prefetch_end = self.datetime_end
+            self._clamp_end_to_delayed_tail(
+                df_prefetched, dataset_key, asset=asset_separated
+            )
+            coverage_end = self._min_utc_datetime(prefetch_end, self.datetime_end)
             if ibkr_helper.frame_covers_requested_window(
                 df_prefetched, asset=asset_separated,
-                timestep=dataset_key, start_dt=self.datetime_start, end_dt=prefetch_end,
+                timestep=dataset_key, start_dt=self.datetime_start, end_dt=coverage_end,
             ):
                 self._fully_loaded_series.add(fully_loaded_key)
                 self._prefetch_start_by_series[fully_loaded_key] = prefetch_start

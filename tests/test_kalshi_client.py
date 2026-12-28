@@ -628,3 +628,31 @@ def test_kalshi_backtesting_empty_read_override_keeps_production_defaults(monkey
         assert ds.kalshi_data._client.read_base_url == KalshiClient.PRODUCTION_READ_URL
     finally:
         ds.kalshi_data._client.close()
+
+
+def test_authenticated_request_disables_redirects_on_injected_client(key):
+    """CodeRabbit Security (CWE-319): injected redirect-following clients must not follow HTTPS->HTTP redirects."""
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, str(request.url), request.headers.get("KALSHI-ACCESS-KEY")))
+        if request.url.scheme == "https":
+            return httpx.Response(307, headers={"location": "http://other.example/trade-api/v2/portfolio/balance"})
+        return httpx.Response(200, json={"balance": 0})
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as http:
+        with KalshiClient(
+            {
+                "BASE_URL": "https://external-api.kalshi.com",
+                "READ_BASE_URL": "https://external-api-read.kalshi.com",
+                "API_KEY_ID": "unit-key",
+                "PRIVATE_KEY": pem(key),
+            },
+            http_client=http,
+        ) as client:
+            with pytest.raises(KalshiAPIError) as exc_info:
+                client.request("GET", "/portfolio/balance", authenticated=True)
+
+    assert exc_info.value.status_code == 307
+    assert len(calls) == 1
+    assert calls[0][1].startswith("https://external-api-read.kalshi.com/")

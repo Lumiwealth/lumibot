@@ -513,6 +513,51 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             "do not exist yet.", end, router.datetime_end, ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY,
         )
 
+    @staticmethod
+    def _min_utc_datetime(first: datetime | None, second: datetime | None) -> datetime | None:
+        if first is None:
+            return second
+        if second is None:
+            return first
+        try:
+            return first if ibkr_helper._to_utc(first) <= ibkr_helper._to_utc(second) else second
+        except Exception:
+            return first
+
+    def _delayed_prefetch_base_end(
+        self,
+        asset: Asset | None,
+        dataset_key: str,
+        fallback_end: datetime | None,
+    ) -> datetime | None:
+        """Return the fixed delayed-feed safe endpoint for eligible intraday prefetches."""
+        if fallback_end is None:
+            return None
+        router = self._router
+        if getattr(router, "feed_cutoff_end", None) is None:
+            return fallback_end
+        fixed_safe = getattr(router, "_feed_safe_end", None)
+        if fixed_safe is None:
+            return fallback_end
+        if asset is not None and not ibkr_helper.history_feed_is_delayed(
+            getattr(asset, "asset_type", ""), dataset_key
+        ):
+            return fallback_end
+        try:
+            _, seconds, component = ibkr_helper._timestep_to_ibkr_bar(str(dataset_key or "minute"))
+        except Exception:
+            return fallback_end
+        if str(component).endswith("day") or seconds >= 86400:
+            return fallback_end
+        try:
+            fixed_utc = ibkr_helper._to_utc(fixed_safe)
+            start = getattr(router, "datetime_start", None)
+            if start is not None and fixed_utc <= ibkr_helper._to_utc(start):
+                return fallback_end
+        except Exception:
+            return fallback_end
+        return fixed_utc.astimezone(fallback_end.tzinfo) if fallback_end.tzinfo else fixed_utc
+
     def _clamp_end_to_delayed_tail(
         self,
         df: pd.DataFrame | None,
@@ -520,11 +565,12 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         *,
         asset: Asset | None = None,
         requested_end: datetime | None = None,
+        contract_bound: datetime | None = None,
     ) -> bool:
         """Clamp ``router.datetime_end`` to the latest published bar at the live delayed-feed edge.
 
         Only applies when ``feed_cutoff_end`` is set and the fetched frame ends within a narrow
-        tail tolerance (``max(10 min, 2 * bar_step)``) of ``router.datetime_end``. Larger gaps
+        tail tolerance (``max(10 min, 2 * bar_step)``) of the fixed feed safe endpoint. Larger gaps
         are left untouched so genuine historical outages still fail loudly.
         """
         router = self._router
@@ -546,7 +592,19 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         if str(component).endswith("day") or seconds >= 86400:
             return False
         bar_step = timedelta(seconds=max(int(seconds), 60))
-        if requested_end is not None:
+        fixed_ref = getattr(router, "_feed_safe_end", None)
+        if fixed_ref is None:
+            fixed_ref = ibkr_helper._to_utc(router.feed_cutoff_end)
+        else:
+            fixed_ref = ibkr_helper._to_utc(fixed_ref)
+        if contract_bound is not None:
+            try:
+                if ibkr_helper._to_utc(contract_bound) < fixed_ref:
+                    # Expiry- or roll-bounded contracts intentionally end before the fixed feed endpoint.
+                    return False
+            except Exception:
+                pass
+        elif requested_end is not None:
             try:
                 if ibkr_helper._to_utc(requested_end) < ibkr_helper._to_utc(end):
                     # Expiry- or roll-bounded prefetches intentionally end before router.datetime_end.
@@ -563,11 +621,6 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             return False
         if last_bar_utc >= end_utc:
             return False
-        fixed_ref = getattr(router, "_feed_safe_end", None)
-        if fixed_ref is None:
-            fixed_ref = ibkr_helper._to_utc(router.feed_cutoff_end)
-        else:
-            fixed_ref = ibkr_helper._to_utc(fixed_ref)
         tolerance = max(timedelta(minutes=10), bar_step * 2)
         if (fixed_ref - last_bar_utc) > tolerance:
             return False
@@ -795,7 +848,9 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 prefetch_start = min(start_datetime, self._router.datetime_start) - timedelta(days=5)
             except Exception:
                 prefetch_start = start_datetime
-            prefetch_end = self._router.datetime_end or end_dt
+            prefetch_end = self._delayed_prefetch_base_end(
+                fetch_asset, dataset_key, self._router.datetime_end or end_dt
+            )
             df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
@@ -808,16 +863,16 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if df is None or df.empty:
                 self._empty_prefetch_series.add(canonical_key)
                 return None
-            if self._clamp_end_to_delayed_tail(
-                df, dataset_key, asset=fetch_asset, requested_end=prefetch_end
-            ):
-                prefetch_end = self._router.datetime_end
+            self._clamp_end_to_delayed_tail(
+                df, dataset_key, asset=fetch_asset
+            )
+            coverage_end = self._min_utc_datetime(prefetch_end, self._router.datetime_end)
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=fetch_asset,
                 timestep=dataset_key,
                 start_dt=prefetch_start,
-                end_dt=prefetch_end,
+                end_dt=coverage_end,
             ):
                 self._fully_loaded_series.add(canonical_key)
         elif asset_type in {"future", "cont_future"} and unit in {"minute", "hour", "day"} and canonical_key not in self._fully_loaded_series:
@@ -887,8 +942,23 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             # History pages backward from the requested end. A dated contract has no bars
             # after its expiration, so a request ending at the run end loaded nothing and
             # orders on that contract stayed pending. End at the contract's last trading day.
+            base_end = self._delayed_prefetch_base_end(
+                fetch_asset, dataset_key, self._router.datetime_end or end_dt
+            )
+            contract_bound = InteractiveBrokersRESTBacktesting._explicit_future_contract_bound(
+                fetch_asset,
+                base_end.tzinfo if base_end is not None else None,
+            )
             prefetch_end = InteractiveBrokersRESTBacktesting._explicit_future_history_end(
-                fetch_asset, self._router.datetime_end or end_dt)
+                fetch_asset, base_end
+            )
+            if base_end is not None and prefetch_end is not None:
+                try:
+                    if ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(base_end):
+                        if contract_bound is None or ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(contract_bound):
+                            contract_bound = prefetch_end
+                except Exception:
+                    pass
             df = self._get_price_data(
                 asset=fetch_asset,
                 quote=fetch_quote_asset,
@@ -901,16 +971,16 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if df is None or df.empty:
                 self._empty_prefetch_series.add(canonical_key)
                 return None
-            if self._clamp_end_to_delayed_tail(
-                df, dataset_key, asset=fetch_asset, requested_end=prefetch_end
-            ):
-                prefetch_end = self._router.datetime_end
+            self._clamp_end_to_delayed_tail(
+                df, dataset_key, asset=fetch_asset, contract_bound=contract_bound
+            )
+            coverage_end = self._min_utc_datetime(prefetch_end, self._router.datetime_end)
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=fetch_asset,
                 timestep=dataset_key,
                 start_dt=coverage_start,
-                end_dt=prefetch_end,
+                end_dt=coverage_end,
             ):
                 self._fully_loaded_series.add(canonical_key)
         elif (
@@ -1114,9 +1184,9 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             and ts_unit in {"minute", "hour", "day"}
             and canonical_key not in self._fully_loaded_series
         ):
-            try:
-                from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
+            from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
 
+            try:
                 prev_open = InteractiveBrokersRESTBacktesting._previous_us_futures_session_open(self._router.datetime_start)
             except Exception:
                 prev_open = None
@@ -1129,7 +1199,23 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             except Exception:
                 prefetch_start = start_datetime
 
-            prefetch_end = self._router.datetime_end or end_dt
+            base_end = self._delayed_prefetch_base_end(
+                asset, ts_unit, self._router.datetime_end or end_dt
+            )
+            contract_bound = InteractiveBrokersRESTBacktesting._explicit_future_contract_bound(
+                asset,
+                base_end.tzinfo if base_end is not None else None,
+            )
+            prefetch_end = InteractiveBrokersRESTBacktesting._explicit_future_history_end(
+                asset, base_end
+            )
+            if base_end is not None and prefetch_end is not None:
+                try:
+                    if ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(base_end):
+                        if contract_bound is None or ibkr_helper._to_utc(prefetch_end) < ibkr_helper._to_utc(contract_bound):
+                            contract_bound = prefetch_end
+                except Exception:
+                    pass
 
             df = self._get_price_data(
                 asset=asset,
@@ -1142,16 +1228,16 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             )
             if df is None or df.empty:
                 return None
-            if self._clamp_end_to_delayed_tail(
-                df, ts_unit, asset=asset, requested_end=prefetch_end
-            ):
-                prefetch_end = self._router.datetime_end
+            self._clamp_end_to_delayed_tail(
+                df, ts_unit, asset=asset, contract_bound=contract_bound
+            )
+            coverage_end = self._min_utc_datetime(prefetch_end, self._router.datetime_end)
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=asset,
                 timestep=ts_unit,
                 start_dt=prefetch_start,
-                end_dt=prefetch_end,
+                end_dt=coverage_end,
             ):
                 self._fully_loaded_series.add(canonical_key)
             return df

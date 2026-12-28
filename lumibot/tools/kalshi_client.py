@@ -170,6 +170,7 @@ class KalshiClient:
                     url,
                     json=json,
                     headers=headers,
+                    follow_redirects=False,
                 )
             except httpx.TransportError:
                 if method == "GET" and attempt < 2:

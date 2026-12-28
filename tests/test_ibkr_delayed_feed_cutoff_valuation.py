@@ -705,3 +705,211 @@ def test_future_end_date_next_year_2027_clamps_cleanly_across_datasource_ibkr_an
     assert alpaca.datetime_end.microsecond == 0
     assert alpaca.datetime_end.astimezone(timezone.utc) <= expected_upper
     assert alpaca.datetime_end > alpaca.datetime_start
+
+
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")])
+def test_delayed_tail_prefetch_uses_fixed_safe_end_with_provider_trimming_both_orders(monkeypatch, order):
+    """Fetching 5m stock A (ends 15:40) and 1m stock B (ends 15:39) with provider trimming
+    must yield 15:39:00 ET in BOTH lookup orders for both routed and direct IBKR sources."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    expected_end = NY.localize(dt.datetime(2026, 12, 28, 15, 39, 0))
+    start = NY.localize(dt.datetime(2026, 12, 28, 10, 0))
+
+    bars_a_5m = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 40),
+        freq="5min",
+        open_base=100.0,
+    )
+    bars_b_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 39),
+        freq="1min",
+        open_base=200.0,
+    )
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(
+        ibkr_helper,
+        "get_price_data",
+        _slice_provider(
+            {
+                ("AAA", "5minute"): bars_a_5m,
+                ("BBB", "minute"): bars_b_1m,
+            }
+        ),
+    )
+
+    assets = {
+        "A": (Asset("AAA", asset_type=Asset.AssetType.STOCK), "5minute"),
+        "B": (Asset("BBB", asset_type=Asset.AssetType.STOCK), "minute"),
+    }
+
+    # Routed IBKR path
+    routed = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr"}},
+    )
+    routed.load_data()
+    routed._update_datetime(start)
+    for key in order:
+        asset, ts = assets[key]
+        hist = routed.get_historical_prices(asset, 5, ts)
+        assert hist is not None and len(hist.df) == 5
+    assert routed.datetime_end == expected_end
+
+    # Direct IBKR path
+    direct = InteractiveBrokersRESTBacktesting(
+        datetime_start=start,
+        datetime_end=asof_et,
+        exchange="SMART",
+    )
+    direct._update_datetime(start)
+    for key in order:
+        asset, ts = assets[key]
+        hist = direct.get_historical_prices(asset, 5, ts)
+        assert hist is not None and len(hist.df) == 5
+    assert direct.datetime_end == expected_end
+
+
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")])
+def test_contract_bound_exclusion_independent_of_mutable_run_end_both_orders(monkeypatch, order):
+    """Expiry- and roll-bounded dated futures must remain excluded from tail clamping even after
+    another asset lowers datetime_end below the contract bound, in both lookup orders."""
+    from lumibot.tools import futures_roll
+
+    reset_ibkr_history_health_for_testing()
+
+    # 1) Expiry-bounded dated future across both Routed and Direct IBKR:
+    #    asof = 2026-12-28 00:29:50 ET -> safe_end = 2026-12-28 00:08:00 ET
+    #    Asset A (continuous ES) ends at 23:59 (9m lag <= 10m -> clamps run end to 23:59)
+    #    Dated future B (MES exp 2026-12-27 -> expiry bound 2026-12-28 00:00 < 00:08) ends at 23:58 (10m lag)
+    asof_exp_et = NY.localize(dt.datetime(2026, 12, 28, 0, 29, 50, 123456))
+    asof_exp_utc = asof_exp_et.astimezone(timezone.utc)
+    start_exp = NY.localize(dt.datetime(2026, 12, 27, 20, 0))
+    expected_exp_end = NY.localize(dt.datetime(2026, 12, 27, 23, 59, 0))
+
+    es_cont = Asset("ES", asset_type=Asset.AssetType.CONT_FUTURE)
+    mes_exp = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 12, 27))
+    bars_es = _minute_frame(dt.datetime(2026, 12, 27, 18, 0), dt.datetime(2026, 12, 27, 23, 59), freq="1min")
+    bars_mes_exp = _minute_frame(dt.datetime(2026, 12, 27, 18, 0), dt.datetime(2026, 12, 27, 23, 58), freq="1min")
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_exp_utc)
+    monkeypatch.setattr(
+        ibkr_helper,
+        "get_price_data",
+        _slice_provider(
+            {
+                ("ES", "cont_future", "minute"): bars_es,
+                ("MES", "future", "minute"): bars_mes_exp,
+            }
+        ),
+    )
+
+    exp_assets = {"A": es_cont, "B": mes_exp}
+
+    routed = RoutedBacktestingPandas(
+        datetime_start=start_exp,
+        datetime_end=asof_exp_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    routed.load_data()
+    routed._update_datetime(start_exp)
+    for key in order:
+        routed.get_historical_prices(exp_assets[key], 5, "minute")
+    assert routed.datetime_end == expected_exp_end
+
+    direct_exp = InteractiveBrokersRESTBacktesting(
+        datetime_start=start_exp,
+        datetime_end=asof_exp_et,
+        exchange="CME",
+    )
+    direct_exp._update_datetime(start_exp)
+    for key in order:
+        direct_exp.get_historical_prices(exp_assets[key], 5, "minute")
+    assert direct_exp.datetime_end == expected_exp_end
+
+    # 2) Roll-bounded dated future on Direct IBKR:
+    #    safe_end = 15:42, stock A ends at 15:33, dated future B has roll bound 15:34 and tail 15:32.
+    asof_roll_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_roll_utc = asof_roll_et.astimezone(timezone.utc)
+    start_roll = NY.localize(dt.datetime(2026, 12, 28, 14, 0))
+    expected_roll_end = NY.localize(dt.datetime(2026, 12, 28, 15, 33, 0))
+    roll_dt_et = NY.localize(dt.datetime(2026, 12, 28, 15, 34, 0))
+
+    stock_a = Asset("AAA", asset_type=Asset.AssetType.STOCK)
+    mes_roll = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    bars_a = _minute_frame(dt.datetime(2026, 12, 28, 9, 30), dt.datetime(2026, 12, 28, 15, 33), freq="1min")
+    bars_b = _minute_frame(dt.datetime(2026, 12, 28, 9, 30), dt.datetime(2026, 12, 28, 15, 32), freq="1min")
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_roll_utc)
+    monkeypatch.setattr(futures_roll, "contract_roll_date", lambda _sym, _exp: roll_dt_et)
+    monkeypatch.setattr(
+        ibkr_helper,
+        "get_price_data",
+        _slice_provider(
+            {
+                ("AAA", "stock", "minute"): bars_a,
+                ("MES", "future", "minute"): bars_b,
+            }
+        ),
+    )
+
+    direct_roll = InteractiveBrokersRESTBacktesting(
+        datetime_start=start_roll,
+        datetime_end=asof_roll_et,
+        exchange="CME",
+    )
+    direct_roll.mark_continuous_future_root("MES")
+    direct_roll._update_datetime(start_roll)
+    roll_assets = {"A": stock_a, "B": mes_roll}
+    for key in order:
+        direct_roll.get_historical_prices(roll_assets[key], 5, "minute")
+    assert direct_roll.datetime_end == expected_roll_end
+
+
+def test_datasource_backtesting_flooring_preserves_short_subminute_window_and_never_inverts():
+    """CodeRabbit Minor: short sub-minute runs (e.g. 10:00:30 -> 10:01:45) must not invert bounds."""
+    # Short valid window where flooring would invert (10:01:45 -> 10:00:00 < 10:00:30):
+    # keep the legacy 1-minute subtraction (10:00:45 > 10:00:30).
+    short_start = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 30))
+    short_end = NY.localize(dt.datetime(2026, 12, 28, 10, 1, 45))
+    src_short = RoutedBacktestingPandas(
+        datetime_start=short_start,
+        datetime_end=short_end,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    assert src_short.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 10, 0, 45))
+    assert src_short.datetime_end > src_short.datetime_start
+
+    # Sub-1-minute window: never invert datetime_end < datetime_start.
+    tiny_start = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 30))
+    tiny_end = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 45))
+    src_tiny = RoutedBacktestingPandas(
+        datetime_start=tiny_start,
+        datetime_end=tiny_end,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    assert src_tiny.datetime_end == tiny_start
+    assert src_tiny.datetime_end >= src_tiny.datetime_start
+
+    # Multi-minute window with sub-minute residue still floors cleanly to the completed minute.
+    normal_start = NY.localize(dt.datetime(2026, 12, 28, 10, 0, 0))
+    normal_end = NY.localize(dt.datetime(2026, 12, 28, 10, 15, 45, 500000))
+    src_normal = RoutedBacktestingPandas(
+        datetime_start=normal_start,
+        datetime_end=normal_end,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    assert src_normal.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 10, 14, 0))
+    assert src_normal.datetime_end.second == 0
+    assert src_normal.datetime_end.microsecond == 0

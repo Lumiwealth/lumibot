@@ -21,6 +21,7 @@ class _FakeKalshiClient:
     def __init__(self):
         self.is_demo = True
         self.base_url = "https://external-api.demo.kalshi.co"
+        self.read_base_url = "https://external-api-read.demo.kalshi.co"
         self.api_key_id = "conformance-kalshi-key-id"
         self.calls: list[tuple[str, str, Any]] = []
         self.submit_count = 0

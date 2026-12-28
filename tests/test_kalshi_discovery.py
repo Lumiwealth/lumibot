@@ -87,7 +87,7 @@ def test_query_discovers_native_series_then_pages_markets_with_outcome_assets(ve
         ("SYNTHETIC-EVENT-YES", "prediction_contract", "yes"),
         ("SYNTHETIC-EVENT-YES", "prediction_contract", "no"),
     ]
-    assert all(request.url.host == "external-api.demo.kalshi.co" for request in requests)
+    assert all(request.url.host == "external-api-read.demo.kalshi.co" for request in requests)
     assert all("KALSHI-ACCESS-KEY" not in request.headers for request in requests)
     calls = [request for request in requests if request.url.path.endswith("/markets")]
     assert [request.url.params["series_ticker"] for request in calls] == ["SYNTHETIC", "OLD", "SYNTHETIC"]

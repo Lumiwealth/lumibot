@@ -75,8 +75,14 @@ class KalshiClient:
     WS_PATH = "/trade-api/ws/v2"
     PRODUCTION_URL = "https://external-api.kalshi.com"
     DEMO_URL = "https://external-api.demo.kalshi.co"
+    PRODUCTION_READ_URL = "https://external-api-read.kalshi.com"
+    DEMO_READ_URL = "https://external-api-read.demo.kalshi.co"
     PRODUCTION_WS = "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
     DEMO_WS = "wss://external-api-ws.demo.kalshi.co/trade-api/ws/v2"
+    _LEGACY_READ_HOST_MAP = {
+        "external-api.demo.kalshi.co": "external-api-read.demo.kalshi.co",
+        "external-api.kalshi.com": "external-api-read.kalshi.com",
+    }
 
     def __init__(self, config=None, *, http_client=None, require_auth=False, clock=time.time, sleep=time.sleep):
         config = config or {}
@@ -85,7 +91,20 @@ class KalshiClient:
             return config.get(key, config.get(f"KALSHI_{key}", os.environ.get(f"KALSHI_{key}", default)))
 
         self.is_demo = config_bool(setting("IS_DEMO", True), "KALSHI_IS_DEMO")
-        self.base_url = setting("BASE_URL") or (self.DEMO_URL if self.is_demo else self.PRODUCTION_URL)
+        configured_base_url = setting("BASE_URL")
+        self.base_url = configured_base_url or (self.DEMO_URL if self.is_demo else self.PRODUCTION_URL)
+        configured_read_base_url = setting("READ_BASE_URL")
+        if configured_read_base_url:
+            self.read_base_url = configured_read_base_url
+        elif not configured_base_url:
+            self.read_base_url = self.DEMO_READ_URL if self.is_demo else self.PRODUCTION_READ_URL
+        else:
+            parsed_base = httpx.URL(self.base_url)
+            mapped_read_host = self._LEGACY_READ_HOST_MAP.get((parsed_base.host or "").lower())
+            if mapped_read_host is not None:
+                self.read_base_url = str(parsed_base.copy_with(host=mapped_read_host))
+            else:
+                self.read_base_url = self.base_url
         self.ws_url = setting("WS_URL") or (self.DEMO_WS if self.is_demo else self.PRODUCTION_WS)
         self.api_key_id = setting("API_KEY_ID")
         self._private_key = None
@@ -134,11 +153,14 @@ class KalshiClient:
         method = method.upper()
         if not path.startswith("/") or path.startswith("//") or "?" in path or "://" in path:
             raise ValueError("Kalshi request path must be relative; pass query parameters separately")
-        base = httpx.URL(self.base_url)
+        base_str = self.read_base_url if method == "GET" else self.base_url
+        base = httpx.URL(base_str)
         api_path = base.path.rstrip("/") or self.API_PATH
         url = base.copy_with(path=api_path + path).copy_merge_params(params or {})
         full_path = url.raw_path.decode().split("?", 1)[0]
-        for attempt in range(3):
+        attempt = 0
+        read_host_retried = False
+        while True:
             headers = self.auth_headers(method, full_path) if authenticated else {}
             try:
                 response = self._http.request(
@@ -150,10 +172,12 @@ class KalshiClient:
             except httpx.TransportError:
                 if method == "GET" and attempt < 2:
                     self._sleep(0.25 * 2**attempt)
+                    attempt += 1
                     continue
                 raise KalshiAPIError("Kalshi request failed in transport; order outcome may be unknown") from None
             if response.status_code in (429, 500, 502, 503, 504) and method == "GET" and attempt < 2:
                 self._sleep(0.25 * 2**attempt)
+                attempt += 1
                 continue
             if response.status_code >= 300:
                 error_code = None
@@ -165,6 +189,18 @@ class KalshiClient:
                             error_code = error_body.get("code")
                 except ValueError:
                     pass
+                fallback_host = (
+                    self._LEGACY_READ_HOST_MAP.get((url.host or "").lower())
+                    if method == "GET"
+                    and response.status_code == 410
+                    and error_code == "read_endpoint_moved"
+                    and not read_host_retried
+                    else None
+                )
+                if fallback_host is not None:
+                    read_host_retried = True
+                    url = url.copy_with(scheme="https", host=fallback_host, port=None)
+                    continue
                 raise KalshiAPIError(
                     f"Kalshi {method} request failed (HTTP {response.status_code})",
                     status_code=response.status_code,

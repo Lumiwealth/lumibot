@@ -45,11 +45,19 @@ class KalshiBacktesting(PandasData):
             backtest_config = dict(config or {})
             has_explicit_env = any(
                 key in backtest_config
-                for key in ("IS_DEMO", "KALSHI_IS_DEMO", "BASE_URL", "KALSHI_BASE_URL")
+                for key in (
+                    "IS_DEMO",
+                    "KALSHI_IS_DEMO",
+                    "BASE_URL",
+                    "KALSHI_BASE_URL",
+                    "READ_BASE_URL",
+                    "KALSHI_READ_BASE_URL",
+                )
             )
             if not has_explicit_env:
                 backtest_config["IS_DEMO"] = False
                 backtest_config["BASE_URL"] = KalshiClient.PRODUCTION_URL
+                backtest_config["READ_BASE_URL"] = KalshiClient.PRODUCTION_READ_URL
             backtest_config.setdefault("API_KEY_ID", None)
             backtest_config.setdefault("PRIVATE_KEY", None)
             backtest_config.setdefault("PRIVATE_KEY_PATH", None)

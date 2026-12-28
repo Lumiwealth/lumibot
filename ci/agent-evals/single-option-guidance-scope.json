@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.145",
+  "package_version": "4.6.146",
   "cases": [],
-  "no_cases_reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): backtesting speed/memory optimizations, dated futures expiration settlement, CME early-close holiday bounds, and IBKR short timestep alias fixes; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.146 backtesting delayed-feed cutoff and Kalshi read-endpoint split release (Dec 28 2026): IBKR/Alpaca/DataSourceBacktesting delayed-feed and future-end clamping plus Kalshi REST read-host routing; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

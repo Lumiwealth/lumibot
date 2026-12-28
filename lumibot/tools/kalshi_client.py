@@ -155,6 +155,8 @@ class KalshiClient:
             raise ValueError("Kalshi request path must be relative; pass query parameters separately")
         base_str = self.read_base_url if method == "GET" else self.base_url
         base = httpx.URL(base_str)
+        if authenticated and (base.scheme or "").lower() != "https":
+            raise ValueError("Kalshi authenticated requests require an HTTPS URL")
         api_path = base.path.rstrip("/") or self.API_PATH
         url = base.copy_with(path=api_path + path).copy_merge_params(params or {})
         full_path = url.raw_path.decode().split("?", 1)[0]

@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "84ebb7fad3f5e98d67867275eeb8846122fc4f730cb8fbd079cab6f2bd0b2903",
+    "candidate_runtime_fingerprint": "e591dfd9911ab2c3ff79b689a69003ab79bf09ae6dc13519c85a6418d2dc3049",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): backtesting speed/memory optimizations, dated futures expiration settlement, CME early-close holiday bounds, and IBKR short timestep alias fixes; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.146 backtesting delayed-feed cutoff and Kalshi read-endpoint split release (Dec 28 2026): IBKR/Alpaca/DataSourceBacktesting delayed-feed and future-end clamping plus Kalshi REST read-host routing; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

@@ -426,26 +426,27 @@ def test_explicit_read_base_url_overrides_get_host(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "legacy_read_url,expected_read_host",
+    "legacy_read_url,expected_read_host,authenticated",
     [
-        ("https://external-api.demo.kalshi.co", "external-api-read.demo.kalshi.co"),
-        ("https://external-api.kalshi.com", "external-api-read.kalshi.com"),
-        ("http://external-api.demo.kalshi.co:8080", "external-api-read.demo.kalshi.co"),
+        ("https://external-api.demo.kalshi.co", "external-api-read.demo.kalshi.co", True),
+        ("https://external-api.kalshi.com", "external-api-read.kalshi.com", True),
+        ("http://external-api.demo.kalshi.co:8080", "external-api-read.demo.kalshi.co", False),
     ],
 )
 def test_get_410_read_endpoint_moved_retries_once_on_allowlisted_https_read_host(
-    key, legacy_read_url, expected_read_host
+    key, legacy_read_url, expected_read_host, authenticated
 ):
     calls, sleeps = [], []
 
     def handler(request):
         calls.append(request)
-        key.public_key().verify(
-            base64.b64decode(request.headers["KALSHI-ACCESS-SIGNATURE"]),
-            (request.headers["KALSHI-ACCESS-TIMESTAMP"] + "GET/trade-api/v2/portfolio/balance").encode(),
-            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
-            hashes.SHA256(),
-        )
+        if authenticated:
+            key.public_key().verify(
+                base64.b64decode(request.headers["KALSHI-ACCESS-SIGNATURE"]),
+                (request.headers["KALSHI-ACCESS-TIMESTAMP"] + "GET/trade-api/v2/portfolio/balance").encode(),
+                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+                hashes.SHA256(),
+            )
         if len(calls) == 1:
             return httpx.Response(
                 410,
@@ -464,7 +465,9 @@ def test_get_410_read_endpoint_moved_retries_once_on_allowlisted_https_read_host
             http_client=http,
             sleep=sleeps.append,
         ) as client:
-            result = client.request("GET", "/portfolio/balance", params={"subaccount": 0})
+            result = client.request(
+                "GET", "/portfolio/balance", params={"subaccount": 0}, authenticated=authenticated
+            )
 
     assert result == {"balance_dollars": "100.00"}
     assert sleeps == []
@@ -551,3 +554,77 @@ def test_410_ssrf_guard_never_redirects_untrusted_hosts_other_codes_or_mutations
     assert error.value.status_code == 410
     assert "attacker.example" not in str(error.value)
     assert len(calls) == 1
+
+
+def test_authenticated_request_rejects_plaintext_http_read_url():
+    """CodeRabbit Major #2: signed auth headers must never be sent over plaintext HTTP."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    pem = (
+        ed25519.Ed25519PrivateKey.generate()
+        .private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        .decode()
+    )
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"balance": 0})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        with KalshiClient(
+            {
+                "BASE_URL": "https://external-api.kalshi.com",
+                "READ_BASE_URL": "http://external-api-read.kalshi.com",
+                "API_KEY_ID": "test-key-id",
+                "PRIVATE_KEY": pem,
+            },
+            http_client=http,
+        ) as client:
+            with pytest.raises(ValueError, match="HTTPS"):
+                client.request("GET", "/portfolio/balance", authenticated=True)
+            assert len(calls) == 0
+            # Unauthenticated local HTTP tests remain supported.
+            assert client.request("GET", "/markets", authenticated=False) == {"balance": 0}
+            assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"READ_BASE_URL": None},
+        {"READ_BASE_URL": ""},
+        {"READ_BASE_URL": "   "},
+        {"KALSHI_READ_BASE_URL": None},
+        {"KALSHI_READ_BASE_URL": ""},
+    ],
+)
+def test_kalshi_backtesting_empty_read_override_keeps_production_defaults(monkeypatch, cfg):
+    """CodeRabbit Minor #1: empty/None READ_BASE_URL must keep production defaults."""
+    import datetime as dt
+
+    from lumibot.backtesting.kalshi_backtesting import KalshiBacktesting
+
+    for var in (
+        "KALSHI_IS_DEMO",
+        "KALSHI_BASE_URL",
+        "KALSHI_READ_BASE_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    ds = KalshiBacktesting(
+        datetime_start=dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc),
+        datetime_end=dt.datetime(2026, 12, 2, tzinfo=dt.timezone.utc),
+        config=cfg,
+    )
+    try:
+        assert ds.kalshi_data._client.is_demo is False
+        assert ds.kalshi_data._client.base_url == KalshiClient.PRODUCTION_URL
+        assert ds.kalshi_data._client.read_base_url == KalshiClient.PRODUCTION_READ_URL
+    finally:
+        ds.kalshi_data._client.close()

@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "84ebb7fad3f5e98d67867275eeb8846122fc4f730cb8fbd079cab6f2bd0b2903",
+    "candidate_runtime_fingerprint": "e591dfd9911ab2c3ff79b689a69003ab79bf09ae6dc13519c85a6418d2dc3049",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): ported Alpaca options spread speed/OOM fixes and universal IBKR/CCXT/loop/plot backtesting speedups, added causal cash settlement for expired dated futures contracts in BacktestingBroker, added CME Equity-Index National Day of Mourning early closes (2025-01-09, 2018-12-05) to ibkr_helper, and added IBKR short timestep aliases plus None-duration guards in perpetual helpers. Zero AI agent runtime, skill, prompt, tool, approval, or model contract files under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, ruff, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.146 backtesting delayed-feed cutoff and Kalshi read-endpoint split release (Dec 28 2026): aligned IBKR delayed-feed cutoff endpoints to completed minute bars with order-independent fixed-endpoint tail clamping and inverted-bounds guards, floored sub-minute future-clamped backtest ends in DataSourceBacktesting and added Alpaca 16-minute intraday cutoff clamping, and routed Kalshi REST GET reads to -read hosts with HTTPS enforcement on authenticated requests and allowlisted HTTP 410 retry. Zero AI agent runtime, skill, prompt, tool, approval, or model contract files under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, ruff, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

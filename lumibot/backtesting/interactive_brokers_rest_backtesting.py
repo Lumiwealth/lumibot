@@ -97,6 +97,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         self._history_as_of = ibkr_helper._ibkr_history_now_utc()
         # Set when a delayed intraday IBKR fetch moved datetime_end to the feed cutoff.
         self.feed_cutoff_end = None
+        self._feed_safe_end = None
         self._delayed_tail_clamp_logged = False
         self._equity_basis_snapshots: dict[str, EquityBasisSnapshot] = {}
 
@@ -226,6 +227,30 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return
         safe_end = cutoff.replace(second=0, microsecond=0) - timedelta(minutes=1)
         self.feed_cutoff_end = cutoff
+        self._feed_safe_end = safe_end
+        start = getattr(self, "datetime_start", None)
+        if start is not None and safe_end <= ibkr_helper._to_utc(start):
+            self.datetime_end = start
+            if asset is not None:
+                from lumibot.tools.ibkr_history_health import record_required_data_issue
+
+                record_required_data_issue(
+                    asset=asset,
+                    timestep=str(timestep or "minute"),
+                    when=start,
+                    reason="delayed_history_window_unavailable",
+                    recovery_cause="data_not_yet_available",
+                    retryable=True,
+                )
+            logger.warning(
+                "Backtest window %s to %s falls inside IBKR's %s delayed feed cutoff (%s); "
+                "stopping at start instead of inverting bounds.",
+                start,
+                end,
+                ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY,
+                safe_end,
+            )
+            return
         self.datetime_end = safe_end.astimezone(end.tzinfo) if end.tzinfo else safe_end
         logger.warning(
             "Backtest end moved from %s to %s: the IBKR data feed is %s delayed, so later bars "
@@ -275,8 +300,13 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             return False
         if last_bar_utc >= end_utc:
             return False
+        fixed_ref = getattr(self, "_feed_safe_end", None)
+        if fixed_ref is None:
+            fixed_ref = ibkr_helper._to_utc(self.feed_cutoff_end)
+        else:
+            fixed_ref = ibkr_helper._to_utc(fixed_ref)
         tolerance = max(timedelta(minutes=10), bar_step * 2)
-        if (end_utc - last_bar_utc) > tolerance:
+        if (fixed_ref - last_bar_utc) > tolerance:
             return False
         start = getattr(self, "datetime_start", None)
         if start is not None:

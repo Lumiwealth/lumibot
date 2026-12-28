@@ -98,6 +98,8 @@ class DataSourceBacktesting(DataSource, ABC):
         # production-like backtests.
         is_pure_pandas = type(self).__name__ in ("PandasData", "PandasDataBacktesting")
         if self.datetime_end is not None and not is_pure_pandas:
+            if self.datetime_end.second != 0 or self.datetime_end.microsecond != 0:
+                self.datetime_end = self.datetime_end.replace(second=0, microsecond=0)
             self.datetime_end -= timedelta(minutes=1)
 
         # Legacy strategy.backtest code will always pass in a config even for DataSources that don't need it, so

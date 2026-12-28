@@ -168,9 +168,14 @@ def test_routed_mes_dec28_160350_cutoff_floors_to_completed_minute_and_values_op
     assert ibkr_history_health_snapshot()["required_failures"] == []
 
 
-def test_routed_futures_valuation_subminute_residue_inside_last_bar_returns_bar_open_no_lookahead():
+def test_routed_futures_valuation_subminute_residue_inside_last_bar_returns_bar_open_no_lookahead(monkeypatch):
     """Fix A: max_ts < when < max_ts + 1 min must read open of max_ts, not raise or return None."""
     reset_ibkr_history_health_for_testing()
+    monkeypatch.setattr(
+        ibkr_helper,
+        "_ibkr_history_now_utc",
+        lambda: dt.datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc),
+    )
     mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
     bars_1m = _minute_frame(
         dt.datetime(2026, 12, 28, 15, 35),
@@ -201,9 +206,14 @@ def test_routed_futures_valuation_subminute_residue_inside_last_bar_returns_bar_
     assert price != pytest.approx(forming_close)
 
 
-def test_routed_futures_valuation_delayed_feed_edge_uses_latest_published_bar():
+def test_routed_futures_valuation_delayed_feed_edge_uses_latest_published_bar(monkeypatch):
     """Fix B: when at live delayed-feed edge and latest 1m bar lags 1-10m, value at max_ts."""
     reset_ibkr_history_health_for_testing()
+    monkeypatch.setattr(
+        ibkr_helper,
+        "_ibkr_history_now_utc",
+        lambda: dt.datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc),
+    )
     mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
     bars_1m = _minute_frame(
         dt.datetime(2026, 12, 28, 15, 30),
@@ -494,6 +504,11 @@ def test_routed_daily_bars_and_expiry_bounded_future_do_not_clamp_datetime_end(m
 def test_direct_ibkr_futures_subminute_and_delayed_cutoff_parity(monkeypatch):
     """Direct InteractiveBrokersRESTBacktesting has the same sub-minute & delayed-cutoff safety."""
     reset_ibkr_history_health_for_testing()
+    monkeypatch.setattr(
+        ibkr_helper,
+        "_ibkr_history_now_utc",
+        lambda: dt.datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc),
+    )
     mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
 
     # 1) Sub-minute residue inside last minute bar [15:43:00, 15:44:00) -> returns bar open (no look-ahead).
@@ -565,3 +580,128 @@ def test_direct_ibkr_futures_subminute_and_delayed_cutoff_parity(monkeypatch):
     _install_minute_data(direct_gap, mes_hist, hist_bars, routed=False)
     direct_gap._update_datetime(NY.localize(dt.datetime(2025, 1, 8, 14, 0)))
     assert direct_gap.get_last_price(mes_hist) is None
+
+
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")])
+def test_routed_and_direct_tail_clamp_measures_against_fixed_feed_endpoint(monkeypatch, order):
+    """CodeRabbit Major #1: tail lag must be measured against the fixed safe feed endpoint,
+    so A=15:33 (9m lag <= 10m) and B=15:24 (18m lag > 10m) produce 15:33 in BOTH lookup orders."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+
+    frames = {
+        "A": _minute_frame(dt.datetime(2026, 12, 28, 14, 0), dt.datetime(2026, 12, 28, 15, 33), freq="1min"),
+        "B": _minute_frame(dt.datetime(2026, 12, 28, 14, 0), dt.datetime(2026, 12, 28, 15, 24), freq="1min"),
+    }
+    expected_end = NY.localize(dt.datetime(2026, 12, 28, 15, 33, 0))
+    start = NY.localize(dt.datetime(2026, 12, 28, 14, 30))
+
+    # Routed path
+    routed = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr"}},
+    )
+    routed.load_data()
+    adapter = routed._registry._adapters["ibkr"]
+    adapter._end_at_feed_cutoff(Asset("A", asset_type=Asset.AssetType.STOCK), "minute")
+    for sym in order:
+        adapter._clamp_end_to_delayed_tail(
+            frames[sym], "minute", asset=Asset(sym, asset_type=Asset.AssetType.STOCK)
+        )
+    assert routed.datetime_end == expected_end
+
+    # Direct IBKR path
+    direct = InteractiveBrokersRESTBacktesting(
+        datetime_start=start,
+        datetime_end=asof_et,
+        exchange="SMART",
+    )
+    direct._end_at_feed_cutoff(Asset("A", asset_type=Asset.AssetType.STOCK), "minute")
+    for sym in order:
+        direct._clamp_end_to_delayed_tail(
+            frames[sym], "minute", asset=Asset(sym, asset_type=Asset.AssetType.STOCK)
+        )
+    assert direct.datetime_end == expected_end
+
+
+def test_end_at_feed_cutoff_never_publishes_inverted_bounds(monkeypatch):
+    """CodeRabbit Minor #2: if safe_end <= datetime_start, never invert datetime_end < datetime_start."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+
+    # safe_end = 15:42:00 ET, while start = 15:42:30 ET (> safe_end)
+    start = NY.localize(dt.datetime(2026, 12, 28, 15, 42, 30))
+    asset = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+
+    routed = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    routed.load_data()
+    routed._registry._adapters["ibkr"]._end_at_feed_cutoff(asset, "5minute")
+    assert routed.datetime_end >= routed.datetime_start
+    assert routed.datetime_end == start
+    failures = ibkr_history_health_snapshot()["required_failures"]
+    assert any(f.get("reason") == "delayed_history_window_unavailable" for f in failures)
+
+    reset_ibkr_history_health_for_testing()
+    direct = InteractiveBrokersRESTBacktesting(
+        datetime_start=start,
+        datetime_end=asof_et,
+        exchange="CME",
+    )
+    direct._end_at_feed_cutoff(asset, "5minute")
+    assert direct.datetime_end >= direct.datetime_start
+    assert direct.datetime_end == start
+    failures_direct = ibkr_history_health_snapshot()["required_failures"]
+    assert any(f.get("reason") == "delayed_history_window_unavailable" for f in failures_direct)
+
+
+def test_future_end_date_next_year_2027_clamps_cleanly_across_datasource_ibkr_and_alpaca(monkeypatch):
+    """Setting backtesting_end in the future (e.g. 2027-12-31) must floor sub-minute residue
+    in DataSourceBacktesting and respect Alpaca's 16-minute and IBKR's 20-minute delayed feeds."""
+    from lumibot.backtesting.alpaca_backtesting import AlpacaBacktesting
+    from lumibot.strategies._strategy import _Strategy
+
+    reset_ibkr_history_health_for_testing()
+    start_dt = NY.localize(dt.datetime(2026, 12, 14, 9, 30))
+    future_end = NY.localize(dt.datetime(2027, 12, 31, 16, 0))
+    _, clamped_now = _Strategy.verify_backtest_inputs(start_dt, future_end)
+
+    # 1) RoutedBacktestingPandas (inherits DataSourceBacktesting) strips sub-minute residue immediately.
+    routed = RoutedBacktestingPandas(
+        datetime_start=start_dt,
+        datetime_end=clamped_now,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    assert routed.datetime_end.second == 0
+    assert routed.datetime_end.microsecond == 0
+    assert routed.datetime_end < clamped_now
+
+    # 2) AlpacaBacktesting (full_window=True, minute) clamps a future/live end before the 16-min delay.
+    alpaca = AlpacaBacktesting(
+        datetime_start=start_dt,
+        datetime_end=clamped_now,
+        config={"API_KEY": "test-key", "API_SECRET": "test-secret"},
+        timestep="minute",
+        full_window=True,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    expected_upper = (
+        dt.datetime.now(timezone.utc) - timedelta(minutes=AlpacaBacktesting.ALPACA_RECENT_OPRA_DELAY_MINUTES)
+    )
+    assert alpaca.datetime_end.second == 0
+    assert alpaca.datetime_end.microsecond == 0
+    assert alpaca.datetime_end.astimezone(timezone.utc) <= expected_upper
+    assert alpaca.datetime_end > alpaca.datetime_start

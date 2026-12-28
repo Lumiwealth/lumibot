@@ -455,6 +455,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         self._prefetch_start_by_series: dict[Any, datetime] = {}
         self._verified_fast_cover: dict[Any, tuple[int, datetime, Optional[datetime]]] = {}
         self._equity_basis_snapshots: dict[str, EquityBasisSnapshot] = {}
+        self._delayed_tail_clamp_logged: bool = False
 
     def _end_at_feed_cutoff(self, asset=None, timestep=None):
         """Stop the run where the delayed feed ends, instead of failing its last decisions.
@@ -477,12 +478,95 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         cutoff = ibkr_helper._to_utc(self._history_as_of) - ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY
         if ibkr_helper._to_utc(end) <= cutoff:
             return
+        # Align the run end to a completed minute boundary strictly before the forming
+        # cutoff minute so final-tick lookups never carry sub-minute residue into an
+        # unpublished bar.
+        safe_end = cutoff.replace(second=0, microsecond=0) - timedelta(minutes=1)
         router.feed_cutoff_end = cutoff
-        router.datetime_end = cutoff.astimezone(end.tzinfo) if end.tzinfo else cutoff
+        router.datetime_end = safe_end.astimezone(end.tzinfo) if end.tzinfo else safe_end
         logger.warning(
             "Backtest end moved from %s to %s: the IBKR data feed is %s delayed, so later bars "
             "do not exist yet.", end, router.datetime_end, ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY,
         )
+
+    def _clamp_end_to_delayed_tail(
+        self,
+        df: pd.DataFrame | None,
+        dataset_key: str,
+        *,
+        asset: Asset | None = None,
+        requested_end: datetime | None = None,
+    ) -> bool:
+        """Clamp ``router.datetime_end`` to the latest published bar at the live delayed-feed edge.
+
+        Only applies when ``feed_cutoff_end`` is set and the fetched frame ends within a narrow
+        tail tolerance (``max(10 min, 2 * bar_step)``) of ``router.datetime_end``. Larger gaps
+        are left untouched so genuine historical outages still fail loudly.
+        """
+        router = self._router
+        if getattr(router, "feed_cutoff_end", None) is None:
+            return False
+        if df is None or df.empty:
+            return False
+        if asset is not None and not ibkr_helper.history_feed_is_delayed(
+            getattr(asset, "asset_type", ""), dataset_key
+        ):
+            return False
+        end = getattr(router, "datetime_end", None)
+        if end is None:
+            return False
+        try:
+            _, seconds, component = ibkr_helper._timestep_to_ibkr_bar(str(dataset_key or "minute"))
+        except Exception:
+            return False
+        if str(component).endswith("day") or seconds >= 86400:
+            return False
+        bar_step = timedelta(seconds=max(int(seconds), 60))
+        if requested_end is not None:
+            try:
+                if ibkr_helper._to_utc(requested_end) < ibkr_helper._to_utc(end):
+                    # Expiry- or roll-bounded prefetches intentionally end before router.datetime_end.
+                    return False
+            except Exception:
+                pass
+        try:
+            raw_max = df.index.max()
+            if pd.isna(raw_max):
+                return False
+            last_bar_utc = ibkr_helper._to_utc(pd.Timestamp(raw_max).to_pydatetime())
+            end_utc = ibkr_helper._to_utc(end)
+        except Exception:
+            return False
+        if last_bar_utc >= end_utc:
+            return False
+        tolerance = max(timedelta(minutes=10), bar_step * 2)
+        if (end_utc - last_bar_utc) > tolerance:
+            return False
+        start = getattr(router, "datetime_start", None)
+        if start is not None:
+            try:
+                if last_bar_utc < ibkr_helper._to_utc(start):
+                    return False
+            except Exception:
+                pass
+        new_end = last_bar_utc.astimezone(end.tzinfo) if end.tzinfo else last_bar_utc
+        router.datetime_end = new_end
+        if not self._delayed_tail_clamp_logged:
+            self._delayed_tail_clamp_logged = True
+            logger.warning(
+                "Backtest end clamped from %s to %s to match the latest published delayed IBKR %s bar.",
+                end,
+                new_end,
+                dataset_key,
+            )
+        else:
+            logger.debug(
+                "Backtest end further clamped from %s to %s to match delayed IBKR %s bar.",
+                end,
+                new_end,
+                dataset_key,
+            )
+        return True
 
     def _get_price_data(self, **kwargs):
         self._end_at_feed_cutoff(kwargs.get("asset"), kwargs.get("timestep"))
@@ -695,6 +779,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if df is None or df.empty:
                 self._empty_prefetch_series.add(canonical_key)
                 return None
+            if self._clamp_end_to_delayed_tail(
+                df, dataset_key, asset=fetch_asset, requested_end=prefetch_end
+            ):
+                prefetch_end = self._router.datetime_end
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=fetch_asset,
@@ -784,6 +872,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if df is None or df.empty:
                 self._empty_prefetch_series.add(canonical_key)
                 return None
+            if self._clamp_end_to_delayed_tail(
+                df, dataset_key, asset=fetch_asset, requested_end=prefetch_end
+            ):
+                prefetch_end = self._router.datetime_end
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=fetch_asset,
@@ -1021,6 +1113,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             )
             if df is None or df.empty:
                 return None
+            if self._clamp_end_to_delayed_tail(
+                df, ts_unit, asset=asset, requested_end=prefetch_end
+            ):
+                prefetch_end = self._router.datetime_end
             if ibkr_helper.frame_covers_requested_window(
                 df,
                 asset=asset,
@@ -2722,20 +2818,45 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
     def _ibkr_futures_valuation_price(self, asset, quote=None):
         base = asset[0] if isinstance(asset, tuple) else asset
         quote_asset = asset[1] if isinstance(asset, tuple) else (quote or _DEFAULT_QUOTE_ASSET)
-        when = min(self.get_datetime(), self.datetime_end)
+        now = self.get_datetime()
+        when = min(now, self.datetime_end) if self.datetime_end is not None else now
         # A daily candle describes the prior completed session, not the current
         # futures opening price. Reuse one native minute prefetch for exact marks.
         self._update_pandas_data(base, quote_asset, 2, "minute", start_dt=when)
+        if self.datetime_end is not None:
+            when = min(when, self.datetime_end)
         key, _ = self._build_dataset_keys(base, quote_asset, "minute")
         data = self._data_store.get(key)
         if data is None:
             return None
-        if not data.df.empty and pd.Timestamp(when) >= data.df.index.max() + pd.Timedelta(minutes=1):
-            return ibkr_helper.closed_futures_mark(
-                data.df, timestep="minute", when=when, symbol=getattr(base, "symbol", None),
-                reopen_grace=ibkr_helper.QUIET_REOPEN_GRACE)
+        lookup_when = when
+        if not data.df.empty:
+            max_ts = pd.Timestamp(data.df.index.max())
+            when_ts = _align_timestamp_to_index_tz(when, max_ts)
+            if max_ts < when_ts < max_ts + pd.Timedelta(minutes=1):
+                # Sub-minute residue inside the latest minute bar [max_ts, max_ts + 1m):
+                # evaluate at max_ts (bar open, zero look-ahead) instead of failing strict_end_check.
+                lookup_when = max_ts.to_pydatetime()
+            elif when_ts >= max_ts + pd.Timedelta(minutes=1):
+                closed_mark = ibkr_helper.closed_futures_mark(
+                    data.df, timestep="minute", when=when, symbol=getattr(base, "symbol", None),
+                    reopen_grace=ibkr_helper.QUIET_REOPEN_GRACE)
+                if closed_mark is not None:
+                    return closed_mark
+                feed_cutoff_end = getattr(self, "feed_cutoff_end", None)
+                if feed_cutoff_end is not None:
+                    cutoff_ts = _align_timestamp_to_index_tz(feed_cutoff_end, max_ts)
+                    if (
+                        cutoff_ts - pd.Timedelta(minutes=10) <= when_ts <= cutoff_ts + pd.Timedelta(minutes=1)
+                        and (when_ts - max_ts) <= pd.Timedelta(minutes=10)
+                    ):
+                        lookup_when = max_ts.to_pydatetime()
+                    else:
+                        return None
+                else:
+                    return None
         try:
-            price = data.get_last_price(when)
+            price = data.get_last_price(lookup_when)
         except ValueError:
             price = None
         if price is not None:

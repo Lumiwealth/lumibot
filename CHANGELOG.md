@@ -1,6 +1,10 @@
 # Changelog
 
-## 4.6.146 - Unreleased
+## 4.6.146 - 2026-12-28
+
+### Fixed
+- **IBKR Delayed-Feed Cutoff Alignment & Futures End-of-Run Valuation (`lumibot/backtesting/routed_backtesting.py`, `lumibot/backtesting/interactive_brokers_rest_backtesting.py`):** Floor `_end_at_feed_cutoff` to a completed minute boundary strictly before the forming cutoff minute (`cutoff.replace(second=0, microsecond=0) - 1m`), clamp `datetime_end` to the latest published bar when the live delayed IBKR intraday feed trails by up to `max(10m, 2 * bar_step)` (leaving larger outages untouched), and guard futures `get_last_price` against sub-minute residue inside the latest bar (`[max_ts, max_ts + 1m)`) and narrow live delayed-feed tail lag without masking mid-run or historical missing-data gaps.
+- **Kalshi REST Read Endpoint Split & Allowlisted HTTP 410 Retry (`lumibot/tools/kalshi_client.py`, `lumibot/backtesting/kalshi_backtesting.py`, `docs/KALSHI_ACCOUNT_CONNECTION.md`):** Route Kalshi REST `GET` reads to Kalshi's `-read` hosts (`external-api-read.demo.kalshi.co` / `external-api-read.kalshi.com`) while keeping writes on `external-api.*`, map explicit legacy `BASE_URL` values unless overridden by `READ_BASE_URL`, and retry `GET` HTTP `410` `read_endpoint_moved` once on the allowlisted HTTPS `-read` host.
 
 ## 4.6.145 - 2026-12-27
 

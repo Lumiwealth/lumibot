@@ -1,0 +1,567 @@
+"""Regression tests for IBKR delayed-feed cutoff alignment and futures end-of-run valuation.
+
+Reproduces the live Dec 28, 2026 16:03:50 ET crash where an intraday IBKR futures backtest
+ending "today" moved ``datetime_end`` to a sub-minute cutoff (``15:43:50.229139 ET``) inside an
+unfinished minute bar. On the final tick, valuing an open dated ``MES`` future either hit
+``when >= max_ts + 1 min`` (when ``15:43`` was not published yet) or failed ``Data.check_data``
+(``15:43:50 > 15:43:00`` with ``strict_end_check=True``), returning ``None`` during open CME
+hours and failing the entire backtest via ``record_missing_valuation``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from datetime import date, timedelta, timezone
+
+import pandas as pd
+import pytest
+import pytz
+
+import lumibot.tools.ibkr_helper as ibkr_helper
+from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
+from lumibot.backtesting.routed_backtesting import RoutedBacktestingPandas
+from lumibot.entities import Asset, Data
+from lumibot.tools.ibkr_history_health import (
+    ibkr_history_health_snapshot,
+    reset_ibkr_history_health_for_testing,
+)
+
+NY = pytz.timezone("America/New_York")
+
+
+def _minute_frame(
+    start_et: dt.datetime,
+    end_et: dt.datetime,
+    *,
+    freq: str = "1min",
+    open_base: float = 6100.25,
+    close_offset: float = 5.5,
+) -> pd.DataFrame:
+    idx = pd.date_range(start=start_et, end=end_et, freq=freq, tz=NY)
+    opens = [open_base + i * 0.25 for i in range(len(idx))]
+    closes = [o + close_offset for o in opens]
+    frame = pd.DataFrame(
+        {
+            "open": opens,
+            "high": [c + 0.5 for c in closes],
+            "low": [o - 0.5 for o in opens],
+            "close": closes,
+            "volume": [100.0] * len(idx),
+        },
+        index=idx,
+    )
+    frame.index = frame.index.tz_convert("UTC")
+    return frame
+
+
+def _slice_provider(frames_by_key):
+    """Return a fake ``ibkr_helper.get_price_data`` serving slices up to requested window."""
+
+    def get_price_data(*, asset, timestep, start_dt, end_dt, **_kwargs):
+        key = (getattr(asset, "symbol", None), str(getattr(asset, "asset_type", "")), str(timestep))
+        frame = frames_by_key.get(key)
+        if frame is None:
+            key_fallback = (getattr(asset, "symbol", None), str(timestep))
+            frame = frames_by_key.get(key_fallback)
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        start = pd.Timestamp(start_dt).tz_convert("UTC")
+        end = pd.Timestamp(end_dt).tz_convert("UTC")
+        return frame.loc[(frame.index >= start) & (frame.index <= end)].copy()
+
+    return get_price_data
+
+
+def _install_minute_data(source, asset, frame: pd.DataFrame, *, routed: bool):
+    usd = Asset("USD", asset_type=Asset.AssetType.FOREX)
+    data = Data(asset, frame.copy(), timestep="minute", quote=usd)
+    data.strict_end_check = True
+    data.repair_times_and_fill(data.df.index)
+    prefetch_start = frame.index.min().to_pydatetime() - timedelta(days=10)
+    if routed:
+        key, legacy_key = source._build_dataset_keys(asset, usd, "minute")
+        source._data_store[key] = data
+        source._data_store[legacy_key] = data
+        adapter = source._registry._adapters["ibkr"]
+        adapter._fully_loaded_series.add(key)
+        adapter._prefetch_start_by_series[key] = prefetch_start
+    else:
+        key, legacy_key = source._build_dataset_keys(asset, usd, "minute", source.exchange)
+        source._data_store[key] = data
+        source._data_store[legacy_key] = data
+        source._fully_loaded_series.add(key)
+        source._prefetch_start_by_series[key] = prefetch_start
+    return data
+
+
+@pytest.fixture(autouse=True)
+def _block_live_ibkr_network(monkeypatch):
+    """Ensure every test in this module is strictly offline."""
+
+    def _unexpected_call(**kwargs):
+        raise AssertionError(f"Unexpected live ibkr_helper.get_price_data call: {kwargs}")
+
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _unexpected_call)
+
+
+def test_routed_mes_dec28_160350_cutoff_floors_to_completed_minute_and_values_open_future(monkeypatch):
+    """Exact Dec 28, 2026 16:03:50.229139 ET prod reproduction (MES 5m + dated MES valuation)."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    cutoff_utc = asof_utc - ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY
+    expected_safe_end_et = NY.localize(dt.datetime(2026, 12, 28, 15, 42, 0))
+
+    mes_cont = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+
+    # 5m bars exist up to 15:40 ET; 1m bars exist up to 15:42 ET (15:43 forming/unpublished).
+    bars_5m = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 40),
+        freq="5min",
+        open_base=6100.0,
+    )
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 42),
+        freq="1min",
+        open_base=6100.25,
+    )
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(
+        ibkr_helper,
+        "get_price_data",
+        _slice_provider(
+            {
+                ("MES", "5minute"): bars_5m,
+                ("MES", "minute"): bars_1m,
+            }
+        ),
+    )
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 14, 0))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source._update_datetime(start)
+
+    # First strategy bar prefetch sets feed_cutoff_end and floors datetime_end cleanly.
+    hist = source.get_historical_prices(mes_cont, 10, "5minute")
+    assert hist is not None and len(hist.df) == 10
+    assert source.feed_cutoff_end == cutoff_utc
+    assert source.datetime_end.second == 0
+    assert source.datetime_end.microsecond == 0
+    assert pd.Timestamp(source.datetime_end) <= pd.Timestamp(expected_safe_end_et)
+
+    # Advance to the final backtest tick and value the open dated MES position.
+    source._update_datetime(source.datetime_end)
+    price = source.get_last_price(mes_dated)
+    assert price is not None and price > 0
+    snapshot = source.get_price_snapshot(mes_dated)
+    assert snapshot is not None and snapshot["price"] == price
+    assert ibkr_history_health_snapshot()["required_failures"] == []
+
+
+def test_routed_futures_valuation_subminute_residue_inside_last_bar_returns_bar_open_no_lookahead():
+    """Fix A: max_ts < when < max_ts + 1 min must read open of max_ts, not raise or return None."""
+    reset_ibkr_history_health_for_testing()
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 15, 35),
+        dt.datetime(2026, 12, 28, 15, 43),
+        freq="1min",
+        open_base=6100.0,
+        close_offset=9.75,
+    )
+    expected_open = float(bars_1m.iloc[-1]["open"])
+    forming_close = float(bars_1m.iloc[-1]["close"])
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 15, 35))
+    when_subminute = NY.localize(dt.datetime(2026, 12, 28, 15, 43, 50, 229139))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=when_subminute + timedelta(minutes=1),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source.datetime_end = when_subminute
+    source.feed_cutoff_end = None
+    _install_minute_data(source, mes_dated, bars_1m, routed=True)
+    source._update_datetime(when_subminute)
+
+    price = source.get_last_price(mes_dated)
+    assert price == pytest.approx(expected_open)
+    assert price != pytest.approx(forming_close)
+
+
+def test_routed_futures_valuation_delayed_feed_edge_uses_latest_published_bar():
+    """Fix B: when at live delayed-feed edge and latest 1m bar lags 1-10m, value at max_ts."""
+    reset_ibkr_history_health_for_testing()
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 15, 30),
+        dt.datetime(2026, 12, 28, 15, 42),
+        freq="1min",
+        open_base=6110.0,
+    )
+    expected_mark = float(bars_1m.iloc[-1]["open"])
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 15, 30))
+    cutoff_et = NY.localize(dt.datetime(2026, 12, 28, 15, 43, 50, 229139))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=cutoff_et + timedelta(minutes=1),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source.datetime_end = cutoff_et
+    source.feed_cutoff_end = cutoff_et.astimezone(timezone.utc)
+    _install_minute_data(source, mes_dated, bars_1m, routed=True)
+    source._update_datetime(cutoff_et)
+
+    price = source.get_last_price(mes_dated)
+    assert price == pytest.approx(expected_mark)
+    assert ibkr_history_health_snapshot()["required_failures"] == []
+
+
+def test_routed_delayed_feed_lagging_3min_clamps_datetime_end_and_marks_fully_loaded(monkeypatch):
+    """When IBKR delayed feed trails the nominal 20m cutoff by 2-4m, clamp datetime_end to last bar."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    # Nominal safe_end is 15:42:00 ET, but IBKR only published up to 15:39:00 ET (3m lag).
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 14, 0),
+        dt.datetime(2026, 12, 28, 15, 39),
+        freq="1min",
+        open_base=6120.0,
+    )
+    expected_clamped_end = NY.localize(dt.datetime(2026, 12, 28, 15, 39, 0))
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _slice_provider({("MES", "minute"): bars_1m}))
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 14, 30))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source._update_datetime(start)
+
+    hist = source.get_historical_prices(mes_dated, 5, "minute")
+    assert hist is not None and len(hist.df) == 5
+    assert source.datetime_end == expected_clamped_end
+    assert source.datetime_end.tzinfo == start.tzinfo
+
+    # Valuation at the clamped end succeeds cleanly with zero missing-valuation records.
+    source._update_datetime(source.datetime_end)
+    price = source.get_last_price(mes_dated)
+    assert price == pytest.approx(float(bars_1m.iloc[-1]["open"]))
+    assert ibkr_history_health_snapshot()["required_failures"] == []
+
+
+def test_routed_stock_intraday_ending_today_floors_and_clamps_datetime_end(monkeypatch):
+    """Intraday stock IBKR backtest ending today floors to completed minute and clamps small tail lag."""
+    reset_ibkr_history_health_for_testing()
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    cutoff_utc = asof_utc - ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY
+    aapl = Asset("AAPL", asset_type=Asset.AssetType.STOCK)
+
+    bars_1m_full = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 42),
+        freq="1min",
+        open_base=245.0,
+    )
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _slice_provider({("AAPL", "minute"): bars_1m_full}))
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 10, 0))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr"}},
+    )
+    source.load_data()
+    source._update_datetime(start)
+    source.get_historical_prices(aapl, 5, "minute")
+
+    assert source.feed_cutoff_end == cutoff_utc
+    assert source.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 15, 42, 0))
+    assert source.datetime_end.second == 0 and source.datetime_end.microsecond == 0
+
+    # Now test a 4-minute delayed tail lag on intraday stock prefetch -> clamps to 15:38:00 ET.
+    bars_1m_lagged = _minute_frame(
+        dt.datetime(2026, 12, 28, 9, 30),
+        dt.datetime(2026, 12, 28, 15, 38),
+        freq="1min",
+        open_base=245.0,
+    )
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _slice_provider({("AAPL", "minute"): bars_1m_lagged}))
+    source_lagged = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+        config={"backtesting_data_routing": {"default": "ibkr"}},
+    )
+    source_lagged.load_data()
+    source_lagged._update_datetime(start)
+    source_lagged.get_historical_prices(aapl, 5, "minute")
+    assert source_lagged.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 15, 38, 0))
+
+
+def test_routed_historical_and_midrun_gaps_still_return_none_and_fail_loudly():
+    """Negative controls: historical gaps, mid-run holes, and multi-hour outages MUST stay None."""
+    reset_ibkr_history_health_for_testing()
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21))
+
+    # 1) Pure historical run (feed_cutoff_end is None) with 5m gap during open CME hours.
+    hist_bars = _minute_frame(
+        dt.datetime(2025, 1, 8, 13, 30),
+        dt.datetime(2025, 1, 8, 13, 55),
+        freq="1min",
+        open_base=5950.0,
+    )
+    start_hist = NY.localize(dt.datetime(2025, 1, 8, 13, 30))
+    gap_when = NY.localize(dt.datetime(2025, 1, 8, 14, 0))
+    source_hist = RoutedBacktestingPandas(
+        datetime_start=start_hist,
+        datetime_end=NY.localize(dt.datetime(2025, 1, 8, 15, 0)),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source_hist.load_data()
+    source_hist.feed_cutoff_end = None
+    _install_minute_data(source_hist, mes_dated, hist_bars, routed=True)
+    source_hist._update_datetime(gap_when)
+
+    assert source_hist.get_last_price(mes_dated) is None
+    source_hist.record_missing_valuation(mes_dated)
+    failures = ibkr_history_health_snapshot()["required_failures"]
+    assert len(failures) == 1
+    assert failures[0]["timestep"] == "valuation"
+    assert failures[0]["symbol"] == "MES"
+
+    # 2) Live-cutoff run (feed_cutoff_end set) with MID-RUN gap days before cutoff.
+    mes_dec = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    midrun_bars = _minute_frame(
+        dt.datetime(2026, 12, 22, 13, 30),
+        dt.datetime(2026, 12, 22, 13, 55),
+        freq="1min",
+        open_base=6050.0,
+    )
+    source_mid = RoutedBacktestingPandas(
+        datetime_start=NY.localize(dt.datetime(2026, 12, 22, 13, 30)),
+        datetime_end=NY.localize(dt.datetime(2026, 12, 28, 15, 42)),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source_mid.load_data()
+    source_mid.feed_cutoff_end = NY.localize(dt.datetime(2026, 12, 28, 15, 43, 50)).astimezone(timezone.utc)
+    _install_minute_data(source_mid, mes_dec, midrun_bars, routed=True)
+    source_mid._update_datetime(NY.localize(dt.datetime(2026, 12, 22, 14, 0)))
+    assert source_mid.get_last_price(mes_dec) is None
+
+    # 3) Live-cutoff run with large (>10m) outage at the end must NOT swallow the outage.
+    outage_bars = _minute_frame(
+        dt.datetime(2026, 12, 28, 13, 0),
+        dt.datetime(2026, 12, 28, 15, 15),
+        freq="1min",
+        open_base=6100.0,
+    )
+    source_outage = RoutedBacktestingPandas(
+        datetime_start=NY.localize(dt.datetime(2026, 12, 28, 13, 0)),
+        datetime_end=NY.localize(dt.datetime(2026, 12, 28, 15, 42)),
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source_outage.load_data()
+    source_outage.feed_cutoff_end = NY.localize(dt.datetime(2026, 12, 28, 15, 43, 50)).astimezone(timezone.utc)
+    _install_minute_data(source_outage, mes_dec, outage_bars, routed=True)
+    source_outage._update_datetime(NY.localize(dt.datetime(2026, 12, 28, 15, 42)))
+    assert source_outage.get_last_price(mes_dec) is None
+
+
+def test_routed_large_outage_does_not_clamp_datetime_end(monkeypatch):
+    """A genuine multi-hour data outage near the end must NOT clamp router.datetime_end."""
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+    # 2+ hours missing before 15:42 ET.
+    outage_bars = _minute_frame(
+        dt.datetime(2026, 12, 28, 10, 0),
+        dt.datetime(2026, 12, 28, 13, 30),
+        freq="1min",
+        open_base=6100.0,
+    )
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _slice_provider({("MES", "minute"): outage_bars}))
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 10, 30))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source._update_datetime(start)
+    source.get_historical_prices(mes_dated, 5, "minute")
+
+    # Floored to 15:42:00 ET by cutoff, but NOT clamped back to 13:30:00 ET.
+    assert source.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 15, 42, 0))
+
+
+def test_routed_daily_bars_and_expiry_bounded_future_do_not_clamp_datetime_end(monkeypatch):
+    """Daily futures prefetches and expiry-bounded dated contracts must never clamp datetime_end."""
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    expected_safe_end = NY.localize(dt.datetime(2026, 12, 28, 15, 42, 0))
+
+    mes_cont = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    mes_expiring = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 12, 27))
+
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 14, 0),
+        dt.datetime(2026, 12, 28, 15, 42),
+        freq="1min",
+        open_base=6100.0,
+    )
+    # Daily bar is timestamped at midnight/earlier on Dec 28 (within 2 days of datetime_end).
+    bars_1d = _minute_frame(
+        dt.datetime(2026, 12, 18, 0, 0),
+        dt.datetime(2026, 12, 28, 0, 0),
+        freq="1D",
+        open_base=6080.0,
+    )
+    # Expired contract's last bar ended on Dec 27 (requested_end clamped to Dec 28 00:00 < 15:42).
+    bars_expiring = _minute_frame(
+        dt.datetime(2026, 12, 26, 18, 0),
+        dt.datetime(2026, 12, 27, 23, 55),
+        freq="1min",
+        open_base=6090.0,
+    )
+
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(
+        ibkr_helper,
+        "get_price_data",
+        _slice_provider(
+            {
+                ("MES", "cont_future", "minute"): bars_1m,
+                ("MES", "cont_future", "day"): bars_1d,
+                ("MES", "future", "minute"): bars_expiring,
+            }
+        ),
+    )
+
+    start = NY.localize(dt.datetime(2026, 12, 28, 14, 30))
+    source = RoutedBacktestingPandas(
+        datetime_start=start,
+        datetime_end=asof_et,
+        show_progress_bar=False,
+        log_backtest_progress_to_file=False,
+    )
+    source.load_data()
+    source._update_datetime(start)
+
+    source.get_historical_prices(mes_cont, 5, "minute")
+    assert source.datetime_end == expected_safe_end
+
+    # Fetching daily bars and an earlier-expiring contract must keep datetime_end at 15:42:00 ET.
+    source.get_historical_prices(mes_cont, 5, "day")
+    assert source.datetime_end == expected_safe_end
+    source.get_historical_prices(mes_expiring, 5, "minute")
+    assert source.datetime_end == expected_safe_end
+
+
+def test_direct_ibkr_futures_subminute_and_delayed_cutoff_parity(monkeypatch):
+    """Direct InteractiveBrokersRESTBacktesting has the same sub-minute & delayed-cutoff safety."""
+    reset_ibkr_history_health_for_testing()
+    mes_dated = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2027, 3, 19))
+
+    # 1) Sub-minute residue inside last minute bar [15:43:00, 15:44:00) -> returns bar open (no look-ahead).
+    bars_1m = _minute_frame(
+        dt.datetime(2026, 12, 28, 15, 35),
+        dt.datetime(2026, 12, 28, 15, 43),
+        freq="1min",
+        open_base=6105.0,
+        close_offset=7.5,
+    )
+    expected_open = float(bars_1m.iloc[-1]["open"])
+    forming_close = float(bars_1m.iloc[-1]["close"])
+    when_subminute = NY.localize(dt.datetime(2026, 12, 28, 15, 43, 50, 229139))
+
+    direct = InteractiveBrokersRESTBacktesting(
+        datetime_start=NY.localize(dt.datetime(2026, 12, 28, 15, 35)),
+        datetime_end=when_subminute + timedelta(minutes=1),
+        exchange="CME",
+    )
+    direct.datetime_end = when_subminute
+    _install_minute_data(direct, mes_dated, bars_1m, routed=False)
+    direct._update_datetime(when_subminute)
+
+    price = direct.get_last_price(mes_dated)
+    assert price == pytest.approx(expected_open)
+    assert price != pytest.approx(forming_close)
+
+    # 2) Direct IBKR delayed-feed cutoff floors to completed minute & clamps small delayed tail.
+    asof_et = NY.localize(dt.datetime(2026, 12, 28, 16, 3, 50, 229139))
+    asof_utc = asof_et.astimezone(timezone.utc)
+    cutoff_utc = asof_utc - ibkr_helper.IBKR_INTRADAY_HISTORY_DELAY
+    lagged_bars = _minute_frame(
+        dt.datetime(2026, 12, 28, 14, 0),
+        dt.datetime(2026, 12, 28, 15, 39),
+        freq="1min",
+        open_base=6125.0,
+    )
+    monkeypatch.setattr(ibkr_helper, "_ibkr_history_now_utc", lambda: asof_utc)
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _slice_provider({("MES", "minute"): lagged_bars}))
+
+    direct_live = InteractiveBrokersRESTBacktesting(
+        datetime_start=NY.localize(dt.datetime(2026, 12, 28, 14, 30)),
+        datetime_end=asof_et,
+        exchange="CME",
+    )
+    direct_live._update_datetime(NY.localize(dt.datetime(2026, 12, 28, 14, 30)))
+    hist = direct_live.get_historical_prices(mes_dated, 5, "minute")
+    assert hist is not None and len(hist.df) == 5
+    assert direct_live.feed_cutoff_end == cutoff_utc
+    assert direct_live.datetime_end == NY.localize(dt.datetime(2026, 12, 28, 15, 39, 0))
+
+    direct_live._update_datetime(direct_live.datetime_end)
+    assert direct_live.get_last_price(mes_dated) == pytest.approx(float(lagged_bars.iloc[-1]["open"]))
+    assert ibkr_history_health_snapshot()["required_failures"] == []
+
+    # 3) Negative control on direct IBKR: historical open-session gap still returns None.
+    direct_gap = InteractiveBrokersRESTBacktesting(
+        datetime_start=NY.localize(dt.datetime(2025, 1, 8, 13, 30)),
+        datetime_end=NY.localize(dt.datetime(2025, 1, 8, 15, 0)),
+        exchange="CME",
+    )
+    mes_hist = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2025, 3, 21))
+    hist_bars = _minute_frame(
+        dt.datetime(2025, 1, 8, 13, 30),
+        dt.datetime(2025, 1, 8, 13, 55),
+        freq="1min",
+        open_base=5950.0,
+    )
+    _install_minute_data(direct_gap, mes_hist, hist_bars, routed=False)
+    direct_gap._update_datetime(NY.localize(dt.datetime(2025, 1, 8, 14, 0)))
+    assert direct_gap.get_last_price(mes_hist) is None

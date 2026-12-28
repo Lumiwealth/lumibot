@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "84ebb7fad3f5e98d67867275eeb8846122fc4f730cb8fbd079cab6f2bd0b2903",
+    "candidate_runtime_fingerprint": "adf417d0e8bb85d1ebfb54e6581d1787eb8f1fb7a2ce8dc360aad390f6507919",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): backtesting speed/memory optimizations, dated futures expiration settlement, CME early-close holiday bounds, and IBKR short timestep alias fixes; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.145 backtesting reliability, futures expiry, holiday, and performance release (Dec 27 2026): backtesting speed/memory optimizations, dated futures expiration settlement, CME early-close holiday bounds, and IBKR short timestep alias fixes; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions. The only runtime change since that review is the Bar.datetime conversion and its attribute documentation in lumibot/entities/bar.py. The scoped agent fixtures do not read this property on split bars. The raw timestamps, data frames, prompts, tools and order handling are unchanged. Retain the original evidence for the listed cases. UTC and New York unit tests cover this change. No new model runs."
   }
 }

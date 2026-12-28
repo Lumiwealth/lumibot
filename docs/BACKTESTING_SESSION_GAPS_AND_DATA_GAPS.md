@@ -55,6 +55,12 @@ cannot authorize execution. Without a known close, the full range is not assumed
 available. This is an OHLC simulation convention, not proof of an intraday touch
 or an executable live quote. Other order types retain their existing conventions.
 
+When checking a session boundary with `Bars.split()`, compare the instant
+in `Bar.timestamp` (Unix seconds) with the session clock. `Bar.datetime`
+converts that instant directly to New York time. Localizing the host's
+wall time can shift a bar across a session boundary and cannot distinguish
+the two occurrences of 01:30 when daylight saving time ends.
+
 ### Rule 3 — Session gaps are modeled as “no data”
 
 For markets that truly close (futures daily maintenance, weekend gaps, holiday early closes):

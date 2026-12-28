@@ -77,6 +77,10 @@ What time zone does bars.df use?
 The index is a time zone aware datetime index. By default LumiBot uses
 ``America/New_York``.
 
+When you split the rows with ``bars.split()``, each ``bar.timestamp`` is in Unix
+seconds. Use ``bar.datetime`` for the same instant in ``America/New_York``,
+regardless of the time zone on the computer running your strategy.
+
 Is bars.df the same when my data comes from Alpaca?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

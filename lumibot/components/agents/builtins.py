@@ -4043,7 +4043,7 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="get_indicators",
-        description="Batch indicators: requests_json [{indicator,parameters,id?}]",
+        description="Batch indicators: requests_json uses indicator, parameters, optional id",
         function=get_indicators,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},

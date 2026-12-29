@@ -1461,5 +1461,68 @@ def test_event_contract_bars_pagination_completion_stalled_guard_and_weekly_mont
     assert len(filtered_monthly) == 1
     assert filtered_monthly.index[0].date() == dt.date(2026, 11, 1)
 
+    # 5. Monthly lookback on March 31 retains completed Feb 1 (length=1) and Jan 1 (length=2) bars
+    mar31 = ny.localize(dt.datetime(2026, 3, 31, 12, 0, 0))
+    start_1m = AlpacaData._event_contract_history_start(mar31, "month", 1)
+    start_2m = AlpacaData._event_contract_history_start(mar31, "month", 2)
+    assert start_1m.date() <= dt.date(2026, 2, 1)
+    assert start_2m.date() <= dt.date(2026, 1, 1)
+
+
+def test_api_key_trading_stream_handles_event_contract_trade_update_without_pydantic_crash():
+    from alpaca.trading.stream import TradingStream
+
+    broker = _make_broker()
+    broker._use_polling = False
+    broker._stream_established = MagicMock()
+    broker._process_trade_event = MagicMock()
+
+    order_id = "66666666-6666-4666-8666-666666666666"
+    asset = Asset("KXFED-26DEC-T4.00", asset_type=Asset.AssetType.PREDICTION_CONTRACT, outcome="yes")
+    tracked = Order("pm-strat", asset, 10, side="buy", order_type="limit", limit_price=0.65)
+    tracked.set_identifier(order_id)
+    broker.get_tracked_order = MagicMock(return_value=tracked)
+
+    stream = TradingStream("test-key", "test-secret", paper=True)
+    ws_msg = {
+        "stream": "trade_updates",
+        "data": {
+            "event": "fill",
+            "timestamp": "2026-12-29T15:05:00Z",
+            "price": "0.64",
+            "qty": "10",
+            "position_qty": "10",
+            "order": _sample_event_order_json(
+                order_id=order_id,
+                status="filled",
+                filled_qty="10",
+                filled_avg_price="0.64",
+            ),
+        },
+    }
+    # Confirm raw alpaca-py TradingStream._cast crashes on event_contract before _run_stream wraps it
+    with pytest.raises(ValidationError):
+        stream._cast(ws_msg)
+
+    async def fake_run():
+        await stream._dispatch(ws_msg)
+        raise KeyboardInterrupt()
+
+    stream.run = fake_run
+    broker.stream = stream
+
+    broker._run_stream()
+
+    assert tracked.avg_fill_price == pytest.approx(0.64)
+    broker._process_trade_event.assert_called_once_with(
+        tracked,
+        "fill",
+        price=pytest.approx(0.64),
+        filled_quantity=pytest.approx(10.0),
+    )
+    if stream.loop and not stream.loop.is_closed():
+        stream.loop.close()
+
+
 
 

@@ -3199,27 +3199,41 @@ class Alpaca(Broker):
 
             async def _trade_update(trade_update):
                 try:
-                    logged_order = trade_update.order
-                    type_event = trade_update.event
-                    identifier = logged_order.id
+                    payload = (
+                        trade_update.get("data", trade_update)
+                        if isinstance(trade_update, dict)
+                        else trade_update
+                    )
+                    logged_order = self._response_field(payload, "order")
+                    type_event = self._response_field(payload, "event")
+                    identifier = self._response_field(logged_order, "id")
                     stored_order = self.get_tracked_order(identifier)
                     if stored_order is None:
                         logger.debug(f"Untracked order {identifier} was logged by broker {self.name}")
                         return False
 
-                    price = trade_update.price
-                    filled_quantity = trade_update.qty
+                    def _to_float_if_str(val):
+                        if isinstance(val, str) and val.strip():
+                            try:
+                                return float(val)
+                            except ValueError:
+                                return val
+                        return val
+
+                    price = _to_float_if_str(self._response_field(payload, "price"))
+                    filled_quantity = _to_float_if_str(self._response_field(payload, "qty"))
 
                     # Propagate average filled price to stored order if available
                     try:
                         # Prefer any available average fill price fields
-                        avg_price = getattr(logged_order, 'filled_avg_price', None)
+                        avg_price = self._response_field(logged_order, "filled_avg_price")
                         if avg_price is None:
-                            avg_price = getattr(logged_order, 'avg_fill_price', None)
+                            avg_price = self._response_field(logged_order, "avg_fill_price")
                         if avg_price is None:
-                            avg_price = getattr(trade_update, 'avg_fill_price', None)
+                            avg_price = self._response_field(payload, "avg_fill_price")
                         if avg_price is None:
-                            avg_price = getattr(trade_update, 'price', None)
+                            avg_price = price
+                        avg_price = _to_float_if_str(avg_price)
                         if avg_price is not None:
                             stored_order.avg_fill_price = avg_price
                     except Exception:
@@ -3235,6 +3249,26 @@ class Alpaca(Broker):
                     return True
                 except ValueError:
                     logger.error(_format_exc())
+
+            # alpaca-py <= 0.45.0 TradingStream._cast validates TradeUpdate with a
+            # Pydantic AssetClass enum that excludes "event_contract". Fall back to
+            # the raw websocket message on ValidationError so API-key prediction
+            # contract fills still reach _trade_update in real time.
+            orig_cast = getattr(self.stream, "_cast", None)
+            if callable(orig_cast) and not getattr(orig_cast, "_lumibot_event_contract_safe", False):
+                def _safe_cast(msg, _orig=orig_cast):
+                    try:
+                        return _orig(msg)
+                    except Exception as cast_exc:
+                        if self._is_pydantic_validation_error(cast_exc):
+                            return msg
+                        raise
+
+                _safe_cast._lumibot_event_contract_safe = True
+                try:
+                    self.stream._cast = _safe_cast
+                except Exception:
+                    pass
 
             self.stream.loop = asyncio.new_event_loop()
             loop = self.stream.loop

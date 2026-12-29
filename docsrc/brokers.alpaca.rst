@@ -69,22 +69,23 @@ with 24/7 market-data discovery, quotes, trades, and historical bars.
 
     # Discover active contracts and place a YES limit buy on Alpaca paper trading
     markets = self.broker.data_source.search_markets("fed rate", limit=5)
-    contract = Asset(
-        markets[0]["symbol"],
-        asset_type=Asset.AssetType.PREDICTION_CONTRACT,
-        outcome="yes",
-    )
-    quote = self.get_quote(contract)
-    if quote.ask is not None:
-        order = self.create_order(
-            contract,
-            quantity=10,
-            side="buy",
-            order_type=Order.OrderType.LIMIT,
-            limit_price=quote.ask,
-            time_in_force="day",
+    if markets:
+        contract = Asset(
+            markets[0]["symbol"],
+            asset_type=Asset.AssetType.PREDICTION_CONTRACT,
+            outcome="yes",
         )
-        self.submit_order(order)
+        quote = self.get_quote(contract)
+        if quote.ask is not None:
+            order = self.create_order(
+                contract,
+                quantity=10,
+                side="buy",
+                order_type=Order.OrderType.LIMIT,
+                limit_price=quote.ask,
+                time_in_force="day",
+            )
+            self.submit_order(order)
 
 .. include:: _snippets/botspot_competition_callout.rst
 

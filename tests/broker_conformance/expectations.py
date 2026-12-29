@@ -32,6 +32,7 @@ ALPACA = {
     "stock": (TRAILS, LINKED),
     "option": (BASIC, (*SIMPLE, "multileg")),
     "crypto": ((*BASIC, "stop_limit"), SIMPLE),
+    # Alpaca supports prediction contracts (Kalshi event contracts) through simple limit orders only.
     "prediction_contract": (("limit",), SIMPLE),
 }
 

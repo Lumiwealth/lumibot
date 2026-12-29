@@ -2343,15 +2343,21 @@ class AlpacaData(DataSource):
         bars_count = max(int(length), 1)
         if unit == "minute":
             delta = dt.timedelta(minutes=int(qty) * bars_count) + dt.timedelta(hours=1)
-        elif unit == "hour":
+            return end_dt - delta
+        if unit == "hour":
             delta = dt.timedelta(hours=int(qty) * bars_count) + dt.timedelta(days=1)
-        elif unit == "day":
-            delta = dt.timedelta(days=int(qty) * bars_count + 2)
-        elif unit == "week":
-            delta = dt.timedelta(weeks=int(qty) * bars_count + 1)
-        else:
-            delta = dt.timedelta(days=31 * int(qty) * bars_count + 5)
-        return end_dt - delta
+            return end_dt - delta
+        if unit == "day":
+            delta = dt.timedelta(days=int(qty) * (bars_count + 1) + 2)
+            return end_dt - delta
+        if unit == "week":
+            delta = dt.timedelta(weeks=int(qty) * (bars_count + 1) + 1)
+            return end_dt - delta
+        # Month bars start on the 1st of the month; include an extra period and
+        # snap to the 1st so remove_incomplete_current_bar=True retains `length`
+        # completed monthly bars even at month-end (e.g. March 31).
+        shifted = pd.Timestamp(end_dt) - pd.DateOffset(months=int(qty) * (bars_count + 1))
+        return shifted.replace(day=1, hour=0, minute=0, second=0, microsecond=0).to_pydatetime()
 
     def get_historical_prices(
             self,

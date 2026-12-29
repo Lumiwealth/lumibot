@@ -2,9 +2,9 @@ Alpaca API Trading with LumiBot
 ===============================
 
 .. meta::
-   :description: Connect LumiBot to Alpaca for stock, ETF, option, and crypto trading with API credentials, paper or live mode, and runnable Python examples.
+   :description: Connect LumiBot to Alpaca for stock, ETF, option, crypto, and prediction-contract trading with API credentials, paper or live mode, and runnable Python examples.
 
-The Alpaca broker integration allows you to trade stocks, options, and cryptocurrencies through Alpaca Markets. This is one of the most popular brokers for algorithmic trading. For brokerage-side endpoints, account rules, and rate limits, see the `Alpaca API documentation <https://docs.alpaca.markets/>`__.
+The Alpaca broker integration allows you to trade stocks, options, cryptocurrencies, and prediction-market event contracts through Alpaca Markets. This is one of the most popular brokers for algorithmic trading. For brokerage-side endpoints, account rules, and rate limits, see the `Alpaca API documentation <https://docs.alpaca.markets/>`__.
 
 Go directly to :ref:`Alpaca setup <alpaca-getting-started>`,
 :ref:`authentication <alpaca-authentication>`, :ref:`configuration
@@ -13,7 +13,7 @@ Go directly to :ref:`Alpaca setup <alpaca-getting-started>`,
 Features
 --------
 
-* **Multiple Asset Types**: Stocks, ETFs, options, and cryptocurrencies
+* **Multiple Asset Types**: Stocks, ETFs, options, cryptocurrencies, and prediction-market event contracts (Kalshi)
 * **Paper Trading**: Full paper trading support for testing strategies
 * **Real-time Data**: Live market data and order execution
 * **Order Types**: Market, limit, stop, stop-limit, trailing stop orders
@@ -35,7 +35,7 @@ sends one market ``mleg`` order (time in force ``day``). A package ``price`` (or
 and a limit package without a price is refused before anything is sent.
 Alpaca must have the account approved for multi-leg options (options level 3).
 
-Alpaca market-data reads support stocks, options and crypto. Requests for futures,
+Alpaca market-data reads support stocks, options, crypto, and prediction contracts. Requests for futures,
 continuous futures, crypto futures, forex bases or indices raise ``ValueError``
 before making a provider request. This error remains visible through
 ``Strategy.get_quote()`` and ``Strategy.get_last_price()`` instead of becoming
@@ -43,6 +43,49 @@ an empty quote or missing price. They are never treated as equity tickers sharin
 the same symbol. A forex quote currency such as USD remains valid for crypto pairs.
 Historical batches containing unsupported asset types fail before any request;
 separate those assets and use a data source that supports their contract type.
+
+Prediction Markets (Event Contracts)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Alpaca supports binary YES/NO prediction-market event contracts (backed by Kalshi)
+with 24/7 market-data discovery, quotes, trades, and historical bars.
+
+* **Explicit outcome required**: Construct every contract as
+  ``Asset(symbol, asset_type=Asset.AssetType.PREDICTION_CONTRACT, outcome="yes")``
+  or ``outcome="no"``.
+* **Limit orders only**: Market, stop, stop-limit, trailing stop, bracket, OTO, OCO,
+  and multileg orders are rejected before submission. Limit prices must be between
+  ``0.01`` and ``0.99`` (2 decimal places), quantities must be positive whole integers,
+  and supported ``time_in_force`` values are ``day``, ``gtc``, ``ioc``, ``fok``, and
+  ``gtd`` (with ``good_till_date`` or ``custom_params={"expires_at": ...}``).
+* **Discovery and pricing**: Use ``data_source.search_markets()``,
+  ``get_market_metadata()``, ``get_quote()``, ``get_last_price()``, and
+  ``get_historical_prices()`` (NO prices and OHLC bars are automatically inverted from
+  Alpaca's YES-priced feeds).
+
+.. code-block:: python
+
+    from lumibot.entities import Asset, Order
+
+    # Discover active contracts and place a YES limit buy on Alpaca paper trading
+    markets = self.broker.data_source.search_markets("fed rate", limit=5)
+    if markets:
+        contract = Asset(
+            markets[0]["symbol"],
+            asset_type=Asset.AssetType.PREDICTION_CONTRACT,
+            outcome="yes",
+        )
+        quote = self.get_quote(contract)
+        if quote.ask is not None:
+            order = self.create_order(
+                contract,
+                quantity=10,
+                side="buy",
+                order_type=Order.OrderType.LIMIT,
+                limit_price=quote.ask,
+                time_in_force="day",
+            )
+            self.submit_order(order)
 
 .. include:: _snippets/botspot_competition_callout.rst
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.147",
+  "package_version": "4.6.148",
   "cases": [],
-  "no_cases_reason": "4.6.147 get_indicators optional request-id resilience release (Dec 28 2026): updates only get_indicators requests_json envelope validation and compact tool description in lumibot/components/agents/builtins.py; zero single-option guidance, options ordering, skill, or approval logic changed. Verified by deterministic indicator, agent, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.148 Alpaca Prediction Markets release (Dec 29 2026): updates only Alpaca prediction_contract (event_contract) support in lumibot/brokers/alpaca.py and lumibot/data_sources/alpaca_data.py; zero single-option guidance, options ordering, skill, or approval logic changed. Verified deterministically across Alpaca, broker-contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

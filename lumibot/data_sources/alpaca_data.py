@@ -37,6 +37,9 @@ if TYPE_CHECKING:
 # clients. alpaca-py leaves timeout=None by default, allowing half-open TLS sockets to
 # stall on the OS TCP timeout (~15+ minutes) before raising SSLEOFError.
 DEFAULT_ALPACA_HTTP_TIMEOUT = (10.0, 30.0)
+DEFAULT_EVENT_CONTRACTS_DATA_BASE_URL = "https://data.alpaca.markets"
+DEFAULT_EVENT_CONTRACT_EXCHANGE = "kalshi"
+EVENT_CONTRACT_SYMBOLS_PER_REQUEST = 1000
 
 
 def _resolve_alpaca_http_timeout():
@@ -245,8 +248,8 @@ def _history_days_needed(timestep, length, buffer_days):
 def _drop_incomplete_bars(df, timestep, now):
     """Remove the bar that has not closed yet as of ``now``.
 
-    One-minute and daily behavior is unchanged. Multi-minute and hourly bars keep
-    every bar from today that has already closed.
+    One-minute and daily behavior is unchanged. Multi-minute, hourly, weekly,
+    and monthly bars keep every bar whose closing period boundary is <= ``now``.
     """
     if timestep == "minute":
         current_minute = now.replace(second=0, microsecond=0)
@@ -254,6 +257,18 @@ def _drop_incomplete_bars(df, timestep, now):
     bar_minutes = _intraday_bar_minutes(timestep)
     if bar_minutes is not None and bar_minutes > 1:
         return df[df.index + pd.Timedelta(minutes=bar_minutes) <= now]
+    from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+    try:
+        qty, unit = parse_timestep_qty_and_unit(timestep or "day")
+    except Exception:
+        qty, unit = 1, "day"
+    if unit == "week":
+        return df[df.index + pd.Timedelta(weeks=int(qty)) <= now]
+    if unit == "month":
+        offset = pd.DateOffset(months=int(qty))
+        keep_mask = [ts + offset <= now for ts in df.index]
+        return df[keep_mask]
     current_date = now.date()
     return df[df.index.date < current_date]
 
@@ -570,6 +585,24 @@ class AlpacaData(DataSource):
             _close_client_session(client)
         self._stock_client, self._crypto_client, self._option_client = self._provided_clients
         self._client_generation = getattr(self, "_client_generation", 0) + 1
+        self._close_adapter_event_contract_session()
+
+    def _close_adapter_event_contract_session(self) -> None:
+        if getattr(self, "_event_contract_session_owned", False):
+            session = getattr(self, "_event_contract_session", None)
+            if session is not None:
+                close_fn = getattr(session, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+            self._event_contract_session = None
+            self._event_contract_session_owned = False
+
+    def shutdown(self):
+        super().shutdown()
+        self._clear_adapter_clients_for_reauth()
 
     def _get_stock_client(self):
         """Lazily initialize and return the stock client (thread-isolated on worker threads)."""
@@ -769,6 +802,12 @@ class AlpacaData(DataSource):
         self._adapter_created_clients = {}
         self._worker_clients_lock = threading.Lock()
         self._worker_adapter_clients = set()
+        self._event_contract_session = None
+        self._event_contract_session_owned = False
+        self._event_contract_session_lock = threading.Lock()
+        self._event_contract_series_cache = {}
+        self._event_contract_series_cache_ttl = 300.0
+        self._event_contract_base_url = self._resolve_event_contracts_base_url(config)
 
         # Initialize authentication credentials
         self.api_key = None
@@ -839,10 +878,787 @@ class AlpacaData(DataSource):
 
     @staticmethod
     def _validate_market_data_asset(asset: Asset) -> None:
-        if asset.asset_type not in {Asset.AssetType.STOCK, Asset.AssetType.OPTION, Asset.AssetType.CRYPTO}:
+        if asset.asset_type not in {
+            Asset.AssetType.STOCK,
+            Asset.AssetType.OPTION,
+            Asset.AssetType.CRYPTO,
+            Asset.AssetType.PREDICTION_CONTRACT,
+        }:
             raise UnsupportedAsset(
                 f"Alpaca market data is unavailable for asset type {asset.asset_type} ({asset.symbol})"
             )
+
+    @staticmethod
+    def _resolve_event_contracts_base_url(config) -> str:
+        from urllib.parse import urlparse
+
+        raw_url = None
+        if isinstance(config, dict):
+            raw_url = config.get("EVENT_CONTRACTS_DATA_BASE_URL") or config.get("DATA_BASE_URL")
+        else:
+            raw_url = getattr(config, "EVENT_CONTRACTS_DATA_BASE_URL", None) or getattr(config, "DATA_BASE_URL", None)
+        if not raw_url:
+            return DEFAULT_EVENT_CONTRACTS_DATA_BASE_URL
+        base = str(raw_url).strip().rstrip("/")
+        parsed = urlparse(base)
+        if parsed.scheme.lower() != "https" or not parsed.netloc or parsed.username or parsed.password:
+            raise ValueError("Alpaca event contracts data base URL must be a valid HTTPS origin without credentials.")
+        return base
+
+    @staticmethod
+    def _validate_prediction_contract_outcome(asset: Asset) -> str:
+        outcome = getattr(asset, "outcome", None)
+        normalized = str(outcome).strip().lower() if outcome is not None else ""
+        if normalized not in ("yes", "no"):
+            raise ValueError(
+                f"Alpaca prediction contracts require an explicit Asset outcome='yes' or outcome='no' ({asset.symbol})."
+            )
+        return normalized
+
+    def _event_contract_auth_headers(self) -> dict[str, str]:
+        if getattr(self, "api_key", None) and getattr(self, "api_secret", None):
+            return {
+                "APCA-API-KEY-ID": self.api_key,
+                "APCA-API-SECRET-KEY": self.api_secret,
+            }
+        if getattr(self, "oauth_token", None):
+            return {"Authorization": f"Bearer {self.oauth_token}"}
+        for client in getattr(self, "_provided_clients", ()):
+            if client is None:
+                continue
+            auth_fn = getattr(client, "_get_auth_headers", None)
+            if callable(auth_fn):
+                headers = auth_fn()
+                if isinstance(headers, dict) and headers:
+                    return dict(headers)
+        raise ValueError("Either OAuth token or API key/secret must be provided for Alpaca event contract data")
+
+    def _get_event_contract_session(self):
+        session = getattr(self, "_event_contract_session", None)
+        if session is not None:
+            return session
+        lock = getattr(self, "_event_contract_session_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._event_contract_session_lock = lock
+        with lock:
+            session = getattr(self, "_event_contract_session", None)
+            if session is None:
+                import requests
+
+                session = requests.Session()
+                self._event_contract_session = session
+                self._event_contract_session_owned = True
+            return session
+
+    def _event_contract_request(
+        self,
+        path: str,
+        params: dict | None = None,
+        *,
+        operation: str = "event contract request",
+        max_attempts: int = 3,
+        base_delay: float = 0.25,
+    ) -> dict:
+        if not path.startswith("/"):
+            raise ValueError(f"Event contract API path must start with '/': {path!r}")
+        if getattr(self, "_auth_failed", False):
+            self._auth_failed = False
+            self._clear_adapter_clients_for_reauth()
+
+        base_url = getattr(self, "_event_contract_base_url", DEFAULT_EVENT_CONTRACTS_DATA_BASE_URL)
+        url = f"{base_url}/v1/event_contracts{path}"
+        headers = {"Accept": "application/json", **self._event_contract_auth_headers()}
+        clean_params = {k: v for k, v in (params or {}).items() if v is not None}
+        timeout = _resolve_alpaca_http_timeout()
+
+        last_exc: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            session = self._get_event_contract_session()
+            try:
+                resp = session.request(
+                    "GET",
+                    url,
+                    params=clean_params,
+                    headers=headers,
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= max_attempts or not _is_transient_transport_error(exc):
+                    raise
+                logger.warning(
+                    f"Transient Alpaca event contract transport error during {operation} "
+                    f"(attempt {attempt}/{max_attempts}); retrying: {exc}"
+                )
+                self._close_adapter_event_contract_session()
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+                continue
+
+            status_code = getattr(resp, "status_code", 200)
+            if 300 <= status_code < 400:
+                raise ValueError(
+                    f"Unexpected HTTP {status_code} redirect from Alpaca event contract API during {operation}"
+                )
+            if status_code in (401, 403):
+                self._handle_auth_error(ValueError(f"{status_code} unauthorized"), operation)
+            if status_code == 429 and attempt < max_attempts:
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+                continue
+            if status_code >= 500 and attempt < max_attempts:
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                raise ValueError(f"Alpaca event contract endpoint {path} returned unexpected JSON type")
+            return payload
+        raise last_exc  # pragma: no cover
+
+    @staticmethod
+    def _join_csv(value) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        if isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+            return ",".join(items) if items else None
+        return str(value).strip() or None
+
+    @staticmethod
+    def _format_event_contract_ts(value) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        ts = pd.Timestamp(value)
+        ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+        return ts.isoformat().replace("+00:00", "Z")
+
+    @staticmethod
+    def _format_event_contract_timeframe(timestep: str) -> str:
+        from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+        qty, unit = parse_timestep_qty_and_unit(timestep or "minute")
+        if qty <= 0 or int(qty) != qty:
+            raise ValueError(f"Unsupported event contract timestep: {timestep!r}")
+        qty_int = int(qty)
+        if unit == "minute":
+            if qty_int >= 60 and qty_int % 60 == 0:
+                hours = qty_int // 60
+                if 1 <= hours <= 23:
+                    return f"{hours}Hour"
+                if hours == 24:
+                    return "1Day"
+            if 1 <= qty_int <= 59:
+                return f"{qty_int}Min"
+        elif unit == "hour":
+            if 1 <= qty_int <= 23:
+                return f"{qty_int}Hour"
+            if qty_int == 24:
+                return "1Day"
+        elif unit == "day" and qty_int == 1:
+            return "1Day"
+        elif unit == "week" and qty_int == 1:
+            return "1Week"
+        elif unit == "month" and qty_int in (1, 2, 3, 4, 6, 12):
+            return f"{qty_int}Month"
+        raise ValueError(f"Unsupported Alpaca event contract timeframe: {timestep!r}")
+
+    @staticmethod
+    def _parse_event_contract_price(raw_value):
+        from decimal import Decimal
+
+        if raw_value is None or raw_value == "":
+            return None
+        dec = Decimal(str(raw_value))
+        if not dec.is_finite() or dec <= 0:
+            return None
+        return dec
+
+    @staticmethod
+    def _parse_event_contract_size(raw_value) -> float | None:
+        from decimal import Decimal
+
+        if raw_value is None or raw_value == "":
+            return None
+        dec = Decimal(str(raw_value))
+        if not dec.is_finite() or dec <= 0:
+            return None
+        return float(dec)
+
+    @classmethod
+    def _event_contract_quote_from_raw(
+        cls,
+        asset: Asset,
+        raw_quote: dict | None,
+        *,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+    ):
+        from decimal import Decimal
+        from lumibot.entities import Quote
+
+        outcome = cls._validate_prediction_contract_outcome(asset)
+        if not isinstance(raw_quote, dict):
+            return Quote(
+                asset=asset,
+                price=None,
+                bid=None,
+                ask=None,
+                raw_data={"exchange": exchange, "symbol": asset.symbol, "outcome": outcome, "original_response": None},
+            )
+
+        if outcome == "yes":
+            bid_dec = cls._parse_event_contract_price(raw_quote.get("ybp"))
+            bid_size = cls._parse_event_contract_size(raw_quote.get("ybs")) if bid_dec is not None else None
+            if "yap" in raw_quote:
+                ask_dec = cls._parse_event_contract_price(raw_quote.get("yap"))
+                ask_size = cls._parse_event_contract_size(raw_quote.get("yas")) if ask_dec is not None else None
+            else:
+                comp = cls._parse_event_contract_price(raw_quote.get("nbp"))
+                ask_dec = (Decimal("1") - comp) if comp is not None and comp < Decimal("1") else None
+                ask_size = cls._parse_event_contract_size(raw_quote.get("nbs")) if ask_dec is not None else None
+        else:
+            if "nbp" in raw_quote:
+                bid_dec = cls._parse_event_contract_price(raw_quote.get("nbp"))
+                bid_size = cls._parse_event_contract_size(raw_quote.get("nbs")) if bid_dec is not None else None
+            else:
+                comp = cls._parse_event_contract_price(raw_quote.get("yap"))
+                bid_dec = (Decimal("1") - comp) if comp is not None and comp < Decimal("1") else None
+                bid_size = cls._parse_event_contract_size(raw_quote.get("yas")) if bid_dec is not None else None
+            if "nap" in raw_quote:
+                ask_dec = cls._parse_event_contract_price(raw_quote.get("nap"))
+                ask_size = cls._parse_event_contract_size(raw_quote.get("nas")) if ask_dec is not None else None
+            else:
+                comp = cls._parse_event_contract_price(raw_quote.get("ybp"))
+                ask_dec = (Decimal("1") - comp) if comp is not None and comp < Decimal("1") else None
+                ask_size = cls._parse_event_contract_size(raw_quote.get("ybs")) if ask_dec is not None else None
+
+        mid_price = float((bid_dec + ask_dec) / Decimal("2")) if (bid_dec is not None and ask_dec is not None) else None
+        raw_ts = raw_quote.get("t")
+        timestamp = pd.Timestamp(raw_ts).to_pydatetime() if raw_ts else None
+
+        return Quote(
+            asset=asset,
+            price=mid_price,
+            bid=float(bid_dec) if bid_dec is not None else None,
+            ask=float(ask_dec) if ask_dec is not None else None,
+            bid_size=bid_size,
+            ask_size=ask_size,
+            timestamp=timestamp,
+            raw_data={
+                "exchange": raw_quote.get("x") or exchange,
+                "symbol": asset.symbol,
+                "outcome": outcome,
+                "original_response": raw_quote,
+            },
+        )
+
+    @classmethod
+    def _event_contract_trade_price(cls, raw_trade: dict | None, outcome: str) -> float | None:
+        from decimal import Decimal
+
+        if not isinstance(raw_trade, dict):
+            return None
+        price_dec = cls._parse_event_contract_price(raw_trade.get("p"))
+        if price_dec is None or price_dec > Decimal("1"):
+            return None
+        selected = price_dec if outcome == "yes" else (Decimal("1") - price_dec)
+        return float(selected)
+
+    def _event_contract_bars_to_dataframe(self, bar_rows: list[dict], outcome: str) -> pd.DataFrame | None:
+        from decimal import Decimal
+
+        if not bar_rows:
+            return None
+        records = []
+        for row in bar_rows:
+            if not isinstance(row, dict) or not row.get("t"):
+                continue
+            ts = pd.Timestamp(row["t"])
+            ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+            o_dec = Decimal(str(row["o"]))
+            h_dec = Decimal(str(row["h"]))
+            l_dec = Decimal(str(row["l"]))
+            c_dec = Decimal(str(row["c"]))
+            vw_raw = row.get("vw")
+            vw_dec = Decimal(str(vw_raw)) if vw_raw not in (None, "") else None
+            if outcome == "no":
+                o_val = float(Decimal("1") - o_dec)
+                h_val = float(Decimal("1") - l_dec)
+                l_val = float(Decimal("1") - h_dec)
+                c_val = float(Decimal("1") - c_dec)
+                vw_val = float(Decimal("1") - vw_dec) if vw_dec is not None else None
+            else:
+                o_val = float(o_dec)
+                h_val = float(h_dec)
+                l_val = float(l_dec)
+                c_val = float(c_dec)
+                vw_val = float(vw_dec) if vw_dec is not None else None
+            rec = {
+                "timestamp": ts,
+                "open": o_val,
+                "high": h_val,
+                "low": l_val,
+                "close": c_val,
+                "volume": float(Decimal(str(row.get("v", "0")))),
+                "trade_count": int(row.get("n", 0) or 0),
+            }
+            if vw_val is not None:
+                rec["vwap"] = vw_val
+            records.append(rec)
+        if not records:
+            return None
+        df = pd.DataFrame(records).set_index("timestamp").sort_index()
+        df.index = df.index.tz_convert(self.tzinfo)
+        df = df[~df.index.duplicated(keep="first")]
+        return df
+
+    # -------- Alpaca Event Contracts (Prediction Markets) REST Helpers --------
+
+    def get_event_contract_categories(self, exchanges: str | list[str] = DEFAULT_EVENT_CONTRACT_EXCHANGE) -> dict:
+        """List available event contract categories and tags from Alpaca Market Data API."""
+        return self._event_contract_request(
+            "/categories",
+            {"exchanges": self._join_csv(exchanges)},
+            operation="event contract categories",
+        )
+
+    def get_event_contract_series(
+        self,
+        *,
+        exchanges: str | list[str] = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+        symbols=None,
+        categories=None,
+        tags=None,
+        limit: int = 100,
+        page_token: str | None = None,
+    ) -> dict:
+        """List event contract series from Alpaca Market Data API."""
+        return self._event_contract_request(
+            "/series",
+            {
+                "exchanges": self._join_csv(exchanges),
+                "symbols": self._join_csv(symbols),
+                "categories": self._join_csv(categories),
+                "tags": self._join_csv(tags),
+                "limit": limit,
+                "page_token": page_token,
+            },
+            operation="event contract series",
+        )
+
+    def get_event_contract_events(
+        self,
+        *,
+        exchanges: str | list[str] = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+        symbols=None,
+        series_symbols=None,
+        categories=None,
+        has_open_contracts: bool | None = None,
+        include_contracts: bool | None = None,
+        limit: int = 100,
+        page_token: str | None = None,
+    ) -> dict:
+        """List event contract events from Alpaca Market Data API."""
+        params: dict[str, object] = {
+            "exchanges": self._join_csv(exchanges),
+            "symbols": self._join_csv(symbols),
+            "series_symbols": self._join_csv(series_symbols),
+            "categories": self._join_csv(categories),
+            "limit": limit,
+            "page_token": page_token,
+        }
+        if has_open_contracts is not None:
+            params["has_open_contracts"] = "true" if has_open_contracts else "false"
+        if include_contracts is not None:
+            params["include_contracts"] = "true" if include_contracts else "false"
+        return self._event_contract_request("/events", params, operation="event contract events")
+
+    def get_event_contract_contracts(
+        self,
+        *,
+        exchanges: str | list[str] = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+        symbols=None,
+        status=None,
+        event_symbols=None,
+        series_symbols=None,
+        categories=None,
+        settlement_ts_after=None,
+        limit: int = 100,
+        page_token: str | None = None,
+    ) -> dict:
+        """List event contracts from Alpaca Market Data API."""
+        params: dict[str, object] = {
+            "exchanges": self._join_csv(exchanges),
+            "symbols": self._join_csv(symbols),
+            "status": self._join_csv(status),
+            "event_symbols": self._join_csv(event_symbols),
+            "series_symbols": self._join_csv(series_symbols),
+            "categories": self._join_csv(categories),
+            "limit": limit,
+            "page_token": page_token,
+        }
+        if settlement_ts_after is not None:
+            params["settlement_ts_after"] = self._format_event_contract_ts(settlement_ts_after)
+        return self._event_contract_request("/contracts", params, operation="event contract contracts")
+
+    def get_event_contract_latest_quotes(
+        self,
+        symbols: str | list[str],
+        *,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+    ) -> dict:
+        """Fetch latest quotes map keyed by contract symbol."""
+        joined = self._join_csv(symbols)
+        if not joined:
+            raise ValueError("Alpaca event contract latest quotes requires at least one symbol.")
+        payload = self._event_contract_request(
+            "/latest/quotes",
+            {"symbols": joined, "exchange": exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE},
+            operation="event contract latest quotes",
+        )
+        quotes = payload.get("quotes")
+        return quotes if isinstance(quotes, dict) else {}
+
+    def get_event_contract_latest_trades(
+        self,
+        symbols: str | list[str],
+        *,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+    ) -> dict:
+        """Fetch latest trades map keyed by contract symbol."""
+        joined = self._join_csv(symbols)
+        if not joined:
+            raise ValueError("Alpaca event contract latest trades requires at least one symbol.")
+        payload = self._event_contract_request(
+            "/latest/trades",
+            {"symbols": joined, "exchange": exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE},
+            operation="event contract latest trades",
+        )
+        trades = payload.get("trades")
+        return trades if isinstance(trades, dict) else {}
+
+    def get_event_contract_latest_bars(
+        self,
+        symbols: str | list[str],
+        *,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+    ) -> dict:
+        """Fetch latest bars map keyed by contract symbol."""
+        joined = self._join_csv(symbols)
+        if not joined:
+            raise ValueError("Alpaca event contract latest bars requires at least one symbol.")
+        payload = self._event_contract_request(
+            "/latest/bars",
+            {"symbols": joined, "exchange": exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE},
+            operation="event contract latest bars",
+        )
+        bars = payload.get("bars")
+        return bars if isinstance(bars, dict) else {}
+
+    def get_event_contract_bars(
+        self,
+        symbols: str | list[str],
+        *,
+        start,
+        timeframe: str = "1Min",
+        end=None,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+        limit: int = 1000,
+        page_token: str | None = None,
+        sort: str = "asc",
+    ) -> dict:
+        """Fetch a single page of historical bars for event contracts."""
+        joined = self._join_csv(symbols)
+        if not joined:
+            raise ValueError("Alpaca event contract bars requires at least one symbol.")
+        params: dict[str, object] = {
+            "symbols": joined,
+            "exchange": exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE,
+            "start": self._format_event_contract_ts(start),
+            "timeframe": timeframe,
+            "limit": limit,
+            "sort": sort,
+            "page_token": page_token,
+        }
+        if end is not None:
+            params["end"] = self._format_event_contract_ts(end)
+        return self._event_contract_request("/bars", params, operation="event contract bars")
+
+    def get_event_contract_snapshots(
+        self,
+        symbols: str | list[str],
+        *,
+        exchange: str = DEFAULT_EVENT_CONTRACT_EXCHANGE,
+    ) -> dict:
+        """Fetch latest snapshots map keyed by contract symbol."""
+        joined = self._join_csv(symbols)
+        if not joined:
+            raise ValueError("Alpaca event contract snapshots requires at least one symbol.")
+        payload = self._event_contract_request(
+            "/snapshots",
+            {"symbols": joined, "exchange": exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE},
+            operation="event contract snapshots",
+        )
+        snapshots = payload.get("snapshots")
+        return snapshots if isinstance(snapshots, dict) else {}
+
+    def _fetch_all_event_contract_bars(
+        self,
+        symbols: list[str],
+        *,
+        start,
+        end,
+        timeframe: str,
+        exchange: str,
+        max_pages: int = 500,
+    ) -> dict[str, list[dict]]:
+        """Paginate Alpaca /v1/event_contracts/bars to completion; raise on stalled or unfinished paging."""
+        collected: dict[str, list[dict]] = {s: [] for s in symbols}
+        page_token: str | None = None
+        pages_fetched = 0
+        while True:
+            if pages_fetched >= max_pages:
+                raise RuntimeError(
+                    f"Alpaca event contract bars pagination remained unfinished after {max_pages} pages; "
+                    "refusing to return truncated history."
+                )
+            page = self.get_event_contract_bars(
+                symbols,
+                start=start,
+                end=end,
+                timeframe=timeframe,
+                exchange=exchange,
+                limit=10000,
+                page_token=page_token,
+            )
+            pages_fetched += 1
+            bars_map = page.get("bars") or {}
+            for sym, rows in bars_map.items():
+                if sym in collected and isinstance(rows, list):
+                    collected[sym].extend(rows)
+            next_token = page.get("next_page_token")
+            if not next_token:
+                break
+            if next_token == page_token:
+                raise RuntimeError("Alpaca event contract bars pagination did not advance.")
+            page_token = next_token
+        return collected
+
+    # -------- Cross-Provider Prediction Market Discovery (KalshiData Parity) --------
+
+    @staticmethod
+    def _discovery_event_contract(row: dict) -> dict:
+        if not isinstance(row, dict):
+            raise ValueError("Alpaca returned invalid event contract metadata")
+        symbol = row.get("symbol") or row.get("ticker")
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("Alpaca returned event contract metadata without a symbol")
+        symbol = symbol.strip()
+        result = dict(row)
+        result["symbol"] = symbol
+        result.setdefault("ticker", symbol)
+        if row.get("event_symbol") and "event_ticker" not in result:
+            result["event_ticker"] = row["event_symbol"]
+        result["outcomes"] = ["yes", "no"]
+        result["outcome_assets"] = [
+            Asset(symbol, Asset.AssetType.PREDICTION_CONTRACT, outcome=outcome, precision="0.01").to_dict()
+            for outcome in result["outcomes"]
+        ]
+        return result
+
+    def get_market_metadata(self, market=None, **kwargs) -> dict:
+        """Return normalized Alpaca event contract metadata matching KalshiData."""
+        if isinstance(market, dict):
+            return self._discovery_event_contract(market)
+        symbol = market.symbol if isinstance(market, Asset) else market
+        symbol = symbol or kwargs.get("symbol") or kwargs.get("market_id") or kwargs.get("ticker")
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("Alpaca get_market_metadata requires a contract symbol")
+        symbol = symbol.strip()
+        exchanges = kwargs.get("exchanges", kwargs.get("exchange", DEFAULT_EVENT_CONTRACT_EXCHANGE))
+        payload = self.get_event_contract_contracts(exchanges=exchanges, symbols=symbol, limit=10)
+        contracts = payload.get("contracts") or []
+        for row in contracts:
+            if isinstance(row, dict) and str(row.get("symbol", "")).strip().upper() == symbol.upper():
+                return self._discovery_event_contract(row)
+        raise ValueError(f"Alpaca event contract not found: {symbol}")
+
+    def search_markets(self, query: str | None = None, limit: int = 20, **kwargs) -> list[dict]:
+        """Discover Alpaca prediction market contracts matching KalshiData's interface."""
+        from collections import deque
+        from decimal import Decimal
+
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("Alpaca search_markets limit must be a nonnegative integer")
+        if limit == 0:
+            return []
+        if query is not None and not isinstance(query, str):
+            raise ValueError("Alpaca search_markets query must be a string")
+
+        terms = (query or "").casefold().split()
+        params = dict(kwargs)
+        exchanges = params.pop("exchanges", params.pop("exchange", DEFAULT_EVENT_CONTRACT_EXCHANGE))
+        categories = params.pop("categories", params.pop("category", None))
+        tags = params.pop("tags", None)
+        series_symbols = params.pop("series_symbols", params.pop("series_ticker", None))
+        event_symbols = params.pop("event_symbols", params.pop("event_ticker", None))
+        symbols = params.pop("symbols", params.pop("tickers", None))
+        raw_status = params.pop("status", "active")
+        status = "active" if str(raw_status).strip().lower() == "open" else raw_status
+        scoped = bool(series_symbols or event_symbols or symbols)
+
+        def _matches(row: dict) -> bool:
+            if not terms:
+                return True
+            haystack = " ".join(
+                str(row.get(k, ""))
+                for k in ("symbol", "ticker", "title", "subtitle", "description", "categories", "tags", "event_symbol")
+            ).casefold()
+            return all(term in haystack for term in terms)
+
+        def _iter_contract_pages(filter_kwargs: dict):
+            page_token = None
+            for _ in range(20):
+                page = self.get_event_contract_contracts(
+                    exchanges=exchanges,
+                    status=status,
+                    limit=min(max(limit, 50), 500),
+                    page_token=page_token,
+                    **filter_kwargs,
+                )
+                rows = page.get("contracts") or []
+                for row in rows:
+                    yield row
+                next_token = page.get("next_page_token")
+                if not next_token or next_token == page_token or not rows:
+                    break
+                page_token = next_token
+
+        if (terms or categories or tags) and not scoped:
+            cache_key = (self._join_csv(exchanges), self._join_csv(categories), self._join_csv(tags))
+            cached = self._event_contract_series_cache.get(cache_key)
+            now_mono = time.monotonic()
+            if cached is not None and (now_mono - cached[0]) < self._event_contract_series_cache_ttl:
+                series_rows = cached[1]
+            else:
+                series_rows = []
+                page_token = None
+                for _ in range(20):
+                    page = self.get_event_contract_series(
+                        exchanges=exchanges,
+                        categories=categories,
+                        tags=tags,
+                        limit=500,
+                        page_token=page_token,
+                    )
+                    batch = page.get("series") or []
+                    series_rows.extend(row for row in batch if isinstance(row, dict) and row.get("symbol"))
+                    next_token = page.get("next_page_token")
+                    if not next_token or next_token == page_token or not batch:
+                        break
+                    page_token = next_token
+                self._event_contract_series_cache[cache_key] = (now_mono, series_rows)
+
+            selected = [row for row in series_rows if _matches(row)]
+
+            def _series_volume(row: dict) -> Decimal:
+                try:
+                    return Decimal(str(row.get("volume") or 0))
+                except Exception:
+                    return Decimal("0")
+
+            selected.sort(key=_series_volume, reverse=True)
+            max_series_probes = max(limit * 3, 25)
+            selected = selected[:max_series_probes]
+            scopes = [({"series_symbols": row["symbol"]}, row) for row in selected]
+        else:
+            scopes = [
+                (
+                    {
+                        "series_symbols": series_symbols,
+                        "event_symbols": event_symbols,
+                        "symbols": symbols,
+                        "categories": categories,
+                    },
+                    None,
+                )
+            ]
+
+        found: list[dict] = []
+        seen: set[str] = set()
+        active = deque((iter(_iter_contract_pages(flt)), series) for flt, series in scopes)
+        while active:
+            rows_iter, series = active.popleft()
+            try:
+                row = next(rows_iter)
+            except StopIteration:
+                continue
+            active.append((rows_iter, series))
+            market = self._discovery_event_contract(row)
+            if scoped and terms and not _matches(market):
+                continue
+            sym = market["symbol"]
+            if sym in seen:
+                continue
+            seen.add(sym)
+            if series is not None:
+                market.setdefault("series_symbol", series["symbol"])
+                market.setdefault("series_ticker", series["symbol"])
+                for key in ("categories", "tags"):
+                    if series.get(key) and not market.get(key):
+                        market[key] = series[key]
+            found.append(market)
+            if len(found) >= limit:
+                return found
+        return found
+
+    def get_event(self, event_id=None, slug=None, **kwargs) -> dict:
+        """Return an Alpaca event with nested enriched markets matching KalshiData."""
+        symbol = event_id or slug or kwargs.pop("event_symbol", None) or kwargs.pop("event_ticker", None) or kwargs.pop("id", None)
+        if not symbol or not str(symbol).strip():
+            raise ValueError("Alpaca get_event requires an event symbol")
+        symbol = str(symbol).strip()
+        exchanges = kwargs.pop("exchanges", kwargs.pop("exchange", DEFAULT_EVENT_CONTRACT_EXCHANGE))
+        exclude_markets = bool(kwargs.pop("exclude_markets", False))
+        payload = self.get_event_contract_events(
+            exchanges=exchanges,
+            symbols=symbol,
+            include_contracts=not exclude_markets,
+            limit=10,
+        )
+        events = payload.get("events") or []
+        for ev in events:
+            if isinstance(ev, dict) and str(ev.get("symbol", "")).strip().upper() == symbol.upper():
+                result = dict(ev)
+                result.setdefault("event_ticker", result["symbol"])
+                if result.get("series_symbol"):
+                    result.setdefault("series_ticker", result["series_symbol"])
+                contracts = result.get("contracts") or []
+                result["markets"] = [self._discovery_event_contract(row) for row in contracts]
+                return result
+        raise ValueError(f"Alpaca event not found: {symbol}")
+
+    def get_market_rules(self, market=None, **kwargs) -> dict:
+        """Return structured resolution rules and payout metadata for an event contract."""
+        metadata = self.get_market_metadata(market, **kwargs)
+        primary = metadata.get("rules_primary")
+        secondary = metadata.get("rules_secondary")
+        return {
+            "question": metadata.get("title"),
+            "description": "\n\n".join(value for value in (primary, secondary) if value),
+            "rules_primary": primary,
+            "rules_secondary": secondary,
+            "end_date": metadata.get("close_ts"),
+            "expected_resolution_ts": metadata.get("expected_resolution_ts"),
+            "latest_resolution_ts": metadata.get("latest_resolution_ts"),
+            "can_close_early": metadata.get("can_close_early"),
+            "outcomes": metadata["outcomes"],
+            "outcome_assets": metadata["outcome_assets"],
+            "raw": metadata,
+        }
 
     @staticmethod
     def _option_chain_snapshots(raw_chain_data) -> dict:
@@ -1146,9 +1962,20 @@ class AlpacaData(DataSource):
 
     def get_last_price(self, asset, quote=None, exchange=None, **kwargs) -> Union[float, Decimal, None]:
         """
-        Get the last price for an asset by calling get_quote and returning the last price.
+        Get the last price for an asset. For prediction contracts, uses the latest
+        event contract trade price (inverted for NO) and falls back to the quote.
         """
-        quote_data = self.get_quote(asset, quote, exchange)
+        asset_sanitized, quote_sanitized = self._sanitize_base_and_quote_asset(asset, quote)
+        if asset_sanitized.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            outcome = self._validate_prediction_contract_outcome(asset_sanitized)
+            trades = self.get_event_contract_latest_trades(
+                [asset_sanitized.symbol],
+                exchange=exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE,
+            )
+            trade_price = self._event_contract_trade_price(trades.get(asset_sanitized.symbol), outcome)
+            if trade_price is not None:
+                return trade_price
+        quote_data = self.get_quote(asset_sanitized, quote_sanitized, exchange)
         if quote_data and hasattr(quote_data, 'price') and quote_data.price is not None:
             return quote_data.price
         elif quote_data and hasattr(quote_data, 'bid') and quote_data.bid:
@@ -1206,19 +2033,75 @@ class AlpacaData(DataSource):
         # never be interpreted as stock symbols with the same root.
         for asset in norm_assets:
             self._validate_market_data_asset(asset)
+            if asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+                self._validate_prediction_contract_outcome(asset)
 
-        # Determine timeframe
-        timeframe = self._parse_source_timestep(timestep, reverse=True)
         now = dt.datetime.now(self.tzinfo)
+        if timeshift is not None and not isinstance(timeshift, dt.timedelta):
+            raise TypeError("timeshift must be a datetime.timedelta")
+
+        # Organize symbols by asset class
+        stock_assets: List[Asset] = []
+        option_assets: List[Asset] = []
+        crypto_assets: List[Asset] = []
+        prediction_assets: List[Asset] = []
+        for a in norm_assets:
+            if a.asset_type == Asset.AssetType.OPTION:
+                option_assets.append(a)
+            elif a.asset_type == Asset.AssetType.CRYPTO:
+                crypto_assets.append(a)
+            elif a.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+                prediction_assets.append(a)
+            else:
+                stock_assets.append(a)
+
+        result: Dict[Asset, Bars] = {}
+
+        # Event contracts trade 24/7 with no equity delay or NYSE calendar restrictions.
+        if prediction_assets:
+            ec_end_dt = now - timeshift if timeshift is not None else now
+            ec_start_dt = self._event_contract_history_start(ec_end_dt, timestep, length)
+            ec_timeframe = self._format_event_contract_timeframe(timestep)
+            ec_exchange = exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE
+            unique_syms = list(dict.fromkeys(a.symbol for a in prediction_assets))
+            collected: dict[str, list[dict]] = {s: [] for s in unique_syms}
+            step = min(chunk_size, EVENT_CONTRACT_SYMBOLS_PER_REQUEST)
+            for offset in range(0, len(unique_syms), step):
+                sym_chunk = unique_syms[offset : offset + step]
+                chunk_bars = self._fetch_all_event_contract_bars(
+                    sym_chunk,
+                    start=ec_start_dt,
+                    end=ec_end_dt,
+                    timeframe=ec_timeframe,
+                    exchange=ec_exchange,
+                )
+                for sym, rows in chunk_bars.items():
+                    collected[sym].extend(rows)
+            for a in prediction_assets:
+                outcome = self._validate_prediction_contract_outcome(a)
+                df_ec = self._event_contract_bars_to_dataframe(collected.get(a.symbol, []), outcome)
+                if df_ec is None or df_ec.empty:
+                    continue
+                if self._remove_incomplete_current_bar:
+                    df_ec = _drop_incomplete_bars(df_ec, timestep, now)
+                if len(df_ec) > length:
+                    df_ec = df_ec.iloc[-length:]
+                if not df_ec.empty:
+                    result[a] = Bars(df_ec, self.SOURCE, a, raw=df_ec, tzinfo=self.tzinfo)
+
+        if not (stock_assets or option_assets or crypto_assets):
+            return result
+
+        # Determine timeframe for equity/option/crypto SDK calls
+        timeframe = self._parse_source_timestep(timestep, reverse=True)
 
         # Handle delay for non-crypto if delay set
-        if any(a.asset_type != Asset.AssetType.CRYPTO for a in norm_assets) and isinstance(self._delay, dt.timedelta):
+        non_pm_assets = stock_assets + option_assets + crypto_assets
+        if any(a.asset_type != Asset.AssetType.CRYPTO for a in non_pm_assets) and isinstance(self._delay, dt.timedelta):
             end_dt = now - self._delay
         else:
             end_dt = now
         if timeshift is not None:
-            if not isinstance(timeshift, dt.timedelta):
-                raise TypeError("timeshift must be a datetime.timedelta")
             end_dt -= timeshift
 
         # Compute start date (rough heuristic using trading days for minute bars)
@@ -1232,20 +2115,6 @@ class AlpacaData(DataSource):
             market="NYSE",
         )
         start_dt = self.tzinfo.localize(dt.datetime.combine(start_date, dt.datetime.min.time()))
-
-        # Organize symbols by asset class
-        stock_assets: List[Asset] = []
-        option_assets: List[Asset] = []
-        crypto_assets: List[Asset] = []
-        for a in norm_assets:
-            if a.asset_type == Asset.AssetType.OPTION:
-                option_assets.append(a)
-            elif a.asset_type == Asset.AssetType.CRYPTO:
-                crypto_assets.append(a)
-            else:
-                stock_assets.append(a)
-
-        result: Dict[Asset, Bars] = {}
 
         def _clean_df(df: pd.DataFrame, symbol: str) -> Optional[pd.DataFrame]:
             if df is None or df.empty:
@@ -1465,6 +2334,31 @@ class AlpacaData(DataSource):
 
         return result
 
+    @staticmethod
+    def _event_contract_history_start(end_dt: dt.datetime, timestep: str, length: int) -> dt.datetime:
+        """Compute a 24/7 calendar lookback window for event contract bars (no NYSE calendar)."""
+        from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+        qty, unit = parse_timestep_qty_and_unit(timestep or "minute")
+        bars_count = max(int(length), 1)
+        if unit == "minute":
+            delta = dt.timedelta(minutes=int(qty) * bars_count) + dt.timedelta(hours=1)
+            return end_dt - delta
+        if unit == "hour":
+            delta = dt.timedelta(hours=int(qty) * bars_count) + dt.timedelta(days=1)
+            return end_dt - delta
+        if unit == "day":
+            delta = dt.timedelta(days=int(qty) * (bars_count + 1) + 2)
+            return end_dt - delta
+        if unit == "week":
+            delta = dt.timedelta(weeks=int(qty) * (bars_count + 1) + 1)
+            return end_dt - delta
+        # Month bars start on the 1st of the month; include an extra period and
+        # snap to the 1st so remove_incomplete_current_bar=True retains `length`
+        # completed monthly bars even at month-end (e.g. March 31).
+        shifted = pd.Timestamp(end_dt) - pd.DateOffset(months=int(qty) * (bars_count + 1))
+        return shifted.replace(day=1, hour=0, minute=0, second=0, microsecond=0).to_pydatetime()
+
     def get_historical_prices(
             self,
             asset: Asset,
@@ -1479,12 +2373,12 @@ class AlpacaData(DataSource):
 
         """Get bars for a given asset"""
 
-        if exchange is not None:
+        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
+
+        if exchange is not None and asset.asset_type != Asset.AssetType.PREDICTION_CONTRACT:
             logger.warning(
                 f"the exchange parameter is not implemented for AlpacaData, but {exchange} was passed as the exchange"
             )
-
-        asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
 
         if not timestep:
             timestep = self.get_timestep()
@@ -1495,6 +2389,7 @@ class AlpacaData(DataSource):
             timestep=timestep,
             timeshift=timeshift,
             quote=quote,
+            exchange=exchange,
             include_after_hours=include_after_hours
         )
         if df is None:
@@ -1514,11 +2409,37 @@ class AlpacaData(DataSource):
             include_after_hours: bool = True
     ) -> Optional[pd.DataFrame]:
 
+        now = dt.datetime.now(self.tzinfo)
+
+        if asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            outcome = self._validate_prediction_contract_outcome(asset)
+            if timeshift is not None and not isinstance(timeshift, dt.timedelta):
+                raise TypeError("timeshift must be a timedelta")
+            end_dt = now - timeshift if timeshift is not None else now
+            start_dt = self._event_contract_history_start(end_dt, timestep, length)
+            ec_timeframe = self._format_event_contract_timeframe(timestep)
+            ec_exchange = exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE
+            bars_by_symbol = self._fetch_all_event_contract_bars(
+                [asset.symbol],
+                start=start_dt,
+                end=end_dt,
+                timeframe=ec_timeframe,
+                exchange=ec_exchange,
+            )
+            rows = bars_by_symbol.get(asset.symbol) or []
+            df = self._event_contract_bars_to_dataframe(rows, outcome)
+            if df is None or df.empty:
+                logger.warning(f"No event contract pricing data available from Alpaca for {asset.symbol}")
+                return None
+            if self._remove_incomplete_current_bar:
+                df = _drop_incomplete_bars(df, timestep, now)
+            if len(df) > length:
+                df = df.iloc[-length:]
+            return df if not df.empty else None
+
         timeframe = self._parse_source_timestep(timestep, reverse=True)
         from alpaca.data.enums import Adjustment
         from alpaca.data.requests import CryptoBarsRequest, OptionBarsRequest, StockBarsRequest
-
-        now = dt.datetime.now(self.tzinfo)
 
         # Create end time
         if asset.asset_type != Asset.AssetType.CRYPTO and isinstance(self._delay, dt.timedelta):
@@ -1675,6 +2596,13 @@ class AlpacaData(DataSource):
             self._clear_adapter_clients_for_reauth()
 
         asset, quote = self._sanitize_base_and_quote_asset(asset, quote)
+        if asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            self._validate_prediction_contract_outcome(asset)
+            ec_exchange = exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE
+            quotes_map = self.get_event_contract_latest_quotes([asset.symbol], exchange=ec_exchange)
+            return self._event_contract_quote_from_raw(
+                asset, quotes_map.get(asset.symbol), exchange=ec_exchange
+            )
         if asset.asset_type == Asset.AssetType.CRYPTO:
             symbol = f"{asset.symbol}/{quote.symbol if quote else 'USD'}"
             from alpaca.data.requests import CryptoLatestQuoteRequest
@@ -1785,6 +2713,24 @@ class AlpacaData(DataSource):
         """
         assets = list(dict.fromkeys(assets))
         result = {}
+        prediction_contracts = [a for a in assets if a.asset_type == Asset.AssetType.PREDICTION_CONTRACT]
+        if prediction_contracts:
+            for a in prediction_contracts:
+                self._validate_prediction_contract_outcome(a)
+            ec_exchange = exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE
+            unique_syms = list(dict.fromkeys(a.symbol for a in prediction_contracts))
+            quotes_map: dict = {}
+            step = EVENT_CONTRACT_SYMBOLS_PER_REQUEST
+            for offset in range(0, len(unique_syms), step):
+                batch_syms = unique_syms[offset : offset + step]
+                quotes_map.update(self.get_event_contract_latest_quotes(batch_syms, exchange=ec_exchange))
+            for a in prediction_contracts:
+                raw_q = quotes_map.get(a.symbol)
+                result[a] = (
+                    self._event_contract_quote_from_raw(a, raw_q, exchange=ec_exchange)
+                    if raw_q is not None
+                    else None
+                )
         options = [a for a in assets if a.asset_type == Asset.AssetType.OPTION]
         if options:
             from alpaca.data.requests import OptionLatestQuoteRequest

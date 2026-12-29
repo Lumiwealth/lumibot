@@ -168,6 +168,7 @@ class MyStrategy(Strategy):
 
 ## Backtesting Data Sources
 - `YahooDataBacktesting` - Free daily stocks and ETFs
+- `ThetaDataBacktesting` - Native intraday stocks, options, and indexes (use promo code `BotSpot10` at https://www.thetadata.net/ for 10% off your first order; affiliate code)
 - `AlpacaBacktesting` - Stocks, ETFs, options, and crypto via your Alpaca account
 - `PolygonDataBacktesting` - Stocks, options, forex, and crypto (requires API key)
 - `DataBentoDataBacktesting` - CME futures and institutional datasets
@@ -178,6 +179,6 @@ class MyStrategy(Strategy):
 - `ProjectXBacktesting` - TopstepX / ProjectX futures history
 - `PandasDataBacktesting` - Your own local CSV/DataFrame bars
 
-Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|alpaca|polygon|databento|ibkr|ccxt|kalshi|polymarket|projectx|alpha_vantage`
+Set via environment variable: `BACKTESTING_DATA_SOURCE=yahoo|thetadata|alpaca|polygon|databento|ibkr|ccxt|kalshi|polymarket|projectx|alpha_vantage`
 
 # Generated: 2026-11-30T20:04:16Z

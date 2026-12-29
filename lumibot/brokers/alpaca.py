@@ -334,6 +334,26 @@ class Alpaca(Broker):
             "stop": (ORDER_UNSUPPORTED, "Plain stop orders are not supported for crypto by Alpaca; use stop_limit instead."),
             "trailing_stop": (ORDER_UNSUPPORTED, "Trailing stop orders are not supported for crypto by Alpaca."),
         },
+        "prediction_contract": {
+            **_NO_COMPOUND_OR_MULTILEG,
+            "limit": ORDER_NATIVE,
+            "market": (
+                ORDER_UNSUPPORTED,
+                "Market orders are not supported for prediction contracts by Alpaca; use a limit order instead.",
+            ),
+            "stop": (
+                ORDER_UNSUPPORTED,
+                "Stop orders are not supported for prediction contracts by Alpaca; use a limit order instead.",
+            ),
+            "stop_limit": (
+                ORDER_UNSUPPORTED,
+                "Stop-limit orders are not supported for prediction contracts by Alpaca; use a limit order instead.",
+            ),
+            "trailing_stop": (
+                ORDER_UNSUPPORTED,
+                "Trailing stop orders are not supported for prediction contracts by Alpaca; use a limit order instead.",
+            ),
+        },
     }
 
 
@@ -345,7 +365,11 @@ class Alpaca(Broker):
         future=[],
         forex=[],
         crypto=["crypto", "CRYPTO"],  # Added support for crypto asset class names
+        prediction_contract=["event_contract"],
     )
+    _PREDICTION_CONTRACT_ALLOWED_TIFS = frozenset({"day", "gtc", "ioc", "fok", "gtd"})
+    _PREDICTION_CONTRACT_MIN_PRICE = "0.01"
+    _PREDICTION_CONTRACT_MAX_PRICE = "0.99"
     CASH_ACTIVITY_TYPES = (
         "ACATC",
         "ACATS",
@@ -793,55 +817,280 @@ class Alpaca(Broker):
 
         return (total_cash_value, gross_positions_value, net_liquidation_value)
 
+    @staticmethod
+    def _is_pydantic_validation_error(exc: BaseException) -> bool:
+        """Return True when exc (or its cause/context) is a pydantic ValidationError.
+
+        alpaca-py <= 0.45.0 does not include ``event_contract`` in its Pydantic
+        ``AssetClass`` enum, causing ``get_all_positions`` / ``get_orders`` /
+        ``get_order_by_id`` / ``get_position`` to throw ValidationError whenever
+        an account holds any event contract order or position.
+        """
+        seen: set[int] = set()
+        stack: list[BaseException] = [exc]
+        while stack:
+            cur = stack.pop()
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            if type(cur).__name__ == "ValidationError" and "pydantic" in (type(cur).__module__ or ""):
+                return True
+            for attr in ("__cause__", "__context__"):
+                nested = getattr(cur, attr, None)
+                if isinstance(nested, BaseException) and id(nested) not in seen:
+                    stack.append(nested)
+        return False
+
+    @staticmethod
+    def _response_field(obj, field: str, default=None):
+        """Read ``field`` uniformly from either a raw JSON dict or an alpaca-py model object."""
+        if obj is None:
+            return default
+        if isinstance(obj, dict):
+            return obj.get(field, default)
+        return getattr(obj, field, default)
+
+    @staticmethod
+    def _normalize_event_outcome(raw_outcome) -> str | None:
+        if raw_outcome is None:
+            return None
+        val = getattr(raw_outcome, "value", raw_outcome)
+        normalized = str(val).strip().lower()
+        return normalized if normalized in ("yes", "no") else None
+
+    @classmethod
+    def _validate_prediction_contract_qty(cls, raw_qty) -> tuple[Decimal, str]:
+        if raw_qty is None or isinstance(raw_qty, bool):
+            raise ValueError("Alpaca prediction contract orders require a positive whole-number quantity.")
+        try:
+            qty_dec = Decimal(str(raw_qty))
+        except Exception as exc:
+            raise ValueError("Alpaca prediction contract orders require a positive whole-number quantity.") from exc
+        if not qty_dec.is_finite() or qty_dec <= 0 or qty_dec != qty_dec.to_integral_value():
+            raise ValueError("Alpaca prediction contract orders require a positive whole-number quantity.")
+        return qty_dec, str(int(qty_dec))
+
+    @classmethod
+    def _validate_prediction_contract_limit_price(cls, raw_price) -> tuple[Decimal, str]:
+        from decimal import ROUND_HALF_UP
+
+        if raw_price is None or isinstance(raw_price, bool):
+            raise ValueError("Alpaca prediction contract orders require a limit_price between 0.01 and 0.99.")
+        try:
+            price_dec = Decimal(str(raw_price))
+        except Exception as exc:
+            raise ValueError("Alpaca prediction contract orders require a limit_price between 0.01 and 0.99.") from exc
+        if not price_dec.is_finite():
+            raise ValueError("Alpaca prediction contract orders require a limit_price between 0.01 and 0.99.")
+        min_price = Decimal(cls._PREDICTION_CONTRACT_MIN_PRICE)
+        max_price = Decimal(cls._PREDICTION_CONTRACT_MAX_PRICE)
+        if price_dec < min_price or price_dec > max_price:
+            raise ValueError(
+                f"Alpaca prediction contract limit_price must be between 0.01 and 0.99 (got {raw_price})."
+            )
+        quantized = price_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if quantized < min_price or quantized > max_price:
+            raise ValueError(
+                f"Alpaca prediction contract limit_price must be between 0.01 and 0.99 (got {raw_price})."
+            )
+        return quantized, f"{quantized:.2f}"
+
+    @staticmethod
+    def _format_rfc3339_utc(value) -> str:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                raise ValueError("expires_at must be a non-empty RFC-3339 timestamp.")
+            return text
+        if hasattr(value, "tzinfo"):
+            dt_val = value
+            if dt_val.tzinfo is None:
+                dt_val = dt_val.replace(tzinfo=timezone.utc)
+            else:
+                dt_val = dt_val.astimezone(timezone.utc)
+            return dt_val.isoformat().replace("+00:00", "Z")
+        raise ValueError(f"Unsupported expires_at value for Alpaca GTD order: {type(value).__name__}")
+
+    def _raw_trading_request(self, method: str, path: str, data=None):
+        """Send an authenticated raw JSON request against Alpaca Trading API v2.
+
+        Uses ``self.api``'s inherited ``RESTClient.{get,post,patch,delete}`` when
+        available so caller-owned/injected clients, paper/live URLs, OAuth/API-key
+        headers, ``allow_redirects=False``, and 429 retries are all preserved while
+        bypassing ``alpaca-py`` Pydantic response deserialization.
+        """
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError(f"Alpaca trading API path must start with '/': {path!r}")
+        method_lower = method.strip().lower()
+        method_fn = getattr(self.api, method_lower, None)
+        if callable(method_fn):
+            if data is None:
+                return method_fn(path)
+            return method_fn(path, data)
+
+        # Fallback for minimal test stubs that do not inherit from RESTClient.
+        from types import SimpleNamespace
+        import requests
+        from alpaca.common.exceptions import APIError
+        from lumibot.data_sources.alpaca_data import _resolve_alpaca_http_timeout
+
+        base_url = "https://paper-api.alpaca.markets" if getattr(self, "is_paper", False) else "https://api.alpaca.markets"
+        url = f"{base_url}/v2{path}"
+        headers = {"Accept": "application/json"}
+        if getattr(self, "api_key", "") and getattr(self, "api_secret", ""):
+            headers["APCA-API-KEY-ID"] = self.api_key
+            headers["APCA-API-SECRET-KEY"] = self.api_secret
+        elif getattr(self, "oauth_token", ""):
+            headers["Authorization"] = f"Bearer {self.oauth_token}"
+        else:
+            raise ValueError("Either OAuth token or API key/secret must be provided for Alpaca authentication")
+
+        req_kwargs = {
+            "headers": headers,
+            "allow_redirects": False,
+            "timeout": _resolve_alpaca_http_timeout(),
+        }
+        if method_lower in ("get", "delete"):
+            if data is not None:
+                req_kwargs["params"] = data
+        elif data is not None:
+            req_kwargs["json"] = data
+
+        resp = requests.request(method_lower.upper(), url, **req_kwargs)
+        if 300 <= resp.status_code < 400:
+            raise ValueError(
+                f"Unexpected HTTP {resp.status_code} redirect from Alpaca Trading API for {method_lower.upper()} {path}"
+            )
+        if resp.status_code >= 400:
+            err = APIError(resp.text)
+            err._http_error = SimpleNamespace(response=resp)
+            raise err
+        return resp.json() if resp.text else {}
+
+    def _get_order_by_id_safe(self, order_id, *, nested: bool = False):
+        """Fetch an order by ID, falling back to raw JSON if alpaca-py rejects event_contract."""
+        from urllib.parse import quote
+
+        try:
+            if nested:
+                from alpaca.trading.requests import GetOrderByIdRequest
+
+                return self.api.get_order_by_id(order_id, filter=GetOrderByIdRequest(nested=True))
+            return self.api.get_order_by_id(order_id)
+        except Exception as exc:
+            if not self._is_pydantic_validation_error(exc):
+                raise
+            encoded_id = quote(str(order_id), safe="")
+            params = {"nested": "true"} if nested else None
+            return self._raw_trading_request("GET", f"/orders/{encoded_id}", params)
+
+    def _create_position_closing_order(self, position, quote_asset=None):
+        """Build a position closing order; Alpaca prediction contracts close via $0.01 IOC limit sell."""
+        asset = getattr(position, "asset", None)
+        if asset is not None and asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            if position.quantity == 0:
+                return None
+            order = Order(
+                position.strategy,
+                asset,
+                abs(position.quantity),
+                side=Order.OrderSide.SELL,
+                order_type=Order.OrderType.LIMIT,
+                limit_price=0.01,
+                time_in_force="ioc",
+                quote=quote_asset,
+                position_side=getattr(position, "position_side", None),
+                position_id=getattr(position, "position_id", None),
+            )
+            order.reduce_only = True
+            return order
+        return super()._create_position_closing_order(position, quote_asset=quote_asset)
+
     def _parse_broker_position(self, broker_position, strategy, orders=None):
         """parse a broker position representation
         into a position object"""
-        position = broker_position
-        if position.asset_class == "crypto":
+        raw_asset_class = self._response_field(broker_position, "asset_class")
+        asset_class = str(getattr(raw_asset_class, "value", raw_asset_class) or "").strip().lower()
+        raw_symbol = self._response_field(broker_position, "symbol") or ""
+
+        if asset_class == "crypto":
             asset = Asset(
-                symbol=position.symbol.replace("USD", ""),
+                symbol=str(raw_symbol).replace("USD", ""),
                 asset_type=Asset.AssetType.CRYPTO,
             )
-        elif position.asset_class == "option" or position.asset_class == "us_option":
-            asset = Asset.symbol2asset(position.symbol)
+        elif asset_class in ("option", "us_option"):
+            asset = Asset.symbol2asset(raw_symbol)
+        elif asset_class in ("event_contract", "prediction_contract"):
+            event_outcome = self._normalize_event_outcome(
+                self._response_field(broker_position, "event_outcome")
+            )
+            asset = Asset(
+                symbol=str(raw_symbol),
+                asset_type=Asset.AssetType.PREDICTION_CONTRACT,
+                outcome=event_outcome,
+                precision="0.01",
+            )
         else:
             asset = Asset(
-                symbol=self._normalize_symbol_for_internal(position.symbol, asset_type=Asset.AssetType.STOCK),
+                symbol=self._normalize_symbol_for_internal(raw_symbol, asset_type=Asset.AssetType.STOCK),
             )
 
-        quantity = position.qty
-
+        quantity = self._response_field(broker_position, "qty")
+        raw_avg_entry = self._response_field(broker_position, "avg_entry_price")
         try:
-            avg_fill_price = float(position.avg_entry_price) if position.avg_entry_price else None
+            avg_fill_price = float(raw_avg_entry) if raw_avg_entry not in (None, "") else None
         except (ValueError, TypeError):
             avg_fill_price = None
 
         position_cls = _position_class()
         position = position_cls(strategy, asset, quantity, orders=orders, avg_fill_price=avg_fill_price)
 
-        position.pnl = float(broker_position.unrealized_pl) if broker_position.unrealized_pl else None
-        position.current_price = float(broker_position.current_price) if broker_position.current_price else None
-        broker_side = getattr(broker_position.side, "value", broker_position.side)
+        raw_unrealized_pl = self._response_field(broker_position, "unrealized_pl")
+        raw_current_price = self._response_field(broker_position, "current_price")
+        raw_market_value = self._response_field(broker_position, "market_value")
+        raw_side = self._response_field(broker_position, "side")
+
+        position.pnl = float(raw_unrealized_pl) if raw_unrealized_pl not in (None, "") else None
+        position.current_price = float(raw_current_price) if raw_current_price not in (None, "") else None
+        broker_side = getattr(raw_side, "value", raw_side)
         position.side = (
             position_cls.PositionSide.LONG
             if str(broker_side).lower() == "long"
             else position_cls.PositionSide.SHORT
         )
-        position.market_value = float(broker_position.market_value) if broker_position.market_value else None
-        
+        position.market_value = float(raw_market_value) if raw_market_value not in (None, "") else None
 
         return position
 
     def _pull_broker_position(self, asset):
         """Given a asset, get the broker representation
         of the corresponding asset"""
-        response = self.api.get_position(asset)
-        return response
+        from urllib.parse import quote
+
+        if isinstance(asset, Asset) and asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            return self._raw_trading_request("GET", f"/positions/{quote(str(asset.symbol), safe='')}")
+        try:
+            response = self.api.get_position(asset)
+            return response
+        except Exception as exc:
+            if not self._is_pydantic_validation_error(exc):
+                raise
+            symbol = asset.symbol if isinstance(asset, Asset) else str(asset)
+            return self._raw_trading_request("GET", f"/positions/{quote(str(symbol), safe='')}")
 
     def _pull_broker_positions(self, strategy=None):
         """Get the broker representation of all positions"""
-        response = self.api.get_all_positions()
-        return response
+        try:
+            response = self.api.get_all_positions()
+            return response
+        except Exception as exc:
+            if not self._is_pydantic_validation_error(exc):
+                raise
+            logger.debug(
+                "Alpaca get_all_positions hit Pydantic ValidationError (likely event_contract); "
+                "falling back to raw GET /v2/positions."
+            )
+            return self._raw_trading_request("GET", "/positions")
 
     def _parse_broker_positions(self, broker_positions, strategy):
         """parse a list of broker positions into a
@@ -879,7 +1128,19 @@ class Alpaca(Broker):
             The position object for the asset and strategy if found, otherwise None
         """
         response = self._pull_broker_position(asset)
+        if response is None:
+            return None
         result = self._parse_broker_position(response, strategy)
+        if (
+            isinstance(asset, Asset)
+            and asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT
+            and asset.outcome is not None
+            and result is not None
+            and result.asset.outcome is not None
+            and self._normalize_event_outcome(result.asset.outcome)
+            != self._normalize_event_outcome(asset.outcome)
+        ):
+            return None
         return result
 
     # =======Orders and assets functions=========
@@ -1100,6 +1361,16 @@ class Alpaca(Broker):
             asset = Asset(underlying, asset_type=Asset.AssetType.MULTILEG)
         elif mapped_asset_type == Asset.AssetType.OPTION:
             asset = Asset.symbol2asset(symbol)
+        elif mapped_asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            event_outcome = self._normalize_event_outcome(
+                self._response_field(response, "event_outcome") or resp_raw.get("event_outcome")
+            )
+            asset = Asset(
+                symbol=symbol,
+                asset_type=Asset.AssetType.PREDICTION_CONTRACT,
+                outcome=event_outcome,
+                precision="0.01",
+            )
         else:
             asset = Asset(symbol=symbol, asset_type=mapped_asset_type)
 
@@ -1134,7 +1405,7 @@ class Alpaca(Broker):
         )
         order.set_identifier(identifier_value)
         order.broker_create_date = (resp_raw.get('created_at') if isinstance(resp_raw, dict) else None) or getattr(response, 'created_at', None)
-        order.broker_update_date = getattr(response, 'updated_at', None)
+        order.broker_update_date = (resp_raw.get('updated_at') if isinstance(resp_raw, dict) else None) or getattr(response, 'updated_at', None)
         order.status = status_value
         order.broker_status = str(status_value) if status_value is not None else None
         filled_qty = resp_raw.get("filled_qty") if "filled_qty" in resp_raw else getattr(response, "filled_qty", None)
@@ -1151,10 +1422,46 @@ class Alpaca(Broker):
 
     def _pull_broker_order(self, identifier):
         """Get a broker order representation by its id"""
-        from alpaca.trading.requests import GetOrderByIdRequest
+        return self._get_order_by_id_safe(identifier, nested=True)
 
-        response = self.api.get_order_by_id(identifier, filter=GetOrderByIdRequest(nested=True))
-        return response
+    def _pull_broker_all_orders_raw(self):
+        """Paginate Alpaca /v2/orders as raw JSON dicts (bypasses alpaca-py AssetClass enum)."""
+        import pandas as pd
+
+        recent = self._raw_trading_request(
+            "GET", "/orders", {"status": "all", "limit": 100, "nested": "true"}
+        )
+        orders = {}
+        for order in recent or []:
+            oid = self._response_field(order, "id")
+            if oid is not None:
+                orders[str(oid)] = order
+        until_ts = None
+        while True:
+            params = {"status": "open", "limit": 500, "nested": "true"}
+            if until_ts is not None:
+                params["until"] = until_ts.isoformat().replace("+00:00", "Z")
+            page = self._raw_trading_request("GET", "/orders", params) or []
+            for order in page:
+                oid = self._response_field(order, "id")
+                if oid is not None:
+                    orders[str(oid)] = order
+            if len(page) < 500:
+                break
+            parsed_times = []
+            for order in page:
+                raw_ts = self._response_field(order, "submitted_at")
+                if raw_ts is not None:
+                    ts = pd.Timestamp(raw_ts)
+                    ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+                    parsed_times.append(ts)
+            if not parsed_times:
+                break
+            cursor = min(parsed_times)
+            if until_ts is not None and cursor >= until_ts:
+                raise ValueError("Alpaca open-order pagination did not advance")
+            until_ts = cursor
+        return list(orders.values())
 
     def _pull_broker_all_orders(self):
         """Get the broker orders"""
@@ -1165,31 +1472,45 @@ class Alpaca(Broker):
 
         # Recent terminal executions are needed for callbacks, but they must not
         # displace older working orders from a bounded recent-history response.
-        recent = self.api.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.ALL, limit=100, nested=True))
-        orders = {str(order.id): order for order in recent}
-        until = None
-        while True:
-            page = self.api.get_orders(filter=GetOrdersRequest(
-                status=QueryOrderStatus.OPEN, limit=500, until=until, nested=True,
-            ))
-            for order in page:
-                orders[str(order.id)] = order
-            if len(page) < 500:
-                break
-            cursor = min(order.submitted_at for order in page if order.submitted_at is not None)
-            if until is not None and cursor >= until:
-                raise ValueError("Alpaca open-order pagination did not advance")
-            until = cursor
-        return list(orders.values())
+        try:
+            recent = self.api.get_orders(filter=GetOrdersRequest(status=QueryOrderStatus.ALL, limit=100, nested=True))
+            orders = {str(self._response_field(order, "id")): order for order in recent}
+            until = None
+            while True:
+                page = self.api.get_orders(filter=GetOrdersRequest(
+                    status=QueryOrderStatus.OPEN, limit=500, until=until, nested=True,
+                ))
+                for order in page:
+                    orders[str(self._response_field(order, "id"))] = order
+                if len(page) < 500:
+                    break
+                cursor = min(
+                    self._response_field(order, "submitted_at")
+                    for order in page
+                    if self._response_field(order, "submitted_at") is not None
+                )
+                if until is not None and cursor >= until:
+                    raise ValueError("Alpaca open-order pagination did not advance")
+                until = cursor
+            return list(orders.values())
+        except Exception as exc:
+            if not self._is_pydantic_validation_error(exc):
+                raise
+            logger.debug(
+                "Alpaca get_orders hit Pydantic ValidationError (likely event_contract); "
+                "falling back to raw GET /v2/orders pagination."
+            )
+            return self._pull_broker_all_orders_raw()
 
     def _flatten_order(self, order):
         """Some submitted orders may trigger other orders.
         _flatten_order returns a list containing the main order
         and all the derived ones"""
         orders = [order]
-        if order._raw.legs:
+        raw_legs = self._response_field(getattr(order, "_raw", None), "legs")
+        if raw_legs:
             strategy_name = order.strategy
-            for json_sub_order in order._raw.legs:
+            for json_sub_order in raw_legs:
                 sub_order = self._parse_broker_order(json_sub_order, strategy_name)
                 orders.append(sub_order)
 
@@ -1488,14 +1809,15 @@ class Alpaca(Broker):
         expected_trail_price=None,
         expected_trail_percent=None,
         expected_legs=None,
+        expected_event_outcome: str | None = None,
     ) -> bool:
         """Verify that a broker order looked up by client_order_id matches the submitted intent."""
-        recovered_coid = getattr(recovered, "client_order_id", None)
+        recovered_coid = self._response_field(recovered, "client_order_id")
         if isinstance(recovered_coid, str) and recovered_coid.strip() and recovered_coid.strip() != client_order_id:
             return False
 
         if expected_symbol:
-            recovered_symbol = getattr(recovered, "symbol", None)
+            recovered_symbol = self._response_field(recovered, "symbol")
             if isinstance(recovered_symbol, str) and recovered_symbol.strip():
                 norm_expected = str(expected_symbol).strip().upper().replace("/", "")
                 norm_recovered = recovered_symbol.strip().upper().replace("/", "")
@@ -1503,20 +1825,25 @@ class Alpaca(Broker):
                     return False
 
         if expected_side:
-            recovered_side = getattr(recovered, "side", None)
+            recovered_side = self._response_field(recovered, "side")
             if recovered_side is not None:
                 norm_rec_side = self._normalize_recovery_enum(recovered_side)
                 if norm_rec_side and norm_rec_side != self._normalize_recovery_enum(expected_side):
                     return False
 
+        if expected_event_outcome is not None:
+            recovered_outcome = self._normalize_event_outcome(self._response_field(recovered, "event_outcome"))
+            if recovered_outcome != self._normalize_event_outcome(expected_event_outcome):
+                return False
+
         if expected_qty is not None:
-            recovered_qty = getattr(recovered, "qty", None)
+            recovered_qty = self._response_field(recovered, "qty")
             if isinstance(recovered_qty, (int, float, Decimal, str)) and str(recovered_qty).strip():
                 if not self._decimals_equal(recovered_qty, expected_qty):
                     return False
 
         if expected_order_class is not None:
-            recovered_class = getattr(recovered, "order_class", None)
+            recovered_class = self._response_field(recovered, "order_class")
             if recovered_class is not None:
                 class_aliases = {"": "simple", "simple": "simple", "multileg": "mleg", "mleg": "mleg"}
                 norm_expected_cls = class_aliases.get(
@@ -1531,9 +1858,9 @@ class Alpaca(Broker):
                     return False
 
         if expected_order_type is not None:
-            recovered_type = getattr(recovered, "order_type", None)
+            recovered_type = self._response_field(recovered, "order_type")
             if recovered_type is None:
-                raw_type = getattr(recovered, "type", None)
+                raw_type = self._response_field(recovered, "type")
                 if isinstance(raw_type, str) or hasattr(raw_type, "value"):
                     recovered_type = raw_type
             if recovered_type is not None:
@@ -1556,13 +1883,13 @@ class Alpaca(Broker):
             ("trail_percent", expected_trail_percent),
         ):
             if exp_price is not None:
-                rec_price = getattr(recovered, field_name, None)
+                rec_price = self._response_field(recovered, field_name)
                 if isinstance(rec_price, (int, float, Decimal, str)) and str(rec_price).strip():
                     if not self._decimals_equal(rec_price, exp_price):
                         return False
 
         if expected_legs:
-            recovered_legs = getattr(recovered, "legs", None)
+            recovered_legs = self._response_field(recovered, "legs")
             if isinstance(recovered_legs, list) and recovered_legs:
                 if not self._recovered_legs_match_intent(recovered_legs, expected_legs, expected_qty):
                     return False
@@ -1585,6 +1912,8 @@ class Alpaca(Broker):
         expected_trail_price=None,
         expected_trail_percent=None,
         expected_legs=None,
+        expected_event_outcome: str | None = None,
+        use_raw_lookup: bool = False,
     ):
         """Look up an order by client_order_id after an ambiguous submit error (e.g. 504/timeout).
 
@@ -1599,14 +1928,34 @@ class Alpaca(Broker):
         if status_code is not None and 400 <= status_code < 500 and status_code != 408:
             if not (is_generated_client_id and status_code == 422):
                 return None
-        getter = getattr(self.api, "get_order_by_client_id", None)
-        if not callable(getter):
-            return None
-        try:
-            recovered = getter(client_order_id)
-        except Exception:
-            return None
-        if recovered is None or not getattr(recovered, "id", None):
+
+        recovered = None
+        if use_raw_lookup:
+            try:
+                recovered = self._raw_trading_request(
+                    "GET", "/orders:by_client_order_id", {"client_order_id": client_order_id}
+                )
+            except Exception:
+                return None
+        else:
+            getter = getattr(self.api, "get_order_by_client_id", None)
+            if not callable(getter):
+                return None
+            try:
+                recovered = getter(client_order_id)
+            except Exception as exc:
+                if self._is_pydantic_validation_error(exc):
+                    try:
+                        recovered = self._raw_trading_request(
+                            "GET", "/orders:by_client_order_id", {"client_order_id": client_order_id}
+                        )
+                    except Exception:
+                        return None
+                else:
+                    return None
+
+        recovered_id = self._response_field(recovered, "id")
+        if recovered is None or not recovered_id:
             return None
         if not self._recovered_order_matches_intent(
             recovered,
@@ -1621,21 +1970,199 @@ class Alpaca(Broker):
             expected_trail_price=expected_trail_price,
             expected_trail_percent=expected_trail_percent,
             expected_legs=expected_legs,
+            expected_event_outcome=expected_event_outcome,
         ):
             logger.warning(
-                f"Refusing to attach Alpaca order {getattr(recovered, 'id', None)} for "
+                f"Refusing to attach Alpaca order {recovered_id} for "
                 f"client_order_id={client_order_id}: broker order does not match submitted intent."
             )
             return None
         logger.warning(
-            f"Recovered Alpaca order {getattr(recovered, 'id', None)} via client_order_id={client_order_id} "
+            f"Recovered Alpaca order {recovered_id} via client_order_id={client_order_id} "
             "after ambiguous submit error."
         )
         return recovered
 
+    def _submit_prediction_contract_order(self, order):
+        """Validate and submit an Alpaca event contract (prediction market) order via raw REST."""
+        if order.order_class != Order.OrderClass.SIMPLE:
+            raise ValueError(
+                f"{order.order_class} orders are not supported for prediction contracts by Alpaca."
+            )
+        if order.order_type != Order.OrderType.LIMIT:
+            raise ValueError(
+                f"{order.order_type} orders are not supported for prediction contracts by Alpaca; "
+                "use a limit order instead."
+            )
+
+        event_outcome = self._normalize_event_outcome(getattr(order.asset, "outcome", None))
+        if event_outcome is None:
+            raise ValueError(
+                "Alpaca prediction contract orders require Asset outcome='yes' or outcome='no'."
+            )
+
+        _, qty_str = self._validate_prediction_contract_qty(order.quantity)
+        limit_dec, limit_str = self._validate_prediction_contract_limit_price(order.limit_price)
+
+        tif = str(order.time_in_force or "day").strip().lower()
+        if tif not in self._PREDICTION_CONTRACT_ALLOWED_TIFS:
+            allowed_str = ", ".join(sorted(self._PREDICTION_CONTRACT_ALLOWED_TIFS))
+            raise ValueError(
+                f"Invalid time_in_force '{tif}' for Alpaca prediction contract order; "
+                f"supported values are: {allowed_str}."
+            )
+
+        side_raw = str(order.side or "").strip().lower()
+        if side_raw in ("buy", "buy_to_open", "buy_to_close"):
+            side = "buy"
+        elif side_raw in ("sell", "sell_to_open", "sell_to_close"):
+            side = "sell"
+        else:
+            raise ValueError(
+                f"Unsupported side '{order.side}' for Alpaca prediction contract order; use buy or sell."
+            )
+
+        trade_symbol = str(order.asset.symbol or "").strip()
+        if not trade_symbol:
+            raise ValueError("Alpaca prediction contract order requires a non-empty contract symbol.")
+
+        payload: dict[str, object] = {
+            "symbol": trade_symbol,
+            "qty": qty_str,
+            "side": side,
+            "type": "limit",
+            "limit_price": limit_str,
+            "time_in_force": tif,
+            "event_outcome": event_outcome,
+        }
+
+        if getattr(order, "custom_params", None):
+            payload.update(order.custom_params)
+            # Re-validate key fields after custom_params merge so caller overrides stay safe
+            # and never desynchronize broker execution from the tracked Order identity/side.
+            if str(payload.get("type", "")).strip().lower() != "limit":
+                raise ValueError(
+                    "Only limit orders are supported for prediction contracts by Alpaca."
+                )
+            payload["type"] = "limit"
+            merged_symbol = str(payload.get("symbol") or "").strip()
+            if not merged_symbol:
+                raise ValueError("Alpaca prediction contract order requires a non-empty contract symbol.")
+            if merged_symbol.upper() != trade_symbol.upper():
+                raise ValueError(
+                    f"custom_params symbol '{merged_symbol}' conflicts with order asset symbol '{trade_symbol}'."
+                )
+            payload["symbol"] = trade_symbol
+
+            merged_outcome = self._normalize_event_outcome(payload.get("event_outcome"))
+            if merged_outcome is None:
+                raise ValueError("Alpaca prediction contract orders require event_outcome='yes' or 'no'.")
+            if merged_outcome != event_outcome:
+                raise ValueError(
+                    f"custom_params event_outcome '{merged_outcome}' conflicts with order asset outcome '{event_outcome}'."
+                )
+            payload["event_outcome"] = event_outcome
+
+            merged_side_raw = str(payload.get("side") or "").strip().lower()
+            if merged_side_raw in ("buy", "buy_to_open", "buy_to_close"):
+                merged_side = "buy"
+            elif merged_side_raw in ("sell", "sell_to_open", "sell_to_close"):
+                merged_side = "sell"
+            else:
+                raise ValueError(
+                    f"Unsupported side '{payload.get('side')}' for Alpaca prediction contract order; use buy or sell."
+                )
+            if merged_side != side:
+                raise ValueError(
+                    f"custom_params side '{merged_side}' conflicts with order side '{side}'."
+                )
+            payload["side"] = side
+
+            qty_dec, payload["qty"] = self._validate_prediction_contract_qty(payload.get("qty"))
+            order.quantity = qty_dec
+            limit_dec, payload["limit_price"] = self._validate_prediction_contract_limit_price(
+                payload.get("limit_price")
+            )
+            tif = str(payload.get("time_in_force") or "day").strip().lower()
+            if tif not in self._PREDICTION_CONTRACT_ALLOWED_TIFS:
+                allowed_str = ", ".join(sorted(self._PREDICTION_CONTRACT_ALLOWED_TIFS))
+                raise ValueError(
+                    f"Invalid time_in_force '{tif}' for Alpaca prediction contract order; "
+                    f"supported values are: {allowed_str}."
+                )
+            payload["time_in_force"] = tif
+
+        if tif == "gtd":
+            raw_expires = payload.get("expires_at") or getattr(order, "good_till_date", None)
+            if raw_expires is None:
+                raise ValueError(
+                    "GTD prediction contract orders on Alpaca require expires_at or good_till_date."
+                )
+            payload["expires_at"] = self._format_rfc3339_utc(raw_expires)
+
+        client_order_id = self._validate_client_order_id(payload.get("client_order_id"))
+        is_generated_coid = not client_order_id
+        if is_generated_coid:
+            existing_generated = (
+                getattr(order, "_generated_client_order_id", None)
+                if not getattr(order, "_alpaca_broker_accepted", False)
+                else None
+            )
+            if existing_generated:
+                client_order_id = existing_generated
+            else:
+                import uuid
+
+                client_order_id = f"lb-{uuid.uuid4().hex[:32]}"
+                order._generated_client_order_id = client_order_id
+        payload["client_order_id"] = client_order_id
+
+        try:
+            try:
+                response = self._raw_trading_request("POST", "/orders", payload)
+            except Exception as submit_err:
+                response = self._recover_submitted_order_by_client_id(
+                    client_order_id,
+                    submit_err=submit_err,
+                    is_generated_client_id=is_generated_coid,
+                    expected_symbol=trade_symbol,
+                    expected_side=str(payload["side"]),
+                    expected_qty=str(payload["qty"]),
+                    expected_order_class="simple",
+                    expected_order_type="limit",
+                    expected_limit_price=str(payload["limit_price"]),
+                    expected_event_outcome=str(payload["event_outcome"]),
+                    use_raw_lookup=True,
+                )
+                if response is None:
+                    raise submit_err
+
+            response_id = self._response_field(response, "id")
+            response_status = self._response_field(response, "status")
+            order.set_identifier(response_id)
+            order.limit_price = float(limit_dec)
+            order.time_in_force = tif
+            order._alpaca_broker_accepted = True
+            self._clear_retry_error_state(order)
+            order.status = response_status
+            order.update_raw(response)
+            self._unprocessed_orders.append(order)
+        except Exception as e:
+            order.set_error(e)
+            logger.error(
+                colored(
+                    f"{order} did not go through. The following error occurred: {e}",
+                    color="red",
+                )
+            )
+            raise
+
+        return order
 
     def _submit_order(self, order):
-        """Submit an order for an asset (single-leg, including options)"""
+        """Submit an order for an asset (single-leg, including options and prediction contracts)"""
+        if order.asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT:
+            return self._submit_prediction_contract_order(order)
 
         # For Alpaca, only "gtc" and "ioc" orders are supported for crypto
         # TODO: change this if Alpaca allows new order types for crypto
@@ -1940,9 +2467,9 @@ class Alpaca(Broker):
                 confirmed = self._pull_broker_order(order.identifier)
             except Exception:
                 raise cancel_error from None
-            if str(getattr(confirmed, "id", "")) != str(order.identifier):
+            if str(self._response_field(confirmed, "id", "")) != str(order.identifier):
                 raise
-            status = getattr(confirmed, "status", None)
+            status = self._response_field(confirmed, "status")
             status = getattr(status, "value", status)
             if status == "canceled":
                 if not order.is_canceled():
@@ -1955,13 +2482,16 @@ class Alpaca(Broker):
 
     def _reconcile_confirmed_fill(self, order, confirmed):
         """Normalize provider cumulative execution fields at the adapter boundary."""
-        if str(getattr(confirmed, "id", "")) != str(order.identifier):
+        if str(self._response_field(confirmed, "id", "")) != str(order.identifier):
             return False
-        status = getattr(confirmed, "status", "filled")
+        status = self._response_field(confirmed, "status", "filled")
         terminal = str(getattr(status, "value", status)).lower() in ("filled", "fill")
         return self._reconcile_cumulative_execution(
-            order, getattr(confirmed, "filled_qty", None), getattr(confirmed, "filled_avg_price", None),
-            terminal=terminal, raw=confirmed,
+            order,
+            self._response_field(confirmed, "filled_qty"),
+            self._response_field(confirmed, "filled_avg_price"),
+            terminal=terminal,
+            raw=confirmed,
         )
 
 
@@ -1973,14 +2503,23 @@ class Alpaca(Broker):
             quantity: float | Decimal | None = None,
         ):
             """
-            Modify an existing Alpaca order via TradingClient.
+            Modify an existing Alpaca order via TradingClient (or raw REST for event contracts).
             No-ops if already filled or canceled. Supports modifying limit_price,
-            stop_price, and/or whole-number quantity (qty) via ReplaceOrderRequest.
+            stop_price, and/or whole-number quantity (qty) via ReplaceOrderRequest / PATCH.
             """
             # Must have been submitted
             if not order.identifier:
                 raise ValueError(
                     "Order identifier is missing; cannot modify. Did you submit the order?"
+                )
+
+            is_prediction_contract = (
+                getattr(order, "asset", None) is not None
+                and order.asset.asset_type == Asset.AssetType.PREDICTION_CONTRACT
+            )
+            if is_prediction_contract and stop_price is not None:
+                raise ValueError(
+                    "Stop price is not supported for prediction contracts by Alpaca."
                 )
 
             qty_dec: Decimal | None = None
@@ -1993,10 +2532,17 @@ class Alpaca(Broker):
                     raise ValueError("Alpaca ReplaceOrderRequest requires a positive whole-number quantity")
                 qty_int = int(qty_dec)
 
+            prediction_limit_dec: Decimal | None = None
+            prediction_limit_str: str | None = None
+            if is_prediction_contract and limit_price is not None:
+                prediction_limit_dec, prediction_limit_str = self._validate_prediction_contract_limit_price(
+                    limit_price
+                )
+
             # Fetch latest order status from Alpaca
             try:
-                latest_order = self.api.get_order_by_id(order.identifier)
-                latest_status = getattr(latest_order, "status", None)
+                latest_order = self._get_order_by_id_safe(order.identifier, nested=False)
+                latest_status = self._response_field(latest_order, "status")
             except Exception as e:
                 logger.error(f"Could not fetch latest order status from Alpaca: {e}")
                 return
@@ -2007,7 +2553,7 @@ class Alpaca(Broker):
             # including any execution reported with a partial cancellation.
             latest_status = str(getattr(latest_status, "value", latest_status)).lower()
             if latest_status in ("filled", "canceled", "canceled_by_user", "expired", "rejected"):
-                if str(getattr(latest_order, "id", "")) != str(order.identifier):
+                if str(self._response_field(latest_order, "id", "")) != str(order.identifier):
                     raise ValueError("Alpaca terminal observation does not match the requested order")
                 observed = self._parse_broker_order(latest_order, order.strategy)
                 if observed is None:
@@ -2016,22 +2562,26 @@ class Alpaca(Broker):
                 return
 
             # Gather only provided fields
-            update_kwargs: dict[str, int | float] = {}
+            update_kwargs: dict[str, int | float | str] = {}
             if qty_int is not None:
-                update_kwargs["qty"] = qty_int
+                update_kwargs["qty"] = str(qty_int) if is_prediction_contract else qty_int
             if limit_price is not None:
-                if order.order_class == Order.OrderClass.MULTILEG:
-                    package_type = (getattr(order, "_smart_limit_state", None) or {}).get("multileg_order_type")
-                    if package_type == "credit":
-                        limit_price = -abs(limit_price)
-                    elif package_type == "debit":
-                        limit_price = abs(limit_price)
-                    elif getattr(latest_order, "limit_price", None) is not None:
-                        # Ordinary packages also carry Alpaca's signed net
-                        # price. Repricing a credit must not turn it into a debit.
-                        prior_limit = float(latest_order.limit_price)
-                        limit_price = -abs(limit_price) if prior_limit < 0 else abs(limit_price)
-                update_kwargs["limit_price"] = limit_price
+                if is_prediction_contract:
+                    update_kwargs["limit_price"] = prediction_limit_str
+                else:
+                    if order.order_class == Order.OrderClass.MULTILEG:
+                        package_type = (getattr(order, "_smart_limit_state", None) or {}).get("multileg_order_type")
+                        prior_raw_limit = self._response_field(latest_order, "limit_price")
+                        if package_type == "credit":
+                            limit_price = -abs(limit_price)
+                        elif package_type == "debit":
+                            limit_price = abs(limit_price)
+                        elif prior_raw_limit is not None:
+                            # Ordinary packages also carry Alpaca's signed net
+                            # price. Repricing a credit must not turn it into a debit.
+                            prior_limit = float(prior_raw_limit)
+                            limit_price = -abs(limit_price) if prior_limit < 0 else abs(limit_price)
+                    update_kwargs["limit_price"] = limit_price
             if stop_price is not None:
                 update_kwargs["stop_price"] = stop_price
 
@@ -2039,22 +2589,27 @@ class Alpaca(Broker):
             if not update_kwargs:
                 return
 
-            # Build the replace request
-            from alpaca.trading.requests import ReplaceOrderRequest
-
-            replace_req = ReplaceOrderRequest(**update_kwargs)
-
             # Try to replace the order on Alpaca, handle APIError for accepted status
             try:
                 old_id = str(order.identifier)
-                replaced = self.api.replace_order_by_id(
-                    order_id=order.identifier,
-                    order_data=replace_req,
-                )
+                if is_prediction_contract:
+                    from urllib.parse import quote
+
+                    replaced = self._raw_trading_request(
+                        "PATCH", f"/orders/{quote(old_id, safe='')}", update_kwargs
+                    )
+                else:
+                    from alpaca.trading.requests import ReplaceOrderRequest
+
+                    replace_req = ReplaceOrderRequest(**update_kwargs)
+                    replaced = self.api.replace_order_by_id(
+                        order_id=order.identifier,
+                        order_data=replace_req,
+                    )
                 # Alpaca issues a new replacement order id. Always propagate the
                 # stringified successor id (and preserve the replaced id) so callers
                 # and caches track the live replacement order rather than the dead id.
-                raw_new_id = replaced.get("id") if isinstance(replaced, dict) else getattr(replaced, "id", None)
+                raw_new_id = self._response_field(replaced, "id")
                 if raw_new_id is not None:
                     new_id = str(raw_new_id)
                     if new_id and new_id != old_id:
@@ -2080,7 +2635,7 @@ class Alpaca(Broker):
                 if qty_dec is not None:
                     order.quantity = qty_dec
                 if limit_price is not None and order.order_class != Order.OrderClass.MULTILEG:
-                    order.limit_price = limit_price
+                    order.limit_price = float(prediction_limit_dec) if is_prediction_contract else limit_price
                 if stop_price is not None:
                     order.stop_price = stop_price
                 return order
@@ -2547,12 +3102,16 @@ class Alpaca(Broker):
                 except (ValueError, ArithmeticError) as exc:
                     logger.error(
                         "OAuth Polling: Could not reconcile order %s (%s)",
-                        getattr(alpaca_order, "id", "unknown"), type(exc).__name__,
+                        self._response_field(alpaca_order, "id", "unknown"), type(exc).__name__,
                     )
 
             # Check for orders that are no longer in the broker's list
             tracked_orders = {str(x.identifier): x for x in self.get_tracked_orders()}
-            broker_ids = [str(o.id) for o in raw_orders if getattr(o, 'id', None) is not None]
+            broker_ids = [
+                str(order_id_val)
+                for o in raw_orders
+                if (order_id_val := self._response_field(o, "id")) is not None
+            ]
 
             logger.debug(f"OAuth Polling: Checking {len(tracked_orders)} tracked orders against {len(broker_ids)} broker order IDs")
 
@@ -2562,8 +3121,11 @@ class Alpaca(Broker):
                     # This is much more robust than relying on timing or presence in bulk lists
                     try:
                         # Try to fetch this specific order from Alpaca
-                        individual_order = self.api.get_order_by_id(order_id)
-                        logger.debug(f"OAuth Polling: Individual lookup found order {order_id} with status {individual_order.status}")
+                        individual_order = self._get_order_by_id_safe(order_id, nested=False)
+                        logger.debug(
+                            f"OAuth Polling: Individual lookup found order {order_id} with status "
+                            f"{self._response_field(individual_order, 'status')}"
+                        )
 
                         observed = self._parse_broker_order(individual_order, strategy_name=order.strategy)
                         if observed is not None:
@@ -2637,27 +3199,41 @@ class Alpaca(Broker):
 
             async def _trade_update(trade_update):
                 try:
-                    logged_order = trade_update.order
-                    type_event = trade_update.event
-                    identifier = logged_order.id
+                    payload = (
+                        trade_update.get("data", trade_update)
+                        if isinstance(trade_update, dict)
+                        else trade_update
+                    )
+                    logged_order = self._response_field(payload, "order")
+                    type_event = self._response_field(payload, "event")
+                    identifier = self._response_field(logged_order, "id")
                     stored_order = self.get_tracked_order(identifier)
                     if stored_order is None:
                         logger.debug(f"Untracked order {identifier} was logged by broker {self.name}")
                         return False
 
-                    price = trade_update.price
-                    filled_quantity = trade_update.qty
+                    def _to_float_if_str(val):
+                        if isinstance(val, str) and val.strip():
+                            try:
+                                return float(val)
+                            except ValueError:
+                                return val
+                        return val
+
+                    price = _to_float_if_str(self._response_field(payload, "price"))
+                    filled_quantity = _to_float_if_str(self._response_field(payload, "qty"))
 
                     # Propagate average filled price to stored order if available
                     try:
                         # Prefer any available average fill price fields
-                        avg_price = getattr(logged_order, 'filled_avg_price', None)
+                        avg_price = self._response_field(logged_order, "filled_avg_price")
                         if avg_price is None:
-                            avg_price = getattr(logged_order, 'avg_fill_price', None)
+                            avg_price = self._response_field(logged_order, "avg_fill_price")
                         if avg_price is None:
-                            avg_price = getattr(trade_update, 'avg_fill_price', None)
+                            avg_price = self._response_field(payload, "avg_fill_price")
                         if avg_price is None:
-                            avg_price = getattr(trade_update, 'price', None)
+                            avg_price = price
+                        avg_price = _to_float_if_str(avg_price)
                         if avg_price is not None:
                             stored_order.avg_fill_price = avg_price
                     except Exception:
@@ -2673,6 +3249,26 @@ class Alpaca(Broker):
                     return True
                 except ValueError:
                     logger.error(_format_exc())
+
+            # alpaca-py <= 0.45.0 TradingStream._cast validates TradeUpdate with a
+            # Pydantic AssetClass enum that excludes "event_contract". Fall back to
+            # the raw websocket message on ValidationError so API-key prediction
+            # contract fills still reach _trade_update in real time.
+            orig_cast = getattr(self.stream, "_cast", None)
+            if callable(orig_cast) and not getattr(orig_cast, "_lumibot_event_contract_safe", False):
+                def _safe_cast(msg, _orig=orig_cast):
+                    try:
+                        return _orig(msg)
+                    except Exception as cast_exc:
+                        if self._is_pydantic_validation_error(cast_exc):
+                            return msg
+                        raise
+
+                _safe_cast._lumibot_event_contract_safe = True
+                try:
+                    self.stream._cast = _safe_cast
+                except Exception:
+                    pass
 
             self.stream.loop = asyncio.new_event_loop()
             loop = self.stream.loop

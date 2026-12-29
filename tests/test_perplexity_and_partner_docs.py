@@ -51,3 +51,23 @@ def test_partner_connectors_guide_exists_and_is_linked():
     assert "partner_connectors" in (ROOT / "docsrc" / "index.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "brokers.rst").read_text(encoding="utf-8")
     assert "partner_connectors" in (ROOT / "docsrc" / "PARTNERSHIPS.rst").read_text(encoding="utf-8")
+
+
+def test_ecosystem_partner_links_are_present_and_disclosed():
+    """Active ecosystem partner links (TradingView, Tradoshi, TradeAI News) stay live alongside ThetaData."""
+    for rel_path in ("docsrc/index.rst", "README.md"):
+        text = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "BotSpot10" in text, f"Missing ThetaData BotSpot10 in {rel_path}"
+        assert "https://www.tradingview.com/?aff_id=1178316" in text, (
+            f"Missing TradingView partner link in {rel_path}"
+        )
+        assert "https://tradoshi.com/en/?ref=botspot" in text, (
+            f"Missing Tradoshi partner link in {rel_path}"
+        )
+        assert "https://tradeainews.com/partners/botspot" in text, (
+            f"Missing TradeAI News partner link in {rel_path}"
+        )
+        assert "BotSpot is a TradeAI News partner and receives a commission." in text, (
+            f"Missing required TradeAI News disclosure in {rel_path}"
+        )
+

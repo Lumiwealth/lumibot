@@ -204,9 +204,15 @@ Yahoo Finance is great for free daily stock tests. When you need minute-level hi
 - **Fundamentals, Earnings & SEC Filings API:** [Financial Modeling Prep (FMP)](https://site.financialmodelingprep.com/) delivers clean JSON endpoints for financial statements, earnings calendars, analyst estimates, and stock screeners.
 - **Global End-of-Day, Intraday & Fundamentals REST API:** [EODHD APIs](https://eodhd.com?via=lumibot&utm_source=github&utm_medium=readme) covers 60+ global equity exchanges, ETFs, splits, dividends, and fundamentals over REST.
 
-Compare all data providers at [botspot.trade/data-providers](https://botspot.trade/data-providers?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_data_providers_link). **Run a broker, data API, or AI tool?** [Apply to become a partner in 30 seconds](https://botspot.trade/partners/apply?utm_source=github&utm_medium=readme&utm_campaign=partners&utm_content=readme_data_providers_partner) (no pull request required).
+### Partner Trading Tools
 
-*Disclosure: LumiWealth may earn a referral commission when you sign up through partner links or promo codes such as `BotSpot10`, at no extra cost to you.*
+- **Charting & Pine Script:** [TradingView](https://www.tradingview.com/?aff_id=1178316) for interactive multi-asset charts, screeners, and visual research alongside LumiBot.
+- **Live Trade Journaling:** [Tradoshi](https://tradoshi.com/en/?ref=botspot) for automated live trade tracking and execution analytics.
+- **AI Market Briefings:** [TradeAI News](https://tradeainews.com/partners/botspot) (partner code **`BOTSPOT`**) for AI-curated market news and catalysts. BotSpot is a TradeAI News partner and receives a commission.
+
+Compare all providers at [botspot.trade/data-providers](https://botspot.trade/data-providers?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_data_providers_link) and [botspot.trade/integrations](https://botspot.trade/integrations?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_integrations_link). **Run a broker, data API, or AI tool?** [Apply to become a partner in 30 seconds](https://botspot.trade/partners/apply?utm_source=github&utm_medium=readme&utm_campaign=partners&utm_content=readme_data_providers_partner) (no pull request required).
+
+*Disclosure: LumiWealth may earn a referral commission when you sign up through partner links or promo codes such as `BotSpot10` or `BOTSPOT`, at no extra cost to you.*
 
 <a id="strategy-botspot-research"></a>
 
@@ -413,7 +419,7 @@ LumiBot is open-source software provided for educational and software tooling pu
 
 Trading involves substantial risk of loss, including the possibility of losses greater than your initial investment, and software bugs or market disruptions can lead to rapid financial losses. Backtested and historical results are hypothetical (`17 CFR 4.41`) and do not guarantee future performance. Use this software at your own risk. You are solely responsible for your trading decisions and for compliance with all applicable laws and regulations. Full [Terms of Service, Official Competition Rules, and Risk Disclosures](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=readme_disclaimer_terms).
 
-Affiliate disclosure: some provider links or promo codes, including ThetaData (`BotSpot10`), MarketData.app, Financial Modeling Prep (FMP), and EODHD, may earn a referral commission that supports continued LumiBot development at no extra cost to you.
+Affiliate disclosure: some provider links or promo codes, including ThetaData (`BotSpot10`), MarketData.app, Financial Modeling Prep (FMP), EODHD, TradingView, Tradoshi, and TradeAI News (`BOTSPOT`), may earn a referral commission that supports continued LumiBot development at no extra cost to you.
 
 ## License
 

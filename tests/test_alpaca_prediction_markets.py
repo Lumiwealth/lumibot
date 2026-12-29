@@ -1210,6 +1210,10 @@ def test_prediction_contract_broker_fallback_http_pagination_and_validation_bran
 
     for bad_cp, pat in [
         ({"event_outcome": "invalid"}, "event_outcome"),
+        ({"event_outcome": "no"}, "conflicts with order asset outcome"),
+        ({"symbol": "OTHER-SYM"}, "conflicts with order asset symbol"),
+        ({"side": "sell"}, "conflicts with order side"),
+        ({"side": "invalid_side"}, "Unsupported side"),
         ({"time_in_force": "cls"}, "time_in_force"),
         ({"symbol": "   "}, "symbol"),
         ({"limit_price": "1.20"}, "0.99"),
@@ -1218,6 +1222,7 @@ def test_prediction_contract_broker_fallback_http_pagination_and_validation_bran
         ord_cp.custom_params = bad_cp
         with pytest.raises(ValueError, match=pat):
             broker._submit_order(ord_cp)
+    broker.api.post.assert_not_called()
 
     # _create_position_closing_order returns None on zero qty
     assert broker._create_position_closing_order(Position("pm-strat", yes_asset, Decimal("0"))) is None
@@ -1356,5 +1361,105 @@ def test_alpaca_data_event_contract_additional_branches_and_fallbacks():
     ]
     browsed = data.search_markets(limit=5)
     assert [m["symbol"] for m in browsed] == ["KXBROWSE-1"]
+
+
+def test_event_contract_bars_pagination_completion_stalled_guard_and_weekly_monthly_incomplete_filter():
+    import pandas as pd
+    import pytz
+
+    from lumibot.data_sources.alpaca_data import _drop_incomplete_bars
+
+    # 1. Pagination continues past 50 pages without silent truncation
+    data = _make_data()
+    page_calls = {"n": 0}
+
+    def multi_page_bars(
+        symbols, *, start, timeframe, end=None, exchange="kalshi", limit=1000, page_token=None, sort="asc"
+    ):
+        page_calls["n"] += 1
+        idx = page_calls["n"]
+        return {
+            "bars": {
+                "KXMANY": [
+                    {
+                        "t": f"2026-12-28T00:{(idx - 1) // 60:02d}:{(idx - 1) % 60:02d}Z",
+                        "o": "0.50",
+                        "h": "0.55",
+                        "l": "0.45",
+                        "c": "0.52",
+                        "v": "10",
+                        "n": 1,
+                        "vw": "0.51",
+                    }
+                ]
+            },
+            "next_page_token": f"tok-{idx + 1}" if idx < 55 else None,
+        }
+
+    with patch.object(data, "get_event_contract_bars", side_effect=multi_page_bars):
+        collected = data._fetch_all_event_contract_bars(
+            ["KXMANY"],
+            start="2026-12-28T00:00:00Z",
+            end="2026-12-29T00:00:00Z",
+            timeframe="1Min",
+            exchange="kalshi",
+        )
+    assert page_calls["n"] == 55
+    assert len(collected["KXMANY"]) == 55
+
+    # 2. Stalled next_page_token raises RuntimeError instead of silently truncating
+    stalled_resp = {"bars": {"KXMANY": []}, "next_page_token": "stuck-tok"}
+    with patch.object(data, "get_event_contract_bars", return_value=stalled_resp):
+        with pytest.raises(RuntimeError, match="did not advance"):
+            data._fetch_all_event_contract_bars(
+                ["KXMANY"],
+                start="2026-12-28T00:00:00Z",
+                end="2026-12-29T00:00:00Z",
+                timeframe="1Min",
+                exchange="kalshi",
+            )
+
+    # 3. Exceeding max_pages while next_page_token remains raises RuntimeError instead of returning partial history
+    counter = {"n": 0}
+
+    def endless_pages(*args, **kwargs):
+        counter["n"] += 1
+        return {"bars": {"KXMANY": []}, "next_page_token": f"tok-{counter['n']}"}
+
+    with patch.object(data, "get_event_contract_bars", side_effect=endless_pages):
+        with pytest.raises(RuntimeError, match="unfinished"):
+            data._fetch_all_event_contract_bars(
+                ["KXMANY"],
+                start="2026-12-28T00:00:00Z",
+                end="2026-12-29T00:00:00Z",
+                timeframe="1Min",
+                exchange="kalshi",
+                max_pages=3,
+            )
+
+    # 4. _drop_incomplete_bars drops open weekly and monthly bars by closing boundary
+    ny = pytz.timezone("America/New_York")
+    tuesday = ny.localize(dt.datetime(2026, 12, 29, 12, 0, 0))
+
+    weekly_df = pd.DataFrame(
+        {"close": [0.40, 0.55]},
+        index=pd.DatetimeIndex(
+            [ny.localize(dt.datetime(2026, 12, 21, 0, 0, 0)), ny.localize(dt.datetime(2026, 12, 28, 0, 0, 0))]
+        ),
+    )
+    filtered_weekly = _drop_incomplete_bars(weekly_df, "week", tuesday)
+    assert len(filtered_weekly) == 1
+    assert filtered_weekly.index[0].date() == dt.date(2026, 12, 21)
+
+    monthly_df = pd.DataFrame(
+        {"close": [0.30, 0.60]},
+        index=pd.DatetimeIndex(
+            [ny.localize(dt.datetime(2026, 11, 1, 0, 0, 0)), ny.localize(dt.datetime(2026, 12, 1, 0, 0, 0))]
+        ),
+    )
+    filtered_monthly = _drop_incomplete_bars(monthly_df, "1 month", tuesday)
+    assert len(filtered_monthly) == 1
+    assert filtered_monthly.index[0].date() == dt.date(2026, 11, 1)
+
 
 

@@ -2038,17 +2038,48 @@ class Alpaca(Broker):
 
         if getattr(order, "custom_params", None):
             payload.update(order.custom_params)
-            # Re-validate key fields after custom_params merge so caller overrides stay safe.
+            # Re-validate key fields after custom_params merge so caller overrides stay safe
+            # and never desynchronize broker execution from the tracked Order identity/side.
             if str(payload.get("type", "")).strip().lower() != "limit":
                 raise ValueError(
                     "Only limit orders are supported for prediction contracts by Alpaca."
                 )
             payload["type"] = "limit"
+            merged_symbol = str(payload.get("symbol") or "").strip()
+            if not merged_symbol:
+                raise ValueError("Alpaca prediction contract order requires a non-empty contract symbol.")
+            if merged_symbol.upper() != trade_symbol.upper():
+                raise ValueError(
+                    f"custom_params symbol '{merged_symbol}' conflicts with order asset symbol '{trade_symbol}'."
+                )
+            payload["symbol"] = trade_symbol
+
             merged_outcome = self._normalize_event_outcome(payload.get("event_outcome"))
             if merged_outcome is None:
                 raise ValueError("Alpaca prediction contract orders require event_outcome='yes' or 'no'.")
-            payload["event_outcome"] = merged_outcome
-            _, payload["qty"] = self._validate_prediction_contract_qty(payload.get("qty"))
+            if merged_outcome != event_outcome:
+                raise ValueError(
+                    f"custom_params event_outcome '{merged_outcome}' conflicts with order asset outcome '{event_outcome}'."
+                )
+            payload["event_outcome"] = event_outcome
+
+            merged_side_raw = str(payload.get("side") or "").strip().lower()
+            if merged_side_raw in ("buy", "buy_to_open", "buy_to_close"):
+                merged_side = "buy"
+            elif merged_side_raw in ("sell", "sell_to_open", "sell_to_close"):
+                merged_side = "sell"
+            else:
+                raise ValueError(
+                    f"Unsupported side '{payload.get('side')}' for Alpaca prediction contract order; use buy or sell."
+                )
+            if merged_side != side:
+                raise ValueError(
+                    f"custom_params side '{merged_side}' conflicts with order side '{side}'."
+                )
+            payload["side"] = side
+
+            qty_dec, payload["qty"] = self._validate_prediction_contract_qty(payload.get("qty"))
+            order.quantity = qty_dec
             limit_dec, payload["limit_price"] = self._validate_prediction_contract_limit_price(
                 payload.get("limit_price")
             )
@@ -2060,10 +2091,6 @@ class Alpaca(Broker):
                     f"supported values are: {allowed_str}."
                 )
             payload["time_in_force"] = tif
-            trade_symbol = str(payload.get("symbol") or "").strip()
-            if not trade_symbol:
-                raise ValueError("Alpaca prediction contract order requires a non-empty contract symbol.")
-            payload["symbol"] = trade_symbol
 
         if tif == "gtd":
             raw_expires = payload.get("expires_at") or getattr(order, "good_till_date", None)

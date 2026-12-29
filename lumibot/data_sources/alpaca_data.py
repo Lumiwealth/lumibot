@@ -248,8 +248,8 @@ def _history_days_needed(timestep, length, buffer_days):
 def _drop_incomplete_bars(df, timestep, now):
     """Remove the bar that has not closed yet as of ``now``.
 
-    One-minute and daily behavior is unchanged. Multi-minute and hourly bars keep
-    every bar from today that has already closed.
+    One-minute and daily behavior is unchanged. Multi-minute, hourly, weekly,
+    and monthly bars keep every bar whose closing period boundary is <= ``now``.
     """
     if timestep == "minute":
         current_minute = now.replace(second=0, microsecond=0)
@@ -257,6 +257,18 @@ def _drop_incomplete_bars(df, timestep, now):
     bar_minutes = _intraday_bar_minutes(timestep)
     if bar_minutes is not None and bar_minutes > 1:
         return df[df.index + pd.Timedelta(minutes=bar_minutes) <= now]
+    from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+    try:
+        qty, unit = parse_timestep_qty_and_unit(timestep or "day")
+    except Exception:
+        qty, unit = 1, "day"
+    if unit == "week":
+        return df[df.index + pd.Timedelta(weeks=int(qty)) <= now]
+    if unit == "month":
+        offset = pd.DateOffset(months=int(qty))
+        keep_mask = [ts + offset <= now for ts in df.index]
+        return df[keep_mask]
     current_date = now.date()
     return df[df.index.date < current_date]
 
@@ -1393,6 +1405,48 @@ class AlpacaData(DataSource):
         snapshots = payload.get("snapshots")
         return snapshots if isinstance(snapshots, dict) else {}
 
+    def _fetch_all_event_contract_bars(
+        self,
+        symbols: list[str],
+        *,
+        start,
+        end,
+        timeframe: str,
+        exchange: str,
+        max_pages: int = 500,
+    ) -> dict[str, list[dict]]:
+        """Paginate Alpaca /v1/event_contracts/bars to completion; raise on stalled or unfinished paging."""
+        collected: dict[str, list[dict]] = {s: [] for s in symbols}
+        page_token: str | None = None
+        pages_fetched = 0
+        while True:
+            if pages_fetched >= max_pages:
+                raise RuntimeError(
+                    f"Alpaca event contract bars pagination remained unfinished after {max_pages} pages; "
+                    "refusing to return truncated history."
+                )
+            page = self.get_event_contract_bars(
+                symbols,
+                start=start,
+                end=end,
+                timeframe=timeframe,
+                exchange=exchange,
+                limit=10000,
+                page_token=page_token,
+            )
+            pages_fetched += 1
+            bars_map = page.get("bars") or {}
+            for sym, rows in bars_map.items():
+                if sym in collected and isinstance(rows, list):
+                    collected[sym].extend(rows)
+            next_token = page.get("next_page_token")
+            if not next_token:
+                break
+            if next_token == page_token:
+                raise RuntimeError("Alpaca event contract bars pagination did not advance.")
+            page_token = next_token
+        return collected
+
     # -------- Cross-Provider Prediction Market Discovery (KalshiData Parity) --------
 
     @staticmethod
@@ -2014,25 +2068,15 @@ class AlpacaData(DataSource):
             step = min(chunk_size, EVENT_CONTRACT_SYMBOLS_PER_REQUEST)
             for offset in range(0, len(unique_syms), step):
                 sym_chunk = unique_syms[offset : offset + step]
-                page_token = None
-                for _ in range(50):
-                    page = self.get_event_contract_bars(
-                        sym_chunk,
-                        start=ec_start_dt,
-                        end=ec_end_dt,
-                        timeframe=ec_timeframe,
-                        exchange=ec_exchange,
-                        limit=10000,
-                        page_token=page_token,
-                    )
-                    bars_map = page.get("bars") or {}
-                    for sym, rows in bars_map.items():
-                        if sym in collected and isinstance(rows, list):
-                            collected[sym].extend(rows)
-                    next_token = page.get("next_page_token")
-                    if not next_token or next_token == page_token:
-                        break
-                    page_token = next_token
+                chunk_bars = self._fetch_all_event_contract_bars(
+                    sym_chunk,
+                    start=ec_start_dt,
+                    end=ec_end_dt,
+                    timeframe=ec_timeframe,
+                    exchange=ec_exchange,
+                )
+                for sym, rows in chunk_bars.items():
+                    collected[sym].extend(rows)
             for a in prediction_assets:
                 outcome = self._validate_prediction_contract_outcome(a)
                 df_ec = self._event_contract_bars_to_dataframe(collected.get(a.symbol, []), outcome)
@@ -2369,26 +2413,14 @@ class AlpacaData(DataSource):
             start_dt = self._event_contract_history_start(end_dt, timestep, length)
             ec_timeframe = self._format_event_contract_timeframe(timestep)
             ec_exchange = exchange or DEFAULT_EVENT_CONTRACT_EXCHANGE
-            rows: list[dict] = []
-            page_token = None
-            for _ in range(50):
-                page = self.get_event_contract_bars(
-                    [asset.symbol],
-                    start=start_dt,
-                    end=end_dt,
-                    timeframe=ec_timeframe,
-                    exchange=ec_exchange,
-                    limit=10000,
-                    page_token=page_token,
-                )
-                bars_map = page.get("bars") or {}
-                batch = bars_map.get(asset.symbol) or []
-                if isinstance(batch, list):
-                    rows.extend(batch)
-                next_token = page.get("next_page_token")
-                if not next_token or next_token == page_token:
-                    break
-                page_token = next_token
+            bars_by_symbol = self._fetch_all_event_contract_bars(
+                [asset.symbol],
+                start=start_dt,
+                end=end_dt,
+                timeframe=ec_timeframe,
+                exchange=ec_exchange,
+            )
+            rows = bars_by_symbol.get(asset.symbol) or []
             df = self._event_contract_bars_to_dataframe(rows, outcome)
             if df is None or df.empty:
                 logger.warning(f"No event contract pricing data available from Alpaca for {asset.symbol}")

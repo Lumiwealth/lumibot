@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.6.148 - 2026-12-29
+
+### Added
+- **Alpaca Prediction Markets (Kalshi Event Contracts) Support (`lumibot/brokers/alpaca.py`, `lumibot/data_sources/alpaca_data.py`):** Added full broker and market-data support for Alpaca `event_contract` prediction markets:
+  - Added `prediction_contract=["event_contract"]` to `Alpaca.ASSET_TYPE_MAP` and declared `prediction_contract` order capabilities (`limit` native; `market`, `stop`, `stop_limit`, `trailing_stop`, `bracket`, `oto`, `oco`, `multileg` unsupported).
+  - Added direct raw REST order submission (`POST /v2/orders`) and replacement (`PATCH /v2/orders/{id}`) for `Asset.AssetType.PREDICTION_CONTRACT` with strict `event_outcome` (`"yes"`/`"no"`), whole-integer `qty`, 2-decimal `limit_price` in `[0.01, 0.99]`, allowed TIFs (`day`, `gtc`, `ioc`, `fok`, `gtd` with `expires_at`/`good_till_date`), idempotent `client_order_id` recovery, and `$0.01` IOC limit close orders.
+  - Added seamless raw JSON REST fallbacks across `_pull_broker_positions`, `_pull_broker_position`, `_pull_broker_all_orders`, `_pull_broker_order`, `_modify_order`, `cancel_order`, and `do_polling` so mixed accounts holding `event_contract` alongside equities/options/crypto bypass `alpaca-py` Pydantic `AssetClass` validation errors cleanly.
+  - Allowed `Asset.AssetType.PREDICTION_CONTRACT` in `AlpacaData`, added authenticated HTTPS REST helpers against `https://data.alpaca.markets/v1/event_contracts/*` (`categories`, `series`, `events`, `contracts`, `latest/quotes`, `latest/trades`, `latest/bars`, `bars`, `snapshots` with `exchange=kalshi`), accurate YES/NO quote, trade, and OHLC bar inversion, 24/7 calendar handling (skipping equity delay and NYSE calendar), and `search_markets`/`get_market_metadata`/`get_event`/`get_market_rules` matching `KalshiData`.
+
 ## 4.6.147 - 2026-12-28
 
 ### Fixed

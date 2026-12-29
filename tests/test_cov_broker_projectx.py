@@ -877,12 +877,17 @@ class TestProjectXBrokerCore:
         assert ProjectXBroker.strategy_tag_matches("LONGNAME9-1234567890", "LONGNAME9") is False
         assert ProjectXBroker.strategy_tag_matches("NOSEPARATOR", "AlphaStrat") is False
 
+        had_own_attr = "order_ownership_id" in ProjectXBroker.__dict__
+        prev_own_attr = ProjectXBroker.__dict__.get("order_ownership_id")
         ProjectXBroker.order_ownership_id = "run-99"
         try:
             owner_tag = projectx_owner_identity("run-99") + "B" * 22
             assert ProjectXBroker.strategy_tag_matches(owner_tag, "RenamedStrat") is True
         finally:
-            ProjectXBroker.order_ownership_id = None
+            if had_own_attr:
+                ProjectXBroker.order_ownership_id = prev_own_attr
+            else:
+                delattr(ProjectXBroker, "order_ownership_id")
 
         broker, _, _ = _make_broker()
         sub = MagicMock()

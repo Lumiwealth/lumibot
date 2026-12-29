@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.6.146 - 2026-12-28
+
+### Fixed
+- **IBKR Delayed-Feed Cutoff Alignment, Cross-Provider Future End Clamping & Futures End-of-Run Valuation (`lumibot/backtesting/routed_backtesting.py`, `lumibot/backtesting/interactive_brokers_rest_backtesting.py`, `lumibot/data_sources/data_source_backtesting.py`, `lumibot/backtesting/alpaca_backtesting.py`):** Floor sub-minute future-clamped end dates cleanly in `DataSourceBacktesting`, clamp Alpaca full-window intraday backtests before Alpaca's 16-minute recent bar delay, floor IBKR `_end_at_feed_cutoff` to a completed minute boundary strictly before the forming cutoff minute without publishing inverted bounds, measure IBKR delayed-tail clamping against a fixed safe feed endpoint (order-independent), and guard futures `get_last_price` against sub-minute residue inside the latest bar (`[max_ts, max_ts + 1m)`) and narrow live delayed-feed tail lag without masking mid-run or historical missing-data gaps.
+- **Kalshi REST Read Endpoint Split, HTTPS Auth Guard & Allowlisted HTTP 410 Retry (`lumibot/tools/kalshi_client.py`, `lumibot/backtesting/kalshi_backtesting.py`, `docs/KALSHI_ACCOUNT_CONNECTION.md`):** Route Kalshi REST `GET` reads to Kalshi's `-read` hosts (`external-api-read.demo.kalshi.co` / `external-api-read.kalshi.com`) while keeping writes on `external-api.*`, reject non-HTTPS URLs for authenticated requests, preserve production defaults when `READ_BASE_URL` overrides are empty/None, map explicit legacy `BASE_URL` values unless overridden, and retry `GET` HTTP `410` `read_endpoint_moved` once on the allowlisted HTTPS `-read` host.
+
 ## 4.6.145 - 2026-12-27
 
 ### Fixed

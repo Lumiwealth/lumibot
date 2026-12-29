@@ -837,7 +837,11 @@ def print_progress_bar(
     # This is the ONLY output users want to see during quiet backtesting
     total_length = end_value - start_value
     current_length = value - start_value
-    percent = min((current_length / total_length) * 100, 100)
+    total_units = total_length.total_seconds() if hasattr(total_length, "total_seconds") else total_length
+    if total_units <= 0:
+        percent = 100.0 if value >= end_value else 0.0
+    else:
+        percent = min((current_length / total_length) * 100, 100)
     percent_str = ("  {:.%df}" % decimals).format(percent)
     percent_str = percent_str[-decimals - 4 :]
 

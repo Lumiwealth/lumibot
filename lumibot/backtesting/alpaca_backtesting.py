@@ -546,6 +546,37 @@ class AlpacaBacktesting(DataSourceBacktesting):
             end_shift = -3
             last_trading_day = self._trading_days.iloc[end_shift]['market_open']
             self.datetime_end = last_trading_day
+        elif self._timestep == 'minute' and self.datetime_end is not None:
+            # Alpaca's recent intraday/OPRA bars lag live wall clock by 16 minutes.
+            # When a backtest ends at or after that cutoff (e.g. end_date=today or 2027-12-31),
+            # stop cleanly on a completed minute bar before the delay window.
+            cutoff_utc = (
+                datetime.now(pytz.UTC) - timedelta(minutes=self.ALPACA_RECENT_OPRA_DELAY_MINUTES)
+            ).replace(second=0, microsecond=0) - timedelta(minutes=1)
+            end_utc = (
+                self.datetime_end.astimezone(pytz.UTC)
+                if self.datetime_end.tzinfo
+                else pytz.UTC.localize(self.datetime_end)
+            )
+            start_utc = (
+                start_dt.astimezone(pytz.UTC)
+                if start_dt.tzinfo
+                else pytz.UTC.localize(start_dt)
+            )
+            if end_utc > cutoff_utc and start_utc < cutoff_utc:
+                clamped = (
+                    cutoff_utc.astimezone(self.datetime_end.tzinfo)
+                    if self.datetime_end.tzinfo
+                    else cutoff_utc
+                )
+                logger.warning(
+                    "Alpaca backtest end moved from %s to %s: recent Alpaca intraday/OPRA bars "
+                    "are %d minutes delayed.",
+                    self.datetime_end,
+                    clamped,
+                    self.ALPACA_RECENT_OPRA_DELAY_MINUTES,
+                )
+                self.datetime_end = clamped
 
         self.datetime_start = start_dt
         self._datetime = self.datetime_start

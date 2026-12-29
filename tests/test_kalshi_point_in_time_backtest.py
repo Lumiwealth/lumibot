@@ -182,6 +182,7 @@ class _HistoricalFakeKalshiClient:
 def test_kalshi_backtesting_defaults_to_public_production_url_even_when_demo_env_set(monkeypatch):
     monkeypatch.setenv("KALSHI_IS_DEMO", "true")
     monkeypatch.setenv("KALSHI_API_KEY_ID", "demo-key-should-be-ignored")
+    monkeypatch.setenv("KALSHI_READ_BASE_URL", "https://external-api-read.demo.kalshi.co")
     ds = KalshiBacktesting(
         datetime(2026, 10, 1, tzinfo=timezone.utc),
         datetime(2026, 10, 31, tzinfo=timezone.utc),
@@ -191,11 +192,14 @@ def test_kalshi_backtesting_defaults_to_public_production_url_even_when_demo_env
     try:
         assert ds.kalshi_data._client.is_demo is False
         assert ds.kalshi_data._client.base_url == KalshiClient.PRODUCTION_URL
+        assert ds.kalshi_data._client.read_base_url == KalshiClient.PRODUCTION_READ_URL
     finally:
         ds.shutdown()
 
 
-def test_kalshi_backtesting_honors_explicit_demo_config():
+def test_kalshi_backtesting_honors_explicit_demo_config(monkeypatch):
+    monkeypatch.delenv("KALSHI_BASE_URL", raising=False)
+    monkeypatch.delenv("KALSHI_READ_BASE_URL", raising=False)
     ds = KalshiBacktesting(
         datetime(2026, 10, 1, tzinfo=timezone.utc),
         datetime(2026, 10, 31, tzinfo=timezone.utc),
@@ -206,6 +210,7 @@ def test_kalshi_backtesting_honors_explicit_demo_config():
     try:
         assert ds.kalshi_data._client.is_demo is True
         assert ds.kalshi_data._client.base_url == KalshiClient.DEMO_URL
+        assert ds.kalshi_data._client.read_base_url == KalshiClient.DEMO_READ_URL
     finally:
         ds.shutdown()
 

@@ -360,10 +360,15 @@ also provides pagination and signing helpers for later adapter work. The caller
 owns injected credentials and authorization. LumiBot requires no particular
 hosted service, secret store or deployment architecture.
 
-`KalshiClient` accepts an injected `http_client`. Explicit `BASE_URL` and `WS_URL`
-configuration supports standard endpoints; configured URL query parameters are
-preserved. Request signing covers the actual path and excludes query parameters.
-The default hosts are Kalshi's documented demo/production endpoints. A custom
+`KalshiClient` accepts an injected `http_client`. Explicit `BASE_URL`,
+`READ_BASE_URL` and `WS_URL` configuration supports standard endpoints;
+configured URL query parameters are preserved. Request signing covers the actual
+path and excludes query parameters. By default, REST GET reads route to Kalshi's
+read hosts (`external-api-read.demo.kalshi.co` for demo and
+`external-api-read.kalshi.com` for production) while writes (`POST`, `PUT`,
+`DELETE`, `PATCH`) route to `external-api.demo.kalshi.co` and
+`external-api.kalshi.com`. An explicit legacy `BASE_URL` automatically maps GET
+reads to its matching `-read` host unless overridden by `READ_BASE_URL`. A custom
 endpoint remains the caller's responsibility.
 
 `broker.close()` shuts down owned resources once. Injected clients and supplied

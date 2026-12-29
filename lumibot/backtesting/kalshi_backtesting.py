@@ -43,13 +43,27 @@ class KalshiBacktesting(PandasData):
             self._owns_kalshi_data = False
         else:
             backtest_config = dict(config or {})
-            has_explicit_env = any(
-                key in backtest_config
-                for key in ("IS_DEMO", "KALSHI_IS_DEMO", "BASE_URL", "KALSHI_BASE_URL")
+
+            def _has_nonempty_url(key: str) -> bool:
+                val = backtest_config.get(key)
+                return isinstance(val, str) and bool(val.strip())
+
+            has_explicit_env = (
+                any(
+                    key in backtest_config and backtest_config[key] is not None
+                    for key in ("IS_DEMO", "KALSHI_IS_DEMO")
+                )
+                or any(
+                    _has_nonempty_url(key)
+                    for key in ("BASE_URL", "KALSHI_BASE_URL", "READ_BASE_URL", "KALSHI_READ_BASE_URL")
+                )
             )
             if not has_explicit_env:
+                backtest_config.pop("KALSHI_BASE_URL", None)
+                backtest_config.pop("KALSHI_READ_BASE_URL", None)
                 backtest_config["IS_DEMO"] = False
                 backtest_config["BASE_URL"] = KalshiClient.PRODUCTION_URL
+                backtest_config["READ_BASE_URL"] = KalshiClient.PRODUCTION_READ_URL
             backtest_config.setdefault("API_KEY_ID", None)
             backtest_config.setdefault("PRIVATE_KEY", None)
             backtest_config.setdefault("PRIVATE_KEY_PATH", None)

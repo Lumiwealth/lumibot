@@ -98,7 +98,14 @@ class DataSourceBacktesting(DataSource, ABC):
         # production-like backtests.
         is_pure_pandas = type(self).__name__ in ("PandasData", "PandasDataBacktesting")
         if self.datetime_end is not None and not is_pure_pandas:
-            self.datetime_end -= timedelta(minutes=1)
+            adjusted_end = self.datetime_end - timedelta(minutes=1)
+            if self.datetime_end.second != 0 or self.datetime_end.microsecond != 0:
+                floored_end = self.datetime_end.replace(second=0, microsecond=0) - timedelta(minutes=1)
+                if self.datetime_start is None or floored_end > self.datetime_start:
+                    adjusted_end = floored_end
+            if self.datetime_start is not None and adjusted_end < self.datetime_start:
+                adjusted_end = self.datetime_start
+            self.datetime_end = adjusted_end
 
         # Legacy strategy.backtest code will always pass in a config even for DataSources that don't need it, so
         # catch it here and ignore it in this class. Child classes that need it should error check it themselves.
@@ -442,9 +449,12 @@ class DataSourceBacktesting(DataSource, ABC):
         if not self._show_progress_bar and not self.log_backtest_progress_to_file:
             return
 
-        total_seconds = max((self.datetime_end - self.datetime_start).total_seconds(), 1)
-        current_seconds = max((new_datetime - self.datetime_start).total_seconds(), 0)
-        percent = min((current_seconds / total_seconds) * 100, 100)
+        raw_total_seconds = (self.datetime_end - self.datetime_start).total_seconds()
+        if raw_total_seconds <= 0:
+            percent = 100.0 if new_datetime >= self.datetime_end else 0.0
+        else:
+            current_seconds = max((new_datetime - self.datetime_start).total_seconds(), 0)
+            percent = min((current_seconds / raw_total_seconds) * 100, 100)
         now_wall = dt.datetime.now()
         eta_override = None
 

@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "965642e7fcfde7ad27208567dab396f3b2a9630aa38c1f775b6bf2885c2abb56",
+    "candidate_runtime_fingerprint": "126e492671ffa98d86b63d70a0aecfa597f9357e5d5e5745ab7e7007976b1cb6",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.146 backtesting delayed-feed cutoff and Kalshi read-endpoint split release (Dec 28 2026): IBKR/Alpaca/DataSourceBacktesting delayed-feed and future-end clamping plus Kalshi REST read-host routing; zero AI agent runtime, single-option guidance, skill, prompt, tool, or approval code under lumibot/components/agents/ changed. Verified by deterministic unit/backtest suites, public hygiene, release-scope, and source-compatibility checks ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.147 get_indicators optional request-id resilience release (Dec 28 2026): updates only get_indicators requests_json envelope validation and compact tool description in lumibot/components/agents/builtins.py; zero single-option guidance, options ordering, skill, or approval logic changed. Verified by deterministic indicator, agent, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

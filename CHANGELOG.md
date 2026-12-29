@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6.147 - 2026-12-28
+
+### Fixed
+- **AI Agent `get_indicators` Optional Request IDs & `requests_json` Schema (`lumibot/components/agents/builtins.py`):** Auto-generate deterministic, unique, bounded (`<= 128` char) string request IDs when an AI model omits `"id"` or passes `null` in `requests_json`, coerce integer request IDs to strings while still rejecting duplicate or invalid explicit IDs, fall back cleanly on `null` optional fields, and restore the compact `requests_json` item example in the `get_indicators` tool description (preventing Gemini and other models from tripping the per-tool circuit breaker).
+
 ## 4.6.146 - 2026-12-28
 
 ### Fixed

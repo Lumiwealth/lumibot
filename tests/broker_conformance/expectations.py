@@ -32,6 +32,7 @@ ALPACA = {
     "stock": (TRAILS, LINKED),
     "option": (BASIC, (*SIMPLE, "multileg")),
     "crypto": ((*BASIC, "stop_limit"), SIMPLE),
+    "prediction_contract": (("limit",), SIMPLE),
 }
 
 WEBULL = {

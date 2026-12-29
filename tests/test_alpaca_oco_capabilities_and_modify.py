@@ -92,7 +92,13 @@ def test_alpaca_crypto_preserves_ioc_time_in_force_and_defaults_invalid_tif_to_g
 def test_alpaca_order_support_by_asset_reflects_stock_option_and_crypto_rules():
     caps = Alpaca.order_capabilities(execution_mode="single_trade")
     by_asset = caps["byAsset"]
-    assert set(by_asset.keys()) == {"stock", "option", "crypto"}
+    assert set(by_asset.keys()) == {"stock", "option", "crypto", "prediction_contract"}
+
+    assert sorted(by_asset["prediction_contract"]["orderTypes"]) == ["limit"]
+    assert sorted(by_asset["prediction_contract"]["orderClasses"]) == ["simple"]
+    assert by_asset["prediction_contract"]["atomicMultileg"] is False
+    assert by_asset["prediction_contract"]["features"]["market"]["status"] == ORDER_UNSUPPORTED
+    assert by_asset["prediction_contract"]["features"]["bracket"]["status"] == ORDER_UNSUPPORTED
 
     assert sorted(by_asset["stock"]["orderTypes"]) == ["limit", "market", "stop", "stop_limit", "trailing_stop"]
     assert sorted(by_asset["stock"]["orderClasses"]) == ["bracket", "oco", "oto", "simple"]

@@ -3867,6 +3867,39 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
     )
 
 
+def _build_generated_indicator_id(
+    *,
+    req_symbol: str,
+    req_indicator: str,
+    req_timestep: str,
+    index: int,
+    reserved: set[str],
+) -> str:
+    parts = [
+        part
+        for part in (
+            str(req_symbol or "").strip().upper(),
+            str(req_indicator or "").strip(),
+            str(req_timestep or "").strip(),
+        )
+        if part
+    ]
+    base = "_".join(parts) or "req"
+    suffix = f"_{index}"
+    prefix_budget = 128 - len(suffix)
+    if len(base) > prefix_budget:
+        base = base[:prefix_budget].rstrip("_") or "req"
+    candidate = f"{base}{suffix}"
+    counter = 1
+    while candidate in reserved:
+        dedup_suffix = f"_{index}_{counter}"
+        budget = 128 - len(dedup_suffix)
+        trimmed = base[:budget].rstrip("_") or "req"
+        candidate = f"{trimmed}{dedup_suffix}"
+        counter += 1
+    return candidate
+
+
 def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
     def get_indicators(
         symbol: str,
@@ -3894,7 +3927,7 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
             requests = [{"id": str(i), "indicator": name} for i, name in enumerate(indicators or [])]
         if not isinstance(requests, list) or not 1 <= len(requests) <= 50:
             raise ValueError("An indicator batch must contain between 1 and 50 requests.")
-        seen = set()
+        seen: set[str] = set()
         allowed_request_fields = {
             "id",
             "symbol",
@@ -3907,47 +3940,84 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
             "start",
             "end",
         }
+        validated_items: list[tuple[dict[str, Any], str | None]] = []
         for item in requests:
             if not isinstance(item, dict) or set(item) - allowed_request_fields:
                 raise ValueError(
                     "Each request supports only id, symbol, asset_type, quote_symbol, exchange, "
                     "indicator, timestep, parameters, start and end."
                 )
-            for field in ("id", "indicator", "timestep"):
-                value = item.get(field, timestep if field == "timestep" else None)
+            raw_id = item.get("id")
+            if raw_id is None:
+                resolved_id: str | None = None
+            elif isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                resolved_id = str(raw_id)
+                if len(resolved_id) > 128:
+                    raise ValueError("Indicator request id must be a nonempty string of at most 128 characters.")
+            elif isinstance(raw_id, str) and raw_id.strip() and len(raw_id) <= 128:
+                resolved_id = raw_id
+            else:
+                raise ValueError("Indicator request id must be a nonempty string of at most 128 characters.")
+            for field in ("indicator", "timestep"):
+                raw_value = item.get(field)
+                value = timestep if (field == "timestep" and raw_value is None) else raw_value
                 if not isinstance(value, str) or not value.strip() or len(value) > 128:
                     raise ValueError(f"Indicator request {field} must be a nonempty string of at most 128 characters.")
             for field in ("symbol", "asset_type", "quote_symbol", "exchange"):
-                if field in item:
+                if field in item and item[field] is not None:
                     value = item[field]
                     if not isinstance(value, str) or not value.strip() or len(value) > 128:
                         raise ValueError(
                             f"Indicator request {field} must be a nonempty string of at most 128 characters."
                         )
-            result_id = _require_non_empty_text("id", item.get("id"))
-            if result_id in seen:
-                raise ValueError("Indicator request ids must be unique.")
-            seen.add(result_id)
+            if resolved_id is not None:
+                result_id = _require_non_empty_text("id", resolved_id)
+                if result_id in seen:
+                    raise ValueError("Indicator request ids must be unique.")
+                seen.add(result_id)
+                resolved_id = result_id
             _require_non_empty_text("indicator", item.get("indicator"))
-            _require_non_empty_text("timestep", item.get("timestep", timestep))
-            if not isinstance(item.get("parameters", {}), dict):
+            _require_non_empty_text(
+                "timestep",
+                timestep if item.get("timestep") is None else item.get("timestep"),
+            )
+            raw_params = item.get("parameters")
+            if raw_params is not None and not isinstance(raw_params, dict):
                 raise ValueError("Indicator parameters must be an object.")
-            if "start" in item or "end" in item:
-                if not all(isinstance(item.get(field), str) and len(item[field]) <= 128 for field in ("start", "end")):
+            if item.get("start") is not None or item.get("end") is not None:
+                if not all(
+                    isinstance(item.get(field), str) and item[field].strip() and len(item[field]) <= 128
+                    for field in ("start", "end")
+                ):
                     raise ValueError("Indicator window requires bounded start and end strings.")
                 strategy.indicators.validate_window(item["start"], item["end"])
+            validated_items.append((item, resolved_id))
+
+        normalized_requests: list[dict[str, Any]] = []
+        for index, (item, resolved_id) in enumerate(validated_items):
+            if resolved_id is None:
+                resolved_id = _build_generated_indicator_id(
+                    req_symbol=item["symbol"] if item.get("symbol") is not None else symbol,
+                    req_indicator=item["indicator"],
+                    req_timestep=item["timestep"] if item.get("timestep") is not None else timestep,
+                    index=index,
+                    reserved=seen,
+                )
+                seen.add(resolved_id)
+            normalized_requests.append({**item, "id": resolved_id})
+
         single = _bind_get_indicator(strategy, manager).function
 
         def _compute_one(item: dict[str, Any]) -> dict[str, Any]:
             try:
                 result = single(
-                    symbol=item.get("symbol", symbol),
+                    symbol=item["symbol"] if item.get("symbol") is not None else symbol,
                     indicator=item["indicator"],
-                    timestep=item.get("timestep", timestep),
-                    asset_type=item.get("asset_type", asset_type),
-                    quote_symbol=item.get("quote_symbol", quote_symbol),
-                    exchange=item.get("exchange", exchange),
-                    parameters_json=json.dumps(item.get("parameters", {})),
+                    timestep=item["timestep"] if item.get("timestep") is not None else timestep,
+                    asset_type=item["asset_type"] if item.get("asset_type") is not None else asset_type,
+                    quote_symbol=item["quote_symbol"] if item.get("quote_symbol") is not None else quote_symbol,
+                    exchange=item["exchange"] if item.get("exchange") is not None else exchange,
+                    parameters_json=json.dumps(item["parameters"] if item.get("parameters") is not None else {}),
                     start=item.get("start"),
                     end=item.get("end"),
                 )
@@ -3955,12 +4025,12 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
                 result = {"ok": False, "indicator": item["indicator"], "tool_error": True, "error": str(exc)}
             return {"id": item["id"], **result}
 
-        if len(requests) > 1:
+        if len(normalized_requests) > 1:
             from .tool_executor import ParallelToolExecutor
 
-            results = ParallelToolExecutor().map_readonly(_compute_one, requests)
+            results = ParallelToolExecutor().map_readonly(_compute_one, normalized_requests)
         else:
-            results = [_compute_one(item) for item in requests]
+            results = [_compute_one(item) for item in normalized_requests]
         return {
             "ok": True,
             "symbol": symbol.upper(),
@@ -3973,7 +4043,11 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="get_indicators",
-        description="Batch up to 50 indicators via indicators list or requests_json.",
+        description=(
+            "Batch up to 50 indicators via indicators list or requests_json="
+            '\'[{"id":"sma50","indicator":"sma","parameters":{"length":50}}]\' '
+            "(optional fields per item: id, symbol, timestep, asset_type, quote_symbol, exchange, start, end)."
+        ),
         function=get_indicators,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},

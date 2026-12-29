@@ -8,10 +8,15 @@ from lumibot.components import perplexity_helper
 
 ROOT = Path(__file__).resolve().parents[1]
 RST_URL_RE = re.compile(r"<(https?://[^>\s]+)>")
+PLAIN_URL_RE = re.compile(r"https?://[^\s)>`'\"]+")
 
 
 def _extract_parsed_rst_urls(text: str):
     return [urlparse(url) for url in RST_URL_RE.findall(text)]
+
+
+def _extract_parsed_urls(text: str):
+    return [urlparse(url) for url in PLAIN_URL_RE.findall(text)]
 
 
 def test_perplexity_helper_sets_integration_header(monkeypatch):
@@ -71,7 +76,8 @@ def test_faq_and_llms_txt_preserve_thetadata_partner_and_promo_code():
     llms_txt = (ROOT / "llms.txt").read_text(encoding="utf-8")
     assert "ThetaDataBacktesting" in llms_txt
     assert "BotSpot10" in llms_txt
-    assert "https://www.thetadata.net/" in llms_txt
+    llms_urls = _extract_parsed_urls(llms_txt)
+    assert any(u.scheme == "https" and u.hostname == "www.thetadata.net" for u in llms_urls)
     data_source_line = next(
         (line for line in llms_txt.splitlines() if "BACKTESTING_DATA_SOURCE=" in line),
         "",

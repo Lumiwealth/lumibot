@@ -67,7 +67,7 @@ We recommend **Alpaca** for beginners because they offer free paper trading acco
 Do I need a broker account to backtest?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account, while Alpaca, Polygon.io, and Databento provide intraday stocks, options, crypto, and futures historical data. You only need a broker account when you're ready to paper trade or go live.
+No. For backtesting, you only need a data source. Yahoo Finance is free and requires no account, `ThetaData <https://www.thetadata.net/>`_ provides deep historical options, stocks, and index data (use promo code ``BotSpot10`` for 10% off your first order; affiliate code), and Alpaca, Polygon.io, and Databento also provide intraday stocks, options, crypto, and futures historical data. You only need a broker account when you're ready to paper trade or go live.
 
 Can I use LumiBot without writing code?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -390,6 +390,7 @@ What data sources are available for backtesting?
 LumiBot supports multiple backtesting data sources:
 
 - **Yahoo Finance** -- free, daily stock/ETF data. Best for quick prototyping.
+- **ThetaData** -- native historical stocks, options, and index data with deep history. Recommended for options; sign up at `thetadata.net <https://www.thetadata.net/>`_ and use promo code ``BotSpot10`` for 10% off your first order *(affiliate code)*. See :doc:`backtesting.thetadata`.
 - **Alpaca** -- stocks, options, and crypto historical data with free paper API access.
 - **Polygon.io** -- stocks, options, crypto, forex. Free tier available.
 - **DataBento** -- high-quality data for stocks, futures, and options. Only source for futures backtesting.
@@ -400,7 +401,7 @@ Which data source should I use?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 - **Quick prototyping (stocks):** Yahoo Finance -- free, no setup
-- **Options backtesting:** Polygon.io, Alpaca, or DataBento
+- **Options backtesting:** `ThetaData <https://www.thetadata.net/>`_ -- best coverage and quality (use promo code ``BotSpot10`` for 10% off your first order; affiliate code). Also supported via Polygon.io, Alpaca, or DataBento.
 - **Futures backtesting:** DataBento -- supports continuous futures and full history
 - **Crypto backtesting:** Polygon.io or CCXT
 - **Custom data:** Pandas backtesting with your own CSV files
@@ -455,7 +456,7 @@ Yes. LumiBot supports several environment variables for backtest configuration:
 - ``IS_BACKTESTING`` -- available to a runner that explicitly checks it; it does not choose a runner by itself
 - ``BACKTESTING_START`` / ``BACKTESTING_END`` -- date range (``YYYY-MM-DD``)
 - ``BACKTESTING_BUDGET`` -- starting cash (e.g., ``100000``)
-- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``alpaca``, ``polygon``, ``databento``, etc.)
+- ``BACKTESTING_DATA_SOURCE`` -- data source (``yahoo``, ``thetadata``, ``alpaca``, ``polygon``, ``databento``, etc.)
 - ``LUMIBOT_STRATEGY_PARAMETERS`` -- JSON string of reusable strategy parameters (backtest and live)
 
 See :doc:`environment_variables` for the full list and
@@ -479,7 +480,7 @@ The tearsheet will show your strategy's performance compared to the benchmark.
 Can I backtest options strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. Use Polygon.io, Alpaca, or DataBento as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
+Yes. Use :doc:`ThetaData <backtesting.thetadata>` (recommended; sign up at `thetadata.net <https://www.thetadata.net/>`_ with promo code ``BotSpot10`` for 10% off your first order; affiliate code), Polygon.io, Alpaca, or DataBento as your data source (Yahoo does not support options). LumiBot provides ``get_chains()``, ``get_greeks()``, and the ``OptionsHelper`` class for reliable option selection. See :doc:`options_helper` for best practices.
 
 Can I backtest futures strategies?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -9,6 +9,9 @@
   - Added seamless raw JSON REST fallbacks across `_pull_broker_positions`, `_pull_broker_position`, `_pull_broker_all_orders`, `_pull_broker_order`, `_modify_order`, `cancel_order`, and `do_polling` so mixed accounts holding `event_contract` alongside equities/options/crypto bypass `alpaca-py` Pydantic `AssetClass` validation errors cleanly.
   - Allowed `Asset.AssetType.PREDICTION_CONTRACT` in `AlpacaData`, added authenticated HTTPS REST helpers against `https://data.alpaca.markets/v1/event_contracts/*` (`categories`, `series`, `events`, `contracts`, `latest/quotes`, `latest/trades`, `latest/bars`, `bars`, `snapshots` with `exchange=kalshi`), accurate YES/NO quote, trade, and OHLC bar inversion, 24/7 calendar handling (skipping equity delay and NYSE calendar), and `search_markets`/`get_market_metadata`/`get_event`/`get_market_rules` matching `KalshiData`.
 
+### Fixed
+- **ThetaData Partner Documentation Restoration (`docsrc/faq.rst`, `llms.txt`, `docsrc/conf.py`):** Restored ThetaData and `BotSpot10` partner callouts across the FAQ, `llms.txt`, and Sphinx `llms_txt_summary`, and added regression coverage in `tests/test_perplexity_and_partner_docs.py`.
+
 ## 4.6.147 - 2026-12-28
 
 ### Fixed

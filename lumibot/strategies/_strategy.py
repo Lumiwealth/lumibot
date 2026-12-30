@@ -3587,12 +3587,13 @@ class _Strategy:
         save_logfile : bool
             Whether to save the logfile. Defaults to False. If True, the logfile will be saved to the logs directory. Turning on this option will slow down the backtest.
         use_quote_data : bool
-            Whether to use quote data for the backtest. Defaults to False. If True, the backtest will use quote data for the backtest. (Currently this is specific to ThetaData)
-            When set to true this requests Quote data in addition to OHLC which adds time to backtests.
+            Whether to request quote data in addition to OHLC data for ThetaData backtests. Defaults to False.
+            Requesting quotes can increase backtest time.
         show_progress_bar : bool
             Whether to show the progress bar during the backtest. Defaults to True.
         quiet_logs : bool
-            Whether to quiet the logs during the backtest. Defaults to True.
+            Whether to quiet the logs during the backtest. Defaults to False.
+            If set, ``BACKTESTING_QUIET_LOGS`` overrides this argument when configuring the trader.
         trader_class : class
             The class to use for the trader. Defaults to Trader.
 

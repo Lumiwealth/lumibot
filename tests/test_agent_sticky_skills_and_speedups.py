@@ -445,15 +445,19 @@ def test_sticky_skills_replay_cache_hit_and_char_budget_cap(tmp_path, monkeypatc
         else ("stock-trading", stk_body)
     )
     larger_name = "stock-trading" if smaller_name == "indicators-and-signals" else "indicators-and-signals"
-    one_skill_budget = len(f"### Skill: {smaller_name}\n{smaller_body}") + 10
+    one_skill_rendered = render_preloaded_skills_section(skill_names=(smaller_name,))
+    one_skill_budget = len(one_skill_rendered) + 10
     capped = render_preloaded_skills_section(
         skill_names=("stock-trading", "indicators-and-signals"),
         max_chars=one_skill_budget,
     )
     assert "PRELOADED SKILLS" in capped
+    assert len(capped) <= one_skill_budget
     assert f"`{smaller_name}`" in capped
     assert f"`{larger_name}`" not in capped
     assert "[truncated]" not in capped
+    # Budget smaller than the rendered section (including header) must skip the optional skill cleanly
+    assert render_preloaded_skills_section(skill_names=(smaller_name,), max_chars=len(one_skill_rendered) - 1) == ""
 
 
 def test_sticky_skills_reject_unconfirmed_calls_and_symlink_skill_md(tmp_path, monkeypatch):

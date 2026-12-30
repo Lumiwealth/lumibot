@@ -1395,17 +1395,26 @@ def get_price_data(
                 )
             )
             first_multiplier = cont_auth_mult if cont_auth_mult not in (None, 0, 1) else getattr(first_asset, "multiplier", None)
-            explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and getattr(asset, "multiplier", None) == 1
-            if first_multiplier not in (None, 0, 1) and getattr(asset, "multiplier", None) in (None, 0, 1) and not explicit_one:
+            cur_mult = getattr(asset, "multiplier", None)
+            explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and cur_mult == 1
+            if first_multiplier not in (None, 0, 1) and (
+                (cur_mult in (None, 0, 1) and not explicit_one)
+                or getattr(asset, "_lumibot_auto_synced_multiplier", None) == cur_mult
+            ):
                 try:
                     asset.multiplier = first_multiplier  # type: ignore[assignment]
                     setattr(asset, "_lumibot_auto_synced_multiplier", first_multiplier)
                 except Exception:
                     pass
             first_min_tick = cont_auth_tick if cont_auth_tick not in (None, 0) else getattr(first_asset, "min_tick", None)
-            if first_min_tick not in (None, 0) and getattr(asset, "min_tick", None) in (None, 0):
+            cur_tick = getattr(asset, "min_tick", None)
+            if first_min_tick not in (None, 0) and (
+                cur_tick in (None, 0)
+                or getattr(asset, "_lumibot_auto_synced_min_tick", None) == cur_tick
+            ):
                 try:
                     setattr(asset, "min_tick", first_min_tick)
+                    setattr(asset, "_lumibot_auto_synced_min_tick", first_min_tick)
                 except Exception:
                     pass
         except Exception:

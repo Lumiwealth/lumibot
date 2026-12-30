@@ -415,7 +415,13 @@ def render_preloaded_skills_section(
 
     blocks: list[str] = []
     included_labels: list[str] = []
-    used_chars = 0
+
+    def _render_section(cur_labels: list[str], cur_blocks: list[str]) -> str:
+        header = (
+            "PRELOADED SKILLS (already loaded in context; do NOT call load_skill or "
+            f"load_skill_resource again for {', '.join(cur_labels)} unless you need a different skill or reference):"
+        )
+        return header + "\n\n" + "\n\n".join(cur_blocks)
 
     for name in ordered_required:
         body = load_skill_body(
@@ -429,15 +435,16 @@ def render_preloaded_skills_section(
                 f"preload_skills entry {name!r} could not be read or has an empty SKILL.md body."
             )
         block = f"### Skill: {name}\n{body}"
-        if used_chars + len(block) > max_chars:
+        label = f"`{name}`"
+        candidate_len = len(_render_section(included_labels + [label], blocks + [block]))
+        if candidate_len > max_chars:
             raise ValueError(
                 f"preload_skills entry {name!r} cannot fit completely within the "
-                f"{max_chars:,}-character preload budget ({used_chars + len(block):,} chars). "
+                f"{max_chars:,}-character preload budget ({candidate_len:,} chars). "
                 "Shorten the skill or omit it from preload_skills so it can be loaded on demand."
             )
         blocks.append(block)
-        included_labels.append(f"`{name}`")
-        used_chars += len(block)
+        included_labels.append(label)
 
     for name in ordered_optional:
         body = load_skill_body(
@@ -449,11 +456,11 @@ def render_preloaded_skills_section(
         if not body:
             continue
         block = f"### Skill: {name}\n{body}"
-        if used_chars + len(block) > max_chars:
+        label = f"`{name}`"
+        if len(_render_section(included_labels + [label], blocks + [block])) > max_chars:
             continue
         blocks.append(block)
-        included_labels.append(f"`{name}`")
-        used_chars += len(block)
+        included_labels.append(label)
 
     for skill_name, resource_path in ordered_resources:
         loaded = load_skill_resource_body(
@@ -469,16 +476,12 @@ def render_preloaded_skills_section(
         if not body:
             continue
         block = f"### Skill Resource: {skill_name}/{norm_rel}\n{body}"
-        if used_chars + len(block) > max_chars:
+        label = f"`{skill_name}/{norm_rel}`"
+        if len(_render_section(included_labels + [label], blocks + [block])) > max_chars:
             continue
         blocks.append(block)
-        included_labels.append(f"`{skill_name}/{norm_rel}`")
-        used_chars += len(block)
+        included_labels.append(label)
 
     if not blocks:
         return ""
-    header = (
-        "PRELOADED SKILLS (already loaded in context; do NOT call load_skill or "
-        f"load_skill_resource again for {', '.join(included_labels)} unless you need a different skill or reference):"
-    )
-    return header + "\n\n" + "\n\n".join(blocks)
+    return _render_section(included_labels, blocks)

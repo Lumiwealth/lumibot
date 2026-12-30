@@ -1006,3 +1006,54 @@ def test_explicit_multiplier_one_is_preserved_across_cache_hits_and_sync():
     rt_auto = Asset.from_dict(auto_50.to_dict())
     ds._sync_futures_contract_metadata(rt_auto)
     assert rt_auto.multiplier == 5
+
+
+def test_ibkr_roll_wrapper_refreshes_auto_synced_metadata_and_preserves_explicit_one(monkeypatch):
+    """Roll-wrapper fetch must refresh auto-synced (50, 0.5) -> (5, 0.25) and keep explicit multiplier=1."""
+    from datetime import date, datetime, timezone
+    from lumibot.tools import ibkr_helper
+
+    seg_asset = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=date(2026, 6, 19))
+    start_dt = datetime(2026, 6, 1, 14, 30, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 6, 1, 15, 0, tzinfo=timezone.utc)
+    idx = pd.date_range("2026-06-01 14:30:00+00:00", periods=2, freq="1min")
+    df_seg = pd.DataFrame(
+        {"open": [5500.0, 5501.0], "high": [5501.0, 5502.0], "low": [5499.0, 5500.0], "close": [5500.5, 5501.5], "volume": [10.0, 10.0]},
+        index=idx,
+    )
+
+    orig_get_price_data = ibkr_helper.get_price_data
+
+    def _wrapped_get_price_data(**kw):
+        if getattr(kw.get("asset"), "asset_type", None) == Asset.AssetType.FUTURE:
+            return df_seg.copy()
+        return orig_get_price_data(**kw)
+
+    monkeypatch.setattr(ibkr_helper, "_resolve_cont_future_segments", lambda **kw: [(seg_asset, start_dt, end_dt)])
+    monkeypatch.setattr(ibkr_helper, "_maybe_apply_future_contract_metadata", lambda **kw: (5, 0.25))
+    monkeypatch.setattr(ibkr_helper, "get_price_data", _wrapped_get_price_data)
+
+    # 1. Reused wrapper with stale auto-synced (50, 0.5) refreshes to (5, 0.25) and stamps markers
+    reused = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    reused.multiplier = 50
+    setattr(reused, "_lumibot_auto_synced_multiplier", 50)
+    setattr(reused, "min_tick", 0.5)
+    setattr(reused, "_lumibot_auto_synced_min_tick", 0.5)
+    out_reused = ibkr_helper.get_price_data(
+        asset=reused, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt
+    )
+    assert out_reused is not None and not out_reused.empty
+    assert reused.multiplier == 5
+    assert getattr(reused, "_lumibot_auto_synced_multiplier", None) == 5
+    assert getattr(reused, "min_tick", None) == pytest.approx(0.25)
+    assert getattr(reused, "_lumibot_auto_synced_min_tick", None) == pytest.approx(0.25)
+
+    # 2. Explicit multiplier=1 wrapper keeps multiplier=1 while still syncing missing min_tick
+    explicit_one = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=1)
+    out_one = ibkr_helper.get_price_data(
+        asset=explicit_one, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt
+    )
+    assert out_one is not None and not out_one.empty
+    assert explicit_one.multiplier == 1
+    assert getattr(explicit_one, "min_tick", None) == pytest.approx(0.25)
+    assert getattr(explicit_one, "_lumibot_auto_synced_min_tick", None) == pytest.approx(0.25)

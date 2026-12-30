@@ -59,7 +59,11 @@ def _has_mcp_why_link(text: str) -> bool:
 
 def _has_thetadata_link(text: str) -> bool:
     return any(
-        parsed.scheme == "https" and parsed.hostname == "www.thetadata.net"
+        parsed.scheme == "https"
+        and parsed.hostname == "www.thetadata.net"
+        and parsed.path == "/"
+        and parsed.query == ""
+        and parsed.fragment == ""
         for parsed in _extract_parsed_markdown_urls(text)
     )
 

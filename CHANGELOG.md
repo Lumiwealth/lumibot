@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6.151 - 2026-12-30
+
+### Docs
+- **Restore Above-the-Fold Free BotSpot MCP Callout (`README.md`, `README.<lang>.md`):** Restored the top-of-README `top_mcp_free` BotSpot MCP callout linking directly to `https://botspot.trade/agents` (Claude, Codex, and Antigravity first) and `#why-botspot-mcp` across `README.md` and all 8 localized `README.<lang>.md` summaries, deduplicated lower-card localized UTM tags to `readme_mcp_card_cta`, preserved the compact `$50` Weekly Competition link, and kept ThetaData (`BotSpot10`) prominently intact and #1 in market data providers. Added regression coverage in `tests/docs/test_readme_top_mcp_free.py` and `tests/docs/test_seo_and_destination_ab.py`.
+
 ## 4.6.149 - 2026-12-30
 
 ### Fixed

@@ -13,6 +13,8 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
+from lumibot.tools.pem_utils import normalize_pem_key
+
 from lumibot.brokers.broker import LumibotBrokerAPIError
 
 
@@ -112,7 +114,10 @@ class KalshiClient:
         key_path = setting("PRIVATE_KEY_PATH")
         if key or key_path:
             try:
-                pem = key.replace("\\n", "\n").encode() if key else Path(key_path).read_bytes()
+                if key:
+                    pem = key if isinstance(key, bytes) else normalize_pem_key(key).encode()
+                else:
+                    pem = Path(key_path).read_bytes()
                 self._private_key = serialization.load_pem_private_key(pem, password=None)
                 if not isinstance(self._private_key, (rsa.RSAPrivateKey, ed25519.Ed25519PrivateKey)):
                     raise ValueError("Unsupported signing key")

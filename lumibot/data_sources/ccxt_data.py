@@ -5,6 +5,8 @@ from threading import Lock
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
+from lumibot.tools.pem_utils import normalize_pem_key
+
 from .data_source import DataSource
 
 logger = LazyLogger(__name__)
@@ -128,11 +130,14 @@ class CcxtData(DataSource):
 
         self.config = config
         is_sandbox = True if "sandbox" not in config else config["sandbox"]
-        init_config = config
+        init_config = dict(config)
+        for key_field in ("secret", "privateKey"):
+            if isinstance(init_config.get(key_field), str):
+                init_config[key_field] = normalize_pem_key(init_config[key_field])
         if is_sandbox and str(config.get("exchange_id") or "").lower() in _BINANCE_DEMO_EXCHANGES:
             # CCXT's Exchange.__init__ flips isSandboxModeEnabled when config["sandbox"] is True,
             # which causes enable_demo_trading(True) to raise NotSupported on Binance.
-            init_config = {**config, "sandbox": False}
+            init_config["sandbox"] = False
         self.api = exchange_class(init_config)
         # Remove CCXT's own partner IDs and builder fees; attach only LumiBot's configured ones.
         from lumibot.tools.ccxt_partner_ids import apply_partner_config

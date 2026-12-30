@@ -794,8 +794,12 @@ class Ccxt(Broker):
         avg_fill_price = response.get("average")
         if avg_fill_price is None and inferred_filled is not None and inferred_filled > 0:
             avg_fill_price = response.get("price")
+        if isinstance(avg_fill_price, str):
+            avg_fill_price = float(avg_fill_price)
+        raw_amount = response["amount"]
+        amount = Decimal(raw_amount) if isinstance(raw_amount, str) else raw_amount
         order = Order(
-            strategy_name, asset, response["amount"], response["side"],
+            strategy_name, asset, amount, response["side"],
             limit_price=response.get("price") if order_type in ("limit", "stop_limit") else None,
             stop_price=trigger,
             time_in_force=(response.get("timeInForce") or "gtc").lower(),
@@ -1650,7 +1654,7 @@ class Ccxt(Broker):
     def _apply_ccxt_order_observation(self, order, response):
         """Reduce cumulative REST/WS observations through the shared lifecycle."""
         status = response.get("status")
-        already = sum((Decimal(str(tx.quantity)) for tx in order.transactions), Decimal("0"))
+        already = self._processed_fill_quantity(order)
         reported = self._infer_closed_filled(response)
         filled = reported if reported is not None else already
         if filled < already or (order.is_filled() and status in ("open", "new", "pending")):
@@ -1684,17 +1688,16 @@ class Ccxt(Broker):
             event = self.FILLED_ORDER if status == "closed" or filled >= Decimal(str(order.quantity)) else self.PARTIALLY_FILLED_ORDER
             self._process_trade_event(order, event, price=float(price), filled_quantity=float(delta),
                                       multiplier=order.asset.multiplier)
+            order._broker_synced_filled_quantity = filled
+            order._broker_synced_tx_count = len(order.transactions)
             changed = True
-        if status in ("canceled", "cancelled", "expired") and not order.is_canceled() and not order.is_filled():
-            self._process_trade_event(order, self.CANCELED_ORDER)
-            if status == "expired":
-                order.status = Order.OrderStatus.EXPIRED
-            changed = True
-        elif status in ("rejected", "error") and order.status != "error":
-            self._process_trade_event(order, self.ERROR_ORDER, error=response.get("error") or "Exchange rejected order")
-            changed = True
-        elif status in ("open", "new") and order.status in ("unprocessed", "submitted") and not filled:
-            self._process_trade_event(order, self.NEW_ORDER)
+        if filled > 0 and getattr(order, "filled_quantity", None) != filled:
+            order.filled_quantity = filled
+            order._broker_synced_filled_quantity = max(
+                filled,
+                getattr(order, "_broker_synced_filled_quantity", Decimal("0")),
+            )
+            order._broker_synced_tx_count = len(order.transactions)
             changed = True
         avg_or_price = response.get("average") if response.get("average") is not None else response.get("price")
         if avg_or_price is not None and filled:
@@ -1714,6 +1717,29 @@ class Ccxt(Broker):
         if fees:
             order.fees = fees
         order.update_raw(response)
+        if status == "closed" and reported is not None:
+            if filled > 0 and not (order.is_filled() and order._filled_event.is_set()):
+                if self._finalize_already_filled_order(
+                    order,
+                    filled,
+                    average_price=avg_or_price,
+                    raw=response,
+                ):
+                    changed = True
+            elif filled == 0 and not order.is_canceled() and not order.is_filled():
+                self._process_trade_event(order, self.CANCELED_ORDER)
+                changed = True
+        elif status in ("canceled", "cancelled", "expired") and not order.is_canceled() and not order.is_filled():
+            self._process_trade_event(order, self.CANCELED_ORDER)
+            if status == "expired":
+                order.status = Order.OrderStatus.EXPIRED
+            changed = True
+        elif status in ("rejected", "error") and order.status != "error":
+            self._process_trade_event(order, self.ERROR_ORDER, error=response.get("error") or "Exchange rejected order")
+            changed = True
+        elif status in ("open", "new") and order.status in ("unprocessed", "submitted") and not filled:
+            self._process_trade_event(order, self.NEW_ORDER)
+            changed = True
         if order._closed_event.is_set():
             self._submitted_orders.pop(str(order.identifier), None)
             for client_id, pending in list(self._pending_client_orders.items()):

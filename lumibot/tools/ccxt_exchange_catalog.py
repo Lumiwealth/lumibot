@@ -37,6 +37,8 @@ import json
 import os
 from typing import Any, Mapping, Optional
 
+from lumibot.tools.pem_utils import normalize_pem_key
+
 # CCXT credential attribute -> environment suffix. Order is the display order.
 CREDENTIAL_ENV_SUFFIXES: dict[str, str] = {
     "apiKey": "API_KEY",
@@ -216,6 +218,8 @@ def build_ccxt_config_from_env(exchange_id: str, environ: Optional[Mapping[str, 
     for field, suffix in CREDENTIAL_ENV_SUFFIXES.items():
         value = _env_value(environ, (f"{prefix}_{suffix}", *aliases.get(field, ())))
         if value is not None:
+            if field in ("secret", "privateKey"):
+                value = normalize_pem_key(value)
             config[field] = value
     options = _agent_key_options(exchange_id, environ)
     if options:

@@ -167,6 +167,38 @@ def _normalize_exclude_tool_groups(value: Any) -> frozenset[str]:
     return frozenset(items)
 
 
+def _normalize_include_tool_groups(value: Any) -> frozenset[str]:
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        items = [part.strip().lower() for part in value.split(",") if part.strip()]
+    else:
+        items = [str(item).strip().lower() for item in value if str(item).strip()]
+    unknown = sorted(set(items) - BUILTIN_TOOL_GROUPS)
+    if unknown:
+        raise ValueError(
+            f"Unknown include_tool_groups: {', '.join(unknown)}. "
+            f"Valid groups: {', '.join(sorted(BUILTIN_TOOL_GROUPS))}."
+        )
+    return frozenset(items)
+
+
+def _normalize_skill_name_list(value: Any, *, field_name: str = "preload_skills") -> tuple[str, ...]:
+    if not value:
+        return ()
+    if isinstance(value, str):
+        items = [part.strip() for part in value.split(",") if part.strip()]
+    else:
+        items = [str(item).strip() for item in value if str(item).strip()]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
+
+
 def _is_browser_tool(tool: Any) -> bool:
     return str(getattr(tool, "name", "") or "") in BROWSER_TOOL_NAMES
 
@@ -1370,8 +1402,11 @@ class AgentHandle:
         allow_network: bool | None = None,
         allow_browser: bool | None = None,
         exclude_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
         include_builtin_tools: bool = True,
         include_builtin_skills: bool = True,
+        preload_skills: list[str] | tuple[str, ...] | set[str] | None = None,
+        sticky_skills: bool = True,
         skill_dirs: list[str | Path] | tuple[str | Path, ...] | None = None,
         rules_path: str | Path | None = None,
         model_request_timeout_seconds: float | None = None,
@@ -1406,9 +1441,18 @@ class AgentHandle:
 
             normalize_output_schema(output_schema)
         self.include_builtin_skills = bool(include_builtin_skills)
+        self.sticky_skills = bool(sticky_skills)
         self.skill_dirs = tuple(skill_dirs or ())
         self.rules_path = rules_path
         from .builtins import BuiltinTools
+
+        if exclude_tool_groups is not None and include_tool_groups is not None:
+            raise ValueError("Pass either include_tool_groups or exclude_tool_groups, not both.")
+        if include_tool_groups is not None:
+            included_groups = _normalize_include_tool_groups(include_tool_groups)
+            resolved_exclude_groups = BUILTIN_TOOL_GROUPS - included_groups
+        else:
+            resolved_exclude_groups = _normalize_exclude_tool_groups(exclude_tool_groups)
 
         # Network permission has three states. True: every built-in network
         # tool joins the default set. None (default): the default set has none,
@@ -1429,7 +1473,25 @@ class AgentHandle:
         self.allow_browser = effective_builtin_browser or (
             allow_browser is None and effective_explicit_browser and any(_is_browser_tool(tool) for tool in explicit_tools)
         )
-        self.exclude_tool_groups = _normalize_exclude_tool_groups(exclude_tool_groups)
+        self.exclude_tool_groups = resolved_exclude_groups
+        self.preload_skills = _normalize_skill_name_list(preload_skills, field_name="preload_skills")
+        self._sticky_skill_names: set[str] = set()
+        self._sticky_skill_resources: set[tuple[str, str]] = set()
+        if self.preload_skills:
+            from .skills import available_skill_names
+
+            known = set(
+                available_skill_names(
+                    skill_dirs=self.skill_dirs,
+                    include_builtin=self.include_builtin_skills,
+                )
+            )
+            unknown_skills = sorted(set(self.preload_skills) - known)
+            if unknown_skills:
+                raise ValueError(
+                    f"Unknown preload_skills: {', '.join(unknown_skills)}. "
+                    f"Available skills: {', '.join(sorted(known))}."
+                )
         builtin_tools = self._filter_tools_for_permissions(
             BuiltinTools.all(),
             allow_network=bool(allow_network),
@@ -1695,15 +1757,23 @@ class AgentHandle:
     def _builtin_skill_names(self) -> tuple[str, ...] | None:
         if not self.include_builtin_skills:
             return None
-        from .skills import relevant_builtin_skill_names
+        from .skills import available_skill_names, relevant_builtin_skill_names
 
         bound_names = {tool.name for tool in self._ensure_bound_tools()}
-        return relevant_builtin_skill_names(
-            bound_tool_names=bound_names,
-            allow_network=self.allow_network,
-            exclude_tool_groups=self.exclude_tool_groups,
-            has_remote_research=bool(self._mcp_servers),
+        names = list(
+            relevant_builtin_skill_names(
+                bound_tool_names=bound_names,
+                allow_network=self.allow_network,
+                exclude_tool_groups=self.exclude_tool_groups,
+                has_remote_research=bool(self._mcp_servers),
+            )
         )
+        if self.preload_skills:
+            builtin_known = set(available_skill_names(include_builtin=True))
+            for skill_name in self.preload_skills:
+                if skill_name in builtin_known and skill_name not in names:
+                    names.append(skill_name)
+        return tuple(names)
 
     def _runtime_context(self) -> dict[str, Any]:
         strategy = self.manager.strategy
@@ -1980,7 +2050,104 @@ class AgentHandle:
             )
         else:
             parts.append("ACTIVE STRATEGY RULES JSON: " + json.dumps(doc, sort_keys=True, ensure_ascii=True))
+        preloaded_section = self._preloaded_skills_prompt_section()
+        if preloaded_section:
+            parts.append(preloaded_section)
         return "\n\n".join(parts).strip()
+
+    def _preloaded_skills_prompt_section(self) -> str:
+        if not (self.include_builtin_skills or self.skill_dirs):
+            return ""
+        pinned_skills: set[str] = set(self.preload_skills)
+        pinned_resources: set[tuple[str, str]] = set()
+        if self.sticky_skills:
+            pinned_skills.update(self._sticky_skill_names)
+            pinned_resources.update(self._sticky_skill_resources)
+        if not pinned_skills and not pinned_resources:
+            return ""
+        from .skills import render_preloaded_skills_section
+
+        allowed_builtin = self._builtin_skill_names() if self.include_builtin_skills else ()
+        return render_preloaded_skills_section(
+            skill_names=pinned_skills,
+            skill_resources=pinned_resources,
+            skill_dirs=self.skill_dirs,
+            include_builtin=self.include_builtin_skills,
+            allowed_builtin_names=allowed_builtin,
+        )
+
+    def _record_loaded_skills(self, result: AgentRunResult) -> None:
+        """Remember trusted skills/resources loaded during a run for Bars #2..#N prompt-cache reuse."""
+        if not self.sticky_skills or not (self.include_builtin_skills or self.skill_dirs):
+            return
+        from .skills import (
+            MAX_STICKY_RESOURCES,
+            MAX_STICKY_SKILLS,
+            load_skill_body,
+            load_skill_resource_body,
+        )
+
+        results_by_call_id: dict[tuple[str, str], dict[str, Any]] = {}
+        for ev in result.tool_results:
+            if ev.call_id and isinstance(ev.payload, dict):
+                results_by_call_id[(str(ev.call_id), str(ev.tool_name or "").strip())] = ev.payload
+
+        allowed_builtin = self._builtin_skill_names() if self.include_builtin_skills else ()
+
+        def _is_failed_result(payload: dict[str, Any] | None) -> bool:
+            if not isinstance(payload, dict):
+                return False
+            return (
+                payload.get("tool_error") is True
+                or payload.get("ok") is False
+                or payload.get("isError") is True
+                or bool(payload.get("error"))
+            )
+
+        for ev in result.tool_calls:
+            tool_name = str(ev.tool_name or "").strip()
+            if tool_name not in {"load_skill", "load_skill_resource"}:
+                continue
+            args = ev.payload if isinstance(ev.payload, dict) else {}
+            res_payload = (
+                results_by_call_id.get((str(ev.call_id), tool_name))
+                if ev.call_id
+                else None
+            )
+            # Require a matched successful tool_result for the same tool; never pin unconfirmed calls.
+            if res_payload is None or _is_failed_result(res_payload):
+                continue
+            if tool_name == "load_skill":
+                skill_name = str(args.get("name") or args.get("skill_name") or "").strip()
+                if (
+                    skill_name
+                    and skill_name not in self._sticky_skill_names
+                    and len(self._sticky_skill_names) < MAX_STICKY_SKILLS
+                    and load_skill_body(
+                        skill_name,
+                        skill_dirs=self.skill_dirs,
+                        include_builtin=self.include_builtin_skills,
+                        allowed_builtin_names=allowed_builtin,
+                    )
+                    is not None
+                ):
+                    self._sticky_skill_names.add(skill_name)
+            elif tool_name == "load_skill_resource":
+                skill_name = str(args.get("skill_name") or args.get("name") or "").strip()
+                file_path = str(
+                    args.get("file_path") or args.get("resource_path") or args.get("path") or ""
+                ).strip()
+                if not skill_name or not file_path or len(self._sticky_skill_resources) >= MAX_STICKY_RESOURCES:
+                    continue
+                loaded = load_skill_resource_body(
+                    skill_name,
+                    file_path,
+                    skill_dirs=self.skill_dirs,
+                    include_builtin=self.include_builtin_skills,
+                    allowed_builtin_names=allowed_builtin,
+                )
+                if loaded is not None:
+                    self._sticky_skill_resources.add((skill_name, loaded[0]))
 
     def _append_memory(self, result: AgentRunResult) -> None:
         state = self._state_bucket()
@@ -2918,6 +3085,7 @@ class AgentHandle:
                         ),
                     }
                     self._replay_cached_side_effects(result)
+                    self._record_loaded_skills(result)
                     self._apply_structured_output(result, schema_json, schema_model)
                     self.manager._record_agent_observability(
                         handle=self,
@@ -3197,6 +3365,7 @@ class AgentHandle:
                 runtime_context=runtime_context,
                 cache_payload=cache_payload,
             )
+            self._record_loaded_skills(result)
             self._append_memory(result)
             self._append_run_artifact_summary(result, runtime_context)
             self._log_run_summary(result, runtime_context)
@@ -3231,6 +3400,8 @@ class AgentManager:
         self._observability_call_index: dict[str, int] = {}
         self._detail_spools: dict[str, _AgentDetailSpool] = {}
         self._tool_result_cache: dict[str, Any] = {}
+        self._bar_history_fetch_cache_ts: str | None = None
+        self._bar_history_fetch_cache: dict[str, dict[str, Any]] = {}
         # Bars where an agent call failed and the strategy continued without a
         # decision. Surfaced in parameters and settings.json "agent_health".
         self._skipped_runs: list[dict[str, Any]] = []
@@ -3630,7 +3801,9 @@ class AgentManager:
                 if not is_backtest or kwargs.get("table_name"):
                     return tool.function(*args, **kwargs)
                 bar_ts = _iso_or_none(_current_strategy_datetime(self.strategy)) or "unknown"
-                cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
+                base_cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
+                pre_state = self._backtest_store_cache_token()
+                cache_key = f"{base_cache_key}|{pre_state}"
                 with self._tool_cache_lock:
                     if getattr(self, "_bar_tool_cache_ts", None) != bar_ts:
                         self._bar_tool_cache_ts = bar_ts
@@ -3639,13 +3812,15 @@ class AgentManager:
                 if cached is not None:
                     return _normalize_json(cached)
                 result = _maybe_store_pit(tool.function(*args, **kwargs))
-                if not (isinstance(result, dict) and result.get("tool_error") is True):
+                if self._is_cacheable_backtest_bar_result(result):
                     normalized = _normalize_json(result)
+                    post_state = self._backtest_store_cache_token()
+                    post_key = f"{base_cache_key}|{post_state}"
                     with self._tool_cache_lock:
                         if getattr(self, "_bar_tool_cache_ts", None) == bar_ts:
                             if len(self._bar_tool_cache) >= 512:
                                 self._bar_tool_cache.clear()
-                            self._bar_tool_cache[cache_key] = normalized
+                            self._bar_tool_cache[post_key] = normalized
                 return result
 
             cache_key = self._tool_result_cache_key(tool, cache_scope, args, kwargs)
@@ -3687,6 +3862,117 @@ class AgentManager:
             source=tool.source,
             metadata={**metadata, "tool_result_cache": True},
         )
+
+    def _backtest_store_cache_token(self) -> str:
+        """Compact fingerprint of backtest data_store + strategy.quote_asset for same-bar caches."""
+        from .asset_resolution import asset_identity_key
+
+        broker = getattr(self.strategy, "broker", None)
+        data_source = getattr(broker, "data_source", None) if broker is not None else None
+        data_store = getattr(data_source, "_data_store", None) if data_source is not None else None
+        strat_quote = getattr(self.strategy, "quote_asset", None)
+        quote_identity = repr(asset_identity_key(strat_quote))
+        if isinstance(data_store, dict):
+            store_len = len(data_store)
+            store_rev = getattr(data_source, "_data_store_revision", 0)
+            # Order-independent digest over stored Data object identities and frame lengths
+            # so same-bar store additions or in-place replacements invalidate cached results.
+            obj_sig = sum(
+                (id(val) * 31 + id(getattr(val, "df", None)) * 7 + len(getattr(val, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                for val in data_store.values()
+                if val is not None
+            ) & 0xFFFFFFFFFFFFFFFF
+        else:
+            store_len = 0
+            store_rev = 0
+            obj_sig = 0
+        return f"{id(data_source)}:{store_len}:{store_rev}:{obj_sig}:{quote_identity}"
+
+    @classmethod
+    def _is_empty_indicator_value(cls, value: Any) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, float) and not math.isfinite(value):
+            return True
+        if isinstance(value, dict):
+            return not value or all(cls._is_empty_indicator_value(v) for v in value.values())
+        if isinstance(value, list):
+            return not value or all(cls._is_empty_indicator_value(v) for v in value)
+        return False
+
+    @classmethod
+    def _is_cacheable_backtest_bar_result(cls, result: Any) -> bool:
+        """Reject errors, timeouts, missing quotes, or empty/incomplete results from bar memo."""
+        if not isinstance(result, dict):
+            return True
+        if result.get("tool_error") is True or result.get("ok") is False or result.get("complete") is False:
+            return False
+        if result.get("available") is False:
+            return False
+        for key in (
+            "symbols_data_errors",
+            "symbols_missing",
+            "symbols_incomplete",
+            "symbols_interval_mismatch",
+            "missing",
+        ):
+            val = result.get(key)
+            if val:
+                return False
+        # Batch quotes (market_quotes): reject if empty or any quote is unavailable/errored.
+        if "quotes" in result:
+            quotes = result.get("quotes")
+            if not isinstance(quotes, list) or not quotes:
+                return False
+            for row in quotes:
+                if not isinstance(row, dict) or row.get("available") is False or row.get("tool_error") is True or row.get("error"):
+                    return False
+        # Single quote/last-price tools: reject null price.
+        if "price" in result and result.get("price") is None:
+            return False
+        if "prices" in result:
+            prices = result.get("prices")
+            if isinstance(prices, dict):
+                if not prices or any(v is None for v in prices.values()):
+                    return False
+            elif isinstance(prices, list):
+                if not prices or any(
+                    (isinstance(row, dict) and (row.get("price") is None or row.get("available") is False or row.get("error")))
+                    for row in prices
+                ):
+                    return False
+        # Single indicator (get_indicator): reject empty/all-null value or empty/all-null tail.
+        if "indicator" in result:
+            if cls._is_empty_indicator_value(result.get("value")):
+                return False
+            if "tail" in result:
+                tail_rows = result.get("tail")
+                if not isinstance(tail_rows, list) or not tail_rows or all(
+                    not isinstance(row, dict) or cls._is_empty_indicator_value(row.get("value"))
+                    for row in tail_rows
+                ):
+                    return False
+        # Batch indicators (get_indicators): reject if empty or any item failed/returned empty/all-null.
+        if "results" in result and isinstance(result.get("results"), list):
+            items = result["results"]
+            if not items:
+                return False
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("ok") is False or item.get("tool_error") is True or item.get("error"):
+                    return False
+                if "indicator" in item:
+                    if cls._is_empty_indicator_value(item.get("value")):
+                        return False
+                    if "tail" in item:
+                        tail_rows = item.get("tail")
+                        if not isinstance(tail_rows, list) or not tail_rows or all(
+                            not isinstance(row, dict) or cls._is_empty_indicator_value(row.get("value"))
+                            for row in tail_rows
+                        ):
+                            return False
+        return True
 
     def _tool_result_cache_key(
         self,
@@ -4073,9 +4359,12 @@ class AgentManager:
         allow_network: bool | None = None,
         allow_browser: bool | None = None,
         exclude_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_tool_groups: list[str] | tuple[str, ...] | set[str] | None = None,
         _runtime: Any | None = None,
         include_builtin_tools: bool = True,
         include_builtin_skills: bool = True,
+        preload_skills: list[str] | tuple[str, ...] | set[str] | None = None,
+        sticky_skills: bool = True,
         skill_dirs: list[str | Path] | tuple[str | Path, ...] | None = None,
         rules_path: str | Path | None = None,
         model_request_timeout_seconds: float | None = None,
@@ -4116,8 +4405,11 @@ class AgentManager:
             allow_network=allow_network,
             allow_browser=allow_browser,
             exclude_tool_groups=exclude_tool_groups,
+            include_tool_groups=include_tool_groups,
             include_builtin_tools=include_builtin_tools,
             include_builtin_skills=include_builtin_skills,
+            preload_skills=preload_skills,
+            sticky_skills=sticky_skills,
             skill_dirs=skill_dirs,
             rules_path=rules_path,
             model_request_timeout_seconds=model_request_timeout_seconds,

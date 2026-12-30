@@ -17,6 +17,7 @@ logger = get_logger(__name__)
 # pure `Asset.__init__` overhead in yappi profiles. Cache a module-level singleton so repeated
 # lookups reuse the same object (Asset is effectively value-typed for USD/forex).
 _USD_FOREX = Asset("USD", "forex")
+_USD_CRYPTO = Asset("USD", "crypto")
 
 
 class PandasData(DataSourceBacktesting):
@@ -59,6 +60,326 @@ class PandasData(DataSourceBacktesting):
         # futures backtest that's ~65K warnings and ~4s of LumibotLogger overhead. Gate the warning
         # to first-encounter per (asset, timestep) so it still surfaces the problem once.
         self._missing_asset_warned = set()
+        # Remember resolved futures contract metadata (multiplier, min_tick) so recreating
+        # Asset("MGC", CONT_FUTURE) across cache hits or order submissions never resets back to 1x.
+        self._futures_contract_metadata = {}
+        self._futures_root_metadata = {}
+        for _data in self._data_store.values():
+            if _data is not None and hasattr(_data, "asset"):
+                self._record_futures_contract_metadata(_data.asset)
+
+    @staticmethod
+    def _futures_asset_type(asset) -> str:
+        raw = str(getattr(asset, "asset_type", "") or "").strip().lower()
+        if "." in raw:
+            raw = raw.split(".")[-1]
+        return raw
+
+    @staticmethod
+    def _valid_futures_multiplier(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not (numeric > 0 and numeric != 1.0):
+            return None
+        return int(numeric) if numeric.is_integer() else numeric
+
+    @staticmethod
+    def _valid_futures_min_tick(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not (numeric > 0):
+            return None
+        return numeric
+
+    @classmethod
+    def _has_explicit_futures_multiplier(cls, asset) -> bool:
+        val = cls._valid_futures_multiplier(getattr(asset, "multiplier", None))
+        if val is None:
+            return False
+        return getattr(asset, "_lumibot_auto_synced_multiplier", None) != val
+
+    @classmethod
+    def _has_explicit_futures_min_tick(cls, asset) -> bool:
+        val = cls._valid_futures_min_tick(getattr(asset, "min_tick", None))
+        if val is None:
+            return False
+        return getattr(asset, "_lumibot_auto_synced_min_tick", None) != val
+
+    def _record_futures_metadata_values(
+        self,
+        asset,
+        *,
+        multiplier=None,
+        min_tick=None,
+        overwrite_mult: bool = False,
+        overwrite_tick: bool = False,
+    ) -> None:
+        """Record authoritative non-default futures multiplier and min_tick values."""
+        base = asset[0] if isinstance(asset, tuple) and asset else asset
+        if not isinstance(base, Asset):
+            return
+        asset_type = self._futures_asset_type(base)
+        if asset_type not in {"future", "cont_future"}:
+            return
+        symbol = str(getattr(base, "symbol", "") or "").strip().upper()
+        if not symbol:
+            return
+        mult = self._valid_futures_multiplier(multiplier)
+        tick = self._valid_futures_min_tick(min_tick)
+        if mult is None and tick is None:
+            return
+        exact_store = self.__dict__.setdefault("_futures_contract_metadata", {})
+        root_store = self.__dict__.setdefault("_futures_root_metadata", {})
+        exact_key = (symbol, asset_type, getattr(base, "expiration", None))
+        prev_mult, prev_tick = exact_store.get(exact_key, (None, None))
+        exact_store[exact_key] = (
+            mult if (overwrite_mult and mult is not None) else (prev_mult if prev_mult is not None else mult),
+            tick if (overwrite_tick and tick is not None) else (prev_tick if prev_tick is not None else tick),
+        )
+        prev_root_mult, prev_root_tick = root_store.get(symbol, (None, None))
+        root_store[symbol] = (
+            mult if (overwrite_mult and mult is not None) else (prev_root_mult if prev_root_mult is not None else mult),
+            tick if (overwrite_tick and tick is not None) else (prev_root_tick if prev_root_tick is not None else tick),
+        )
+        if (overwrite_mult and mult is not None) or (overwrite_tick and tick is not None):
+            for key_item, (k_mult, k_tick) in list(exact_store.items()):
+                if key_item[0] == symbol:
+                    exact_store[key_item] = (
+                        mult if (overwrite_mult and mult is not None) else k_mult,
+                        tick if (overwrite_tick and tick is not None) else k_tick,
+                    )
+            store = getattr(self, "_data_store", None)
+            if isinstance(store, dict):
+                for s_key, data_obj in list(store.items()):
+                    for cand in (
+                        getattr(data_obj, "asset", None) if data_obj is not None else None,
+                        s_key[0] if isinstance(s_key, tuple) and s_key else s_key,
+                    ):
+                        c_base = cand[0] if isinstance(cand, tuple) and cand else cand
+                        if (
+                            isinstance(c_base, Asset)
+                            and self._futures_asset_type(c_base) in {"future", "cont_future"}
+                            and str(getattr(c_base, "symbol", "") or "").strip().upper() == symbol
+                        ):
+                            if overwrite_mult and mult is not None:
+                                try:
+                                    c_base.multiplier = mult
+                                except Exception:
+                                    pass
+                            if overwrite_tick and tick is not None:
+                                try:
+                                    setattr(c_base, "min_tick", tick)
+                                except Exception:
+                                    pass
+
+    def _record_futures_contract_metadata(self, asset) -> None:
+        """Record non-default futures multiplier and min_tick from an authoritative stored Asset."""
+        base = asset[0] if isinstance(asset, tuple) and asset else asset
+        if not isinstance(base, Asset):
+            return
+        self._record_futures_metadata_values(
+            base,
+            multiplier=getattr(base, "multiplier", None),
+            min_tick=getattr(base, "min_tick", None),
+        )
+
+    def _resolve_authoritative_futures_storage_asset(
+        self,
+        asset,
+        *,
+        existing_asset=None,
+        frame=None,
+        caller_had_explicit_mult: bool = False,
+        caller_had_explicit_tick: bool = False,
+    ):
+        """Return a canonical Asset for ``_data_store`` that never leaks caller overrides.
+
+        Priority for authoritative contract metadata:
+        1. Provider-populated ``frame.attrs`` (``ibkr_contract_multiplier`` / ``ibkr_contract_min_tick``)
+        2. Existing stored ``Data.asset`` or previously recorded authoritative metadata
+        3. Values populated onto ``asset`` by the provider fetch (only when the caller did NOT
+           already supply an explicit non-default override before the fetch).
+
+        The caller's own ``asset`` keeps any explicit override intact; missing defaults on
+        ``asset`` are still synced from the authoritative metadata.
+        """
+        if not isinstance(asset, Asset):
+            return asset
+        asset_type = self._futures_asset_type(asset)
+        if asset_type not in {"future", "cont_future"}:
+            return asset
+
+        attrs = getattr(frame, "attrs", None) if frame is not None else None
+        auth_mult = self._valid_futures_multiplier(attrs.get("ibkr_contract_multiplier")) if isinstance(attrs, dict) else None
+        auth_tick = self._valid_futures_min_tick(attrs.get("ibkr_contract_min_tick")) if isinstance(attrs, dict) else None
+        has_attr_mult = auth_mult is not None
+        has_attr_tick = auth_tick is not None
+
+        if existing_asset is not None:
+            self._record_futures_contract_metadata(existing_asset)
+            if auth_mult is None:
+                auth_mult = self._valid_futures_multiplier(getattr(existing_asset, "multiplier", None))
+            if auth_tick is None:
+                auth_tick = self._valid_futures_min_tick(getattr(existing_asset, "min_tick", None))
+
+        symbol = str(getattr(asset, "symbol", "") or "").strip().upper()
+        exact_store = self.__dict__.setdefault("_futures_contract_metadata", {})
+        root_store = self.__dict__.setdefault("_futures_root_metadata", {})
+        if symbol and (auth_mult is None or auth_tick is None):
+            c_mult, c_tick = exact_store.get((symbol, asset_type, getattr(asset, "expiration", None)), (None, None))
+            if auth_mult is None:
+                auth_mult = c_mult
+            if auth_tick is None:
+                auth_tick = c_tick
+        if symbol and (auth_mult is None or auth_tick is None):
+            r_mult, r_tick = root_store.get(symbol, (None, None))
+            if auth_mult is None:
+                auth_mult = r_mult
+            if auth_tick is None:
+                auth_tick = r_tick
+
+        if auth_mult is None and not caller_had_explicit_mult:
+            auth_mult = self._valid_futures_multiplier(getattr(asset, "multiplier", None))
+        if auth_tick is None and not caller_had_explicit_tick:
+            auth_tick = self._valid_futures_min_tick(getattr(asset, "min_tick", None))
+
+        if auth_mult is not None or auth_tick is not None:
+            self._record_futures_metadata_values(
+                asset,
+                multiplier=auth_mult,
+                min_tick=auth_tick,
+                overwrite_mult=has_attr_mult,
+                overwrite_tick=has_attr_tick,
+            )
+
+        # Populate default or previously auto-synced fields on the caller's asset without
+        # overwriting explicit caller-supplied overrides.
+        if not caller_had_explicit_mult and auth_mult is not None and (
+            has_attr_mult
+            or getattr(asset, "multiplier", None) in (None, 0, 1)
+            or not self._has_explicit_futures_multiplier(asset)
+        ):
+            try:
+                asset.multiplier = auth_mult
+                setattr(asset, "_lumibot_auto_synced_multiplier", auth_mult)
+            except Exception:
+                pass
+        if not caller_had_explicit_tick and auth_tick is not None and (
+            has_attr_tick
+            or getattr(asset, "min_tick", None) in (None, 0)
+            or not self._has_explicit_futures_min_tick(asset)
+        ):
+            try:
+                setattr(asset, "min_tick", auth_tick)
+                setattr(asset, "_lumibot_auto_synced_min_tick", auth_tick)
+            except Exception:
+                pass
+
+        # Always store a detached canonical Asset copy for futures/cont_future so caller-side
+        # overrides or post-fetch in-place mutations on the caller's Asset can never alias or
+        # poison _data_store metadata for subsequent lookups or fills.
+        storage_asset = Asset(
+            asset.symbol,
+            asset_type=asset.asset_type,
+            expiration=getattr(asset, "expiration", None),
+            multiplier=auth_mult if auth_mult is not None else 1,
+            leverage=getattr(asset, "leverage", 1),
+            auto_expiry=getattr(asset, "auto_expiry", None),
+        )
+        if auth_tick is not None:
+            try:
+                setattr(storage_asset, "min_tick", auth_tick)
+            except Exception:
+                pass
+        return storage_asset
+
+    def _sync_futures_contract_metadata(self, asset, source_asset=None) -> None:
+        """Propagate known futures multiplier/min_tick onto recreated Asset instances.
+
+        Never overwrites an explicit caller-supplied non-default multiplier or positive min_tick,
+        and never records a caller's override into shared provider metadata.
+        """
+        base = asset[0] if isinstance(asset, tuple) and asset else asset
+        if not isinstance(base, Asset):
+            return
+        asset_type = self._futures_asset_type(base)
+        if asset_type not in {"future", "cont_future"}:
+            return
+        symbol = str(getattr(base, "symbol", "") or "").strip().upper()
+        if not symbol:
+            return
+
+        if source_asset is not None and source_asset is not base:
+            self._record_futures_contract_metadata(source_asset)
+
+        explicit_mult = self._has_explicit_futures_multiplier(base)
+        explicit_tick = self._has_explicit_futures_min_tick(base)
+        if explicit_mult and explicit_tick:
+            return
+
+        mult, tick = None, None
+        exact_store = self.__dict__.setdefault("_futures_contract_metadata", {})
+        root_store = self.__dict__.setdefault("_futures_root_metadata", {})
+        exact_key = (symbol, asset_type, getattr(base, "expiration", None))
+        cached_mult, cached_tick = exact_store.get(exact_key, (None, None))
+        if cached_mult is not None:
+            mult = cached_mult
+        if cached_tick is not None:
+            tick = cached_tick
+        if mult is None or tick is None:
+            root_mult, root_tick = root_store.get(symbol, (None, None))
+            if mult is None:
+                mult = root_mult
+            if tick is None:
+                tick = root_tick
+
+        src_base = source_asset[0] if isinstance(source_asset, tuple) and source_asset else source_asset
+        if (mult is None or tick is None) and isinstance(src_base, Asset) and str(getattr(src_base, "symbol", "") or "").strip().upper() == symbol:
+            if mult is None:
+                mult = self._valid_futures_multiplier(getattr(src_base, "multiplier", None))
+            if tick is None:
+                tick = self._valid_futures_min_tick(getattr(src_base, "min_tick", None))
+
+        if mult is None or tick is None:
+            store = getattr(self, "_data_store", None)
+            if isinstance(store, dict):
+                for data_obj in store.values():
+                    candidate = getattr(data_obj, "asset", None)
+                    cand_base = candidate[0] if isinstance(candidate, tuple) and candidate else candidate
+                    if not isinstance(cand_base, Asset):
+                        continue
+                    if (
+                        str(getattr(cand_base, "symbol", "") or "").strip().upper() == symbol
+                        and self._futures_asset_type(cand_base) in {"future", "cont_future"}
+                    ):
+                        self._record_futures_contract_metadata(cand_base)
+                        if mult is None:
+                            mult = self._valid_futures_multiplier(getattr(cand_base, "multiplier", None))
+                        if tick is None:
+                            tick = self._valid_futures_min_tick(getattr(cand_base, "min_tick", None))
+                        if mult is not None and tick is not None:
+                            break
+
+        if not explicit_mult and mult is not None:
+            try:
+                base.multiplier = mult
+                setattr(base, "_lumibot_auto_synced_multiplier", mult)
+            except Exception:
+                pass
+        if not explicit_tick and tick is not None:
+            try:
+                setattr(base, "min_tick", tick)
+                setattr(base, "_lumibot_auto_synced_min_tick", tick)
+            except Exception:
+                pass
 
     @staticmethod
     def _set_pandas_data_keys(pandas_data):
@@ -96,8 +417,14 @@ class PandasData(DataSourceBacktesting):
     def load_data(self):
         self._data_store = self.pandas_data
         self._date_index = self.update_date_index()
-        # Invalidate lookup cache whenever we reload/replace the underlying data store.
+        # Invalidate lookup caches and stale futures metadata whenever we reload/replace _data_store.
         self._find_asset_in_data_store_cache.clear()
+        self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
+        self.__dict__.get("_futures_contract_metadata", {}).clear()
+        self.__dict__.get("_futures_root_metadata", {}).clear()
+        for _data in self._data_store.values():
+            if _data is not None and hasattr(_data, "asset"):
+                self._record_futures_contract_metadata(_data.asset)
 
         if len(self._data_store.values()) > 0:
             self._timestep = list(self._data_store.values())[0].timestep
@@ -416,6 +743,9 @@ class PandasData(DataSourceBacktesting):
             cache_key = (asset, quote, timestep)
             cached = self._find_asset_in_data_store_cache.get(cache_key)
             if cached is not None:
+                data_obj = self._data_store.get(cached)
+                if data_obj is not None:
+                    self._sync_futures_contract_metadata(asset, getattr(data_obj, "asset", None))
                 return cached
         except Exception:
             cache_key = None
@@ -492,32 +822,80 @@ class PandasData(DataSourceBacktesting):
                 candidates.append((asset_lookup, instrument_quote, normalized_key))
             candidates.append((asset_lookup, instrument_quote))
 
+        def _is_plain_usd_quote(q) -> bool:
+            return (
+                q is not None
+                and getattr(q, "symbol", None) == "USD"
+                and getattr(q, "asset_type", None)
+                in {Asset.AssetType.FOREX, Asset.AssetType.CRYPTO, "forex", "crypto"}
+                and getattr(q, "chain_id", None) is None
+                and not getattr(q, "token_address", None)
+                and not getattr(q, "outcome", None)
+            )
+
+        is_usd_crypto_or_forex = _is_plain_usd_quote(quote_lookup)
+        alt_usd_quote = None
+        if is_usd_crypto_or_forex:
+            alt_usd_quote = (
+                _USD_FOREX
+                if getattr(quote_lookup, "asset_type", None) in {Asset.AssetType.CRYPTO, "crypto"}
+                else _USD_CRYPTO
+            )
+        quote_is_special_identity = quote_lookup is not None and (
+            getattr(quote_lookup, "chain_id", None) is not None
+            or bool(getattr(quote_lookup, "token_address", None))
+            or bool(getattr(quote_lookup, "outcome", None))
+        )
+        is_usd_denominated_asset = (
+            not quote_is_special_identity
+            and isinstance(asset_lookup, Asset)
+            and asset_lookup.asset_type in ["option", "future", "cont_future", "stock", "index"]
+        )
+
         if timestep is not None:
             base_quote = quote_lookup if quote_lookup is not None else _USD_FOREX
             candidates.append((asset_lookup, base_quote, timestep))
             if normalized_key is not None and str(normalized_key) != str(timestep):
                 candidates.append((asset_lookup, base_quote, normalized_key))
-            if quote_lookup is not None:
+            if quote_lookup is not None and is_usd_denominated_asset:
                 candidates.append((asset_lookup, _USD_FOREX, timestep))
                 if normalized_key is not None and str(normalized_key) != str(timestep):
                     candidates.append((asset_lookup, _USD_FOREX, normalized_key))
+            if alt_usd_quote is not None:
+                candidates.append((asset_lookup, alt_usd_quote, timestep))
+                if normalized_key is not None and str(normalized_key) != str(timestep):
+                    candidates.append((asset_lookup, alt_usd_quote, normalized_key))
 
         if quote_lookup is not None:
             candidates.append((asset_lookup, quote_lookup))
 
-        if isinstance(asset_lookup, Asset) and asset_lookup.asset_type in ["option", "future", "cont_future", "stock", "index"]:
+        if alt_usd_quote is not None:
+            candidates.append((asset_lookup, alt_usd_quote))
+
+        if is_usd_denominated_asset:
             candidates.append((asset_lookup, _USD_FOREX))
 
-        candidates.append(asset_lookup)
-        if asset_lookup is not asset:
-            candidates.append(asset)
+        if not quote_is_special_identity:
+            candidates.append(asset_lookup)
+            if asset_lookup is not asset:
+                candidates.append(asset)
 
         for key in candidates:
             if key in self._data_store:
                 data_obj = self._data_store.get(key)
                 if data_obj is None:
                     continue
+                if quote_lookup is not None and (
+                    requested_asset_type in {"forex", "crypto"} or quote_is_special_identity
+                ):
+                    stored_quote = getattr(data_obj, "quote", None)
+                    if quote_is_special_identity and stored_quote is None:
+                        continue
+                    if stored_quote is not None and stored_quote != quote_lookup:
+                        if not (_is_plain_usd_quote(stored_quote) and _is_plain_usd_quote(quote_lookup)):
+                            continue
                 if _accepts_timestep(data_obj):
+                    self._sync_futures_contract_metadata(asset, getattr(data_obj, "asset", None))
                     if cache_key is not None:
                         self._find_asset_in_data_store_cache[cache_key] = key
                     return key

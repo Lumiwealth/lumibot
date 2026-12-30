@@ -1,6 +1,13 @@
 # Changelog
 
-## 4.6.149 - Unreleased
+## 4.6.149 - 2026-12-30
+
+### Fixed
+- **Continuous Futures Multiplier & `min_tick` Preservation Across Cache Hits and Order Fills (`lumibot/data_sources/pandas_data.py`, `lumibot/backtesting/interactive_brokers_rest_backtesting.py`, `lumibot/backtesting/routed_backtesting.py`, `lumibot/backtesting/backtesting_broker.py`):** Record resolved non-default futures `multiplier` and `min_tick` metadata on the data source and propagate it onto freshly recreated `Asset(..., CONT_FUTURE)` / `FUTURE` instances across all cache-hit lookup paths (`PandasData.find_asset_in_data_store`, `InteractiveBrokersRESTBacktesting` prefetch/fast-path/valuation/lookback extensions, `RoutedBacktestingPandas` `_DataFrameRoutingAdapter`/`_IbkrRoutingAdapter` fast-cover, prefetch, and range cache hits), `resolve_order_asset`, and `BacktestingBroker._submit_order` / `_process_futures_fill` without overwriting explicit caller-supplied non-default multipliers.
+
+### Performance
+- **AI Agent Sticky Loaded Skills & `preload_skills` (`lumibot/components/agents/manager.py`, `lumibot/components/agents/skills.py`):** Automatically remember trusted built-in/configured skills and reference files loaded during earlier bars of an `AgentHandle` (`sticky_skills=True`, bounded by deterministic skill/resource/character caps) and pin them into the static system-instruction prefix on subsequent bars (and optionally from Run 1 via `preload_skills`), keeping Run 1 unchanged while stabilizing `provider_prompt_cache_key` and eliminating redundant per-bar `load_skill` / `load_skill_resource` LLM round trips.
+- **AI Agent Tool-Group Allowlist, Same-Bar History Fetch Reuse & Causal Indicator `tail` (`lumibot/components/agents/manager.py`, `lumibot/components/agents/builtins.py`, `lumibot/indicators/indicators.py`):** Added `include_tool_groups` allowlist scoping on `AgentManager.create(...)`, enabled same-timestamp backtest fetch reuse in `market_historical_prices` even when `table_name` is supplied (still registering each requested DuckDB table and never caching errored fetches), and added causal `tail` (`1..50`) support on `Indicators.calculate_tail`, `get_indicator`, and `get_indicators` so multi-bar/crossover checks complete in one tool call without lookahead.
 
 ## 4.6.148 - 2026-12-29
 

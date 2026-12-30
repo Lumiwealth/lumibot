@@ -380,10 +380,13 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, ts_unit)
         if canonical_key in self._empty_prefetch_series:
+            self._router._sync_futures_contract_metadata(original_asset)
             return None
 
         existing = self._router._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
+        caller_had_explicit_mult = self._router._has_explicit_futures_multiplier(original_asset)
+        caller_had_explicit_tick = self._router._has_explicit_futures_min_tick(original_asset)
 
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
             try:
@@ -393,6 +396,9 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
+                        self._router._sync_futures_contract_metadata(
+                            original_asset, getattr(existing, "asset", None)
+                        )
                         return None
             except Exception:
                 pass
@@ -429,12 +435,24 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         # pandas deep-copies attrs on every slice; share the metadata instead.
         share_frame_attrs(merged)
-        data = Data(original_asset, merged, timestep=ts_unit, quote=original_quote_asset)
+        storage_asset = self._router._resolve_authoritative_futures_storage_asset(
+            original_asset,
+            existing_asset=getattr(existing, "asset", None) if existing is not None else None,
+            frame=df,
+            caller_had_explicit_mult=caller_had_explicit_mult,
+            caller_had_explicit_tick=caller_had_explicit_tick,
+        )
+        data = Data(storage_asset, merged, timestep=ts_unit, quote=original_quote_asset)
         data.strict_end_check = ts_unit != "day"
-        self._router._data_store[canonical_key] = data
-        legacy_data = self._router._data_store.get(legacy_key)
+        store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
+            storage_asset, original_quote_asset, ts_unit
+        )
+        self._router._data_store.pop(store_canonical_key, None)
+        self._router._data_store[store_canonical_key] = data
+        legacy_data = self._router._data_store.get(store_legacy_key)
         if legacy_data is None or legacy_data is existing or getattr(legacy_data, "timestep", None) == ts_unit:
-            self._router._data_store[legacy_key] = data
+            self._router._data_store.pop(store_legacy_key, None)
+            self._router._data_store[store_legacy_key] = data
         self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         try:
             self._router._find_asset_in_data_store_cache.clear()
@@ -728,6 +746,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             if int(length) <= verified_len and end_dt >= verified_start and (
                 covered_end is None or end_dt <= covered_end
             ):
+                cached_data = self._router._data_store.get(canonical_key)
+                self._router._sync_futures_contract_metadata(
+                    original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
+                )
                 return None
 
         start_datetime, ts_unit = self._router.get_start_datetime_and_ts_unit(
@@ -785,6 +807,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 except Exception:
                     covered_by_prefetch = False
                 if covered_by_prefetch:
+                    cached_data = self._router._data_store.get(canonical_key)
+                    self._router._sync_futures_contract_metadata(
+                        original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
+                    )
                     prev = self._verified_fast_cover.get(canonical_key)
                     if prev is None or int(length) > prev[0]:
                         self._verified_fast_cover[canonical_key] = (int(length), end_dt, None)
@@ -796,9 +822,12 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             self._fully_loaded_series.discard(canonical_key)
             self._verified_fast_cover.pop(canonical_key, None)
         if canonical_key in self._empty_prefetch_series:
+            self._router._sync_futures_contract_metadata(original_asset)
             return None
         existing = self._router._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
+        caller_had_explicit_mult = self._router._has_explicit_futures_multiplier(original_asset)
+        caller_had_explicit_tick = self._router._has_explicit_futures_min_tick(original_asset)
 
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
             try:
@@ -808,6 +837,9 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
+                        self._router._sync_futures_contract_metadata(
+                            original_asset, getattr(existing, "asset", None)
+                        )
                         # Record fast-cover bounded by existing_end (aligned to end_dt tz) so
                         # subsequent bars within the already-loaded DataFrame skip calendar walks.
                         try:
@@ -903,6 +935,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 )
                 if has_coarser_loaded:
                     self._empty_prefetch_series.add(canonical_key)
+                    self._router._sync_futures_contract_metadata(original_asset)
                     return None
 
             from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
@@ -1123,7 +1156,14 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         # pandas deep-copies attrs on every slice, so every price lookup would rebuild the
         # action ledger. Share the metadata before Data derives its working frames.
         share_frame_attrs(merged)
-        data = Data(original_asset, merged, timestep=data_timestep, quote=original_quote_asset)
+        storage_asset = self._router._resolve_authoritative_futures_storage_asset(
+            original_asset,
+            existing_asset=getattr(existing, "asset", None) if existing is not None else None,
+            frame=df,
+            caller_had_explicit_mult=caller_had_explicit_mult,
+            caller_had_explicit_tick=caller_had_explicit_tick,
+        )
+        data = Data(storage_asset, merged, timestep=data_timestep, quote=original_quote_asset)
         data.strict_end_check = data_timestep != "day"
         data._native_timestep_quantity = int(qty)  # type: ignore[attr-defined]
         data._native_timestep_unit = unit  # type: ignore[attr-defined]
@@ -1147,13 +1187,20 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         if earliest_resolvable_start:
             data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
         share_frame_attrs(data.df)
-        self._router._data_store[canonical_key] = data
-        if canonical_key in self._fully_loaded_series:
-            self._prefetch_start_by_series[canonical_key] = prefetch_start
+        store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
+            storage_asset, original_quote_asset, dataset_key
+        )
+        self._router._data_store.pop(store_canonical_key, None)
+        self._router._data_store[store_canonical_key] = data
+        if store_canonical_key in self._fully_loaded_series:
+            self._prefetch_start_by_series[store_canonical_key] = prefetch_start
         # Only expose the (asset, quote) legacy key for true minute data to avoid collisions with
         # multi-minute datasets (which would otherwise satisfy minute requests incorrectly).
-        if dataset_key == "minute" and legacy_key not in self._router._data_store:
-            self._router._data_store[legacy_key] = data
+        if dataset_key == "minute":
+            existing_legacy = self._router._data_store.get(store_legacy_key)
+            if existing_legacy is None or existing_legacy is existing:
+                self._router._data_store.pop(store_legacy_key, None)
+                self._router._data_store[store_legacy_key] = data
         self._router._data_store_revision = getattr(self._router, "_data_store_revision", 0) + 1
         return None
 
@@ -2278,6 +2325,15 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
 
     def get_historical_prices(self, asset, length, timestep="minute", timeshift=None, quote=None,
                               exchange=None, include_after_hours=True, return_polars=False):
+        if isinstance(timestep, str) and timestep.strip() and timestep != "day":
+            try:
+                from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+                parsed_qty, parsed_unit = parse_timestep_qty_and_unit(timestep)
+                if int(parsed_qty) == 1 and str(parsed_unit or "").strip().lower() == "day":
+                    timestep = "day"
+            except Exception:
+                pass
         if not return_polars and not timeshift:
             try:
                 rebuilt = self._bars_from_loaded_minutes(asset, length, timestep, quote)
@@ -2544,10 +2600,11 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                                 frame=frame, when=self.get_datetime())
 
     def resolve_order_asset(self, order, positions):
+        order_asset = getattr(order, "asset", None)
+        self._sync_futures_contract_metadata(order_asset)
         spec = self._provider_spec_for_asset(order.asset)
         if spec.provider != "ibkr":
             return order.asset
-        order_asset = getattr(order, "asset", None)
         order_type = _normalize_asset_type(getattr(order_asset, "asset_type", ""))
         if order_type == "cont_future" or (
             order_type == "future"
@@ -2563,8 +2620,11 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 pass
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
-        return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
-                                      positions=positions, when=self.get_datetime())
+        resolved = resolve_order_contract(
+            asset=order.asset, side=order.side, quantity=order.quantity, positions=positions, when=self.get_datetime()
+        )
+        self._sync_futures_contract_metadata(resolved)
+        return resolved
 
     def _perpetual_adapter(self, asset):
         """The adapter serving real perpetual data for ``asset``, or None (spot proxy routes)."""
@@ -2944,7 +3004,9 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         key, _ = self._build_dataset_keys(base, quote_asset, "minute")
         data = self._data_store.get(key)
         if data is None:
+            self._sync_futures_contract_metadata(base)
             return None
+        self._sync_futures_contract_metadata(base, getattr(data, "asset", None))
         lookup_when = when
         if not data.df.empty:
             max_ts = pd.Timestamp(data.df.index.max())
@@ -3123,7 +3185,24 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         if spec.provider != "thetadata" and not _is_day_like_timestep(str(timestep or "")):
             kwargs.pop("snapshot_only", None)
 
-        return super().get_quote(asset, quote=quote, exchange=exchange, timestep=timestep, **kwargs)
+        self._sync_futures_contract_metadata(asset)
+        result = super().get_quote(asset, quote=quote, exchange=exchange, timestep=timestep, **kwargs)
+        self._sync_futures_contract_metadata(asset)
+        base_asset = asset[0] if isinstance(asset, tuple) and asset else asset
+        result_asset = getattr(result, "asset", None)
+        if result is not None and result_asset is not None and result_asset is not base_asset:
+            # Underlying quote caches may reuse a Quote object whose .asset carried an earlier
+            # caller's explicit override (e.g. 77x). Clone the Quote shell bound to this caller's
+            # synced asset without mutating the cached Quote or leaking overrides across callers.
+            try:
+                import copy as _copy
+
+                cloned = _copy.copy(result)
+                cloned.asset = base_asset
+                return cloned
+            except Exception:
+                self._sync_futures_contract_metadata(result_asset)
+        return result
 
     def _option_provider_spec(self) -> ProviderSpec:
         if getattr(self, "_registry", None) is None:

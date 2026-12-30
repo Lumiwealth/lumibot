@@ -3247,6 +3247,13 @@ class Strategy(_Strategy):
                 self._last_price_request_cache_datetime = current_datetime
             cache_key = (asset, quote_asset, exchange)
             if cache_key in cache:
+                sync_fn = getattr(
+                    getattr(getattr(self, "broker", None), "data_source", None),
+                    "_sync_futures_contract_metadata",
+                    None,
+                )
+                if callable(sync_fn):
+                    sync_fn(asset)
                 return observed_result(cache[cache_key])
 
         if is_backtesting_run:

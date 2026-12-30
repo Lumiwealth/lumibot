@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "4bdddb4f069e58eb778db8243f79cb8ef7378d0b55e0c24c8c0ad219e1f42c70",
+    "candidate_runtime_fingerprint": "ee06303ea0eedbd7331a2dc0fe84018cc34166d6697a1143c50ec4d910ea935c",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.148 Alpaca Prediction Markets (Kalshi event contracts) release (Dec 29 2026): adds event_contract support to lumibot/brokers/alpaca.py (ASSET_TYPE_MAP, ORDER_SUPPORT_BY_ASSET, raw REST POST/PATCH/GET bypass for alpaca-py Pydantic AssetClass enum crash, $0.01 IOC limit close orders) and lumibot/data_sources/alpaca_data.py (/v1/event_contracts/* HTTPS helpers, YES/NO quote/trade/bar mapping, 24/7 calendar handling, KalshiData-compatible search_markets/get_market_metadata). Zero AI agent prompt, builtin tool, options guidance, approval, or non-event-contract order/sizing logic changed. Verified deterministically across prediction-market, Alpaca, broker-contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.149 futures cache multiplier preservation and AI-agent multi-bar performance release (Dec 29 2026): preserves resolved futures multiplier/min_tick across recreated Asset(..., CONT_FUTURE/FUTURE) cache hits and broker fills; adds Run-2+ sticky loaded skills (Run 1 byte-identical by default), preload_skills, include_tool_groups allowlist, backtest same-bar market_historical_prices fetch reuse across table_name, and optional causal indicator tail (1..50). Zero Turn-1 default prompt, options guidance, approval, or order-safety rules changed. Verified deterministically ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

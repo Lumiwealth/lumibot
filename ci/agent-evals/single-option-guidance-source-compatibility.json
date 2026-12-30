@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "4bdddb4f069e58eb778db8243f79cb8ef7378d0b55e0c24c8c0ad219e1f42c70",
+    "candidate_runtime_fingerprint": "ee06303ea0eedbd7331a2dc0fe84018cc34166d6697a1143c50ec4d910ea935c",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.148 Alpaca Prediction Markets release (Dec 29 2026): updates only Alpaca prediction_contract (event_contract) support in lumibot/brokers/alpaca.py and lumibot/data_sources/alpaca_data.py; zero single-option guidance, options ordering, skill, or approval logic changed. Verified deterministically across Alpaca, broker-contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.149 futures cache multiplier preservation and AI-agent multi-bar performance release (Dec 29 2026): zero single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across futures, broker, indicator, agent speed/contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

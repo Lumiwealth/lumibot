@@ -24,6 +24,12 @@ def resolve_order_contract(*, asset, side, quantity, positions, when):
                         leverage=asset.leverage)
         if getattr(asset, "min_tick", None) is not None:
             current.min_tick = asset.min_tick
+        auto_mult = getattr(asset, "_lumibot_auto_synced_multiplier", None)
+        if auto_mult is not None:
+            setattr(current, "_lumibot_auto_synced_multiplier", auto_mult)
+        auto_tick = getattr(asset, "_lumibot_auto_synced_min_tick", None)
+        if auto_tick is not None:
+            setattr(current, "_lumibot_auto_synced_min_tick", auto_tick)
         return current
 
     # An explicit opening side must not silently close a different held contract.

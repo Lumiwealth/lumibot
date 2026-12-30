@@ -249,3 +249,208 @@ def build_skill_toolset(
         ) from exc
     resolved = resolve_skill_directories(skill_dirs=skill_dirs, include_builtin=include_builtin)
     return SkillToolset(skills=list(load_skills_from_dirs(resolved)))
+
+
+MAX_STICKY_SKILLS = 4
+MAX_STICKY_RESOURCES = 4
+MAX_STICKY_SKILL_CHARS = 24_000
+
+
+def _contained_skill_file(skill_dir: Path) -> Path | None:
+    """Return resolved SKILL.md only if it stays strictly inside ``skill_dir``."""
+    resolved_dir = skill_dir.resolve()
+    skill_file = (resolved_dir / "SKILL.md").resolve()
+    try:
+        skill_file.relative_to(resolved_dir)
+    except ValueError:
+        return None
+    return skill_file if skill_file.is_file() else None
+
+
+def _skill_dir_map(
+    *,
+    skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
+    include_builtin: bool = True,
+    allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
+) -> dict[str, Path]:
+    """Map trusted skill names to their resolved on-disk directories."""
+    mapping: dict[str, Path] = {}
+    if include_builtin:
+        allowed = set(allowed_builtin_names) if allowed_builtin_names is not None else set(BUILTIN_SKILL_NAMES)
+        for skill_dir in builtin_skill_directories():
+            if skill_dir.name in allowed and _contained_skill_file(skill_dir) is not None:
+                mapping[skill_dir.name] = skill_dir.resolve()
+    for entry in skill_dirs or ():
+        path = Path(entry).expanduser()
+        if path.is_dir() and _contained_skill_file(path) is not None:
+            mapping[path.name] = path.resolve()
+    return mapping
+
+
+def available_skill_names(
+    *,
+    skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
+    include_builtin: bool = True,
+    allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
+) -> tuple[str, ...]:
+    """Return sorted trusted skill names available to an agent."""
+    return tuple(
+        sorted(
+            _skill_dir_map(
+                skill_dirs=skill_dirs,
+                include_builtin=include_builtin,
+                allowed_builtin_names=allowed_builtin_names,
+            )
+        )
+    )
+
+
+def _strip_frontmatter(text: str) -> str:
+    stripped = text.lstrip()
+    if not stripped.startswith("---"):
+        return text.strip()
+    lines = stripped.splitlines()
+    if lines[0].strip() != "---":
+        return text.strip()
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            return "\n".join(lines[idx + 1 :]).strip()
+    return text.strip()
+
+
+def load_skill_body(
+    skill_name: str,
+    *,
+    skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
+    include_builtin: bool = True,
+    allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
+) -> str | None:
+    """Read a trusted SKILL.md body by exact skill name, or None if unavailable."""
+    name = str(skill_name or "").strip()
+    if not name:
+        return None
+    skill_dir = _skill_dir_map(
+        skill_dirs=skill_dirs,
+        include_builtin=include_builtin,
+        allowed_builtin_names=allowed_builtin_names,
+    ).get(name)
+    if skill_dir is None:
+        return None
+    skill_file = _contained_skill_file(skill_dir)
+    if skill_file is None:
+        return None
+    try:
+        return _strip_frontmatter(skill_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def load_skill_resource_body(
+    skill_name: str,
+    resource_path: str,
+    *,
+    skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
+    include_builtin: bool = True,
+    allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
+) -> tuple[str, str] | None:
+    """Read a trusted bundled resource file strictly inside its skill directory.
+
+    Rejects path traversal, absolute paths, symlinks escaping the skill folder,
+    and binary/non-UTF-8 files. Returns ``(normalized_rel_path, content)`` or None.
+    """
+    name = str(skill_name or "").strip()
+    raw_path = str(resource_path or "").strip().replace("\\", "/")
+    if not name or not raw_path or raw_path.startswith("/") or ".." in Path(raw_path).parts:
+        return None
+    skill_dir = _skill_dir_map(
+        skill_dirs=skill_dirs,
+        include_builtin=include_builtin,
+        allowed_builtin_names=allowed_builtin_names,
+    ).get(name)
+    if skill_dir is None:
+        return None
+    candidate = (skill_dir / raw_path).resolve()
+    try:
+        rel = candidate.relative_to(skill_dir).as_posix()
+    except ValueError:
+        return None
+    if not candidate.is_file() or candidate.name == "openai.yaml":
+        return None
+    try:
+        return rel, candidate.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def render_preloaded_skills_section(
+    *,
+    skill_names: "list[str] | tuple[str, ...] | set[str]",
+    skill_resources: "list[tuple[str, str]] | tuple[tuple[str, str], ...] | set[tuple[str, str]]" = (),
+    skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
+    include_builtin: bool = True,
+    allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
+    max_chars: int = MAX_STICKY_SKILL_CHARS,
+) -> str:
+    """Render deterministic, prompt-cache-stable preloaded skills for multi-bar runs."""
+    ordered_skills = sorted({str(s).strip() for s in skill_names if str(s).strip()})
+    ordered_resources = sorted(
+        {
+            (str(sn).strip(), str(rp).strip().replace("\\", "/"))
+            for sn, rp in skill_resources
+            if str(sn).strip() and str(rp).strip()
+        }
+    )
+    if not ordered_skills and not ordered_resources:
+        return ""
+
+    blocks: list[str] = []
+    included_labels: list[str] = []
+    used_chars = 0
+
+    for name in ordered_skills:
+        body = load_skill_body(
+            name,
+            skill_dirs=skill_dirs,
+            include_builtin=include_builtin,
+            allowed_builtin_names=allowed_builtin_names,
+        )
+        if not body:
+            continue
+        block = f"### Skill: {name}\n{body}"
+        if blocks and used_chars + len(block) > max_chars:
+            continue
+        if len(block) > max_chars:
+            block = block[:max_chars].rstrip() + "\n[truncated]"
+        blocks.append(block)
+        included_labels.append(f"`{name}`")
+        used_chars += len(block)
+
+    for skill_name, resource_path in ordered_resources:
+        loaded = load_skill_resource_body(
+            skill_name,
+            resource_path,
+            skill_dirs=skill_dirs,
+            include_builtin=include_builtin,
+            allowed_builtin_names=allowed_builtin_names,
+        )
+        if loaded is None:
+            continue
+        norm_rel, body = loaded
+        if not body:
+            continue
+        block = f"### Skill Resource: {skill_name}/{norm_rel}\n{body}"
+        if blocks and used_chars + len(block) > max_chars:
+            continue
+        if len(block) > max_chars:
+            block = block[:max_chars].rstrip() + "\n[truncated]"
+        blocks.append(block)
+        included_labels.append(f"`{skill_name}/{norm_rel}`")
+        used_chars += len(block)
+
+    if not blocks:
+        return ""
+    header = (
+        "PRELOADED SKILLS (already loaded in context; do NOT call load_skill or "
+        f"load_skill_resource again for {', '.join(included_labels)} unless you need a different skill or reference):"
+    )
+    return header + "\n\n" + "\n\n".join(blocks)

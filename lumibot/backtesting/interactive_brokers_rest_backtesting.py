@@ -58,6 +58,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
         order_asset = getattr(order, "asset", None)
+        self._sync_futures_contract_metadata(order_asset)
         order_type = self._normalize_asset_type(getattr(order_asset, "asset_type", ""))
         if order_type == "cont_future" or (
             order_type == "future"
@@ -65,8 +66,11 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             and getattr(order_asset, "auto_expiry", None)
         ):
             self.mark_continuous_future_root(getattr(order_asset, "symbol", ""))
-        return resolve_order_contract(asset=order.asset, side=order.side, quantity=order.quantity,
-                                      positions=positions, when=self.get_datetime())
+        resolved = resolve_order_contract(
+            asset=order.asset, side=order.side, quantity=order.quantity, positions=positions, when=self.get_datetime()
+        )
+        self._sync_futures_contract_metadata(resolved)
+        return resolved
 
     def symbol_not_found(self, asset) -> bool:
         """True when IBKR has no contract for this symbol (used to word a no-data failure)."""
@@ -672,6 +676,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         else:
             data = self._data_store.get(minute_key)
         if data is not None:
+            self._sync_futures_contract_metadata(base_asset, getattr(data, "asset", None))
             price = self._minute_last_price_from_data(
                 data,
                 now=now,
@@ -700,6 +705,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if roll_crossed and not self._advance_prefetch_end_if_covered(minute_key, data):
             return None
         if data is not None:
+            self._sync_futures_contract_metadata(base_asset, getattr(data, "asset", None))
             if self.datetime_end is not None:
                 now = min(now, self.datetime_end)
             return self._minute_last_price_from_data(
@@ -1020,6 +1026,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     return Quote(asset=base_asset)
             else:
                 return Quote(asset=base_asset)
+        self._sync_futures_contract_metadata(base_asset, getattr(minute_data, "asset", None))
         return Quote(
             asset=base_asset,
             price=ohlcv_bid_ask_dict.get("close"),
@@ -1054,6 +1061,8 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         canonical_key, legacy_key = self._build_dataset_keys(asset, quote, dataset_key, exchange)
         existing = self._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
+        caller_had_explicit_mult = self._has_explicit_futures_multiplier(asset)
+        caller_had_explicit_tick = self._has_explicit_futures_min_tick(asset)
 
         self._end_at_feed_cutoff(asset, dataset_key)
         stock_symbol = (str(asset.symbol).strip().upper()
@@ -1075,7 +1084,17 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         )
 
         if df is None or df.empty:
+            self._sync_futures_contract_metadata(asset, getattr(existing, "asset", None) if existing is not None else None)
             return
+
+        # Keep authoritative provider metadata in _data_store without leaking caller overrides.
+        storage_asset = self._resolve_authoritative_futures_storage_asset(
+            asset,
+            existing_asset=getattr(existing, "asset", None) if existing is not None else None,
+            frame=df,
+            caller_had_explicit_mult=caller_had_explicit_mult,
+            caller_had_explicit_tick=caller_had_explicit_tick,
+        )
 
         if stock_symbol:
             returned_basis = equity_basis_from_frame(df)
@@ -1112,7 +1131,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         # pandas deep-copies attrs on every slice, so every price lookup would rebuild the
         # action ledger. Share the metadata before Data derives its working frames.
         share_frame_attrs(merged)
-        data = Data(asset, merged, timestep=data_timestep, quote=quote)
+        data = Data(storage_asset, merged, timestep=data_timestep, quote=quote)
         data.strict_end_check = data_timestep != "day"
         data._native_timestep_quantity = int(qty)  # type: ignore[attr-defined]
         data._native_timestep_unit = unit  # type: ignore[attr-defined]
@@ -1145,10 +1164,15 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         if earliest_resolvable_start:
             data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
         share_frame_attrs(data.df)
-        self._data_store[canonical_key] = data
+        store_canonical_key, store_legacy_key = self._build_dataset_keys(
+            storage_asset, quote, dataset_key, exchange
+        )
+        self._data_store.pop(store_canonical_key, None)
+        self._data_store[store_canonical_key] = data
         # Only write the legacy key for minute data to avoid collisions with daily bars.
         if dataset_key == "minute":
-            self._data_store[legacy_key] = data
+            self._data_store.pop(store_legacy_key, None)
+            self._data_store[store_legacy_key] = data
         self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
 
     def _is_past_prefetch_end(self, series_key: tuple, when: datetime, *, margin: timedelta = timedelta(0)) -> bool:
@@ -1337,6 +1361,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
         exchange_key = self._normalize_exchange_key(effective_exchange)
         fully_loaded_key = (asset_separated, quote_key, dataset_key, exchange_key)
         if fully_loaded_key in self._empty_prefetch_series:
+            self._sync_futures_contract_metadata(asset_separated)
             return None
         roll_crossed = self._is_past_prefetch_end(fully_loaded_key, effective_horizon_dt)
         if fully_loaded_key in self._fully_loaded_series:
@@ -1352,6 +1377,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
                     data = self._data_store.get(legacy_key)
                 if data is None:
                     return None
+                self._sync_futures_contract_metadata(asset_separated, getattr(data, "asset", None))
                 bars = None
                 try:
                     bars = data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
@@ -1655,6 +1681,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             data = self._data_store.get(legacy_key)
         if data is None:
             return None
+        self._sync_futures_contract_metadata(asset_separated, getattr(data, "asset", None))
         if roll_crossed and not self._advance_prefetch_end_if_covered(fully_loaded_key, data):
             return None
 
@@ -1706,6 +1733,7 @@ class InteractiveBrokersRESTBacktesting(PandasData):
             data = self._data_store.get(legacy_key)
         if data is None:
             return None
+        self._sync_futures_contract_metadata(asset_separated, getattr(data, "asset", None))
 
         try:
             response = data.get_bars_between_dates(start_date=start_date, end_date=end_date, timestep=timestep)

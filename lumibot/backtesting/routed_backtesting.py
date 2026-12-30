@@ -18,6 +18,7 @@ from lumibot.credentials import ALPACA_CONFIG, COINBASE_CONFIG, KRAKEN_CONFIG, P
 
 _INITIAL_ALPACA_CONFIG = ALPACA_CONFIG
 from lumibot.data_sources.data_source_backtesting import DataSourceBacktesting
+from lumibot.data_sources.pandas_data import PandasData
 from lumibot.entities import Asset, AssetsMapping, Data
 from lumibot._lazy_imports import LazyModule
 from lumibot.tools import ibkr_helper
@@ -228,6 +229,43 @@ class _RoutingAdapter:
     def __init__(self, router: "RoutedBacktestingPandas"):
         self._router = router
 
+    def _sync_futures_contract_metadata(self, asset: Any, source_asset: Any = None) -> None:
+        sync_fn = getattr(self._router, "_sync_futures_contract_metadata", None)
+        if callable(sync_fn):
+            sync_fn(asset, source_asset)
+
+    def _has_explicit_futures_multiplier(self, asset: Any) -> bool:
+        check_fn = getattr(self._router, "_has_explicit_futures_multiplier", None)
+        if callable(check_fn):
+            return bool(check_fn(asset))
+        return PandasData._has_explicit_futures_multiplier(asset)
+
+    def _has_explicit_futures_min_tick(self, asset: Any) -> bool:
+        check_fn = getattr(self._router, "_has_explicit_futures_min_tick", None)
+        if callable(check_fn):
+            return bool(check_fn(asset))
+        return PandasData._has_explicit_futures_min_tick(asset)
+
+    def _resolve_authoritative_futures_storage_asset(
+        self,
+        asset: Any,
+        *,
+        existing_asset: Any = None,
+        frame: pd.DataFrame | None = None,
+        caller_had_explicit_mult: bool = False,
+        caller_had_explicit_tick: bool = False,
+    ) -> Any:
+        resolve_fn = getattr(self._router, "_resolve_authoritative_futures_storage_asset", None)
+        if callable(resolve_fn):
+            return resolve_fn(
+                asset,
+                existing_asset=existing_asset,
+                frame=frame,
+                caller_had_explicit_mult=caller_had_explicit_mult,
+                caller_had_explicit_tick=caller_had_explicit_tick,
+            )
+        return asset
+
     def update_pandas_data(
         self,
         *,
@@ -380,13 +418,13 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, ts_unit)
         if canonical_key in self._empty_prefetch_series:
-            self._router._sync_futures_contract_metadata(original_asset)
+            self._sync_futures_contract_metadata(original_asset)
             return None
 
         existing = self._router._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
-        caller_had_explicit_mult = self._router._has_explicit_futures_multiplier(original_asset)
-        caller_had_explicit_tick = self._router._has_explicit_futures_min_tick(original_asset)
+        caller_had_explicit_mult = self._has_explicit_futures_multiplier(original_asset)
+        caller_had_explicit_tick = self._has_explicit_futures_min_tick(original_asset)
 
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
             try:
@@ -396,7 +434,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
-                        self._router._sync_futures_contract_metadata(
+                        self._sync_futures_contract_metadata(
                             original_asset, getattr(existing, "asset", None)
                         )
                         return None
@@ -435,7 +473,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         # pandas deep-copies attrs on every slice; share the metadata instead.
         share_frame_attrs(merged)
-        storage_asset = self._router._resolve_authoritative_futures_storage_asset(
+        storage_asset = self._resolve_authoritative_futures_storage_asset(
             original_asset,
             existing_asset=getattr(existing, "asset", None) if existing is not None else None,
             frame=df,
@@ -747,7 +785,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 covered_end is None or end_dt <= covered_end
             ):
                 cached_data = self._router._data_store.get(canonical_key)
-                self._router._sync_futures_contract_metadata(
+                self._sync_futures_contract_metadata(
                     original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
                 )
                 return None
@@ -808,7 +846,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     covered_by_prefetch = False
                 if covered_by_prefetch:
                     cached_data = self._router._data_store.get(canonical_key)
-                    self._router._sync_futures_contract_metadata(
+                    self._sync_futures_contract_metadata(
                         original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
                     )
                     prev = self._verified_fast_cover.get(canonical_key)
@@ -822,12 +860,12 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             self._fully_loaded_series.discard(canonical_key)
             self._verified_fast_cover.pop(canonical_key, None)
         if canonical_key in self._empty_prefetch_series:
-            self._router._sync_futures_contract_metadata(original_asset)
+            self._sync_futures_contract_metadata(original_asset)
             return None
         existing = self._router._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
-        caller_had_explicit_mult = self._router._has_explicit_futures_multiplier(original_asset)
-        caller_had_explicit_tick = self._router._has_explicit_futures_min_tick(original_asset)
+        caller_had_explicit_mult = self._has_explicit_futures_multiplier(original_asset)
+        caller_had_explicit_tick = self._has_explicit_futures_min_tick(original_asset)
 
         if existing_df is not None and isinstance(existing_df, pd.DataFrame) and not existing_df.empty:
             try:
@@ -837,7 +875,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     start_cmp = _align_timestamp_to_index_tz(start_datetime, existing_start)
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
-                        self._router._sync_futures_contract_metadata(
+                        self._sync_futures_contract_metadata(
                             original_asset, getattr(existing, "asset", None)
                         )
                         # Record fast-cover bounded by existing_end (aligned to end_dt tz) so
@@ -935,7 +973,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 )
                 if has_coarser_loaded:
                     self._empty_prefetch_series.add(canonical_key)
-                    self._router._sync_futures_contract_metadata(original_asset)
+                    self._sync_futures_contract_metadata(original_asset)
                     return None
 
             from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
@@ -1156,7 +1194,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         # pandas deep-copies attrs on every slice, so every price lookup would rebuild the
         # action ledger. Share the metadata before Data derives its working frames.
         share_frame_attrs(merged)
-        storage_asset = self._router._resolve_authoritative_futures_storage_asset(
+        storage_asset = self._resolve_authoritative_futures_storage_asset(
             original_asset,
             existing_asset=getattr(existing, "asset", None) if existing is not None else None,
             frame=df,

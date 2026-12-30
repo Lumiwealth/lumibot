@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1bf0d055a0a9d19dae33d161db86c213da955f2ebc92f48a893f1b6fe409f27f -->
+<!-- entry-source-sha256: a90ac4a788117470ee432a8163c75c4055e21d842920e4e6d3d56b9b6e610335 -->
 
 # LumiBot AI Trading
 
@@ -9,6 +9,8 @@
 LumiBot: бесплатный Python-фреймворк с открытым исходным кодом для торговых ботов. Пишите правила на Python, поручайте решения ИИ-агентам или сочетайте оба подхода. Проверяйте стратегию на исторических данных, изучайте решения и сделки, затем подключайте брокера для симуляции или реальной торговли.
 
 **Бесплатный еженедельный конкурс (Выиграйте $50):** [Участвовать бесплатно](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **Полная документация:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Облачная платформа:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot для ИИ-ассистентов](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+
+> **Настоятельно рекомендуется: подключите бесплатный [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free).** Дайте Claude, Codex, Antigravity, Cursor, VS Code или ChatGPT навыки создания стратегий LumiBot, бесплатные новости, макроданные и отчёты SEC, облачные бэктесты с графиками, круглосуточные запуски по расписанию, сообщество и маркетплейс, а также подключение брокера в 1 клик. Он также добавляет инструменты анализа в реальном времени для собственных ИИ-агентов LumiBot (`lumibot connect botspot`). [Зачем подключать](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
 Это краткое изложение английского README и главной страницы документации. Полный код находится в [английском README](README.md) и [документации](https://lumibot.lumiwealth.com/).
 
@@ -58,7 +60,7 @@ lumibot demo
 
 ![BotSpot MCP для Claude, Codex, Antigravity и агентов LumiBot](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-**[Подключить бесплатный MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Подключение бесплатно (облачные лимиты зависят от тарифа) · Локально: [бесплатные навыки LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Инструменты в стратегии: [руководство BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html)
+**[Подключить бесплатный MCP →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_mcp_card_cta)** · Подключение бесплатно (облачные лимиты зависят от тарифа) · Локально: [бесплатные навыки LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Инструменты в стратегии: [руководство BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
 Чтобы добавить инструменты исследования прямо в Python-стратегию, выполните команду в папке стратегии (или скажите Claude Code, Codex, Antigravity или Cursor: «Подключи этот проект LumiBot к BotSpot MCP»):
 

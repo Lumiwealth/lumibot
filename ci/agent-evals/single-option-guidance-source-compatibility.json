@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "fb9fbf0a8c93a9148b3d26233e4fe0a42a38d5bfd1c74bc331603c42f9e1138b",
+    "candidate_runtime_fingerprint": "aa99c891080976dc1ca599816e212c383e1b9be66bdd94b26352fd0d67e4253f",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.149 futures cache multiplier preservation and AI-agent multi-bar performance release (Dec 29 2026): zero single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across futures, broker, indicator, agent speed/contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.151 README top_mcp_free restoration release (Dec 30 2026): only setup.py version metadata, README.md, localized README.<lang>.md files, CHANGELOG.md, and docs/README regression tests changed; zero single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across docs, SEO, README compliance, partner/ThetaData, public hygiene, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

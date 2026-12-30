@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "fb9fbf0a8c93a9148b3d26233e4fe0a42a38d5bfd1c74bc331603c42f9e1138b",
+    "candidate_runtime_fingerprint": "aa99c891080976dc1ca599816e212c383e1b9be66bdd94b26352fd0d67e4253f",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.149 futures cache multiplier preservation and AI-agent multi-bar performance release (Dec 30 2026): preserves resolved futures multiplier/min_tick across recreated Asset(..., CONT_FUTURE/FUTURE) cache hits, serialization round-trips, and broker fills while protecting explicit caller overrides (including explicit multiplier=1); adds Run-2+ sticky loaded skills (Run-1 system prompt unchanged unless preload_skills is passed), include_tool_groups allowlist, backtest same-bar market_historical_prices fetch reuse across table_name, and optional causal indicator tail (1..50). Tool declarations add optional tail on get_indicator/get_indicators and tighten descriptions on get_indicator, market_historical_prices, market_load_history_table, and duckdb_query to stay within the 4,500-token Turn-1 cap while preserving all indicator/DuckDB schema hints, options guidance, approval, and order-safety contracts. Verified deterministically ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.151 README top_mcp_free restoration release (Dec 30 2026): only setup.py version metadata (4.6.149 -> 4.6.151), README.md, 8 localized README.<lang>.md summaries/checksums, CHANGELOG.md, and docs/README regression tests changed; zero Python runtime, broker, backtesting, agent, skill, prompt, tool, approval, or model contract code changed. Verified deterministically across docs, SEO, README compliance, partner/ThetaData, public hygiene, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

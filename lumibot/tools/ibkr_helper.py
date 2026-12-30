@@ -1395,9 +1395,11 @@ def get_price_data(
                 )
             )
             first_multiplier = cont_auth_mult if cont_auth_mult not in (None, 0, 1) else getattr(first_asset, "multiplier", None)
-            if first_multiplier not in (None, 0, 1) and getattr(asset, "multiplier", None) in (None, 0, 1):
+            explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and getattr(asset, "multiplier", None) == 1
+            if first_multiplier not in (None, 0, 1) and getattr(asset, "multiplier", None) in (None, 0, 1) and not explicit_one:
                 try:
                     asset.multiplier = first_multiplier  # type: ignore[assignment]
+                    setattr(asset, "_lumibot_auto_synced_multiplier", first_multiplier)
                 except Exception:
                     pass
             first_min_tick = cont_auth_tick if cont_auth_tick not in (None, 0) else getattr(first_asset, "min_tick", None)

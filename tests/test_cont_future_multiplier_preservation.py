@@ -980,3 +980,29 @@ def test_explicit_multiplier_one_is_preserved_across_cache_hits_and_sync():
     assert explicit_one_2.multiplier == 1
     assert strat.get_last_price(omitted_2, quote=quote) == pytest.approx(5500.5)
     assert omitted_2.multiplier == 5
+
+    # Round-trip Asset.to_dict / Asset.from_dict preserves explicit multiplier=1 vs default syncable vs auto-synced
+    rt_default = Asset.from_dict(Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE).to_dict())
+    assert rt_default._explicit_multiplier is False
+    ds._sync_futures_contract_metadata(rt_default)
+    assert rt_default.multiplier == 5
+
+    rt_explicit_one = Asset.from_dict(Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=1).to_dict())
+    assert rt_explicit_one._explicit_multiplier is True
+    ds._sync_futures_contract_metadata(rt_explicit_one)
+    assert rt_explicit_one.multiplier == 1
+
+    # Legacy serialized payload without explicit_multiplier flag restores default futures multiplier=1 as syncable
+    legacy_payload = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE).to_dict()
+    legacy_payload.pop("explicit_multiplier", None)
+    rt_legacy = Asset.from_dict(legacy_payload)
+    ds._sync_futures_contract_metadata(rt_legacy)
+    assert rt_legacy.multiplier == 5
+
+    # Auto-synced 50x asset round-tripped through to_dict/from_dict still re-syncs to 5x
+    auto_50 = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    auto_50.multiplier = 50
+    setattr(auto_50, "_lumibot_auto_synced_multiplier", 50)
+    rt_auto = Asset.from_dict(auto_50.to_dict())
+    ds._sync_futures_contract_metadata(rt_auto)
+    assert rt_auto.multiplier == 5

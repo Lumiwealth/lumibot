@@ -744,26 +744,27 @@ class Indicators:
         first_at, last_at, count = observed.index[0], observed.index[-1], len(observed)
         req_ts_pair = self._parse_timestep_pair(timestep) if timestep is not None else None
         store_rev = getattr(data_source, "_data_store_revision", 0)
-        values_snapshot = None
-        for _ in range(5):
-            try:
-                values_snapshot = list(store.values())
-                break
-            except RuntimeError:
-                continue
-        if values_snapshot is None:
-            return None
-        store_len = len(values_snapshot)
-        store_obj_sig = (
-            sum(
-                (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                for v in values_snapshot
-                if v is not None
+        store_len = len(store)
+        store_obj_sig = 0
+        if store_len <= 128:
+            values_snapshot = None
+            for _ in range(5):
+                try:
+                    values_snapshot = list(store.values())
+                    break
+                except RuntimeError:
+                    continue
+            if values_snapshot is None:
+                return None
+            store_len = len(values_snapshot)
+            store_obj_sig = (
+                sum(
+                    (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                    for v in values_snapshot
+                    if v is not None
+                )
+                & 0xFFFFFFFFFFFFFFFF
             )
-            & 0xFFFFFFFFFFFFFFFF
-            if store_len <= 128
-            else 0
-        )
         store_sig = (id(store), store_len, store_rev, store_obj_sig)
         if self._stored_data_index_key != store_sig:
             index_map: dict = {}
@@ -1413,7 +1414,7 @@ class Indicators:
         store = data_source._data_store
         store_len = len(store) if isinstance(store, dict) else 0
         store_obj_sig = 0
-        if isinstance(store, dict):
+        if isinstance(store, dict) and store_len <= 128:
             values_snapshot = None
             for _ in range(5):
                 try:
@@ -1424,15 +1425,14 @@ class Indicators:
             if values_snapshot is None:
                 return None, None
             store_len = len(values_snapshot)
-            if store_len <= 128:
-                store_obj_sig = (
-                    sum(
-                        (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                        for v in values_snapshot
-                        if v is not None
-                    )
-                    & 0xFFFFFFFFFFFFFFFF
+            store_obj_sig = (
+                sum(
+                    (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                    for v in values_snapshot
+                    if v is not None
                 )
+                & 0xFFFFFFFFFFFFFFFF
+            )
         eff_quote_key = (
             self._asset_key(quote)
             if quote is not None
@@ -1550,6 +1550,22 @@ class Indicators:
                             return False
             return True
 
+        def _snapshot_store_items() -> list[tuple[Any, Any]]:
+            for _ in range(5):
+                try:
+                    return list(store.items())
+                except RuntimeError:
+                    continue
+            return []
+
+        store_items_cache: list[tuple[Any, Any]] | None = None
+
+        def _get_store_items() -> list[tuple[Any, Any]]:
+            nonlocal store_items_cache
+            if store_items_cache is None:
+                store_items_cache = _snapshot_store_items()
+            return store_items_cache
+
         def _disambiguate_unquoted_matches() -> tuple[bool, Any]:
             """When quote is None, inspect quote currencies across all cadences of ``asset``
             before applying cadence matching so a non-strategy quote on the requested cadence
@@ -1557,9 +1573,10 @@ class Indicators:
             strategy.quote_asset."""
             if quote is not None:
                 return False, None
+            items_snapshot = _get_store_items()
             matched: list[tuple[Any, Any]] = []
             all_asset_quotes: set[Any] = set()
-            for stored_key, data in store.items():
+            for stored_key, data in items_snapshot:
                 stored_asset, stored_quote, _, _ = self._extract_stored_metadata(stored_key, data)
                 if stored_asset != asset:
                     continue
@@ -1575,7 +1592,7 @@ class Indicators:
                 single_q = next(
                     (
                         self._extract_stored_metadata(sk, d)[1]
-                        for sk, d in store.items()
+                        for sk, d in items_snapshot
                         if self._extract_stored_metadata(sk, d)[0] == asset
                         and self._extract_stored_metadata(sk, d)[1] is not None
                     ),
@@ -1672,7 +1689,7 @@ class Indicators:
                     key = None
                 if key is not None and key in store and matches_entry(key, store[key]):
                     return store[key]
-        for stored_key, data in store.items():
+        for stored_key, data in _get_store_items():
             stored_asset, _, _, _ = self._extract_stored_metadata(stored_key, data)
             if stored_asset == asset and matches_entry(stored_key, data):
                 return data

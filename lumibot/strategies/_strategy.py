@@ -5469,8 +5469,9 @@ class _Strategy:
         # a dictionary's field names alone: user metadata can have that shape.
         if isinstance(initialized, Asset) and isinstance(saved, dict):
             expected_keys = set(initialized.to_dict())
-            # Historical serializers omitted either or both optional fields.
-            if not expected_keys - {"leverage", "auto_expiry"} <= set(saved) <= expected_keys:
+            optional_keys = {"leverage", "auto_expiry", "explicit_multiplier", "auto_synced_multiplier"}
+            # Historical serializers omitted some optional fields; newer ones may record multiplier provenance.
+            if not expected_keys - optional_keys <= set(saved) <= expected_keys | optional_keys:
                 raise ValueError("Legacy instrument state does not match the Asset schema")
             return Asset.from_dict(saved)
         if isinstance(saved, dict) and isinstance(initialized, dict):

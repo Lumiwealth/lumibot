@@ -283,7 +283,8 @@ def _skill_dir_map(
     for entry in skill_dirs or ():
         path = Path(entry).expanduser()
         if path.is_dir() and _contained_skill_file(path) is not None:
-            mapping[path.name] = path.resolve()
+            # Built-in skills take precedence on name collisions to match the runtime skill toolset.
+            mapping.setdefault(path.name, path.resolve())
     return mapping
 
 
@@ -424,7 +425,9 @@ def render_preloaded_skills_section(
             allowed_builtin_names=allowed_builtin_names,
         )
         if not body:
-            continue
+            raise ValueError(
+                f"preload_skills entry {name!r} could not be read or has an empty SKILL.md body."
+            )
         block = f"### Skill: {name}\n{body}"
         if used_chars + len(block) > max_chars:
             raise ValueError(

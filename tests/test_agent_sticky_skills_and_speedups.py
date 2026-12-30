@@ -2244,3 +2244,31 @@ def test_backtest_store_cache_token_survives_concurrent_store_mutation():
     tok = AgentManager(strat)._backtest_store_cache_token()
     assert not tok.startswith("uncached:")
     assert flaky_store._calls == 2
+
+
+def test_preload_skills_rejects_unreadable_utf8_and_builtin_wins_name_collision(tmp_path):
+    """Unreadable required preload_skills must raise ValueError; built-in skill wins over colliding custom dir."""
+    from lumibot.components.agents.skills import load_skill_body
+
+    bad_dir = tmp_path / "corrupt-skill"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "SKILL.md").write_bytes(b"\xff\xfe\x00\x80")
+
+    strat = _DummyStrategy(is_backtesting=True)
+    mgr = AgentManager(strat)
+    with pytest.raises(ValueError, match="could not be read"):
+        mgr.create(
+            name="corrupt_preload_agent",
+            system_prompt="Trade safely.",
+            skill_dirs=[bad_dir],
+            preload_skills=["corrupt-skill"],
+        )
+
+    # Custom dir named stock-trading must NOT shadow built-in stock-trading when include_builtin=True
+    shadow_dir = tmp_path / "stock-trading"
+    shadow_dir.mkdir(parents=True)
+    (shadow_dir / "SKILL.md").write_text("---\nname: stock-trading\n---\nCUSTOM_SHADOW_BODY", encoding="utf-8")
+    loaded = load_skill_body("stock-trading", skill_dirs=[shadow_dir], include_builtin=True)
+    assert loaded is not None
+    assert "CUSTOM_SHADOW_BODY" not in loaded
+    assert "# Stock Trading" in loaded

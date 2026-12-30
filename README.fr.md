@@ -60,7 +60,7 @@ Les exemples IA nécessitent les identifiants du modèle ; les appels peuvent ê
 
 ![BotSpot MCP pour Claude, Codex, Antigravity et vos agents LumiBot](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-**[Connecter MCP gratuitement →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Connexion gratuite (l'utilisation hébergée dépend du forfait) · Local : [compétences gratuites LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Recherche en stratégie : [guide BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html)
+**[Connecter MCP gratuitement →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_mcp_card_cta)** · Connexion gratuite (l'utilisation hébergée dépend du forfait) · Local : [compétences gratuites LumiBot](https://github.com/Lumiwealth/lumibot-trading-skills) · Recherche en stratégie : [guide BotSpot MCP](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
 Pour ajouter les outils de recherche directement dans votre stratégie Python, exécutez cette commande dans le dossier du projet (ou dites à Claude Code, Codex, Antigravity ou Cursor : « Connecte ce projet LumiBot à BotSpot MCP. ») :
 

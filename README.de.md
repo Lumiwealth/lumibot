@@ -60,7 +60,7 @@ KI-Beispiele benötigen Modell-Zugangsdaten; Modellaufrufe können Kosten verurs
 
 ![BotSpot MCP für Claude, Codex, Antigravity und LumiBot-Agenten](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-**[Kostenloses MCP verbinden →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · Verbindung kostenlos (gehostete Nutzung hängt vom Tarif ab) · Lokal: [kostenlose LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills) · Strategie-Forschung: [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html)
+**[Kostenloses MCP verbinden →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_mcp_card_cta)** · Verbindung kostenlos (gehostete Nutzung hängt vom Tarif ab) · Lokal: [kostenlose LumiBot-Trading-Skills](https://github.com/Lumiwealth/lumibot-trading-skills) · Strategie-Forschung: [BotSpot-MCP-Leitfaden](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
 Für Recherche-Tools direkt in deiner Python-Strategie führe diesen Befehl im Strategieordner aus (oder sage Claude Code, Codex, Antigravity oder Cursor: „Verbinde dieses LumiBot-Projekt mit BotSpot MCP.“):
 

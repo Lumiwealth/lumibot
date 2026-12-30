@@ -60,7 +60,7 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 
 ![Claude, Codex, Antigravity 및 LumiBot 에이전트용 BotSpot MCP](https://raw.githubusercontent.com/Lumiwealth/lumibot/dev/docs/assets/docs-cards/banner-botspot-mcp.png)
 
-**[무료 MCP 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)
+**[무료 MCP 연결 →](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=readme_mcp_card_cta)** · 무료 연결 (호스팅 사용량은 요금제에 따라 다름) · 로컬 지원: [무료 LumiBot 트레이딩 스킬](https://github.com/Lumiwealth/lumibot-trading-skills) · 전략 내 조사 도구: [BotSpot MCP 가이드](https://lumibot.lumiwealth.com/botspot_mcp.html)
 
 Python 전략 안에 직접 리서치 도구를 붙이려면 전략 폴더에서 아래 명령을 실행하세요(또는 Claude Code, Codex, Antigravity, Cursor에 “이 LumiBot 프로젝트를 BotSpot MCP에 연결해 줘”라고 요청하세요).
 

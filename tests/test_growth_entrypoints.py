@@ -330,10 +330,12 @@ def test_readme_top_keeps_botspot_and_mcp_links_above_quickstart():
 
 
 def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata():
-    """Dec 2026 attribution audit: dropping top_mcp_free cut LumiBot README MCP
-    visitors from 16 to 1 and coincided with a 67% drop in checkouts. Keep the
-    proven top_mcp_free callout above the fold in README.md and all 8 localized
-    READMEs while keeping paying partner ThetaData #1 and intact."""
+    """Keep the above-the-fold free BotSpot MCP callout (top_mcp_free) at the top
+    of README.md and all 8 localized READMEs with distinct UTM attribution per
+    placement, while keeping ThetaData #1 and intact."""
+    import re
+    from urllib.parse import parse_qs, urlparse
+
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     top_before_langs = readme.split("Read this in", 1)[0]
     top_before_why = readme.split("## Why LumiBot?", 1)[0]
@@ -349,6 +351,7 @@ def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata
     )
     assert mcp_free_url in top_before_langs
     assert mcp_free_url in top_before_why
+    assert readme.count("utm_content=top_mcp_free") == 1
     assert mcp_why_url in top_before_langs
     assert ".. _why-botspot-mcp:" in (ROOT / "docsrc" / "botspot_mcp.rst").read_text(encoding="utf-8")
 
@@ -369,14 +372,25 @@ def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata
     assert "https://www.thetadata.net/" in provider_bullets[0]
     assert "BotSpot10" in provider_bullets[0]
 
-    # All 8 localized READMEs must also expose top_mcp_free above their first section heading.
+    # All 8 localized READMEs must expose top_mcp_free once above their first heading
+    # and keep every tagged botspot.trade link's utm_content distinct across placements.
     for lang in ("zh-CN", "es", "fr", "de", "ja", "ko", "pt", "ru"):
         localized = (ROOT / f"README.{lang}.md").read_text(encoding="utf-8")
         localized_top = localized.split("\n## ", 1)[0]
         assert mcp_free_url in localized_top, f"README.{lang}.md missing top_mcp_free above first heading"
         assert mcp_why_url in localized_top, f"README.{lang}.md missing top_mcp_why link above first heading"
+        assert localized.count("utm_content=top_mcp_free") == 1, f"README.{lang}.md reuses top_mcp_free"
+        assert "utm_content=readme_mcp_card_cta" in localized, f"README.{lang}.md missing lower readme_mcp_card_cta"
         loc_line = next(line for line in localized_top.splitlines() if "utm_content=top_mcp_free" in line)
         assert "\u2014" not in loc_line and "\u2013" not in loc_line
+        tagged_contents = [
+            parse_qs(urlparse(url).query)["utm_content"][0]
+            for url in re.findall(r'https://botspot\.trade[^\s<>"\)]+', localized)
+            if parse_qs(urlparse(url).query).get("utm_content")
+        ]
+        assert len(tagged_contents) == len(set(tagged_contents)), (
+            f"Duplicate utm_content values in README.{lang}.md: {tagged_contents}"
+        )
 
 
 def test_docs_sidebar_leads_with_build_bots_and_mcp():

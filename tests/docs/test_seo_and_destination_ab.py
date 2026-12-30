@@ -1897,6 +1897,7 @@ def test_readme_every_botspot_link_has_distinct_utm_content():
         seen.append(qs["utm_content"][0])
     assert len(seen) == len(set(seen)), f"Duplicate utm_content values in README.md: {seen}"
     expected_new = {
+        "top_mcp_free",
         "readme_top_competition",
         "readme_competition_card_cta",
         "readme_competition_card_art",

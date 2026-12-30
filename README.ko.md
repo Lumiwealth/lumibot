@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1bf0d055a0a9d19dae33d161db86c213da955f2ebc92f48a893f1b6fe409f27f -->
+<!-- entry-source-sha256: a90ac4a788117470ee432a8163c75c4055e21d842920e4e6d3d56b9b6e610335 -->
 
 # LumiBot AI Trading
 
@@ -9,6 +9,8 @@
 LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워크입니다. Python 규칙, AI 에이전트의 판단 또는 둘을 결합해 전략을 만들 수 있습니다. 과거 데이터로 테스트하고 판단과 거래를 확인한 뒤 모의 또는 실거래 브로커에 연결합니다.
 
 **매주 무료 대회 ($50 상금):** [무료 참가](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **전체 문서:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **관리형 클라우드:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [AI 코딩 에이전트용 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+
+> **강력 추천: 무료 [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)를 연결하세요.** Claude, Codex, Antigravity, Cursor, VS Code 또는 ChatGPT에 LumiBot 전략 구축 스킬, 무료 뉴스·경제·SEC 공시 데이터, 차트 포함 클라우드 백테스트, 24/7 예약 클라우드 배포, 커뮤니티 및 마켓플레이스, 원클릭 브로커 연동을 제공합니다. LumiBot 자체 AI 에이전트에도 실시간 리서치 도구를 연결합니다(`lumibot connect botspot`). [연결 이유 보기](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
 이 페이지는 영어 README와 문서 홈페이지의 요약입니다. 전체 코드는 [영어 README](README.md)와 [문서](https://lumibot.lumiwealth.com/)에서 확인하세요.
 

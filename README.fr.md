@@ -1,4 +1,4 @@
-<!-- entry-source-sha256: 1bf0d055a0a9d19dae33d161db86c213da955f2ebc92f48a893f1b6fe409f27f -->
+<!-- entry-source-sha256: a90ac4a788117470ee432a8163c75c4055e21d842920e4e6d3d56b9b6e610335 -->
 
 # LumiBot AI Trading
 
@@ -9,6 +9,8 @@
 LumiBot est un framework Python gratuit et open source pour créer des robots de trading. Écrivez vos règles en Python, confiez les décisions à des agents IA ou combinez les deux. Exécutez des backtests, examinez décisions et transactions, puis connectez un courtier pour le trading simulé ou réel.
 
 **Compétition hebdomadaire gratuite (Gagnez 50 $) :** [Participer gratuitement](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **Documentation complète :** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Cloud géré :** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP :** [BotSpot pour assistants IA](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+
+> **Fortement recommandé : connectez le [BotSpot MCP gratuit](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free).** Offrez à Claude, Codex, Antigravity, Cursor, VS Code ou ChatGPT les compétences de création de stratégies LumiBot, des actualités, données économiques et dépôts SEC gratuits, des backtests cloud avec graphiques, des déploiements planifiés 24/7, la communauté, le marketplace et la connexion courtier en 1 clic. Il équipe aussi les agents IA de LumiBot d'outils de recherche en direct (`lumibot connect botspot`). [Pourquoi le connecter](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
 Cette page résume le README anglais et la page d'accueil de la documentation. Le code complet figure dans le [README anglais](README.md) et la [documentation](https://lumibot.lumiwealth.com/).
 

@@ -329,6 +329,56 @@ def test_readme_top_keeps_botspot_and_mcp_links_above_quickstart():
     assert 'utm_content=top_mcp_link' in top
 
 
+def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata():
+    """Dec 2026 attribution audit: dropping top_mcp_free cut LumiBot README MCP
+    visitors from 16 to 1 and coincided with a 67% drop in checkouts. Keep the
+    proven top_mcp_free callout above the fold in README.md and all 8 localized
+    READMEs while keeping paying partner ThetaData #1 and intact."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    top_before_langs = readme.split("Read this in", 1)[0]
+    top_before_why = readme.split("## Why LumiBot?", 1)[0]
+
+    mcp_free_url = (
+        "https://botspot.trade/agents"
+        "?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free"
+    )
+    mcp_why_url = (
+        "https://lumibot.lumiwealth.com/botspot_mcp.html"
+        "?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why"
+        "#why-botspot-mcp"
+    )
+    assert mcp_free_url in top_before_langs
+    assert mcp_free_url in top_before_why
+    assert mcp_why_url in top_before_langs
+    assert ".. _why-botspot-mcp:" in (ROOT / "docsrc" / "botspot_mcp.rst").read_text(encoding="utf-8")
+
+    callout_line = next(line for line in top_before_langs.splitlines() if "utm_content=top_mcp_free" in line)
+    assert callout_line.index("Claude") < callout_line.index("ChatGPT")
+    assert "Codex" in callout_line
+    assert "Antigravity" in callout_line
+    assert "lumibot connect botspot" in callout_line
+    assert "\u2014" not in callout_line and "\u2013" not in callout_line
+
+    # Paying partner ThetaData must remain prominently intact and #1 in data providers.
+    why_section = readme.split("## Why LumiBot?", 1)[1].split("## ", 1)[0]
+    assert "https://www.thetadata.net/" in why_section
+    assert "BotSpot10" in why_section
+    providers_section = readme.split("## Recommended Market Data Providers", 1)[1].split("## ", 1)[0]
+    provider_bullets = [line for line in providers_section.splitlines() if line.startswith("- ")]
+    assert provider_bullets and "ThetaData" in provider_bullets[0]
+    assert "https://www.thetadata.net/" in provider_bullets[0]
+    assert "BotSpot10" in provider_bullets[0]
+
+    # All 8 localized READMEs must also expose top_mcp_free above their first section heading.
+    for lang in ("zh-CN", "es", "fr", "de", "ja", "ko", "pt", "ru"):
+        localized = (ROOT / f"README.{lang}.md").read_text(encoding="utf-8")
+        localized_top = localized.split("\n## ", 1)[0]
+        assert mcp_free_url in localized_top, f"README.{lang}.md missing top_mcp_free above first heading"
+        assert mcp_why_url in localized_top, f"README.{lang}.md missing top_mcp_why link above first heading"
+        loc_line = next(line for line in localized_top.splitlines() if "utm_content=top_mcp_free" in line)
+        assert "\u2014" not in loc_line and "\u2013" not in loc_line
+
+
 def test_docs_sidebar_leads_with_build_bots_and_mcp():
     """The docs sidebar 'Build bots' link fell from 50 to 6 clicks after it moved
     below the challenge link. Keep it first in the 'Start here' group."""

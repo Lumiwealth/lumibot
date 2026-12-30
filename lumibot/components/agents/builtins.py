@@ -2829,7 +2829,7 @@ def _bind_load_history(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_load_history_table",
-        description="Load one symbol's OHLCV bars into DuckDB; use market_historical_prices for 2+.",
+        description="Load 1 symbol OHLCV (datetime, close) to DuckDB; use market_historical_prices for 2+.",
         function=load_history_table,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
     )

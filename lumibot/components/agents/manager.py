@@ -1478,7 +1478,7 @@ class AgentHandle:
         self._sticky_skill_names: set[str] = set()
         self._sticky_skill_resources: set[tuple[str, str]] = set()
         if self.preload_skills:
-            from .skills import available_skill_names
+            from .skills import available_skill_names, render_preloaded_skills_section
 
             known = set(
                 available_skill_names(
@@ -1492,6 +1492,15 @@ class AgentHandle:
                     f"Unknown preload_skills: {', '.join(unknown_skills)}. "
                     f"Available skills: {', '.join(sorted(known))}."
                 )
+            # Fail fast if explicitly requested preload_skills cannot fit completely inside the
+            # preload budget (never silently truncate an explicit preload and forbid reloading).
+            render_preloaded_skills_section(
+                skill_names=(),
+                required_skill_names=self.preload_skills,
+                skill_dirs=self.skill_dirs,
+                include_builtin=self.include_builtin_skills,
+                allowed_builtin_names=None,
+            )
         builtin_tools = self._filter_tools_for_permissions(
             BuiltinTools.all(),
             allow_network=bool(allow_network),
@@ -2058,18 +2067,20 @@ class AgentHandle:
     def _preloaded_skills_prompt_section(self) -> str:
         if not (self.include_builtin_skills or self.skill_dirs):
             return ""
-        pinned_skills: set[str] = set(self.preload_skills)
+        required_skills: tuple[str, ...] = tuple(self.preload_skills)
+        optional_skills: set[str] = set()
         pinned_resources: set[tuple[str, str]] = set()
         if self.sticky_skills:
-            pinned_skills.update(self._sticky_skill_names)
+            optional_skills.update(self._sticky_skill_names)
             pinned_resources.update(self._sticky_skill_resources)
-        if not pinned_skills and not pinned_resources:
+        if not required_skills and not optional_skills and not pinned_resources:
             return ""
         from .skills import render_preloaded_skills_section
 
         allowed_builtin = self._builtin_skill_names() if self.include_builtin_skills else ()
         return render_preloaded_skills_section(
-            skill_names=pinned_skills,
+            skill_names=optional_skills,
+            required_skill_names=required_skills,
             skill_resources=pinned_resources,
             skill_dirs=self.skill_dirs,
             include_builtin=self.include_builtin_skills,
@@ -3873,13 +3884,22 @@ class AgentManager:
         strat_quote = getattr(self.strategy, "quote_asset", None)
         quote_identity = repr(asset_identity_key(strat_quote))
         if isinstance(data_store, dict):
-            store_len = len(data_store)
             store_rev = getattr(data_source, "_data_store_revision", 0)
+            values_snapshot = None
+            for _ in range(5):
+                try:
+                    values_snapshot = list(data_store.values())
+                    break
+                except RuntimeError:
+                    continue
+            if values_snapshot is None:
+                return f"uncached:{time.monotonic_ns()}:{quote_identity}"
+            store_len = len(values_snapshot)
             # Order-independent digest over stored Data object identities and frame lengths
             # so same-bar store additions or in-place replacements invalidate cached results.
             obj_sig = sum(
                 (id(val) * 31 + id(getattr(val, "df", None)) * 7 + len(getattr(val, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                for val in data_store.values()
+                for val in values_snapshot
                 if val is not None
             ) & 0xFFFFFFFFFFFFFFFF
         else:

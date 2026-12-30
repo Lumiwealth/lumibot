@@ -95,7 +95,15 @@ def _iter_data_store_assets(strategy: Any):
     data_store = getattr(data_source, "_data_store", None)
     if not isinstance(data_store, dict):
         return
-    for key, data_obj in data_store.items():
+    for _ in range(5):
+        try:
+            items_snapshot = list(data_store.items())
+            break
+        except RuntimeError:
+            continue
+    else:
+        return
+    for key, data_obj in items_snapshot:
         stored_asset = getattr(data_obj, "asset", None) if data_obj is not None else None
         stored_quote = getattr(data_obj, "quote", None) if data_obj is not None else None
         if isinstance(key, tuple) and len(key) >= 2:
@@ -119,14 +127,19 @@ def _detach_resolved_asset(asset: Any) -> Any:
         Asset.AssetType.CONT_FUTURE,
     }:
         return asset
+    src_mult = getattr(asset, "multiplier", None)
     detached = Asset(
         asset.symbol,
         asset_type=asset.asset_type,
         expiration=getattr(asset, "expiration", None),
-        multiplier=getattr(asset, "multiplier", 1),
+        multiplier=src_mult if src_mult not in (None, 0, 1) else None,
         leverage=getattr(asset, "leverage", 1),
         auto_expiry=getattr(asset, "auto_expiry", None),
     )
+    try:
+        setattr(detached, "_explicit_multiplier", False)
+    except Exception:
+        pass
     min_tick = getattr(asset, "min_tick", None)
     if getattr(detached, "multiplier", None) not in (None, 0, 1):
         try:

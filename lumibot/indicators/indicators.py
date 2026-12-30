@@ -744,17 +744,27 @@ class Indicators:
         first_at, last_at, count = observed.index[0], observed.index[-1], len(observed)
         req_ts_pair = self._parse_timestep_pair(timestep) if timestep is not None else None
         store_rev = getattr(data_source, "_data_store_revision", 0)
+        values_snapshot = None
+        for _ in range(5):
+            try:
+                values_snapshot = list(store.values())
+                break
+            except RuntimeError:
+                continue
+        if values_snapshot is None:
+            return None
+        store_len = len(values_snapshot)
         store_obj_sig = (
             sum(
                 (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                for v in store.values()
+                for v in values_snapshot
                 if v is not None
             )
             & 0xFFFFFFFFFFFFFFFF
-            if len(store) <= 128
+            if store_len <= 128
             else 0
         )
-        store_sig = (id(store), len(store), store_rev, store_obj_sig)
+        store_sig = (id(store), store_len, store_rev, store_obj_sig)
         if self._stored_data_index_key != store_sig:
             index_map: dict = {}
             for stored_key, data_obj in list(store.items()):
@@ -1401,16 +1411,28 @@ class Indicators:
             self._store_df_cache.clear()
             self._recorded_slice_keys.clear()
         store = data_source._data_store
-        store_obj_sig = (
-            sum(
-                (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                for v in store.values()
-                if v is not None
-            )
-            & 0xFFFFFFFFFFFFFFFF
-            if isinstance(store, dict) and len(store) <= 128
-            else 0
-        )
+        store_len = len(store) if isinstance(store, dict) else 0
+        store_obj_sig = 0
+        if isinstance(store, dict):
+            values_snapshot = None
+            for _ in range(5):
+                try:
+                    values_snapshot = list(store.values())
+                    break
+                except RuntimeError:
+                    continue
+            if values_snapshot is None:
+                return None, None
+            store_len = len(values_snapshot)
+            if store_len <= 128:
+                store_obj_sig = (
+                    sum(
+                        (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                        for v in values_snapshot
+                        if v is not None
+                    )
+                    & 0xFFFFFFFFFFFFFFFF
+                )
         eff_quote_key = (
             self._asset_key(quote)
             if quote is not None
@@ -1424,7 +1446,7 @@ class Indicators:
         cache_key = (
             id(data_source),
             id(store),
-            len(store),
+            store_len,
             getattr(data_source, "_data_store_revision", 0),
             store_obj_sig,
             self._asset_key(asset),

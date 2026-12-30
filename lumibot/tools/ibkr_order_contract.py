@@ -22,6 +22,10 @@ def resolve_order_contract(*, asset, side, quantity, positions, when):
         current = Asset(asset.symbol, asset_type=Asset.AssetType.FUTURE,
                         expiration=expiration, multiplier=asset.multiplier,
                         leverage=asset.leverage)
+        try:
+            setattr(current, "_explicit_multiplier", bool(getattr(asset, "_explicit_multiplier", False)))
+        except Exception:
+            pass
         if getattr(asset, "min_tick", None) is not None:
             current.min_tick = asset.min_tick
         auto_mult = getattr(asset, "_lumibot_auto_synced_multiplier", None)

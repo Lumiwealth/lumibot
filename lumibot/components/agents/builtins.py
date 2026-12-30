@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from importlib import import_module
@@ -1620,13 +1621,24 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
             data_source = getattr(broker, "data_source", None) if broker is not None else None
             data_store = getattr(data_source, "_data_store", None) if data_source is not None else None
             if isinstance(data_store, dict):
-                store_len = len(data_store)
                 store_rev = getattr(data_source, "_data_store_revision", 0)
-                obj_sig = sum(
-                    (id(val) * 31 + id(getattr(val, "df", None)) * 7 + len(getattr(val, "df", ()))) & 0xFFFFFFFFFFFFFFFF
-                    for val in data_store.values()
-                    if val is not None
-                ) & 0xFFFFFFFFFFFFFFFF
+                values_snapshot = None
+                for _ in range(5):
+                    try:
+                        values_snapshot = list(data_store.values())
+                        break
+                    except RuntimeError:
+                        continue
+                if values_snapshot is None:
+                    store_len = -1
+                    obj_sig = time.monotonic_ns()
+                else:
+                    store_len = len(values_snapshot)
+                    obj_sig = sum(
+                        (id(val) * 31 + id(getattr(val, "df", None)) * 7 + len(getattr(val, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                        for val in values_snapshot
+                        if val is not None
+                    ) & 0xFFFFFFFFFFFFFFFF
             else:
                 store_len = 0
                 store_rev = 0

@@ -385,14 +385,23 @@ def load_skill_resource_body(
 def render_preloaded_skills_section(
     *,
     skill_names: "list[str] | tuple[str, ...] | set[str]",
+    required_skill_names: "list[str] | tuple[str, ...] | set[str]" = (),
     skill_resources: "list[tuple[str, str]] | tuple[tuple[str, str], ...] | set[tuple[str, str]]" = (),
     skill_dirs: "list[str | Path] | tuple[str | Path, ...] | None" = None,
     include_builtin: bool = True,
     allowed_builtin_names: "tuple[str, ...] | list[str] | set[str] | None" = None,
     max_chars: int = MAX_STICKY_SKILL_CHARS,
 ) -> str:
-    """Render deterministic, prompt-cache-stable preloaded skills for multi-bar runs."""
-    ordered_skills = sorted({str(s).strip() for s in skill_names if str(s).strip()})
+    """Render deterministic, prompt-cache-stable preloaded skills for multi-bar runs.
+
+    Explicitly required skills (`required_skill_names`, e.g. `preload_skills`) must fit
+    completely within `max_chars` or raise `ValueError` rather than silently truncating
+    instructions while telling the model not to reload the skill. Optional sticky skills
+    and resources are included only when they fit completely within the remaining budget.
+    """
+    ordered_required = sorted({str(s).strip() for s in required_skill_names if str(s).strip()})
+    required_set = set(ordered_required)
+    ordered_optional = sorted({str(s).strip() for s in skill_names if str(s).strip()} - required_set)
     ordered_resources = sorted(
         {
             (str(sn).strip(), str(rp).strip().replace("\\", "/"))
@@ -400,14 +409,14 @@ def render_preloaded_skills_section(
             if str(sn).strip() and str(rp).strip()
         }
     )
-    if not ordered_skills and not ordered_resources:
+    if not ordered_required and not ordered_optional and not ordered_resources:
         return ""
 
     blocks: list[str] = []
     included_labels: list[str] = []
     used_chars = 0
 
-    for name in ordered_skills:
+    for name in ordered_required:
         body = load_skill_body(
             name,
             skill_dirs=skill_dirs,
@@ -417,10 +426,28 @@ def render_preloaded_skills_section(
         if not body:
             continue
         block = f"### Skill: {name}\n{body}"
-        if blocks and used_chars + len(block) > max_chars:
+        if used_chars + len(block) > max_chars:
+            raise ValueError(
+                f"preload_skills entry {name!r} cannot fit completely within the "
+                f"{max_chars:,}-character preload budget ({used_chars + len(block):,} chars). "
+                "Shorten the skill or omit it from preload_skills so it can be loaded on demand."
+            )
+        blocks.append(block)
+        included_labels.append(f"`{name}`")
+        used_chars += len(block)
+
+    for name in ordered_optional:
+        body = load_skill_body(
+            name,
+            skill_dirs=skill_dirs,
+            include_builtin=include_builtin,
+            allowed_builtin_names=allowed_builtin_names,
+        )
+        if not body:
             continue
-        if len(block) > max_chars:
-            block = block[:max_chars].rstrip() + "\n[truncated]"
+        block = f"### Skill: {name}\n{body}"
+        if used_chars + len(block) > max_chars:
+            continue
         blocks.append(block)
         included_labels.append(f"`{name}`")
         used_chars += len(block)
@@ -439,10 +466,8 @@ def render_preloaded_skills_section(
         if not body:
             continue
         block = f"### Skill Resource: {skill_name}/{norm_rel}\n{body}"
-        if blocks and used_chars + len(block) > max_chars:
+        if used_chars + len(block) > max_chars:
             continue
-        if len(block) > max_chars:
-            block = block[:max_chars].rstrip() + "\n[truncated]"
         blocks.append(block)
         included_labels.append(f"`{skill_name}/{norm_rel}`")
         used_chars += len(block)

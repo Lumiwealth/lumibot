@@ -7580,7 +7580,11 @@ def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[st
     if mult_val and mult_val > 0:
         resolved_mult = int(mult_val) if float(mult_val).is_integer() else mult_val
         cur_mult = getattr(asset, "multiplier", None)
-        if cur_mult in (None, 0, 1) or getattr(asset, "_lumibot_auto_synced_multiplier", None) == cur_mult:
+        explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and cur_mult == 1
+        if (
+            (cur_mult in (None, 0, 1) and not explicit_one)
+            or getattr(asset, "_lumibot_auto_synced_multiplier", None) == cur_mult
+        ):
             try:
                 asset.multiplier = resolved_mult  # type: ignore[assignment]
                 setattr(asset, "_lumibot_auto_synced_multiplier", resolved_mult)

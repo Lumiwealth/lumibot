@@ -101,7 +101,15 @@ class PandasData(DataSourceBacktesting):
 
     @classmethod
     def _has_explicit_futures_multiplier(cls, asset) -> bool:
-        val = cls._valid_futures_multiplier(getattr(asset, "multiplier", None))
+        raw_mult = getattr(asset, "multiplier", None)
+        if getattr(asset, "_explicit_multiplier", False):
+            if raw_mult is not None and not isinstance(raw_mult, bool):
+                try:
+                    if float(raw_mult) > 0:
+                        return getattr(asset, "_lumibot_auto_synced_multiplier", None) != raw_mult
+                except (TypeError, ValueError):
+                    pass
+        val = cls._valid_futures_multiplier(raw_mult)
         if val is None:
             return False
         return getattr(asset, "_lumibot_auto_synced_multiplier", None) != val
@@ -290,13 +298,20 @@ class PandasData(DataSourceBacktesting):
             asset.symbol,
             asset_type=asset.asset_type,
             expiration=getattr(asset, "expiration", None),
-            multiplier=auth_mult if auth_mult is not None else 1,
+            multiplier=auth_mult,
             leverage=getattr(asset, "leverage", 1),
             auto_expiry=getattr(asset, "auto_expiry", None),
         )
+        try:
+            setattr(storage_asset, "_explicit_multiplier", False)
+            if auth_mult is not None:
+                setattr(storage_asset, "_lumibot_auto_synced_multiplier", auth_mult)
+        except Exception:
+            pass
         if auth_tick is not None:
             try:
                 setattr(storage_asset, "min_tick", auth_tick)
+                setattr(storage_asset, "_lumibot_auto_synced_min_tick", auth_tick)
             except Exception:
                 pass
         return storage_asset

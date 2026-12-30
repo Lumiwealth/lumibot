@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -426,13 +427,33 @@ def test_sticky_skills_replay_cache_hit_and_char_budget_cap(tmp_path, monkeypatc
     assert "PRELOADED SKILLS" in rt2.requests[0].system_prompt
     assert "# Stock Trading" in rt2.requests[0].system_prompt
 
-    # Verify char budget cap truncates/bounds cleanly
+    # Verify char budget cap never truncates a pinned skill (skips skills that do not fit completely)
+    assert (
+        render_preloaded_skills_section(
+            skill_names=("stock-trading", "indicators-and-signals"),
+            max_chars=500,
+        )
+        == ""
+    )
+    from lumibot.components.agents.skills import load_skill_body
+
+    ind_body = load_skill_body("indicators-and-signals") or ""
+    stk_body = load_skill_body("stock-trading") or ""
+    smaller_name, smaller_body = (
+        ("indicators-and-signals", ind_body)
+        if len(ind_body) <= len(stk_body)
+        else ("stock-trading", stk_body)
+    )
+    larger_name = "stock-trading" if smaller_name == "indicators-and-signals" else "indicators-and-signals"
+    one_skill_budget = len(f"### Skill: {smaller_name}\n{smaller_body}") + 10
     capped = render_preloaded_skills_section(
         skill_names=("stock-trading", "indicators-and-signals"),
-        max_chars=500,
+        max_chars=one_skill_budget,
     )
     assert "PRELOADED SKILLS" in capped
-    assert len(capped) < 900
+    assert f"`{smaller_name}`" in capped
+    assert f"`{larger_name}`" not in capped
+    assert "[truncated]" not in capped
 
 
 def test_sticky_skills_reject_unconfirmed_calls_and_symlink_skill_md(tmp_path, monkeypatch):
@@ -776,7 +797,15 @@ def test_whole_series_supertrend_bbands_kama_never_leak_future_zero_range_bars()
 
     assert _run_bb_kama(df_varied) == _run_bb_kama(df_flat_future)
 
-    # KAMA length=5 with 20 completed bars (< default slow=30) must return None regardless of forming bar
+    # KAMA length=5 with 20 completed bars (< default slow=30) must return missing (None/NaN) regardless of forming bar
+    def _is_missing_scalar(v) -> bool:
+        if v is None:
+            return True
+        try:
+            return math.isnan(float(v))
+        except (TypeError, ValueError):
+            return False
+
     idx40 = pd.date_range("2025-01-01 00:00:00+00:00", periods=40, freq="1D")
     closes_k = [1.0 + 0.001 * i for i in range(40)]
     df_k1 = pd.DataFrame(
@@ -790,9 +819,9 @@ def test_whole_series_supertrend_bbands_kama_never_leak_future_zero_range_bars()
         dk.repair_times_and_fill(idx40)
         sk = _DummyStrategy(is_backtesting=True, now=idx40[19].to_pydatetime())
         sk.broker = SimpleNamespace(data_source=SimpleNamespace(_data_store={(asset, usd): dk}), market="NYSE")
-        assert sk.indicators.kama(asset, timestep="day", length=5) is None
+        assert _is_missing_scalar(sk.indicators.kama(asset, timestep="day", length=5))
         tail_k = sk.indicators.calculate_tail(asset, "kama", tail=2, timestep="day", parameters={"length": 5})
-        assert tail_k[-1]["value"] is None
+        assert _is_missing_scalar(tail_k[-1]["value"])
 
     # BBands with fillna=0 must never enter whole-series path or leak forming close
     df_bb1 = df_varied.copy()
@@ -977,7 +1006,10 @@ def test_indicator_cache_and_store_isolate_asset_identities_and_quote_currencies
     pd_btc_rev._find_asset_in_data_store_cache.clear()
     assert pd_btc_rev.find_asset_in_data_store(btc, quote=usd, timestep="minute") == (btc, usd_crypto)
 
-    # KAMA length=5, fast=1, drift=2.0 after 80 completed bars must never leak forming bar close
+    # KAMA after 80 completed bars must never leak forming bar close and must match independent
+    # prefix reference across pandas-ta-classic>=0.6.52 (including 0.9.0+).
+    import pandas_ta_classic as pta
+
     idx85 = pd.date_range("2025-01-01 00:00:00+00:00", periods=85, freq="1D")
     closes85 = [100.0 + 0.2 * i for i in range(85)]
     df_kd1 = pd.DataFrame(
@@ -987,14 +1019,35 @@ def test_indicator_cache_and_store_isolate_asset_identities_and_quote_currencies
     df_kd2 = df_kd1.copy()
     df_kd2.iloc[80, df_kd2.columns.get_loc("close")] = df_kd2.iloc[79, df_kd2.columns.get_loc("close")]
     a_kd = Asset("KAMA", asset_type=Asset.AssetType.STOCK)
-    vals_kd = []
+
+    # 1. Verified-finite parity & causality check across all supported pandas-ta-classic versions
+    ref_finite_series = pta.kama(df_kd1.iloc[:80]["close"], length=5, fast=2, slow=30)
+    ref_finite = float(ref_finite_series.iloc[-1])
+    assert math.isfinite(ref_finite)
+    vals_finite = []
     for f_kd in (df_kd1, df_kd2):
         d_kd = Data(a_kd, f_kd, timestep="day", quote=usd)
         d_kd.repair_times_and_fill(idx85)
         s_kd = _DummyStrategy(is_backtesting=True, now=idx85[79].to_pydatetime())
         s_kd.broker = SimpleNamespace(data_source=SimpleNamespace(_data_store={(a_kd, usd): d_kd}), market="NYSE")
-        vals_kd.append(float(s_kd.indicators.kama(a_kd, timestep="day", length=5, fast=1, drift=2.0)))
-    assert vals_kd[0] == vals_kd[1]
+        vals_finite.append(float(s_kd.indicators.kama(a_kd, timestep="day", length=5, fast=2, slow=30)))
+    assert vals_finite[0] == pytest.approx(ref_finite)
+    assert vals_finite[1] == pytest.approx(ref_finite)
+
+    # 2. Edge-parameter check (fast=1, drift=2.0): match independent prefix reference (finite on 0.6.52, missing on 0.9.0)
+    ref_edge_series = pta.kama(df_kd1.iloc[:80]["close"], length=5, fast=1, drift=2.0)
+    ref_edge_raw = ref_edge_series.iloc[-1] if ref_edge_series is not None and len(ref_edge_series) else None
+    ref_edge_missing = ref_edge_raw is None or (isinstance(ref_edge_raw, float) and math.isnan(ref_edge_raw)) or pd.isna(ref_edge_raw)
+    for f_kd in (df_kd1, df_kd2):
+        d_kd = Data(a_kd, f_kd, timestep="day", quote=usd)
+        d_kd.repair_times_and_fill(idx85)
+        s_kd = _DummyStrategy(is_backtesting=True, now=idx85[79].to_pydatetime())
+        s_kd.broker = SimpleNamespace(data_source=SimpleNamespace(_data_store={(a_kd, usd): d_kd}), market="NYSE")
+        got = s_kd.indicators.kama(a_kd, timestep="day", length=5, fast=1, drift=2.0)
+        if ref_edge_missing:
+            assert got is None or (isinstance(got, float) and math.isnan(got))
+        else:
+            assert float(got) == pytest.approx(float(ref_edge_raw))
 
     # IBKR native cadence (5minute vs 1minute) and exchange (ARCA vs NYSE vs AUTO) isolation regardless of insertion order
     idx_m = pd.date_range("2026-01-02 14:30:00+00:00", periods=10, freq="1min")
@@ -2119,3 +2172,75 @@ def test_indicator_cache_and_store_isolate_asset_identities_and_quote_currencies
         s_ema.broker = SimpleNamespace(data_source=SimpleNamespace(_data_store=dict(entries)), market="NYSE")
         assert s_ema.indicators.ema(a_ema, timestep="minute", length=10) == pytest.approx(100.0)
         assert s_ema.indicators.ema(a_ema, timestep="5minute", length=10) > 110.0
+
+
+def test_preload_skills_never_truncates_and_rejects_oversized_explicit_preload(tmp_path):
+    """Explicit preload_skills exceeding MAX_STICKY_SKILL_CHARS must raise ValueError; oversized sticky resources are skipped."""
+    from lumibot.components.agents.skills import MAX_STICKY_SKILL_CHARS, render_preloaded_skills_section
+
+    huge_dir = tmp_path / "huge-skill"
+    huge_dir.mkdir(parents=True)
+    final_rule = "FINAL_CRITICAL_RULE_MUST_NOT_BE_DROPPED"
+    (huge_dir / "SKILL.md").write_text(
+        "---\nname: huge-skill\ndescription: Oversized custom skill\n---\n\n"
+        + ("A" * (MAX_STICKY_SKILL_CHARS + 500))
+        + "\n"
+        + final_rule,
+        encoding="utf-8",
+    )
+    refs_dir = huge_dir / "references"
+    refs_dir.mkdir()
+    (refs_dir / "big.md").write_text("B" * (MAX_STICKY_SKILL_CHARS + 500), encoding="utf-8")
+
+    small_dir = tmp_path / "small-skill"
+    small_dir.mkdir(parents=True)
+    (small_dir / "SKILL.md").write_text(
+        "---\nname: small-skill\ndescription: Compact skill\n---\n\nFollow compact rule.",
+        encoding="utf-8",
+    )
+
+    strat = _DummyStrategy(is_backtesting=True)
+    mgr = AgentManager(strat)
+    with pytest.raises(ValueError, match="preload budget"):
+        mgr.create(
+            name="oversized_preload_agent",
+            system_prompt="Trade safely.",
+            skill_dirs=[huge_dir, small_dir],
+            preload_skills=["huge-skill"],
+        )
+
+    # Optional sticky skill/resource that exceeds budget must be skipped completely (never truncated + marked already loaded)
+    rendered = render_preloaded_skills_section(
+        skill_names=["huge-skill", "small-skill"],
+        skill_resources=[("huge-skill", "references/big.md")],
+        skill_dirs=[huge_dir, small_dir],
+        include_builtin=False,
+    )
+    assert "`small-skill`" in rendered
+    assert "`huge-skill`" not in rendered
+    assert "references/big.md" not in rendered
+    assert "[truncated]" not in rendered
+
+
+def test_backtest_store_cache_token_survives_concurrent_store_mutation():
+    """Snapshotting _data_store values must survive a concurrent RuntimeError during iteration."""
+    class _FlakyValuesDict(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._calls = 0
+
+        def values(self):
+            self._calls += 1
+            if self._calls == 1:
+                def _boom():
+                    raise RuntimeError("dictionary changed size during iteration")
+                    yield  # pragma: no cover
+                return _boom()
+            return super().values()
+
+    strat = _DummyStrategy(is_backtesting=True)
+    flaky_store = _FlakyValuesDict({("SPY", "USD"): SimpleNamespace(df=pd.DataFrame({"close": [100.0]}))})
+    strat.broker = SimpleNamespace(data_source=SimpleNamespace(_data_store=flaky_store, _data_store_revision=1))
+    tok = AgentManager(strat)._backtest_store_cache_token()
+    assert not tok.startswith("uncached:")
+    assert flaky_store._calls == 2

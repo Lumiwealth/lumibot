@@ -921,6 +921,14 @@ LumiBot has two separate cache layers:
 
 The agent runtime keeps the large, stable instructions and tool definitions at the beginning of the request and moves dynamic fields such as current datetime, runtime mode, positions, orders, memory, task prompt, and user context into later request sections. This improves provider prefix-cache hit rates without changing strategy behavior.
 
+To trim per-bar tokens and LLM round trips further on repeated runs, ``self.agents.create(...)`` also supports:
+
+- ``include_tool_groups`` (mutually exclusive with ``exclude_tool_groups``; passing both raises ``ValueError``): allowlist of optional built-in tool groups (``attention``, ``browser``, ``docs``, ``duckdb``, ``fundamentals``, ``indicators``, ``macro``, ``memory``, ``news``, ``notifications``, ``options``, ``prediction``, ``web``) while keeping core account, market, and trading tools.
+- ``sticky_skills`` (default ``True``): remembers confirmed built-in or ``skill_dirs`` skills and reference files loaded on earlier bars (up to ``4`` skills, ``4`` resources, and ``24,000`` total characters, never truncating a pinned entry) and pins them into the static prefix on Run 2+, keeping Run 1 unchanged. Set ``sticky_skills=False`` to disable.
+- ``preload_skills`` (default ``None``): pins specific known skills into the static prefix from Run 1 onward (raises ``ValueError`` for unknown skills or if the preloaded bodies exceed the ``24,000``-character budget).
+
+See :doc:`agents_builtin_tools` for full tool-group scoping and skill-preloading details.
+
 Provider-specific routing:
 
 - OpenAI models receive a stable ``prompt_cache_key`` plus ``prompt_cache_retention="24h"`` through LiteLLM.

@@ -240,6 +240,7 @@ class Asset:
             )
             if isinstance(multiplier, float) and (not math.isfinite(multiplier) or multiplier <= 0):
                 raise ValueError(message)
+        self._explicit_multiplier = multiplier is not None
         self.multiplier = multiplier if multiplier is not None else (
             100 if asset_type == self.AssetType.OPTION else 1
         )

@@ -932,3 +932,51 @@ def test_load_data_reload_clears_stale_futures_multiplier_for_new_orders():
     assert ord_r26.asset.multiplier == 5
     assert pos_r26.asset.multiplier == 5
     assert 10.0 * ord_r26.asset.multiplier == pytest.approx(50.0)
+
+
+def test_explicit_multiplier_one_is_preserved_across_cache_hits_and_sync():
+    """Explicit Asset(..., multiplier=1) must stay 1x while omitted multiplier still syncs to cached 5x."""
+    from lumibot.strategies.strategy import Strategy
+
+    idx = pd.date_range("2026-06-01 14:30:00+00:00", periods=3, freq="1min")
+    df_bars = pd.DataFrame(
+        {"open": [5500.0] * 3, "high": [5501.0] * 3, "low": [5499.0] * 3, "close": [5500.5] * 3, "volume": [10.0] * 3},
+        index=idx,
+    )
+    quote = Asset("USD", asset_type=Asset.AssetType.FOREX)
+    mes_5 = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=5)
+    ds = PandasData(
+        datetime_start=idx[0].to_pydatetime(),
+        datetime_end=idx[-1].to_pydatetime(),
+        pandas_data={(mes_5, quote): Data(mes_5, df_bars.copy(), timestep="minute", quote=quote)},
+    )
+    ds.load_data()
+    ds._datetime = idx[0].to_pydatetime()
+
+    explicit_one = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=1)
+    assert explicit_one._explicit_multiplier is True
+    assert explicit_one.multiplier == 1
+
+    omitted = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    assert omitted._explicit_multiplier is False
+    assert omitted.multiplier == 1
+
+    ds._sync_futures_contract_metadata(explicit_one)
+    ds._sync_futures_contract_metadata(omitted)
+    assert explicit_one.multiplier == 1
+    assert omitted.multiplier == 5
+
+    # Strategy._last_price_request_cache hit branch must preserve explicit multiplier=1 while syncing omitted defaults
+    strat = Strategy.__new__(Strategy)
+    strat.broker = SimpleNamespace(IS_BACKTESTING_BROKER=True, data_source=ds, quote_assets=set())
+    strat.quote_asset = quote
+    strat._last_price_request_cache_dt = idx[0].to_pydatetime()
+    strat._last_price_request_cache = {(explicit_one, quote, None): 5500.5}
+    strat.get_datetime = lambda: idx[0].to_pydatetime()
+
+    explicit_one_2 = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=1)
+    omitted_2 = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE)
+    assert strat.get_last_price(explicit_one_2, quote=quote) == pytest.approx(5500.5)
+    assert explicit_one_2.multiplier == 1
+    assert strat.get_last_price(omitted_2, quote=quote) == pytest.approx(5500.5)
+    assert omitted_2.multiplier == 5

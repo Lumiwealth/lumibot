@@ -92,9 +92,14 @@ normalizes its native nanosecond, microsecond, or millisecond index before the
 shared state calculation used by history, last-price, and quote reads. A bar
 becomes visible when its full interval has elapsed, including across session
 gaps; a forming bar's close must not become its current price.
-Cadence inference excludes overnight date boundaries; sparse samples with no
-intraday spacing use the nominal minute or hour interval. Regression
-coverage exercises each Polars resolution alongside the pandas path in
+Explicit native cadence metadata (`_native_timestep_quantity` and
+`_native_timestep_unit`) takes precedence over inferred spacing and the nominal
+timestep, even on sparse samples with no intraday spacing (for example, sparse
+native five-minute bars stored under `timestep="minute"` use a five-minute
+interval). When native cadence metadata is absent, cadence inference excludes
+overnight date boundaries and falls back to the nominal minute or hour interval
+when no intraday spacing is available. Regression coverage exercises each
+Polars resolution alongside the pandas path in
 `tests/test_data_get_bars_day_includes_latest_completed_bar.py`.
 
 Corporate actions are timestamped events. When `Data` or `DataPolars` aligns

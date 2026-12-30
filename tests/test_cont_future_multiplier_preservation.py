@@ -1040,7 +1040,7 @@ def test_ibkr_roll_wrapper_refreshes_auto_synced_metadata_and_preserves_explicit
     setattr(reused, "min_tick", 0.5)
     setattr(reused, "_lumibot_auto_synced_min_tick", 0.5)
     out_reused = ibkr_helper.get_price_data(
-        asset=reused, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt
+        asset=reused, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt, exchange="CME"
     )
     assert out_reused is not None and not out_reused.empty
     assert reused.multiplier == 5
@@ -1051,7 +1051,7 @@ def test_ibkr_roll_wrapper_refreshes_auto_synced_metadata_and_preserves_explicit
     # 2. Explicit multiplier=1 wrapper keeps multiplier=1 while still syncing missing min_tick
     explicit_one = Asset("MES", asset_type=Asset.AssetType.CONT_FUTURE, multiplier=1)
     out_one = ibkr_helper.get_price_data(
-        asset=explicit_one, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt
+        asset=explicit_one, quote=None, timestep="minute", start_dt=start_dt, end_dt=end_dt, exchange="CME"
     )
     assert out_one is not None and not out_one.empty
     assert explicit_one.multiplier == 1

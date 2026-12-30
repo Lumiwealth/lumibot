@@ -8,7 +8,7 @@
 
 LumiBot 是一个免费、开源的 Python 交易机器人框架。你可以编写 Python 交易规则，让 AI 智能体做决策，或结合两者。框架支持历史回测、决策与交易记录，以及模拟盘或实盘券商连接。
 
-**免费每周竞赛（赢取 $50）：** [免费参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**免费每周竞赛（赢取 $50）：** [免费参加](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **完整文档：** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **托管云平台：** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP：** [面向 AI 编程助手的 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 > **强烈推荐：连接免费 [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)。** 为 Claude、Codex、Antigravity、Cursor、VS Code 或 ChatGPT 提供 LumiBot 策略开发技能、免费新闻、宏观经济与 SEC 财报数据、带图表的云端回测、7×24 小时定时云端部署、社区与策略市场，以及一键券商连接。同时为 LumiBot 内置 AI 智能体提供实时研究工具（`lumibot connect botspot`）。[了解连接原因](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
@@ -50,9 +50,9 @@ AI 示例需要模型凭据；模型调用可能收费。模拟盘或实盘交�
 > | :--- | :--- | :--- | :--- |
 > | 每周收益排行榜对决 Rob Grzesik | 自有券商或免费模拟账户 | 击败 Rob 的第 1 名赢 **$50**（无人击败时增加 $50） | **$0**（免费，无需信用卡） |
 >
-> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+> **[免费参加竞赛 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_card_cta)**
 >
-> *无需购买。仅限年满 18+ 岁的合资格参与者，法律禁止地区无效。由 Lumiwealth, Inc. 赞助。官方规则、服务条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms)。*
+> *无需购买。仅限年满 18+ 岁的合资格参与者，法律禁止地区无效。由 Lumiwealth, Inc. 赞助。官方规则、服务条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_terms)。*
 
 ## 连接你的 AI 助手并为智能体赋予超能力
 
@@ -80,4 +80,4 @@ lumibot connect botspot
 
 [策略示例](https://lumibot.lumiwealth.com/examples.html) · [AI 示例](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [券商](https://lumibot.lumiwealth.com/brokers.all.html) · [基本面数据](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 托管](https://lumibot.lumiwealth.com/deployment.html)
 
-本开源软件依据 GNU GPL v3 协议按“现状”（AS IS）提供，无任何担保，仅供教育与软件工具使用，不构成投资建议。Lumiwealth, Inc. 并非注册投资顾问、券商交易商或商品交易顾问。交易存在重大亏损风险；回测与历史结果属假设性表现（17 CFR 4.41），不保证未来收益。完整条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms)。
+本开源软件依据 GNU GPL v3 协议按“现状”（AS IS）提供，无任何担保，仅供教育与软件工具使用，不构成投资建议。Lumiwealth, Inc. 并非注册投资顾问、券商交易商或商品交易顾问。交易存在重大亏损风险；回测与历史结果属假设性表现（17 CFR 4.41），不保证未来收益。完整条款与风险披露：[https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=readme_disclaimer_terms)。

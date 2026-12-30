@@ -8,7 +8,7 @@
 
 LumiBot은 트레이딩 봇을 만드는 무료 오픈소스 Python 프레임워크입니다. Python 규칙, AI 에이전트의 판단 또는 둘을 결합해 전략을 만들 수 있습니다. 과거 데이터로 테스트하고 판단과 거래를 확인한 뒤 모의 또는 실거래 브로커에 연결합니다.
 
-**매주 무료 대회 ($50 상금):** [무료 참가](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **전체 문서:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **관리형 클라우드:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [AI 코딩 에이전트용 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**매주 무료 대회 ($50 상금):** [무료 참가](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **전체 문서:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **관리형 클라우드:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [AI 코딩 에이전트용 BotSpot](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 > **강력 추천: 무료 [BotSpot MCP](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free)를 연결하세요.** Claude, Codex, Antigravity, Cursor, VS Code 또는 ChatGPT에 LumiBot 전략 구축 스킬, 무료 뉴스·경제·SEC 공시 데이터, 차트 포함 클라우드 백테스트, 24/7 예약 클라우드 배포, 커뮤니티 및 마켓플레이스, 원클릭 브로커 연동을 제공합니다. LumiBot 자체 AI 에이전트에도 실시간 리서치 도구를 연결합니다(`lumibot connect botspot`). [연결 이유 보기](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
@@ -50,9 +50,9 @@ AI 예제에는 모델 인증 정보가 필요하며 호출 비용이 발생할 
 > | :--- | :--- | :--- | :--- |
 > | Rob Grzesik과의 주간 수익률 리더보드 | 본인 브로커 또는 무료 모의 계좌 | Rob을 이긴 1위에게 **$50** (승자 없으면 +$50 증액) | **$0** (무료, 카드 불필요) |
 >
-> **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+> **[무료 대회 참가하기 →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_card_cta)**
 >
-> *구매 불필요. 만 18+ 세 이상 적격 참가자 대상이며 금지 지역에서는 무효입니다. 주최: Lumiwealth, Inc. 공식 규칙, 이용약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms).*
+> *구매 불필요. 만 18+ 세 이상 적격 참가자 대상이며 금지 지역에서는 무효입니다. 주최: Lumiwealth, Inc. 공식 규칙, 이용약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_terms).*
 
 ## AI 어시스턴트 연결 및 에이전트 슈퍼파워
 
@@ -80,4 +80,4 @@ lumibot connect botspot
 
 [Python 예제](https://lumibot.lumiwealth.com/examples.html) · [AI 예제](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [브로커](https://lumibot.lumiwealth.com/brokers.all.html) · [펀더멘털 데이터](https://lumibot.lumiwealth.com/fundamentals.html) · [24/7 호스팅](https://lumibot.lumiwealth.com/deployment.html)
 
-본 오픈소스 소프트웨어는 GNU GPL v3 라이선스에 따라 있는 그대로(AS IS, 무보증) 제공되며 교육 및 소프트웨어 도구 목적 전용으로 투자 자문이 아닙니다. Lumiwealth, Inc.는 등록 투자자문사, 브로커-딜러 또는 상품거래자문사(CTA)가 아닙니다. 거래에는 상당한 손실 위험이 따르며 백테스트 및 과거 성과는 가상 결과(17 CFR 4.41)로서 미래 수익을 보장하지 않습니다. 전체 약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms).
+본 오픈소스 소프트웨어는 GNU GPL v3 라이선스에 따라 있는 그대로(AS IS, 무보증) 제공되며 교육 및 소프트웨어 도구 목적 전용으로 투자 자문이 아닙니다. Lumiwealth, Inc.는 등록 투자자문사, 브로커-딜러 또는 상품거래자문사(CTA)가 아닙니다. 거래에는 상당한 손실 위험이 따르며 백테스트 및 과거 성과는 가상 결과(17 CFR 4.41)로서 미래 수익을 보장하지 않습니다. 전체 약관 및 위험 고지: [https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=readme_disclaimer_terms).

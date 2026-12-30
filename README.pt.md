@@ -8,7 +8,7 @@
 
 O LumiBot é um framework Python gratuito e de código aberto para criar bots de trading. Escreva regras em Python, deixe os agentes de IA tomarem decisões ou combine os dois. Rode backtests históricos, examine decisões e operações e conecte uma corretora para operar em simulação ou com dinheiro real.
 
-**Competição semanal gratuita (Ganhe US$ 50):** [Participar grátis](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition) · **Documentação completa:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Nuvem gerenciada:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot para agentes de código](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
+**Competição semanal gratuita (Ganhe US$ 50):** [Participar grátis](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_top_competition) · **Documentação completa:** [lumibot.lumiwealth.com](https://lumibot.lumiwealth.com/?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_docs_link) · **Nuvem gerenciada:** [BotSpot.trade](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_text_link) · **MCP:** [BotSpot para agentes de código](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_link)
 
 > **Altamente recomendado: conecte o [BotSpot MCP gratuito](https://botspot.trade/agents?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_free).** Dê ao Claude, Codex, Antigravity, Cursor, VS Code ou ChatGPT habilidades para criar estratégias no LumiBot, notícias, dados econômicos e relatórios da SEC gratuitos, backtests na nuvem com gráficos, deploys agendados 24/7, comunidade, marketplace e conexão de corretora em 1 clique. Também equipa os agentes de IA do próprio LumiBot com ferramentas de pesquisa ao vivo (`lumibot connect botspot`). [Por que conectar](https://lumibot.lumiwealth.com/botspot_mcp.html?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why#why-botspot-mcp)
 
@@ -50,9 +50,9 @@ Os exemplos de IA exigem credenciais do modelo; as chamadas podem ter custo. Ope
 > | :--- | :--- | :--- | :--- |
 > | Ranking semanal contra Rob Grzesik | Sua corretora ou conta de prática gratuita | **US$ 50** para o #1 acima de Rob (+US$ 50 se ninguém vencer) | **US$ 0** (Grátis, sem cartão) |
 >
-> **[Entrar grátis na competição →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition)**
+> **[Entrar grátis na competição →](https://botspot.trade/challenges?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_card_cta)**
 >
-> *Nenhuma compra necessária. Aberto a participantes elegíveis com 18+ anos. Nulo onde proibido. Patrocinado por Lumiwealth, Inc. Regras Oficiais, Termos de Serviço e Divulgações de Risco: [https://botspot.trade/terms](https://botspot.trade/terms).*
+> *Nenhuma compra necessária. Aberto a participantes elegíveis com 18+ anos. Nulo onde proibido. Patrocinado por Lumiwealth, Inc. Regras Oficiais, Termos de Serviço e Divulgações de Risco: [https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=weekly_competition&utm_content=readme_competition_terms).*
 
 ## Conecte seu assistente de IA e dê superpoderes aos seus agentes
 
@@ -80,4 +80,4 @@ lumibot connect botspot
 
 [Exemplos Python](https://lumibot.lumiwealth.com/examples.html) · [Exemplos de IA](https://lumibot.lumiwealth.com/agents_examples.html) · [Strategy API](https://lumibot.lumiwealth.com/strategy_api_overview.html) · [Corretoras](https://lumibot.lumiwealth.com/brokers.all.html) · [Dados fundamentalistas](https://lumibot.lumiwealth.com/fundamentals.html) · [Hospedagem 24/7](https://lumibot.lumiwealth.com/deployment.html)
 
-Software de código aberto licenciado sob GNU GPL v3 (no estado em que se encontra, sem garantias), destinado apenas a fins educacionais e ferramentas de software, não constituindo recomendação de investimento. A Lumiwealth, Inc. não é consultora de investimentos registrada, corretora nem consultora de negociação de commodities. Operar envolve risco substancial de perda; backtests e resultados históricos são hipotéticos (17 CFR 4.41) e não garantem desempenho futuro. Termos e riscos: [https://botspot.trade/terms](https://botspot.trade/terms).
+Software de código aberto licenciado sob GNU GPL v3 (no estado em que se encontra, sem garantias), destinado apenas a fins educacionais e ferramentas de software, não constituindo recomendação de investimento. A Lumiwealth, Inc. não é consultora de investimentos registrada, corretora nem consultora de negociação de commodities. Operar envolve risco substancial de perda; backtests e resultados históricos são hipotéticos (17 CFR 4.41) e não garantem desempenho futuro. Termos e riscos: [https://botspot.trade/terms](https://botspot.trade/terms?utm_source=github&utm_medium=readme&utm_campaign=lumibot_ai_trading&utm_content=readme_disclaimer_terms).

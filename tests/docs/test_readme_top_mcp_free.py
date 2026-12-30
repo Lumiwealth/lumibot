@@ -15,6 +15,17 @@ MCP_WHY_URL = (
     "?utm_source=github&utm_medium=readme&utm_campaign=lumibot&utm_content=top_mcp_why"
     "#why-botspot-mcp"
 )
+EXPECTED_LOCALIZED_UTM_CONTENTS = {
+    "readme_top_competition",
+    "top_text_link",
+    "top_mcp_link",
+    "top_mcp_free",
+    "readme_competition_card_cta",
+    "readme_competition_terms",
+    "readme_mcp_card_cta",
+    "readme_hosting",
+    "readme_disclaimer_terms",
+}
 
 
 def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata():
@@ -49,21 +60,29 @@ def test_readme_restores_top_mcp_free_callout_above_fold_and_preserves_thetadata
     assert "BotSpot10" in provider_bullets[0]
 
     # All 8 localized READMEs expose top_mcp_free once above their first heading
-    # and keep every tagged botspot.trade link's utm_content distinct across placements.
+    # and require complete, distinct UTM parameters on every botspot.trade link.
     for lang in LOCALIZED_LANGS:
         localized = (ROOT / f"README.{lang}.md").read_text(encoding="utf-8")
         localized_top = localized.split("\n## ", 1)[0]
         assert MCP_FREE_URL in localized_top, f"README.{lang}.md missing top_mcp_free above first heading"
         assert MCP_WHY_URL in localized_top, f"README.{lang}.md missing top_mcp_why link above first heading"
         assert localized.count("utm_content=top_mcp_free") == 1, f"README.{lang}.md reuses top_mcp_free"
-        assert "utm_content=readme_mcp_card_cta" in localized, f"README.{lang}.md missing lower readme_mcp_card_cta"
         loc_line = next(line for line in localized_top.splitlines() if "utm_content=top_mcp_free" in line)
         assert "\u2014" not in loc_line and "\u2013" not in loc_line
-        tagged_contents = [
-            parse_qs(urlparse(url).query)["utm_content"][0]
-            for url in re.findall(r'https://botspot\.trade[^\s<>"\)]+', localized)
-            if parse_qs(urlparse(url).query).get("utm_content")
-        ]
-        assert len(tagged_contents) == len(set(tagged_contents)), (
-            f"Duplicate utm_content values in README.{lang}.md: {tagged_contents}"
+
+        hrefs = re.findall(r"\]\((https://botspot\.trade[^)]+)\)", localized)
+        assert hrefs, f"README.{lang}.md missing botspot.trade links"
+        seen = []
+        for url in hrefs:
+            qs = parse_qs(urlparse(url).query)
+            for key in ("utm_source", "utm_medium", "utm_campaign", "utm_content"):
+                assert qs.get(key) and qs[key][0], f"Missing {key} on {path_label(lang)} link: {url}"
+            seen.append(qs["utm_content"][0])
+        assert len(seen) == len(set(seen)), f"Duplicate utm_content values in README.{lang}.md: {seen}"
+        assert EXPECTED_LOCALIZED_UTM_CONTENTS.issubset(set(seen)), (
+            f"README.{lang}.md missing expected utm_content tags: {EXPECTED_LOCALIZED_UTM_CONTENTS - set(seen)}"
         )
+
+
+def path_label(lang: str) -> str:
+    return f"README.{lang}.md"

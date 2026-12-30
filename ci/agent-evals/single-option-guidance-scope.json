@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.148",
+  "package_version": "4.6.149",
   "cases": [],
-  "no_cases_reason": "4.6.148 Alpaca Prediction Markets release (Dec 29 2026): updates only Alpaca prediction_contract (event_contract) support in lumibot/brokers/alpaca.py and lumibot/data_sources/alpaca_data.py; zero single-option guidance, options ordering, skill, or approval logic changed. Verified deterministically across Alpaca, broker-contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.149 futures cache multiplier preservation and AI-agent multi-bar performance release (Dec 29 2026): zero single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across futures, broker, indicator, agent speed/contract, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

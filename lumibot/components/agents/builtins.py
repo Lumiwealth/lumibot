@@ -2,7 +2,8 @@ import hashlib
 import json
 import math
 import os
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from importlib import import_module
 from typing import Any, Literal
@@ -1604,95 +1605,275 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
         chunk_size = min(chunk_size, 150)
         max_workers = min(max_workers, 32)
 
-        bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
-        bar_timezones: list[str] = []
-        missing: list[str] = []
-        interval_mismatch: list[str] = []
-        data_errors: dict[str, str] = {}
-        batch_fn = getattr(strategy, "get_historical_prices_for_assets", None)
-        batch_result = None
-        if callable(batch_fn) and asset_type in {"stock", "us_equity", "index"}:
-            try:
-                batch_result = batch_fn(
-                    symbol_list,
-                    length,
-                    timestep=timestep,
-                    chunk_size=chunk_size,
-                    max_workers=max_workers,
-                    exchange=exchange,
-                    include_after_hours=include_after_hours,
-                )
-            except Exception:
-                batch_result = None
-
-        if isinstance(batch_result, dict):
-            keyed: dict[str, Any] = {}
-            for key, bars in batch_result.items():
-                keyed[_symbol_from_bars_key(key)] = bars
-            for symbol in symbol_list:
-                if _bars_coarser_than_requested(keyed.get(symbol), timestep):
-                    interval_mismatch.append(symbol)
-                    keyed[symbol] = None
-                try:
-                    records = validated_records(symbol, keyed.get(symbol))
-                except IncompleteResearchHistoryError as exc:
-                    records = []
-                    data_errors[symbol] = str(exc)
-                zone = _bars_timezone_name(keyed.get(symbol))
-                if records and zone:
-                    bar_timezones.append(zone)
-                if records:
-                    bars_by_symbol[symbol] = records
+        is_backtesting = bool(getattr(strategy, "is_backtesting", False))
+        bar_fetch_cache_enabled = (
+            is_backtesting
+            and manager is not None
+            and os.environ.get("LUMIBOT_AGENT_TOOL_CACHE", "1").strip().lower() not in {"0", "false", "no"}
+        )
+        bar_ts = (
+            strategy.get_datetime().isoformat()
+            if hasattr(strategy.get_datetime(), "isoformat")
+            else str(strategy.get_datetime())
+        )
+        def _build_fetch_cache_key() -> str:
+            broker = getattr(strategy, "broker", None)
+            data_source = getattr(broker, "data_source", None) if broker is not None else None
+            data_store = getattr(data_source, "_data_store", None) if data_source is not None else None
+            if isinstance(data_store, dict):
+                store_rev = getattr(data_source, "_data_store_revision", 0)
+                values_snapshot = None
+                for _ in range(5):
+                    try:
+                        values_snapshot = list(data_store.values())
+                        break
+                    except RuntimeError:
+                        continue
+                if values_snapshot is None:
+                    store_len = -1
+                    obj_sig = time.monotonic_ns()
                 else:
-                    bars_by_symbol[symbol] = []
-                    missing.append(symbol)
-        else:
-            def _fetch_one(sym: str) -> tuple[str, list[dict[str, Any]], str | None, bool, str | None]:
-                try:
-                    asset, quote = resolve_asset_and_quote(
-                        strategy,
-                        symbol=sym,
-                        asset_type=asset_type,
-                        quote_symbol=quote_symbol,
-                    )
-                    bars = strategy.get_historical_prices(
-                        asset,
-                        length=length,
-                        timestep=timestep,
-                        quote=quote,
-                        exchange=exchange,
-                        include_after_hours=include_after_hours,
-                    )
-                    mismatch = False
-                    if _bars_coarser_than_requested(bars, timestep):
-                        mismatch = True
-                        bars = None
-                    records = validated_records(sym, bars)
-                    zone = _bars_timezone_name(bars) if records else None
-                    return sym, records, zone, mismatch, None
-                except IncompleteResearchHistoryError as exc:
-                    return sym, [], None, False, str(exc)
-                except Exception:
-                    return sym, [], None, False, None
-
-            if len(symbol_list) > 1:
-                from .tool_executor import ParallelToolExecutor
-
-                fetched_rows = ParallelToolExecutor(max_workers=min(max_workers, 8)).map_readonly(
-                    _fetch_one, symbol_list
-                )
+                    store_len = len(values_snapshot)
+                    obj_sig = sum(
+                        (id(val) * 31 + id(getattr(val, "df", None)) * 7 + len(getattr(val, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                        for val in values_snapshot
+                        if val is not None
+                    ) & 0xFFFFFFFFFFFFFFFF
             else:
-                fetched_rows = [_fetch_one(sym) for sym in symbol_list]
-            for sym, records, zone, mismatch, err_msg in fetched_rows:
-                if mismatch:
-                    interval_mismatch.append(sym)
-                bars_by_symbol[sym] = records
-                if zone:
-                    bar_timezones.append(zone)
-                if not records:
-                    missing.append(sym)
-                if err_msg:
-                    data_errors[sym] = err_msg
+                store_len = 0
+                store_rev = 0
+                obj_sig = 0
+            from .asset_resolution import asset_identity_key
+
+            strat_quote = getattr(strategy, "quote_asset", None)
+            resolved_identities = []
+            for sym_item in symbol_list:
+                r_asset, r_quote = resolve_asset_and_quote(
+                    strategy,
+                    symbol=sym_item,
+                    asset_type=asset_type,
+                    quote_symbol=quote_symbol,
+                )
+                resolved_identities.append(
+                    [
+                        sym_item,
+                        repr(asset_identity_key(r_asset)),
+                        repr(asset_identity_key(r_quote)),
+                    ]
+                )
+            return json.dumps(
+                {
+                    "symbols": symbol_list,
+                    "resolved": resolved_identities,
+                    "store_state": [id(data_source), store_len, store_rev, obj_sig],
+                    "strategy_quote": repr(asset_identity_key(strat_quote)),
+                    "length": length,
+                    "timestep": timestep,
+                    "asset_type": asset_type,
+                    "quote_symbol": quote_symbol,
+                    "exchange": exchange,
+                    "include_after_hours": bool(include_after_hours),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+
+        fetch_cache_key = None
+        cached_fetch = None
+        if bar_fetch_cache_enabled:
+            fetch_cache_key = _build_fetch_cache_key()
+            cache_lock = getattr(manager, "_tool_cache_lock", None)
+            with (cache_lock if cache_lock is not None else nullcontext()):
+                if getattr(manager, "_bar_history_fetch_cache_ts", None) != bar_ts:
+                    manager._bar_history_fetch_cache_ts = bar_ts
+                    manager._bar_history_fetch_cache = {}
+                cached_fetch = getattr(manager, "_bar_history_fetch_cache", {}).get(fetch_cache_key)
+
+        if cached_fetch is not None:
+            bars_by_symbol = {
+                sym: [dict(row) for row in rows]
+                for sym, rows in cached_fetch["bars_by_symbol"].items()
+            }
+            bar_timezones = list(cached_fetch["bar_timezones"])
+            missing = list(cached_fetch["missing"])
+            interval_mismatch = list(cached_fetch["interval_mismatch"])
+            data_errors = dict(cached_fetch["data_errors"])
+        else:
+            bars_by_symbol = {}
+            bar_timezones = []
+            missing = []
+            interval_mismatch = []
+            data_errors = {}
+            had_fetch_exception = False
+            from .asset_resolution import asset_identity_key
+
+            resolved_pairs = [
+                resolve_asset_and_quote(
+                    strategy,
+                    symbol=sym_item,
+                    asset_type=asset_type,
+                    quote_symbol=quote_symbol,
+                )
+                for sym_item in symbol_list
+            ]
+            strat_quote_default = getattr(strategy, "quote_asset", None)
+            effective_batch_quotes = [
+                (r_quote if r_quote is not None else strat_quote_default)
+                for _, r_quote in resolved_pairs
+            ]
+            distinct_batch_quotes = {asset_identity_key(q) for q in effective_batch_quotes}
+            batch_fn = getattr(strategy, "get_historical_prices_for_assets", None)
+            batch_result = None
+            if (
+                callable(batch_fn)
+                and asset_type in {"stock", "us_equity", "index"}
+                and len(distinct_batch_quotes) <= 1
+            ):
+                batch_quote = effective_batch_quotes[0] if effective_batch_quotes else None
+                quote_is_special = batch_quote is not None and (
+                    getattr(batch_quote, "chain_id", None) is not None
+                    or bool(getattr(batch_quote, "token_address", None))
+                    or bool(getattr(batch_quote, "outcome", None))
+                )
+                use_bare_symbols = (
+                    asset_type in {"stock", "us_equity"}
+                    and quote_symbol is None
+                    and not quote_is_special
+                    and all(
+                        str(getattr(r_asset, "asset_type", "") or "").strip().lower() == "stock"
+                        and getattr(r_asset, "chain_id", None) is None
+                        and not getattr(r_asset, "token_address", None)
+                        and not getattr(r_asset, "outcome", None)
+                        for r_asset, _ in resolved_pairs
+                    )
+                )
+                batch_assets = symbol_list if use_bare_symbols else [r_asset for r_asset, _ in resolved_pairs]
+                batch_kwargs: dict[str, Any] = {
+                    "timestep": timestep,
+                    "chunk_size": chunk_size,
+                    "max_workers": max_workers,
+                    "exchange": exchange,
+                    "include_after_hours": include_after_hours,
+                }
+                if batch_quote is not None:
+                    batch_kwargs["quote"] = batch_quote
+                try:
+                    batch_result = batch_fn(batch_assets, length, **batch_kwargs)
+                except TypeError:
+                    if batch_quote is None:
+                        batch_kwargs.pop("quote", None)
+                        try:
+                            batch_result = batch_fn(batch_assets, length, **batch_kwargs)
+                        except Exception:
+                            batch_result = None
+                            had_fetch_exception = True
+                    else:
+                        batch_result = None
+                except Exception:
+                    batch_result = None
+                    had_fetch_exception = True
+
+            if isinstance(batch_result, dict):
+                keyed: dict[str, Any] = {}
+                for key, bars in batch_result.items():
+                    keyed[_symbol_from_bars_key(key)] = bars
+                for sym_item in symbol_list:
+                    if _bars_coarser_than_requested(keyed.get(sym_item), timestep):
+                        interval_mismatch.append(sym_item)
+                        keyed[sym_item] = None
+                    try:
+                        records = validated_records(sym_item, keyed.get(sym_item))
+                    except IncompleteResearchHistoryError as exc:
+                        records = []
+                        data_errors[sym_item] = str(exc)
+                    zone = _bars_timezone_name(keyed.get(sym_item))
+                    if records and zone:
+                        bar_timezones.append(zone)
+                    if records:
+                        bars_by_symbol[sym_item] = records
+                    else:
+                        bars_by_symbol[sym_item] = []
+                        missing.append(sym_item)
+            else:
+                def _fetch_one(sym: str) -> tuple[str, list[dict[str, Any]], str | None, bool, str | None, bool]:
+                    try:
+                        asset, quote = resolve_asset_and_quote(
+                            strategy,
+                            symbol=sym,
+                            asset_type=asset_type,
+                            quote_symbol=quote_symbol,
+                        )
+                        bars = strategy.get_historical_prices(
+                            asset,
+                            length=length,
+                            timestep=timestep,
+                            quote=quote,
+                            exchange=exchange,
+                            include_after_hours=include_after_hours,
+                        )
+                        mismatch = False
+                        if _bars_coarser_than_requested(bars, timestep):
+                            mismatch = True
+                            bars = None
+                        records = validated_records(sym, bars)
+                        zone = _bars_timezone_name(bars) if records else None
+                        return sym, records, zone, mismatch, None, False
+                    except IncompleteResearchHistoryError as exc:
+                        return sym, [], None, False, str(exc), True
+                    except Exception:
+                        return sym, [], None, False, None, True
+
+                if len(symbol_list) > 1:
+                    from .tool_executor import ParallelToolExecutor
+
+                    fetched_rows = ParallelToolExecutor(max_workers=min(max_workers, 8)).map_readonly(
+                        _fetch_one, symbol_list
+                    )
+                else:
+                    fetched_rows = [_fetch_one(sym) for sym in symbol_list]
+                for sym, records, zone, mismatch, err_msg, exc_flag in fetched_rows:
+                    if exc_flag:
+                        had_fetch_exception = True
+                    if mismatch:
+                        interval_mismatch.append(sym)
+                    bars_by_symbol[sym] = records
+                    if zone:
+                        bar_timezones.append(zone)
+                    if not records:
+                        missing.append(sym)
+                    if err_msg:
+                        data_errors[sym] = err_msg
+
+            all_complete = bool(symbol_list) and all(
+                len(bars_by_symbol.get(sym, ())) >= length for sym in symbol_list
+            )
+            if (
+                bar_fetch_cache_enabled
+                and fetch_cache_key is not None
+                and not data_errors
+                and not had_fetch_exception
+                and not missing
+                and not interval_mismatch
+                and all_complete
+            ):
+                post_fetch_cache_key = _build_fetch_cache_key()
+                cache_lock = getattr(manager, "_tool_cache_lock", None)
+                with (cache_lock if cache_lock is not None else nullcontext()):
+                    if getattr(manager, "_bar_history_fetch_cache_ts", None) == bar_ts:
+                        cache_map = getattr(manager, "_bar_history_fetch_cache", None)
+                        if isinstance(cache_map, dict):
+                            if len(cache_map) >= 128:
+                                cache_map.clear()
+                            cache_map[post_fetch_cache_key] = {
+                                "bars_by_symbol": {
+                                    sym: [dict(row) for row in rows]
+                                    for sym, rows in bars_by_symbol.items()
+                                },
+                                "bar_timezones": list(bar_timezones),
+                                "missing": list(missing),
+                                "interval_mismatch": list(interval_mismatch),
+                                "data_errors": dict(data_errors),
+                            }
 
         available = [symbol for symbol, records in bars_by_symbol.items() if records]
         interval_fields: dict[str, Any] = {
@@ -1761,9 +1942,9 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
     return BoundTool(
         name="market_historical_prices",
         description=(
-            "Batch OHLCV bars (up to 150 symbols; timestep='day'/'5minute'/etc.). "
+            "Batch OHLCV bars (<=150 symbols; timestep='day'/'5minute'). "
             "For an indicator value such as an SMA, EMA or RSI, call get_indicator or get_indicators. "
-            "Pass table_name to load into DuckDB (datetime, close, volume) and return a compact summary."
+            "Pass table_name to load DuckDB (datetime, close, volume)."
         ),
         function=historical_prices,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
@@ -2648,7 +2829,7 @@ def _bind_load_history(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_load_history_table",
-        description="Load one symbol's OHLCV bars (datetime, close) into DuckDB; use market_historical_prices for 2+ symbols.",
+        description="Load 1 symbol OHLCV (datetime, close) to DuckDB; use market_historical_prices for 2+.",
         function=load_history_table,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
     )
@@ -2662,7 +2843,7 @@ def _bind_duckdb_query(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="duckdb_query",
-        description="Read-only SQL on DuckDB tables (columns: datetime, close; limit 200) and calculator via SELECT/VALUES.",
+        description="Read-only DuckDB SQL (datetime, close; limit 200) or SELECT/VALUES calculator.",
         function=duckdb_query,
         metadata={"kind": "builtin"},
     )
@@ -3786,6 +3967,7 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
         parameters_json: str | None = None,
         start: str | None = None,
         end: str | None = None,
+        tail: int | None = None,
     ) -> dict[str, Any]:
         asset, quote = resolve_asset_and_quote(
             strategy,
@@ -3794,6 +3976,15 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
             quote_symbol=quote_symbol,
         )
         indicator_name = _require_non_empty_text("indicator", indicator)
+        if tail is not None and (isinstance(tail, bool) or not isinstance(tail, int) or not 1 <= tail <= 50):
+            return {
+                "ok": False,
+                "tool_error": True,
+                "error": {
+                    "type": "InvalidTail",
+                    "message": "tail must be an integer between 1 and 50.",
+                },
+            }
         indicator_kwargs: dict[str, Any] = {}
         if parameters_json:
             try:
@@ -3823,6 +4014,25 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
                 raise ValueError("Indicator window requires both start and end.")
             bounds = strategy.indicators.validate_window(start, end)
             window = {"start": bounds[0].isoformat(), "end": bounds[1].isoformat(), "inclusive": True}
+        tail_rows: list[dict[str, Any]] | None = None
+        if tail is not None:
+            raw_tail = strategy.indicators.calculate_tail(
+                asset,
+                indicator_name,
+                tail=tail,
+                timestep=timestep,
+                parameters=indicator_kwargs,
+                start=start,
+                end=end,
+                quote=quote,
+                exchange=exchange,
+            )
+            tail_rows = [
+                {"datetime": item["datetime"], "value": _jsonable(item["value"])}
+                for item in raw_tail
+            ]
+            value = tail_rows[-1]["value"] if tail_rows else None
+        elif window is not None:
             value = strategy.indicators.calculate_window(
                 asset,
                 indicator_name,
@@ -3842,7 +4052,7 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
                 quote=quote,
                 exchange=exchange,
             )
-        return {
+        payload = {
             "ok": True,
             "symbol": symbol.upper(),
             "asset_type": asset_type,
@@ -3857,10 +4067,13 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
             "no_lookahead": True,
             "window": window,
         }
+        if tail_rows is not None:
+            payload["tail"] = tail_rows
+        return payload
 
     return BoundTool(
         name="get_indicator",
-        description="One point-in-time indicator (e.g. rsi/sma, parameters_json='{\"length\":14}').",
+        description="Indicator as-of now (parameters_json='{\"length\":14}', tail=1..50).",
         function=get_indicator,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},
@@ -3939,13 +4152,14 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
             "parameters",
             "start",
             "end",
+            "tail",
         }
         validated_items: list[tuple[dict[str, Any], str | None]] = []
         for item in requests:
             if not isinstance(item, dict) or set(item) - allowed_request_fields:
                 raise ValueError(
                     "Each request supports only id, symbol, asset_type, quote_symbol, exchange, "
-                    "indicator, timestep, parameters, start and end."
+                    "indicator, timestep, parameters, start, end and tail."
                 )
             raw_id = item.get("id")
             if raw_id is None:
@@ -3984,6 +4198,11 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
             raw_params = item.get("parameters")
             if raw_params is not None and not isinstance(raw_params, dict):
                 raise ValueError("Indicator parameters must be an object.")
+            raw_tail = item.get("tail")
+            if raw_tail is not None and (
+                isinstance(raw_tail, bool) or not isinstance(raw_tail, int) or not 1 <= raw_tail <= 50
+            ):
+                raise ValueError("Indicator tail must be an integer between 1 and 50.")
             if item.get("start") is not None or item.get("end") is not None:
                 if not all(
                     isinstance(item.get(field), str) and item[field].strip() and len(item[field]) <= 128
@@ -4020,6 +4239,7 @@ def _bind_get_indicators(strategy: Any, manager: Any) -> BoundTool:
                     parameters_json=json.dumps(item["parameters"] if item.get("parameters") is not None else {}),
                     start=item.get("start"),
                     end=item.get("end"),
+                    tail=item.get("tail"),
                 )
             except Exception as exc:
                 result = {"ok": False, "indicator": item["indicator"], "tool_error": True, "error": str(exc)}

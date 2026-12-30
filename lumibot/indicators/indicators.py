@@ -191,6 +191,12 @@ class Indicators:
         # Fast asset->Data index for _stored_backtest_series (avoids O(N) store scans).
         self._stored_data_index_key: Any = None
         self._stored_data_index: dict = {}
+        # Track verified full-history store objects and last fetch clock per store object
+        # (quote-independent, keyed by data_source/data_obj/asset/timestep) so failed/empty
+        # prefetches or cross-bar stale lazy frames never poison indicators or agent bar caches.
+        self._full_history_obj_sig: dict[tuple, tuple[int, int, int, Any, Any]] = {}
+        self._obj_fetch_now: dict[tuple, Any] = {}
+        self._last_unmatched_multi_quote: bool = False
 
     def __getattr__(self, name: str):
         if name.startswith("_"):
@@ -361,6 +367,8 @@ class Indicators:
             self._cache.clear()
             self._whole_series.clear()
             self._streams.clear()
+            self._full_history_obj_sig.clear()
+            self._obj_fetch_now.clear()
             return
         asset_key = self._asset_key(asset)
         for key in [k for k in self._cache if k[0] == asset_key]:
@@ -369,6 +377,10 @@ class Indicators:
             self._whole_series.pop(key, None)
         for key in [k for k in self._streams if k[0] == asset_key]:
             self._streams.pop(key, None)
+        for key in [k for k in self._full_history_obj_sig if k[2] == asset_key]:
+            self._full_history_obj_sig.pop(key, None)
+        for key in [k for k in self._obj_fetch_now if k[2] == asset_key]:
+            self._obj_fetch_now.pop(key, None)
 
     @property
     def cache_size(self) -> int:
@@ -447,7 +459,148 @@ class Indicators:
             exchange=exchange,
         )
 
-    def _dispatch(self, asset, timestep, name, kwargs, custom_fn, *, window=None, quote=None, exchange=None):
+    def calculate_tail(
+        self,
+        asset,
+        indicator,
+        *,
+        tail: int = 5,
+        timestep="day",
+        parameters=None,
+        start=None,
+        end=None,
+        quote=None,
+        exchange=None,
+    ) -> list[dict[str, Any]]:
+        """Return the last ``tail`` strictly causal indicator points at or before strategy time.
+
+        Every returned point at timestamp ``t_j`` is mathematically guaranteed to depend only on
+        bars ``<= t_j``: indicators proven prefix-stable (no non-default offset/drift/fill_method
+        and no window override) read rows ``[pos-tail+1 .. pos]`` from one causal prefix pass,
+        while all other indicators evaluate each tail point ``j`` strictly on ``df.iloc[:j + 1]``
+        so later candles can never alter earlier tail values.
+        """
+        if isinstance(tail, bool) or not isinstance(tail, int) or not 1 <= tail <= 50:
+            raise ValueError("Indicator tail must be an integer between 1 and 50.")
+        window = None
+        if start is not None or end is not None:
+            if start is None or end is None:
+                raise ValueError("Indicator window requires both start and end.")
+            window = self.validate_window(start, end)
+        if not isinstance(indicator, str) or indicator.startswith("_") or (
+            indicator != "fibonacci" and not callable(getattr(_get_ta_module(), indicator, None))
+        ):
+            raise ValueError("Unknown indicator.")
+        kwargs = dict(parameters or {})
+        self._validate_causal_parameters(kwargs)
+
+        # Single-pass fast path ONLY for tail == 1 or pure rolling SMA (proven exact finite window
+        # over close[j-length+1..j] with no dependency on later rows). Every other multi-bar tail
+        # (including supertrend, stoch, tos_stdevall, increasing, fibonacci, etc.) evaluates each
+        # tail point j strictly on visible_df.iloc[:j + 1] so later candles can NEVER alter earlier
+        # tail values.
+        is_exact_finite_sma = (
+            indicator == "sma"
+            and window is None
+            and not kwargs.get("offset")
+            and not kwargs.get("drift")
+            and not kwargs.get("fill_method")
+        )
+        if tail == 1 or is_exact_finite_sma:
+            series_or_df = self._dispatch(
+                asset,
+                timestep,
+                indicator,
+                kwargs,
+                None,
+                window=window,
+                quote=quote,
+                exchange=exchange,
+                return_series=True,
+                tail_bars=tail,
+            )
+            if series_or_df is None:
+                return []
+            now = self._strategy.get_datetime()
+            if isinstance(series_or_df, (pd.Series, pd.DataFrame)):
+                if series_or_df.empty:
+                    return []
+                pos = self._position_at(series_or_df.index, now)
+                if pos < 0:
+                    return []
+                start_idx = max(0, pos + 1 - tail)
+                sliced = series_or_df.iloc[start_idx : pos + 1]
+                rows: list[dict[str, Any]] = []
+                if isinstance(sliced, pd.DataFrame):
+                    for ts, row in sliced.iterrows():
+                        dt_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+                        rows.append({"datetime": dt_str, "value": IndicatorRow(row)})
+                else:
+                    for ts, val in sliced.items():
+                        dt_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+                        rows.append({"datetime": dt_str, "value": val})
+                return rows
+            dt_str = now.isoformat() if hasattr(now, "isoformat") else str(now)
+            return [{"datetime": dt_str, "value": series_or_df}]
+
+        # General strictly causal path: evaluate each tail step j strictly on bars <= t_j so
+        # whole-window / regression / stateful indicators (e.g. tos_stdevall, increasing, stoch,
+        # fibonacci) can never let a later candle alter an earlier tail entry.
+        now = self._strategy.get_datetime()
+        if now != self._bar_slice_cache_now:
+            self._bar_slice_cache_now = now
+            self._bar_slice_cache.clear()
+            self._store_df_cache.clear()
+            self._recorded_slice_keys.clear()
+        df = self._full_history(asset, timestep, quote=quote, exchange=exchange)
+        if df is None or df.empty:
+            self._record_consumed_input(asset, timestep, None, quote=quote)
+            return []
+        if not isinstance(df.index, pd.DatetimeIndex) or not df.index.is_monotonic_increasing or not df.index.is_unique:
+            raise ValueError("Indicator history requires a unique, increasing DatetimeIndex.")
+        if window is not None and df.index.tz is None:
+            raise ValueError("Indicator window history requires timezone-aware timestamps.")
+        end_pos = self._position_at(df.index, now) + 1
+        visible_df = df.iloc[:end_pos]
+        if window is not None:
+            visible_df = visible_df.loc[(visible_df.index >= window[0]) & (visible_df.index <= window[1])]
+        self._record_consumed_input(asset, timestep, visible_df, quote=quote)
+        if visible_df.empty:
+            return []
+
+        n = len(visible_df)
+        start_idx = max(0, n - tail)
+        rows = []
+        for idx_pos in range(start_idx, n):
+            prefix_df = visible_df.iloc[: idx_pos + 1]
+            ts = prefix_df.index[-1]
+            dt_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+            computed = self._compute(prefix_df, indicator, kwargs, None)
+            if computed is None:
+                val: Any = None
+            elif isinstance(computed, pd.DataFrame):
+                val = IndicatorRow(computed.iloc[-1]) if not computed.empty else None
+            elif isinstance(computed, pd.Series):
+                val = computed.iloc[-1] if not computed.empty else None
+            else:
+                val = computed
+            rows.append({"datetime": dt_str, "value": val})
+        return rows
+
+    def _dispatch(
+        self,
+        asset,
+        timestep,
+        name,
+        kwargs,
+        custom_fn,
+        *,
+        window=None,
+        quote=None,
+        exchange=None,
+        return_series: bool = False,
+        tail_bars: int = 1,
+    ):
         self._validate_causal_parameters(kwargs)
         key = self._cache_key(asset, timestep, name, kwargs) + (
             window,
@@ -461,7 +614,8 @@ class Indicators:
         length = kwargs.get("length", 10)
         if (name == "sma" and custom_fn is None and window is None
                 and isinstance(length, int) and not isinstance(length, bool) and length > 0):
-            history_length = length + int(kwargs.get("offset") or 0)
+            extra_tail = max(0, int(tail_bars) - 1) if return_series else 0
+            history_length = length + int(kwargs.get("offset") or 0) + extra_tail
         now = self._strategy.get_datetime()
         if now != self._bar_slice_cache_now:
             self._bar_slice_cache_now = now
@@ -505,24 +659,27 @@ class Indicators:
                 self._recorded_slice_keys.add(rec_key)
         if df.empty:
             return None
-        if name == "sma" and custom_fn is None and window is None:
+        if not return_series and name == "sma" and custom_fn is None and window is None:
             fast_ok, fast_val = self._fast_sma(df, kwargs)
             if fast_ok:
-                self._cache[key] = (None, fast_val)
+                self._cache[key + (False,)] = (None, fast_val)
                 return fast_val
-        if (name in self._WHOLE_SERIES_BUILTINS and window is None and history_length is None
+        if (not return_series and name in self._WHOLE_SERIES_BUILTINS and window is None and history_length is None
                 and custom_fn is None):
-            located = self._stored_backtest_series(asset, df, quote=quote)
+            located = self._stored_backtest_series(asset, df, timestep=timestep, quote=quote, exchange=exchange)
             found, value = self._whole_series_value(key, name, kwargs, located, df)
             if found:
                 return value
+        cache_key = key + (bool(return_series),)
         digest = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()
         data_tag = (tuple(df.columns), digest, custom_fn)
-        cached = self._cache.get(key)
+        cached = self._cache.get(cache_key)
         if cached is None or cached[0] != data_tag:
             result = self._compute(df, name, kwargs, custom_fn)
-            self._cache[key] = (data_tag, result)
-        return self._at_current_bar(self._cache[key][1])
+            self._cache[cache_key] = (data_tag, result)
+        if return_series:
+            return self._cache[cache_key][1]
+        return self._at_current_bar(self._cache[cache_key][1])
 
     @staticmethod
     def _fast_sma(df: pd.DataFrame, kwargs: dict) -> tuple[bool, Any]:
@@ -564,13 +721,13 @@ class Indicators:
 
     _OHLCV = ("open", "high", "low", "close", "volume")
 
-    def _stored_backtest_series(self, asset, observed, *, quote=None):
+    def _stored_backtest_series(self, asset, observed, *, timestep=None, quote=None, exchange=None):
         """``(stored frame, position of the last observed bar)`` when ``observed`` is a run of
         consecutive rows of a bar series stored for this backtest, else None.
 
-        Matched by content, not by how the bar size was spelled: same asset, the observed
-        first and last bars sit exactly ``len(observed) - 1`` rows apart in the stored
-        frame and carry the same prices there.
+        Matched by identity and exact observed slice content, never endpoints alone: same asset,
+        quote, exchange, compatible cadence, identical index slice, and identical prices across
+        all observed rows.
         """
         if not getattr(self._strategy, "is_backtesting", False) or observed is None or len(observed) < 2:
             return None
@@ -585,25 +742,59 @@ class Indicators:
         if "close" not in columns:
             return None
         first_at, last_at, count = observed.index[0], observed.index[-1], len(observed)
-        store_sig = (id(store), len(store))
+        req_ts_pair = self._parse_timestep_pair(timestep) if timestep is not None else None
+        store_rev = getattr(data_source, "_data_store_revision", 0)
+        store_len = len(store)
+        store_obj_sig = 0
+        if store_len <= 128:
+            values_snapshot = None
+            for _ in range(5):
+                try:
+                    values_snapshot = list(store.values())
+                    break
+                except RuntimeError:
+                    continue
+            if values_snapshot is None:
+                return None
+            store_len = len(values_snapshot)
+            store_obj_sig = (
+                sum(
+                    (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                    for v in values_snapshot
+                    if v is not None
+                )
+                & 0xFFFFFFFFFFFFFFFF
+            )
+        store_sig = (id(store), store_len, store_rev, store_obj_sig)
         if self._stored_data_index_key != store_sig:
             index_map: dict = {}
             for stored_key, data_obj in list(store.items()):
                 if not isinstance(data_obj, Data):
                     continue
-                stored_asset = stored_key[0] if isinstance(stored_key, tuple) else stored_key
-                stored_quote = None
-                if isinstance(stored_asset, tuple) and stored_asset:
-                    stored_asset, stored_quote = stored_asset[0], stored_asset[1] if len(stored_asset) > 1 else None
-                elif isinstance(stored_key, tuple) and len(stored_key) > 1 and hasattr(stored_key[1], "symbol"):
-                    stored_quote = stored_key[1]
+                stored_asset, stored_quote, stored_ts_pair, stored_exch = self._extract_stored_metadata(stored_key, data_obj)
+                has_explicit_cadence = (
+                    getattr(data_obj, "_native_timestep_quantity", None) is not None
+                    and getattr(data_obj, "_native_timestep_unit", None) is not None
+                ) or (
+                    isinstance(stored_key, tuple)
+                    and (
+                        (len(stored_key) >= 3 and self._parse_timestep_pair(stored_key[2]) is not None)
+                        or (len(stored_key) == 2 and isinstance(stored_key[1], str) and self._parse_timestep_pair(stored_key[1]) is not None)
+                    )
+                )
                 a_key = self._asset_key(stored_asset)
-                index_map.setdefault(a_key, []).append((stored_asset, stored_quote, data_obj))
+                index_map.setdefault(a_key, []).append(
+                    (stored_asset, stored_quote, stored_ts_pair, has_explicit_cadence, stored_exch, data_obj)
+                )
             self._stored_data_index_key = store_sig
             self._stored_data_index = index_map
         candidates = self._stored_data_index.get(self._asset_key(asset), ())
-        for stored_asset, stored_quote, data_obj in candidates:
-            if stored_asset != asset or (quote is not None and stored_quote is not None and stored_quote != quote):
+        for stored_asset, stored_quote, stored_ts_pair, has_explicit_cadence, stored_exch, data_obj in candidates:
+            if stored_asset != asset or (quote is not None and not self._quotes_match(stored_quote, quote)):
+                continue
+            if not self._exchange_matches(stored_exch, exchange, data_source):
+                continue
+            if req_ts_pair is not None and has_explicit_cadence and stored_ts_pair is not None and stored_ts_pair != req_ts_pair:
                 continue
             stored = data_obj.df
             if (stored is None or len(stored) < count or not isinstance(stored.index, pd.DatetimeIndex)
@@ -615,6 +806,8 @@ class Indicators:
                 start = position + 1 - count
                 if (position >= len(stored) or start < 0 or stored.index[position] != last_at
                         or stored.index[start] != first_at):
+                    continue
+                if not stored.index[start : position + 1].equals(observed.index):
                     continue
                 stored_mgr = getattr(stored, "_mgr", None)
                 stored_iget = getattr(stored_mgr, "iget_values", None)
@@ -630,18 +823,23 @@ class Indicators:
                     for column in columns:
                         s_arr = stored_iget(int(stored.columns.get_loc(column)))
                         o_arr = obs_iget(int(observed.columns.get_loc(column)))
-                        s0, s1 = float(s_arr[start]), float(s_arr[position])
-                        o0, o1 = float(o_arr[0]), float(o_arr[-1])
-                        if not (
-                            (s0 == o0 or (np.isnan(s0) and np.isnan(o0)))
-                            and (s1 == o1 or (np.isnan(s1) and np.isnan(o1)))
+                        s_slice = s_arr[start : position + 1]
+                        if np.shares_memory(s_slice, o_arr) and len(s_slice) == len(o_arr):
+                            continue
+                        if not np.array_equal(
+                            np.asarray(s_slice, dtype=float),
+                            np.asarray(o_arr, dtype=float),
+                            equal_nan=True,
                         ):
                             same = False
                             break
                 else:
                     same = all(
-                        np.array_equal(stored[column].to_numpy()[[start, position]].astype(float),
-                                       observed[column].to_numpy()[[0, -1]].astype(float), equal_nan=True)
+                        np.array_equal(
+                            stored[column].to_numpy()[start : position + 1].astype(float),
+                            observed[column].to_numpy().astype(float),
+                            equal_nan=True,
+                        )
                         for column in columns)
             except (TypeError, ValueError):
                 continue
@@ -670,7 +868,13 @@ class Indicators:
                 return False, None
         sizes = []
         for option, setting in kwargs.items():
-            if option in {"offset", "fillna", "fill_method"} and setting:
+            if option == "fillna" and setting is not None:
+                return False, None
+            if option == "fill_method" and setting is not None and setting != "":
+                return False, None
+            if option == "offset" and setting:
+                return False, None
+            if option == "drift" and setting is not None:
                 return False, None
             if isinstance(setting, bool) or setting is None or isinstance(setting, str):
                 continue
@@ -681,8 +885,17 @@ class Indicators:
             return False, None  # truncated window still near warm-up of a long setting
         if start == 0:
             # For an exact leading prefix (rows 0..position of stored), wait past indicator
-            # warm-up so None/NaN warm-up behavior remains owned by the per-bar path.
-            min_prefix = int(max(sizes) * 2 + 10) if sizes else 40
+            # warm-up (including built-in defaults such as kama slow=30, macd slow=26,
+            # stdev/zscore=30) so None/NaN warm-up behavior remains owned by the per-bar
+            # path even when a smaller explicit kwarg (e.g. kama length=5) is passed.
+            default_size = {
+                "kama": 30.0,
+                "macd": 26.0,
+                "stdev": 30.0,
+                "zscore": 30.0,
+            }.get(name, 0.0)
+            eff_max = max(sizes + ([default_size] if default_size else [])) if (sizes or default_size) else 0.0
+            min_prefix = max(50, int(eff_max * 3 + 20) if eff_max else 50)
             if end < min_prefix:
                 return False, None
         cached = self._whole_series.get(key)
@@ -698,19 +911,96 @@ class Indicators:
         else:
             last = stored.iloc[-1]
             last_vals = tuple(str(last.get(column)) for column in self._OHLCV)
-        fingerprint = (id(stored), len(stored), stored.index[0], stored.index[-1], last_vals)
+        broker = getattr(self._strategy, "broker", None)
+        data_source = getattr(broker, "data_source", None) if broker is not None else None
+        store_rev = getattr(data_source, "_data_store_revision", 0) if data_source is not None else 0
+        fingerprint = (id(stored), len(stored), stored.index[0], stored.index[-1], last_vals, store_rev)
         if cached is None or cached[0] != fingerprint:
+            pre_guards = self._non_zero_range_guards(stored, name, kwargs)
+            if self._non_zero_range_mismatch(pre_guards, start, position):
+                return False, None
             result = self._compute(stored.copy(), name, kwargs, None)
             if not isinstance(result, (pd.Series, pd.DataFrame)) or len(result) != len(stored) or not result.index.equals(
                     stored.index):
                 result = None
-            cached = (fingerprint, result)
+                guards = pre_guards
+            else:
+                guards = pre_guards + self._post_result_non_zero_range_guards(stored, result, name)
+            cached = (fingerprint, result, guards)
             self._whole_series[key] = cached
         result = cached[1]
-        if result is None:
+        guards = cached[2] if len(cached) > 2 else ()
+        if result is None or self._non_zero_range_mismatch(guards, start, position):
             return False, None
         row = result.iloc[position]
         return True, (IndicatorRow(row) if isinstance(result, pd.DataFrame) else row)
+
+    @staticmethod
+    def _zero_diff_cumsum(series_a: pd.Series, series_b: pd.Series) -> np.ndarray:
+        diff = series_a.to_numpy(dtype=float) - series_b.to_numpy(dtype=float)
+        return np.cumsum(diff == 0.0, dtype=np.int64)
+
+    @classmethod
+    def _non_zero_range_guards(cls, stored: pd.DataFrame, name: str, kwargs: dict) -> tuple[tuple[np.ndarray, int], ...]:
+        """Prefix sums of zero-range rows for pandas-ta indicators calling ``non_zero_range``.
+
+        ``pandas_ta_classic.utils.non_zero_range(a, b)`` adds ``epsilon`` to EVERY row when
+        ANY row in the input has ``a - b == 0``. If a zero-range bar occurs outside the
+        observed window (for example on a future/forming bar), the whole-series computation
+        would perturb earlier rows and can flip threshold indicators such as Supertrend.
+        """
+        guards: list[tuple[np.ndarray, int]] = []
+        if name in {"supertrend", "atr", "adx", "cmf"}:
+            if "high" in stored.columns and "low" in stored.columns:
+                guards.append((cls._zero_diff_cumsum(stored["high"], stored["low"]), 0))
+            if name == "cmf" and "close" in stored.columns and "open" in stored.columns:
+                guards.append((cls._zero_diff_cumsum(stored["close"], stored["open"]), 0))
+        elif name == "kama" and "close" in stored.columns:
+            raw_len = kwargs.get("length")
+            length = int(raw_len) if raw_len and raw_len > 0 else 10
+            raw_drift = kwargs.get("drift")
+            drift = int(raw_drift) if isinstance(raw_drift, int) and not isinstance(raw_drift, bool) and raw_drift > 0 else 1
+            close = stored["close"]
+            if length > 0:
+                guards.append((cls._zero_diff_cumsum(close, close.shift(length)), length))
+            if drift > 0:
+                guards.append((cls._zero_diff_cumsum(close, close.shift(drift)), drift))
+        return tuple(guards)
+
+    @classmethod
+    def _post_result_non_zero_range_guards(
+        cls,
+        stored: pd.DataFrame,
+        result: pd.Series | pd.DataFrame,
+        name: str,
+    ) -> tuple[tuple[np.ndarray, int], ...]:
+        if name != "bbands" or not isinstance(result, pd.DataFrame) or "close" not in stored.columns:
+            return ()
+        upper_col = next((c for c in result.columns if str(c).startswith("BBU_")), None)
+        lower_col = next((c for c in result.columns if str(c).startswith("BBL_")), None)
+        if upper_col is None or lower_col is None:
+            return ()
+        return (
+            (cls._zero_diff_cumsum(result[upper_col], result[lower_col]), 0),
+            (cls._zero_diff_cumsum(stored["close"], result[lower_col]), 0),
+        )
+
+    @staticmethod
+    def _non_zero_range_mismatch(
+        guards: tuple[tuple[np.ndarray, int], ...],
+        start: int,
+        position: int,
+    ) -> bool:
+        for cs, shift_k in guards:
+            if len(cs) == 0 or int(cs[-1]) == 0:
+                continue
+            obs_lo = start + shift_k
+            if obs_lo > position:
+                return True
+            obs_hits = int(cs[position]) - (int(cs[obs_lo - 1]) if obs_lo > 0 else 0)
+            if obs_hits <= 0:
+                return True
+        return False
 
     def _record_consumed_input(self, asset, timestep, frame, *, quote=None):
         normalize = getattr(self._strategy, "_sanitize_user_asset", None)
@@ -737,18 +1027,195 @@ class Indicators:
         offset = kwargs.get("offset", 0)
         if offset is not None:
             try:
-                valid_offset = np.isfinite(float(offset)) and float(offset) >= 0 and float(offset).is_integer()
+                valid_offset = (
+                    not isinstance(offset, bool)
+                    and np.isfinite(float(offset))
+                    and float(offset) >= 0
+                    and float(offset).is_integer()
+                )
             except (TypeError, ValueError, OverflowError):
                 valid_offset = False
             if not valid_offset:
                 raise ValueError("Only causal indicators are supported: offset must be a nonnegative integer.")
-        if kwargs.get("center") or kwargs.get("lookahead"):
-            raise ValueError("Only causal indicators are supported: center and lookahead must be false.")
+        drift = kwargs.get("drift")
+        if drift is not None:
+            try:
+                valid_drift = (
+                    not isinstance(drift, bool)
+                    and np.isfinite(float(drift))
+                    and float(drift) >= 0
+                    and float(drift).is_integer()
+                )
+            except (TypeError, ValueError, OverflowError):
+                valid_drift = False
+            if not valid_drift:
+                raise ValueError("Only causal indicators are supported: drift must be a nonnegative integer.")
+        fill_method = kwargs.get("fill_method")
+        if fill_method is not None and str(fill_method).strip().lower() in {"bfill", "backfill"}:
+            raise ValueError("Only causal indicators are supported: backward fill_method is not allowed.")
+        if kwargs.get("center") or kwargs.get("lookahead") or kwargs.get("virgin_cpr"):
+            raise ValueError("Only causal indicators are supported: center, lookahead, and virgin_cpr must be false.")
 
     def _asset_key(self, asset):
         if hasattr(asset, "symbol"):
-            return (asset.symbol, getattr(asset, "asset_type", None))
-        return (str(asset), None)
+            asset_type = getattr(asset, "asset_type", None)
+            outcome = getattr(asset, "outcome", None)
+            chain_id = getattr(asset, "chain_id", None)
+            token_address = getattr(asset, "token_address", None)
+            if chain_id is not None or token_address is not None:
+                return ("evm", asset_type, chain_id, token_address, outcome)
+            expiration = getattr(asset, "expiration", None)
+            auto_expiry = getattr(asset, "auto_expiry", None) if expiration is None else None
+            underlier_key = getattr(asset, "_futures_underlier_key", None)
+            if underlier_key is None:
+                underlier = getattr(asset, "underlying_asset", None)
+                if underlier is not None:
+                    underlier_key = self._asset_key(underlier)
+            return (
+                asset.symbol,
+                asset_type,
+                expiration,
+                getattr(asset, "strike", None),
+                getattr(asset, "right", None),
+                auto_expiry,
+                underlier_key,
+                outcome,
+            )
+        return (str(asset), None, None, None, None, None, None, None)
+
+    _VALID_TIMESTEP_UNITS = frozenset({"second", "minute", "hour", "day", "week", "month"})
+
+    @classmethod
+    def _parse_timestep_pair(cls, value) -> tuple[int, str] | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        from lumibot.tools.helpers import parse_timestep_qty_and_unit
+
+        try:
+            qty, unit = parse_timestep_qty_and_unit(value)
+        except Exception:
+            return None
+        unit_norm = str(unit or "").strip().lower()
+        if unit_norm not in cls._VALID_TIMESTEP_UNITS:
+            return None
+        try:
+            qty_int = int(qty)
+        except (TypeError, ValueError):
+            return None
+        return (qty_int, unit_norm) if qty_int > 0 else None
+
+    @staticmethod
+    def _normalize_exchange(exchange) -> str:
+        if not isinstance(exchange, str):
+            return ""
+        return exchange.strip().upper()
+
+    @staticmethod
+    def _quotes_match(stored_quote, requested_quote) -> bool:
+        if requested_quote is None:
+            return True
+        if stored_quote == requested_quote:
+            return True
+        if stored_quote is None:
+            return False
+        s_sym = getattr(stored_quote, "symbol", None)
+        r_sym = getattr(requested_quote, "symbol", None)
+        if (
+            s_sym == "USD"
+            and r_sym == "USD"
+            and getattr(stored_quote, "chain_id", None) is None
+            and getattr(requested_quote, "chain_id", None) is None
+            and not getattr(stored_quote, "token_address", None)
+            and not getattr(requested_quote, "token_address", None)
+            and not getattr(stored_quote, "outcome", None)
+            and not getattr(requested_quote, "outcome", None)
+        ):
+            s_type = str(getattr(stored_quote, "asset_type", "") or "").strip().lower()
+            r_type = str(getattr(requested_quote, "asset_type", "") or "").strip().lower()
+            if s_type in {"forex", "crypto"} and r_type in {"forex", "crypto"}:
+                return True
+        return False
+
+    @classmethod
+    def _exchange_matches(cls, stored_exchange: str, requested_exchange, data_source) -> bool:
+        req_exch = cls._normalize_exchange(requested_exchange)
+        stored_norm = cls._normalize_exchange(stored_exchange)
+        norm_fn = getattr(data_source, "_normalize_exchange_key", None)
+        if not stored_norm:
+            if req_exch and callable(norm_fn):
+                return False
+            return True
+        if req_exch:
+            return stored_norm == req_exch
+        default_exch = ""
+        if callable(norm_fn):
+            try:
+                default_exch = cls._normalize_exchange(norm_fn(getattr(data_source, "exchange", None)))
+            except Exception:
+                default_exch = ""
+        if not default_exch:
+            default_exch = "AUTO"
+        return stored_norm == default_exch
+
+    @classmethod
+    def _extract_stored_metadata(cls, stored_key, data):
+        stored_asset = stored_key
+        stored_quote = None
+        key_ts_pair = None
+        stored_exchange = ""
+        if isinstance(stored_key, tuple) and stored_key:
+            first = stored_key[0]
+            if isinstance(first, tuple) and first:
+                stored_asset = first[0]
+                stored_quote = first[1] if len(first) > 1 else None
+                if len(stored_key) > 1 and isinstance(stored_key[1], str):
+                    key_ts_pair = cls._parse_timestep_pair(stored_key[1])
+            else:
+                stored_asset = first
+                if len(stored_key) > 1:
+                    second = stored_key[1]
+                    if second is None or hasattr(second, "symbol"):
+                        stored_quote = second
+                    elif isinstance(second, str):
+                        key_ts_pair = cls._parse_timestep_pair(second)
+                if len(stored_key) >= 4:
+                    if isinstance(stored_key[2], str):
+                        key_ts_pair = cls._parse_timestep_pair(stored_key[2]) or key_ts_pair
+                    if isinstance(stored_key[3], str):
+                        stored_exchange = cls._normalize_exchange(stored_key[3])
+                elif len(stored_key) == 3 and isinstance(stored_key[2], str):
+                    parsed_third = cls._parse_timestep_pair(stored_key[2])
+                    if parsed_third is not None:
+                        key_ts_pair = parsed_third
+                    else:
+                        stored_exchange = cls._normalize_exchange(stored_key[2])
+        if stored_quote is None and data is not None:
+            stored_quote = getattr(data, "quote", None)
+        if not stored_exchange and data is not None:
+            stored_exchange = cls._normalize_exchange(getattr(data, "exchange", None))
+
+        stored_ts_pair = None
+        if data is not None:
+            native_qty = getattr(data, "_native_timestep_quantity", None)
+            native_unit = getattr(data, "_native_timestep_unit", None)
+            if native_qty is not None and native_unit is not None:
+                try:
+                    qty_int = int(native_qty)
+                    unit_norm = str(native_unit).strip().lower()
+                    if qty_int > 0 and unit_norm in cls._VALID_TIMESTEP_UNITS:
+                        stored_ts_pair = (qty_int, unit_norm)
+                except (TypeError, ValueError):
+                    stored_ts_pair = None
+        if stored_ts_pair is None:
+            stored_ts_pair = key_ts_pair
+        if stored_ts_pair is None and data is not None:
+            stored_ts_pair = cls._parse_timestep_pair(getattr(data, "timestep", None))
+        return stored_asset, stored_quote, stored_ts_pair, stored_exchange
+
+    @classmethod
+    def _extract_stored_asset_and_quote(cls, stored_key, data):
+        stored_asset, stored_quote, _, _ = cls._extract_stored_metadata(stored_key, data)
+        return stored_asset, stored_quote
 
     def _cache_key(self, asset, timestep, name, kwargs):
         kw_items = []
@@ -775,18 +1242,94 @@ class Indicators:
         """
         broker = getattr(self._strategy, "broker", None)
         data_source = getattr(broker, "data_source", None) if broker is not None else None
+        asset_key = self._asset_key(asset)
+        ts_key = self._parse_timestep_pair(timestep) or str(timestep)
+        has_prefetch = callable(
+            getattr(self._strategy, "_prefetch_indicator_history", None)
+            or getattr(self._strategy, "get_historical_prices", None)
+        )
 
-        df = self._read_store_df(data_source, asset, timestep, quote=quote)
+        now = self._strategy.get_datetime()
+
+        def _obj_key(sig) -> tuple:
+            return (id(data_source), sig[0], asset_key, ts_key)
+
+        def _cmp_ts(lhs, rhs) -> int | None:
+            if lhs is None or rhs is None:
+                return None
+            try:
+                lt = pd.Timestamp(lhs)
+                rt = pd.Timestamp(rhs)
+                if lt.tzinfo is not None and rt.tzinfo is not None:
+                    rt = rt.tz_convert(lt.tzinfo)
+                elif lt.tzinfo is not None and rt.tzinfo is None:
+                    rt = rt.tz_localize(lt.tzinfo)
+                elif lt.tzinfo is None and rt.tzinfo is not None:
+                    rt = rt.tz_localize(None)
+                if lt > rt:
+                    return 1
+                if lt < rt:
+                    return -1
+                return 0
+            except Exception:
+                return None
+
+        def _ts_covers_now(last_ts_val, current_now) -> bool:
+            cmp_val = _cmp_ts(last_ts_val, current_now)
+            return bool(cmp_val is not None and cmp_val >= 0)
+
+        def _now_not_advanced(prev_now, current_now) -> bool:
+            if prev_now is None or current_now is None:
+                return False
+            cmp_val = _cmp_ts(current_now, prev_now)
+            if cmp_val is not None:
+                return cmp_val <= 0
+            return prev_now == current_now
+
+        df, store_sig = self._read_store_entry(data_source, asset, timestep, quote=quote, exchange=exchange)
+        if not has_prefetch:
+            return df
         if df is not None:
-            if required_length is None or not isinstance(df.index, pd.DatetimeIndex):
+            if not isinstance(df.index, pd.DatetimeIndex):
                 return df
-            if self._position_at(df.index, self._strategy.get_datetime()) + 1 >= required_length:
-                return df
+            visible_bars = self._position_at(df.index, now) + 1
+            raw_last_ts = store_sig[4] if store_sig is not None else (df.index[-1] if not df.empty else None)
+            obj_key = _obj_key(store_sig) if store_sig is not None else None
+            fetched_now = self._obj_fetch_now.get(obj_key) if obj_key is not None else None
+            covers_now = _ts_covers_now(raw_last_ts, now) or _now_not_advanced(fetched_now, now)
+            if required_length is not None:
+                if visible_bars >= required_length and covers_now:
+                    return df
+            else:
+                prev_full_sig = self._full_history_obj_sig.get(obj_key) if obj_key is not None else None
+                same_full_frame = (
+                    prev_full_sig is not None
+                    and store_sig is not None
+                    and store_sig[0] == prev_full_sig[0]
+                    and store_sig[2] >= prev_full_sig[2]
+                    and store_sig[3] == prev_full_sig[3]
+                )
+                if covers_now and (same_full_frame or visible_bars >= self._fallback_length):
+                    return df
 
+        prefetch_failed = False
         try:
-            history_kwargs = {"length": required_length or self._fallback_length, "timestep": timestep}
-            if quote is not None:
-                history_kwargs["quote"] = quote
+            prefetch_timestep = (
+                "day"
+                if ts_key == (1, "day") and callable(getattr(data_source, "_finalize_day_frame", None))
+                else timestep
+            )
+            history_kwargs = {"length": required_length or self._fallback_length, "timestep": prefetch_timestep}
+            effective_quote = quote
+            if (
+                effective_quote is None
+                and df is None
+                and self._last_unmatched_multi_quote
+                and getattr(self._strategy, "quote_asset", None) is not None
+            ):
+                effective_quote = self._strategy.quote_asset
+            if effective_quote is not None:
+                history_kwargs["quote"] = effective_quote
             if exchange is not None:
                 history_kwargs["exchange"] = exchange
             # Keep the Strategy owner's asset identity and resampling behavior.
@@ -798,44 +1341,138 @@ class Indicators:
         except Exception as exc:
             logger.debug("indicators: get_historical_prices fallback failed for %s: %s", asset, exc)
             bars = None
+            prefetch_failed = True
 
         self._store_df_cache.clear()
         self._stored_data_index_key = None
-        df = self._read_store_df(data_source, asset, timestep, quote=quote)
-        if df is not None:
-            return df
+        store_df, post_sig = self._read_store_entry(data_source, asset, timestep, quote=quote, exchange=exchange)
 
-        if bars is None:
+        bars_df = None
+        if bars is not None:
+            quote_ok = True
+            if quote is not None:
+                bars_quote = getattr(bars, "quote", None)
+                if bars_quote is None and isinstance(getattr(bars, "asset", None), tuple) and len(bars.asset) > 1:
+                    bars_quote = bars.asset[1]
+                if bars_quote is not None and not self._quotes_match(bars_quote, quote):
+                    quote_ok = False
+            if quote_ok:
+                candidate = getattr(bars, "df", None)
+                if isinstance(candidate, pd.DataFrame) and not candidate.empty:
+                    bars_df = candidate
+
+        if prefetch_failed:
             return None
-        return getattr(bars, "df", None)
 
-    def _read_store_df(self, data_source, asset, timestep, *, quote=None) -> pd.DataFrame | None:
+        if bars_df is None:
+            # Never fall back to a pre-existing truncated or stale store frame after an empty
+            # prefetch; only allow a store frame that prefetch itself just populated from empty.
+            if store_sig is None and post_sig is not None and store_df is not None:
+                post_key = _obj_key(post_sig)
+                self._obj_fetch_now[post_key] = now
+                if required_length is None:
+                    self._full_history_obj_sig[post_key] = post_sig
+                return store_df
+            return None
+
+        use_bars_df = store_df is None or store_df.empty or len(bars_df) > len(store_df)
+        if not use_bars_df and not bars_df.empty and not store_df.empty:
+            newer_end = _cmp_ts(bars_df.index[-1], store_df.index[-1])
+            earlier_start = _cmp_ts(store_df.index[0], bars_df.index[0])
+            if (newer_end is not None and newer_end > 0) or (earlier_start is not None and earlier_start > 0):
+                use_bars_df = True
+
+        chosen = bars_df if use_bars_df else store_df
+        if post_sig is not None and chosen is store_df:
+            post_key = _obj_key(post_sig)
+            self._obj_fetch_now[post_key] = now
+            if required_length is None:
+                self._full_history_obj_sig[post_key] = post_sig
+        return chosen
+
+    def _read_store_df(self, data_source, asset, timestep, *, quote=None, exchange=None) -> pd.DataFrame | None:
+        df, _ = self._read_store_entry(data_source, asset, timestep, quote=quote, exchange=exchange)
+        return df
+
+    def _read_store_entry(
+        self,
+        data_source,
+        asset,
+        timestep,
+        *,
+        quote=None,
+        exchange=None,
+    ) -> tuple[pd.DataFrame | None, tuple[int, int, int, Any, Any] | None]:
         if data_source is None or getattr(data_source, "_data_store", None) is None:
-            return None
+            return None, None
         now = self._strategy.get_datetime()
         if now != self._bar_slice_cache_now:
             self._bar_slice_cache_now = now
             self._bar_slice_cache.clear()
             self._store_df_cache.clear()
             self._recorded_slice_keys.clear()
+        store = data_source._data_store
+        store_len = len(store) if isinstance(store, dict) else 0
+        store_obj_sig = 0
+        if isinstance(store, dict) and store_len <= 128:
+            values_snapshot = None
+            for _ in range(5):
+                try:
+                    values_snapshot = list(store.values())
+                    break
+                except RuntimeError:
+                    continue
+            if values_snapshot is None:
+                return None, None
+            store_len = len(values_snapshot)
+            store_obj_sig = (
+                sum(
+                    (id(v) * 31 + id(getattr(v, "df", None)) * 7 + len(getattr(v, "df", ()))) & 0xFFFFFFFFFFFFFFFF
+                    for v in values_snapshot
+                    if v is not None
+                )
+                & 0xFFFFFFFFFFFFFFFF
+            )
+        eff_quote_key = (
+            self._asset_key(quote)
+            if quote is not None
+            else (
+                "strat",
+                self._asset_key(getattr(self._strategy, "quote_asset", None))
+                if getattr(self._strategy, "quote_asset", None) is not None
+                else None,
+            )
+        )
         cache_key = (
             id(data_source),
-            len(data_source._data_store),
+            id(store),
+            store_len,
+            getattr(data_source, "_data_store_revision", 0),
+            store_obj_sig,
             self._asset_key(asset),
             str(timestep),
-            self._asset_key(quote) if quote is not None else None,
+            eff_quote_key,
+            self._normalize_exchange(exchange),
         )
         cached = self._store_df_cache.get(cache_key)
         if cached is not None:
-            raw_df, cached_len, sliced_df = cached
-            if len(raw_df) == cached_len:
-                return sliced_df
-        data_obj = self._find_in_store(data_source, asset, timestep, quote=quote)
+            cached_data_obj, raw_df, cached_len, sliced_df, sig, cached_asset = cached
+            if getattr(cached_data_obj, "df", None) is raw_df and len(raw_df) == cached_len:
+                sync_fn = getattr(data_source, "_sync_futures_contract_metadata", None)
+                if callable(sync_fn):
+                    sync_fn(asset, cached_asset)
+                return sliced_df, sig
+        data_obj = self._find_in_store(data_source, asset, timestep, quote=quote, exchange=exchange)
         if data_obj is None or not hasattr(data_obj, "df"):
-            return None
+            return None, None
         df = data_obj.df
         if df is None or df.empty:
-            return None
+            return None, None
+        stored_asset = getattr(data_obj, "asset", None)
+        sync_fn = getattr(data_source, "_sync_futures_contract_metadata", None)
+        if callable(sync_fn):
+            sync_fn(asset, stored_asset)
+        sig = (id(data_obj), id(df), len(df), df.index[0], df.index[-1])
         # A stored Data frame contains eventual OHLCV for the forming bar too.
         # Reuse its history-read boundary rather than treating a bar's opening
         # timestamp as the time when its final close became observable. Bare
@@ -847,44 +1484,214 @@ class Indicators:
                 now, length=len(df)
             )
             sliced = df.iloc[:visible_end]
-            self._store_df_cache[cache_key] = (df, len(df), sliced)
-            return sliced
-        self._store_df_cache[cache_key] = (df, len(df), df)
-        return df
+            self._store_df_cache[cache_key] = (data_obj, df, len(df), sliced, sig, stored_asset)
+            return sliced, sig
+        self._store_df_cache[cache_key] = (data_obj, df, len(df), df, sig, stored_asset)
+        return df, sig
 
-    def _find_in_store(self, data_source, asset, timestep=None, *, quote=None):
+    def _find_in_store(self, data_source, asset, timestep=None, *, quote=None, exchange=None):
+        from lumibot.entities import Data
+
         store = data_source._data_store
+        req_ts_pair = self._parse_timestep_pair(timestep) if timestep is not None else None
+        if req_ts_pair == (1, "day"):
+            finalize_day = getattr(data_source, "_finalize_day_frame", None)
+            if callable(finalize_day):
+                # RoutedBacktestingPandas returns raw Data slices unchanged only for IBKR daily
+                # bars; open-labeled 24/7 crypto daily bars (Binance/Coinbase/public) and ThetaData
+                # daily bars apply causal completed-day filtering in _finalize_day_frame and must
+                # always flow through get_historical_prices instead of reading raw _data_store rows.
+                ibkr_direct_day = False
+                spec_fn = getattr(data_source, "_provider_spec_for_asset", None)
+                if callable(spec_fn):
+                    try:
+                        base = asset[0] if isinstance(asset, tuple) else asset
+                        ibkr_direct_day = base is not None and spec_fn(base).provider == "ibkr"
+                    except Exception:
+                        ibkr_direct_day = False
+                if not ibkr_direct_day:
+                    return None
 
-        def matches_timeframe(data):
-            stored_timestep = getattr(data, "timestep", None)
-            # Older/custom stores can omit timeframe metadata. When it is
-            # present, never relabel daily bars as intraday (or vice versa).
-            # Resampling belongs to the selected data source's history method.
-            return stored_timestep is None or timestep is None or stored_timestep == timestep
+        def matches_entry(stored_key, data):
+            _, stored_quote, stored_ts_pair, stored_exch = self._extract_stored_metadata(stored_key, data)
+            if not self._quotes_match(stored_quote, quote):
+                return False
+            if not self._exchange_matches(stored_exch, exchange, data_source):
+                return False
+            if timestep is not None:
+                if req_ts_pair is not None and stored_ts_pair is not None:
+                    if stored_ts_pair != req_ts_pair:
+                        return False
+                else:
+                    stored_timestep = getattr(data, "timestep", None)
+                    if stored_timestep is not None and stored_timestep != timestep:
+                        return False
+                # Mirror Data.get_bars' direct-slice boundary: only bypass get_historical_prices
+                # when Data.get_bars itself slices self.df directly (native 1-bar minute/hour/day
+                # or native multi-minute). All other cadences (e.g. IBKR hour/2hour stored under
+                # Data.timestep="minute", or 2hour on Data.timestep="hour") must flow through
+                # Data.get_bars so resampling and latest_complete_label semantics stay identical.
+                if isinstance(data, Data) and req_ts_pair is not None:
+                    req_qty, req_unit = req_ts_pair
+                    base_ts = str(getattr(data, "timestep", "") or "").strip().lower()
+                    if base_ts:
+                        native_qty = getattr(data, "_native_timestep_quantity", None)
+                        native_unit = str(getattr(data, "_native_timestep_unit", "") or "").strip().lower()
+                        direct_native_1 = req_qty == 1 and req_unit == base_ts and base_ts in {"minute", "hour", "day"}
+                        direct_native_multi_min = (
+                            req_unit == "minute"
+                            and base_ts == "minute"
+                            and req_qty > 1
+                            and native_qty is not None
+                            and int(native_qty) == req_qty
+                            and native_unit == "minute"
+                        )
+                        if not (direct_native_1 or direct_native_multi_min):
+                            return False
+            return True
+
+        def _snapshot_store_items() -> list[tuple[Any, Any]]:
+            for _ in range(5):
+                try:
+                    return list(store.items())
+                except RuntimeError:
+                    continue
+            return []
+
+        store_items_cache: list[tuple[Any, Any]] | None = None
+
+        def _get_store_items() -> list[tuple[Any, Any]]:
+            nonlocal store_items_cache
+            if store_items_cache is None:
+                store_items_cache = _snapshot_store_items()
+            return store_items_cache
+
+        def _disambiguate_unquoted_matches() -> tuple[bool, Any]:
+            """When quote is None, inspect quote currencies across all cadences of ``asset``
+            before applying cadence matching so a non-strategy quote on the requested cadence
+            (e.g. GBP/EUR daily alongside GBP/USD minute on a USD strategy) never shadows
+            strategy.quote_asset."""
+            if quote is not None:
+                return False, None
+            items_snapshot = _get_store_items()
+            matched: list[tuple[Any, Any]] = []
+            all_asset_quotes: set[Any] = set()
+            for stored_key, data in items_snapshot:
+                stored_asset, stored_quote, _, _ = self._extract_stored_metadata(stored_key, data)
+                if stored_asset != asset:
+                    continue
+                if stored_quote is not None:
+                    all_asset_quotes.add(self._asset_key(stored_quote))
+                if matches_entry(stored_key, data):
+                    matched.append((stored_quote, data))
+            strategy_quote = getattr(self._strategy, "quote_asset", None)
+            asset_type_norm = str(getattr(asset, "asset_type", "") or "").strip().lower()
+            is_crypto = asset_type_norm in {"crypto", "crypto_future"}
+            allow_single_usd_stable = False
+            if len(all_asset_quotes) == 1 and strategy_quote is not None and is_crypto:
+                single_q = next(
+                    (
+                        self._extract_stored_metadata(sk, d)[1]
+                        for sk, d in items_snapshot
+                        if self._extract_stored_metadata(sk, d)[0] == asset
+                        and self._extract_stored_metadata(sk, d)[1] is not None
+                    ),
+                    None,
+                )
+                strat_is_plain_usd = (
+                    str(getattr(strategy_quote, "symbol", "") or "").strip().upper() == "USD"
+                    and getattr(strategy_quote, "chain_id", None) is None
+                    and not getattr(strategy_quote, "token_address", None)
+                    and not getattr(strategy_quote, "outcome", None)
+                )
+                single_is_plain_usd_stable = (
+                    single_q is not None
+                    and str(getattr(single_q, "symbol", "") or "").strip().upper()
+                    in {"USDT", "USDC", "BUSD", "TUSD", "USDP", "DAI", "FDUSD"}
+                    and getattr(single_q, "chain_id", None) is None
+                    and not getattr(single_q, "token_address", None)
+                    and not getattr(single_q, "outcome", None)
+                )
+                allow_single_usd_stable = strat_is_plain_usd and single_is_plain_usd_stable
+            strat_has_evm_or_outcome = strategy_quote is not None and (
+                getattr(strategy_quote, "chain_id", None) is not None
+                or bool(getattr(strategy_quote, "token_address", None))
+                or bool(getattr(strategy_quote, "outcome", None))
+            )
+            needs_disambiguation = len(all_asset_quotes) > 1 or (
+                strategy_quote is not None
+                and bool(all_asset_quotes)
+                and not allow_single_usd_stable
+                and (asset_type_norm in {"forex", "crypto", "crypto_future"} or strat_has_evm_or_outcome)
+            )
+            if not needs_disambiguation:
+                return False, None
+            if strategy_quote is not None:
+                for stored_quote, data in matched:
+                    if stored_quote == strategy_quote:
+                        return True, data
+                for stored_quote, data in matched:
+                    if self._quotes_match(stored_quote, strategy_quote):
+                        return True, data
+                for stored_quote, data in matched:
+                    if stored_quote is None:
+                        return True, data
+            return True, None
+
+        self._last_unmatched_multi_quote = False
+        handled_multi_quote, disambiguated = _disambiguate_unquoted_matches()
+        if handled_multi_quote:
+            if disambiguated is None:
+                self._last_unmatched_multi_quote = True
+            return disambiguated
+
+        build_keys = getattr(data_source, "_build_dataset_keys", None)
+        norm_ts = getattr(data_source, "_normalize_timestep_key", None)
+        if callable(build_keys) and callable(norm_ts) and timestep is not None:
+            try:
+                ds_key = norm_ts(timestep)
+                canonical_key, _ = build_keys(asset, quote, ds_key, exchange)
+                if canonical_key in store and matches_entry(canonical_key, store[canonical_key]):
+                    return store[canonical_key]
+            except Exception:
+                pass
 
         if hasattr(data_source, "find_asset_in_data_store"):
             for ts_arg in (timestep, None):
+                key = None
                 try:
-                    key = (
-                        data_source.find_asset_in_data_store(asset, timestep=ts_arg)
-                        if ts_arg
-                        else data_source.find_asset_in_data_store(asset)
-                    )
+                    if quote is not None:
+                        key = (
+                            data_source.find_asset_in_data_store(asset, quote=quote, timestep=ts_arg)
+                            if ts_arg
+                            else data_source.find_asset_in_data_store(asset, quote=quote)
+                        )
+                    else:
+                        key = (
+                            data_source.find_asset_in_data_store(asset, timestep=ts_arg)
+                            if ts_arg
+                            else data_source.find_asset_in_data_store(asset)
+                        )
                 except TypeError:
                     try:
-                        key = data_source.find_asset_in_data_store(asset)
+                        if quote is not None:
+                            key = data_source.find_asset_in_data_store(asset, quote=quote)
+                        else:
+                            key = data_source.find_asset_in_data_store(asset)
+                    except TypeError:
+                        try:
+                            key = data_source.find_asset_in_data_store(asset)
+                        except Exception:
+                            key = None
                     except Exception:
                         key = None
                 except Exception:
                     key = None
-                if key is not None and key in store and matches_timeframe(store[key]):
+                if key is not None and key in store and matches_entry(key, store[key]):
                     return store[key]
-        for stored_key, data in store.items():
-            stored_asset = stored_key[0] if isinstance(stored_key, tuple) else stored_key
-            stored_quote = None
-            if isinstance(stored_asset, tuple) and stored_asset:
-                stored_asset, stored_quote = stored_asset[0], stored_asset[1] if len(stored_asset) > 1 else None
-            if stored_asset == asset and (quote is None or stored_quote == quote) and matches_timeframe(data):
+        for stored_key, data in _get_store_items():
+            stored_asset, _, _, _ = self._extract_stored_metadata(stored_key, data)
+            if stored_asset == asset and matches_entry(stored_key, data):
                 return data
         return None
 

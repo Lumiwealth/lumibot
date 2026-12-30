@@ -240,6 +240,7 @@ class Asset:
             )
             if isinstance(multiplier, float) and (not math.isfinite(multiplier) or multiplier <= 0):
                 raise ValueError(message)
+        self._explicit_multiplier = multiplier is not None
         self.multiplier = multiplier if multiplier is not None else (
             100 if asset_type == self.AssetType.OPTION else 1
         )
@@ -621,11 +622,21 @@ class Asset:
             result["outcome"] = self.outcome
         if getattr(self, "contract_spec", None) is not None:
             result["contract_spec"] = self.contract_spec.to_dict()
+        if getattr(self, "_explicit_multiplier", False):
+            result["explicit_multiplier"] = True
+        auto_synced_mult = getattr(self, "_lumibot_auto_synced_multiplier", None)
+        if auto_synced_mult is not None:
+            result["auto_synced_multiplier"] = auto_synced_mult
         return result
 
     @classmethod
     def from_dict(cls, data):
-        return cls(
+        """Reconstruct an Asset from a serialized dict.
+
+        Legacy payloads without ``explicit_multiplier`` treat a futures multiplier of ``1``
+        as an unspecified default so contract metadata sync remains enabled after restore.
+        """
+        asset = cls(
             symbol=data["symbol"],
             asset_type=data.get("asset_type", data.get("type", "stock")),
             expiration=data.get("expiration", data.get("exp")),
@@ -642,6 +653,17 @@ class Asset:
             outcome=data.get("outcome"),
             contract_spec=data.get("contract_spec"),
         )
+        if "explicit_multiplier" in data:
+            asset._explicit_multiplier = bool(data["explicit_multiplier"])
+        elif data.get("auto_synced_multiplier") is not None and data.get("auto_synced_multiplier") == asset.multiplier:
+            asset._explicit_multiplier = False
+        else:
+            default_mult = 100 if asset.asset_type == cls.AssetType.OPTION else 1
+            if asset.multiplier == default_mult:
+                asset._explicit_multiplier = False
+        if data.get("auto_synced_multiplier") is not None:
+            asset._lumibot_auto_synced_multiplier = data["auto_synced_multiplier"]
+        return asset
 
     def _calculate_auto_expiry(self, auto_expiry):
         """

@@ -105,8 +105,26 @@ def _intraday_bar_state(index_ns, i, dt, *, timestep, index_tz, cache_owner):
     bar_start = int(index_ns[i])
     if bar_start > dt_ns or (i + 1 < n and int(index_ns[i + 1]) <= dt_ns):
         return None
+    native_ns = 0
+    native_qty = getattr(cache_owner, "_native_timestep_quantity", None)
+    native_unit = getattr(cache_owner, "_native_timestep_unit", None)
+    if native_qty is not None and native_unit is not None:
+        try:
+            qty_int = int(native_qty)
+            unit_ns = {
+                "second": 1_000_000_000,
+                "minute": 60_000_000_000,
+                "hour": 3_600_000_000_000,
+                "day": 86_400_000_000_000,
+            }.get(str(native_unit).strip().lower(), 0)
+            if qty_int > 0 and unit_ns > 0:
+                native_ns = qty_int * unit_ns
+        except (TypeError, ValueError):
+            native_ns = 0
+    if native_ns > 0:
+        return "closed" if bar_start + native_ns <= dt_ns else "forming"
     cached = getattr(cache_owner, "_closed_bar_length_cache", None)
-    if cached is None or cached[0] != n or cached[1] != timestep:
+    if cached is None or len(cached) != 3 or cached[0] != n or cached[1] != timestep:
         spacing_ns = 0
         if n > 1:
             diffs = np.diff(np.asarray(index_ns, dtype="int64"))

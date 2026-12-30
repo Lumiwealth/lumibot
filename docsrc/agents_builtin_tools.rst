@@ -152,12 +152,13 @@ the tools you list. ``allow_network=False`` removes network tools even when
 they are listed. Give network access to the research agent that fetches pages,
 not to the trading agent.
 
-Tool-Group Scoping & Response Size Bounding
--------------------------------------------
+Tool-Group Scoping, Preloaded/Sticky Skills & Response Size Bounding
+--------------------------------------------------------------------
 
-To reduce Turn-1 prompt tokens when an agent does not need every optional tool
-group, pass ``allow_browser=False`` (omits all 11 ``browser_*`` tools even when
-``allow_network=True``) and/or ``exclude_tool_groups`` on ``self.agents.create(...)``:
+To reduce Turn-1 prompt tokens and per-bar round trips when an agent only needs
+a subset of built-in capabilities, pass ``allow_browser=False`` (omits all 11
+``browser_*`` tools even when ``allow_network=True``), ``exclude_tool_groups``,
+or ``include_tool_groups`` on ``self.agents.create(...)``:
 
 .. code-block:: python
 
@@ -170,11 +171,41 @@ group, pass ``allow_browser=False`` (omits all 11 ``browser_*`` tools even when
        system_prompt="Read public filings and summarize equity changes.",
    )
 
-Supported ``exclude_tool_groups`` names are ``attention``, ``browser``, ``docs``,
-``duckdb``, ``fundamentals``, ``indicators``, ``macro``, ``memory``, ``news``,
-``notifications``, ``options``, ``prediction``, and ``web``. Explicit custom
-``tools=[...]`` are preserved unless blocked by ``allow_trading=False``,
+   self.agents.create(
+       name="fast_intraday_trader",
+       allow_trading=True,
+       include_tool_groups=("indicators", "duckdb"),
+       preload_skills=("futures-trading",),
+       sticky_skills=True,
+       system_prompt="Trade MES on 5-minute EMA and Bollinger signals.",
+   )
+
+Supported optional tool-group names for both ``exclude_tool_groups`` and
+``include_tool_groups`` are ``attention``, ``browser``, ``docs``, ``duckdb``,
+``fundamentals``, ``indicators``, ``macro``, ``memory``, ``news``,
+``notifications``, ``options``, ``prediction``, and ``web``. Core account,
+market-data, and order tools (when ``allow_trading=True``) remain available
+under ``include_tool_groups``; optional groups outside the allowlist are
+excluded. Passing both ``include_tool_groups`` and ``exclude_tool_groups``
+together (or passing an unknown group name) raises ``ValueError``. Explicit
+custom ``tools=[...]`` are preserved unless blocked by ``allow_trading=False``,
 ``allow_network=False``, or ``allow_browser=False``.
+
+For multi-bar strategies, ``sticky_skills`` (default ``True``) remembers
+trusted built-in or ``skill_dirs`` skills and skill resources successfully
+loaded on earlier runs of the same ``AgentHandle`` and pins them into the
+static system-instruction prefix on Run 2+ so the model does not repeat
+``load_skill`` or ``load_skill_resource`` calls on every bar. Run 1 stays
+byte-identical unless ``preload_skills`` is passed explicitly. Pass
+``preload_skills=(...)`` to pin specific known skills from Run 1 onward (built-in
+skills named in ``preload_skills`` stay available even when
+``include_tool_groups`` scopes out unrelated groups), or pass
+``sticky_skills=False`` to disable automatic Run-2+ pinning. Pinning is bounded
+to ``4`` sticky skills, ``4`` sticky resources, and ``24,000`` total characters:
+explicit ``preload_skills`` must fit completely inside the ``24,000``-character
+budget (exceeding it raises ``ValueError`` rather than truncating instructions),
+and optional sticky skills or resources that do not fit completely in the
+remaining budget are skipped rather than truncated.
 
 At runtime, individual LLM-facing tool responses larger than ``48,000`` characters
 are automatically compacted in structure-preserving passes (preserving top-level

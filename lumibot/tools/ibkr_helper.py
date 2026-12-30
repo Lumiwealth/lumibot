@@ -1386,19 +1386,35 @@ def get_price_data(
         #
         # We copy metadata from the first roll segment, since multiplier/minTick are stable
         # across expirations for a given root (e.g., MES, ES).
+        cont_auth_mult, cont_auth_tick = None, None
         try:
             first_asset, _, _ = segments[0]
-            _maybe_apply_future_contract_metadata(asset=first_asset, exchange=effective_exchange)
-            first_multiplier = getattr(first_asset, "multiplier", None)
-            if first_multiplier not in (None, 0, 1):
+            cont_auth_mult, cont_auth_tick = _unpack_future_contract_metadata(
+                _maybe_apply_future_contract_metadata(
+                    asset=first_asset, exchange=effective_exchange
+                )
+            )
+            first_multiplier = cont_auth_mult if cont_auth_mult not in (None, 0, 1) else getattr(first_asset, "multiplier", None)
+            cur_mult = getattr(asset, "multiplier", None)
+            explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and cur_mult == 1
+            if first_multiplier not in (None, 0, 1) and (
+                (cur_mult in (None, 0, 1) and not explicit_one)
+                or getattr(asset, "_lumibot_auto_synced_multiplier", None) == cur_mult
+            ):
                 try:
                     asset.multiplier = first_multiplier  # type: ignore[assignment]
+                    setattr(asset, "_lumibot_auto_synced_multiplier", first_multiplier)
                 except Exception:
                     pass
-            first_min_tick = getattr(first_asset, "min_tick", None)
-            if first_min_tick not in (None, 0):
+            first_min_tick = cont_auth_tick if cont_auth_tick not in (None, 0) else getattr(first_asset, "min_tick", None)
+            cur_tick = getattr(asset, "min_tick", None)
+            if first_min_tick not in (None, 0) and (
+                cur_tick in (None, 0)
+                or getattr(asset, "_lumibot_auto_synced_min_tick", None) == cur_tick
+            ):
                 try:
                     setattr(asset, "min_tick", first_min_tick)
+                    setattr(asset, "_lumibot_auto_synced_min_tick", first_min_tick)
                 except Exception:
                     pass
         except Exception:
@@ -1490,6 +1506,7 @@ def get_price_data(
         if unresolved_prefix_start is not None and not stitched.empty:
             stitched = stitched.copy()
             stitched.attrs["ibkr_cont_future_earliest_resolvable_start"] = _to_utc(unresolved_prefix_start).isoformat()
+        _attach_futures_contract_attrs(stitched, cont_auth_mult, cont_auth_tick)
         return stitched
 
     # IMPORTANT (IBKR crypto daily semantics):
@@ -1513,8 +1530,10 @@ def get_price_data(
         )
 
     if asset_type in {"future", "cont_future"} and str(timestep_component).endswith("day"):
-        _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
-        return _get_futures_daily_bars(
+        auth_mult, auth_tick = _unpack_future_contract_metadata(
+            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
+        )
+        daily_df = _get_futures_daily_bars(
             asset=asset,
             quote=quote,
             start_dt=start_utc,
@@ -1523,9 +1542,14 @@ def get_price_data(
             include_after_hours=include_after_hours,
             source=history_source,
         )
+        _attach_futures_contract_attrs(daily_df, auth_mult, auth_tick)
+        return daily_df
 
+    fut_auth_mult, fut_auth_tick = None, None
     if asset_type in {"future", "cont_future"}:
-        _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
+        fut_auth_mult, fut_auth_tick = _unpack_future_contract_metadata(
+            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
+        )
 
     if asset_type == "stock" and history_source == "Trades":
         current_basis = _get_current_equity_basis(str(asset.symbol))
@@ -2164,7 +2188,9 @@ def get_price_data(
                 placeholder_covered,
             )
     elif placeholder_covered:
+        _attach_futures_contract_attrs(frame, fut_auth_mult, fut_auth_tick)
         return frame
+    _attach_futures_contract_attrs(frame, fut_auth_mult, fut_auth_tick)
     return frame
 
 
@@ -7500,16 +7526,35 @@ def _fetch_contract_info(conid: int) -> Dict[str, Any]:
     return payload
 
 
-def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[str]) -> None:
-    """Best-effort: populate futures multiplier + min_tick for accurate PnL and tick rounding."""
+def _unpack_future_contract_metadata(result: Any) -> tuple[Any, Any]:
+    if isinstance(result, tuple) and len(result) == 2:
+        return result
+    return None, None
+
+
+def _attach_futures_contract_attrs(df: Optional[pd.DataFrame], mult: Any, tick: Any) -> None:
+    if df is None or not isinstance(df, pd.DataFrame):
+        return
+    if mult not in (None, 0, 1):
+        df.attrs["ibkr_contract_multiplier"] = mult
+    if tick not in (None, 0):
+        df.attrs["ibkr_contract_min_tick"] = tick
+
+
+def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[str]) -> tuple[Any, Any]:
+    """Best-effort: populate futures multiplier + min_tick for accurate PnL and tick rounding.
+
+    Returns ``(resolved_multiplier, resolved_min_tick)`` from authoritative contract info
+    without overwriting explicit caller-supplied non-default values on ``asset``.
+    """
     asset_type = _normalize_asset_type(getattr(asset, "asset_type", ""))
     if asset_type not in {"future", "cont_future"}:
-        return
+        return None, None
 
     try:
         conid = _resolve_conid(asset=asset, quote=None, exchange=exchange)
     except Exception:
-        return
+        return None, None
 
     # One lookup per contract per process. Contract details do not change during a run, and
     # a lookup that returned nothing or failed must not be retried on every price request.
@@ -7535,29 +7580,44 @@ def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[st
         _CONTRACT_INFO_MEMO[memo_key] = info
 
     if not info:
-        return
+        return None, None
 
     raw_mult = info.get("multiplier")
     try:
         mult_val = float(raw_mult) if raw_mult is not None else None
     except Exception:
         mult_val = None
+    resolved_mult = None
     if mult_val and mult_val > 0:
-        try:
-            asset.multiplier = int(mult_val) if float(mult_val).is_integer() else mult_val  # type: ignore[assignment]
-        except Exception:
-            pass
+        resolved_mult = int(mult_val) if float(mult_val).is_integer() else mult_val
+        cur_mult = getattr(asset, "multiplier", None)
+        explicit_one = bool(getattr(asset, "_explicit_multiplier", False)) and cur_mult == 1
+        if (
+            (cur_mult in (None, 0, 1) and not explicit_one)
+            or getattr(asset, "_lumibot_auto_synced_multiplier", None) == cur_mult
+        ):
+            try:
+                asset.multiplier = resolved_mult  # type: ignore[assignment]
+                setattr(asset, "_lumibot_auto_synced_multiplier", resolved_mult)
+            except Exception:
+                pass
 
     raw_tick = info.get("minTick") if "minTick" in info else info.get("min_tick")
     try:
         tick_val = float(raw_tick) if raw_tick is not None else None
     except Exception:
         tick_val = None
+    resolved_tick = None
     if tick_val and tick_val > 0:
-        try:
-            setattr(asset, "min_tick", tick_val)
-        except Exception:
-            pass
+        resolved_tick = tick_val
+        cur_tick = getattr(asset, "min_tick", None)
+        if cur_tick in (None, 0) or getattr(asset, "_lumibot_auto_synced_min_tick", None) == cur_tick:
+            try:
+                setattr(asset, "min_tick", resolved_tick)
+                setattr(asset, "_lumibot_auto_synced_min_tick", resolved_tick)
+            except Exception:
+                pass
+    return resolved_mult, resolved_tick
 
 
 def _remote_payload(

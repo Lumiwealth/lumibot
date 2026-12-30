@@ -1601,11 +1601,28 @@ class BacktestingBroker(Broker):
 
             self._track_filled_order(order)
 
+    def _sync_futures_order_asset_metadata(self, order) -> None:
+        """Preserve resolved futures multiplier/min_tick on recreated order assets."""
+        if order is None:
+            return
+        sync_fn = getattr(getattr(self, "data_source", None), "_sync_futures_contract_metadata", None)
+        if not callable(sync_fn):
+            return
+        asset = getattr(order, "asset", None)
+        if asset is not None:
+            sync_fn(asset)
+        for child in getattr(order, "child_orders", None) or []:
+            child_asset = getattr(child, "asset", None)
+            if child_asset is not None:
+                sync_fn(child_asset)
+
     def _submit_order(self, order):
         """Submit an order for an asset"""
 
         if order is None:
             raise ValueError("BacktestingBroker cannot submit a null order")
+
+        self._sync_futures_order_asset_metadata(order)
 
         resolver = getattr(self.data_source, "resolve_order_asset", None)
         if callable(resolver):
@@ -1618,6 +1635,7 @@ class BacktestingBroker(Broker):
                 for child in order.child_orders or []:
                     if child.asset == original_asset:
                         child.asset = resolved_asset
+        self._sync_futures_order_asset_metadata(order)
 
         self._validate_data_source_order(order)
 
@@ -2601,6 +2619,9 @@ class BacktestingBroker(Broker):
         side = Order.OrderSide.SELL if signed_qty > 0 else Order.OrderSide.BUY
         order = strategy.create_order(asset, qty, side)
 
+        sync_fn = getattr(getattr(self, "data_source", None), "_sync_futures_contract_metadata", None)
+        if callable(sync_fn):
+            sync_fn(asset)
         multiplier = float(getattr(asset, "multiplier", 1) or 1)
         margin_per_contract = get_futures_margin_requirement(asset)
         key = self._get_futures_ledger_key(strategy, asset)
@@ -3067,6 +3088,7 @@ class BacktestingBroker(Broker):
         return realized_pnl
 
     def _process_futures_fill(self, strategy, order, price, filled_quantity):
+        self._sync_futures_order_asset_metadata(order)
         multiplier = getattr(order.asset, "multiplier", 1)
         margin_per_contract = get_futures_margin_requirement(order.asset)
 

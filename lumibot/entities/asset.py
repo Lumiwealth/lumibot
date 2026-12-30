@@ -657,8 +657,10 @@ class Asset:
             asset._explicit_multiplier = bool(data["explicit_multiplier"])
         elif data.get("auto_synced_multiplier") is not None and data.get("auto_synced_multiplier") == asset.multiplier:
             asset._explicit_multiplier = False
-        elif asset.asset_type in (cls.AssetType.FUTURE, cls.AssetType.CONT_FUTURE) and asset.multiplier == 1:
-            asset._explicit_multiplier = False
+        else:
+            default_mult = 100 if asset.asset_type == cls.AssetType.OPTION else 1
+            if asset.multiplier == default_mult:
+                asset._explicit_multiplier = False
         if data.get("auto_synced_multiplier") is not None:
             asset._lumibot_auto_synced_multiplier = data["auto_synced_multiplier"]
         return asset

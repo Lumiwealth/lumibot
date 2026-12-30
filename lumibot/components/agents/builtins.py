@@ -1942,9 +1942,9 @@ def _bind_historical_prices(strategy: Any, manager: Any) -> BoundTool:
     return BoundTool(
         name="market_historical_prices",
         description=(
-            "Batch OHLCV bars (up to 150 symbols; timestep='day'/'5minute'/etc.). "
+            "Batch OHLCV bars (<=150 symbols; timestep='day'/'5minute'). "
             "For an indicator value such as an SMA, EMA or RSI, call get_indicator or get_indicators. "
-            "Pass table_name to load into DuckDB (datetime, close, volume) and return a compact summary."
+            "Pass table_name to load DuckDB (datetime, close, volume)."
         ),
         function=historical_prices,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
@@ -2829,7 +2829,7 @@ def _bind_load_history(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="market_load_history_table",
-        description="Load one symbol's OHLCV bars (datetime, close) into DuckDB; use market_historical_prices for 2+ symbols.",
+        description="Load one symbol's OHLCV bars into DuckDB; use market_historical_prices for 2+.",
         function=load_history_table,
         metadata={"kind": "builtin", "replay_on_cache": True, "temporal": "strategy_clock_as_of"},
     )
@@ -2843,7 +2843,7 @@ def _bind_duckdb_query(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="duckdb_query",
-        description="Read-only SQL on DuckDB tables (columns: datetime, close; limit 200) and calculator via SELECT/VALUES.",
+        description="Read-only DuckDB SQL (datetime, close; limit 200) or SELECT/VALUES calculator.",
         function=duckdb_query,
         metadata={"kind": "builtin"},
     )
@@ -4073,7 +4073,7 @@ def _bind_get_indicator(strategy: Any, manager: Any) -> BoundTool:
 
     return BoundTool(
         name="get_indicator",
-        description="Point-in-time indicator (e.g. rsi/sma, parameters_json='{\"length\":14}', optional tail=1..50).",
+        description="Indicator as-of now (parameters_json='{\"length\":14}', tail=1..50).",
         function=get_indicator,
         source="builtin",
         metadata={"kind": "indicator", "temporal": "strategy_clock_as_of"},

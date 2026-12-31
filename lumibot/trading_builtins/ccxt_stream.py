@@ -282,6 +282,8 @@ class CcxtStream:
                     state["snapshot_seen"] = False
                     state["terminal_error"] = isinstance(exc, (ccxt.NotSupported, ccxt.AuthenticationError,
                                                                 ccxt.ArgumentsRequired, ccxt.BadSymbol))
+                    if state["terminal_error"]:
+                        self._market_keys.discard(key)
                     self._condition.notify_all()
                     disconnected = isinstance(exc, (ccxt.NetworkError, ConnectionError))
                     if disconnected:

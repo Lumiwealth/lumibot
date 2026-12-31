@@ -215,6 +215,12 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
         async def watch_orders(self, **kwargs):
             await asyncio.Event().wait()
 
+        async def watch_balance(self, **kwargs):
+            await asyncio.Event().wait()
+
+        async def watch_ohlcv(self, **kwargs):
+            raise ccxt.NotSupported("ohlcv stream unsupported")
+
         async def watch_ticker(self, **kwargs):
             sym = kwargs["symbol"]
             watched_symbols.append(sym)
@@ -233,7 +239,10 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
     )
     try:
         orders_key = stream.subscribe("watch_orders")
-        # First 5 distinct market symbols are admitted on WS
+        # Unsupported watch_ohlcv records a terminal error and releases its market slot
+        with pytest.raises(ccxt.NotSupported):
+            stream.snapshot("watch_ohlcv", symbol="COIN_BAD/USD", timeout=2)
+        # First 5 distinct market symbols are still admitted on WS (slot was released)
         for i in range(5):
             snap = stream.snapshot("watch_ticker", symbol=f"COIN{i}/USD", timeout=2)
             assert snap["last"] == 1.0
@@ -246,12 +255,14 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
             assert f"COIN{i}/USD" not in watched_symbols
         # Private account channels are NEVER blocked by the market-data cap
         balance_key = stream.subscribe("watch_balance")
+        time.sleep(0.05)
         with stream._condition:
-            market_keys = [k for k in stream._states if k[0] == "watch_ticker"]
+            market_keys = [k for k in stream._market_keys if k[0] == "watch_ticker"]
             assert orders_key in stream._states
             assert balance_key in stream._states
+            assert not stream._states[balance_key].get("terminal_error")
             assert len(market_keys) == 5
-            assert len(stream._tasks) <= 7  # 5 market + watch_orders + watch_balance
+            assert len(stream._tasks) <= 8  # 5 ticker + watch_orders + watch_balance (+ done ohlcv)
     finally:
         stream.stop()
 

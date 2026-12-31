@@ -1789,6 +1789,7 @@ class Broker(ABC):
             if tracked is not None and tracked is not incoming:
                 order = tracked
             observed = getattr(incoming, "filled_quantity", None)
+            explicitly_reported_filled = observed is not None
             if observed is None and observed_status == Order.OrderStatus.FILLED:
                 observed = order.quantity
             processed = sum((Decimal(str(t.quantity)) for t in order.transactions), Decimal(0))
@@ -1846,7 +1847,10 @@ class Broker(ABC):
                 order._broker_synced_filled_quantity = cumulative
             if observed_status == Order.OrderStatus.FILLED:
                 has_unpriced_unrecorded_fill = (
-                    cumulative is not None and cumulative > processed and effective_avg_price is None
+                    cumulative is not None
+                    and cumulative > processed
+                    and effective_avg_price is None
+                    and (explicitly_reported_filled or self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION)
                 )
                 if has_unpriced_unrecorded_fill and order not in self._filled_orders:
                     # Never close an order with unrecorded executions that lack an execution price.
@@ -2000,6 +2004,7 @@ class Broker(ABC):
         """
         with self._get_order_reconcile_lock(order_lumi):
             cumulative = getattr(matched_order, "filled_quantity", None)
+            explicitly_reported_filled = cumulative is not None
             if cumulative is None and matched_order.is_filled():
                 cumulative = matched_order.quantity
             if cumulative is not None:
@@ -2091,9 +2096,17 @@ class Broker(ABC):
                 return changed
             if not order_lumi.equivalent_status(matched_order.status):
                 if matched_order.is_filled():
-                    # Never mark an order filled or close its trackers without reconciled
-                    # execution accounting (for example, when unrecorded fills lack an
-                    # execution price or a concurrent fill reconciliation is in progress).
+                    if (
+                        explicitly_reported_filled
+                        or self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION
+                        or self._processed_fill_quantity(order_lumi) > 0
+                    ):
+                        # Never mark an order filled or close its trackers without reconciled
+                        # execution accounting when explicit fill quantities or priced fills
+                        # are required.
+                        return changed
+                    order_lumi.status = matched_order.status
+                    changed = True
                     return changed
                 if matched_order.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.EXPIRED, Order.OrderStatus.REPLACED):
                     self._process_trade_event(order_lumi, self.CANCELED_ORDER)

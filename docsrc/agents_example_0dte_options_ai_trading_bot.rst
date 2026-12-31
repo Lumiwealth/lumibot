@@ -39,6 +39,12 @@ Run it on BotSpot
 
 Run this bot on `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_options_ai_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
 
+See related live SPY options strategies and 0DTE backtesting rules on BotSpot:
+
+* `SPY Momentum Options Trader on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/e24d1bca-a184-4fc0-b52f-2f61a7dfe354?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_related_spy_options>`_
+* `SPY AI-Driven Iron Condor Strategy on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/1171b518-3a02-424f-abec-dc21f850a9f0?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_related_condor>`_
+* `0DTE Options Backtesting & Fill Assumptions Guide <https://botspot.trade/guides/0dte-options-backtesting-and-fill-assumptions?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_guide>`_
+
 Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_options_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_0dte_options_ai_trading_bot_challenge>`_.
 
 Backtest tear sheet

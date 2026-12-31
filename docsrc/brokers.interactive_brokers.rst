@@ -6,6 +6,14 @@ Interactive Brokers API Trading with LumiBot
 
 Interactive Brokers is a brokerage firm that operates in most countries around the world. It's a great choice for investing and trading, especially if you don't have access to other supported platforms.
 
+.. admonition:: Connect AI or Claude to Interactive Brokers (BotSpot Guides)
+   :class: tip
+
+   Want to connect Interactive Brokers to Claude, ChatGPT, or hosted AI trading workflows? Follow the matching step-by-step BotSpot guides:
+
+   * `Connect AI to Interactive Brokers Guide <https://botspot.trade/guides/connect-ai-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr&utm_campaign=lumibot&utm_content=ibkr_ai_guide>`_
+   * `Connect Claude to Interactive Brokers Guide <https://botspot.trade/guides/connect-claude-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr&utm_campaign=lumibot&utm_content=ibkr_claude_guide>`_
+
 **Note:** If you have access to other supported brokers, compare their fee structures to see which one offers the best deal for you.
 
 .. note::

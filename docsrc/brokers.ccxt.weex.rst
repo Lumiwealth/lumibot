@@ -291,6 +291,8 @@ Run it in the cloud with BotSpot
 
 Do not want to keep a computer running for your Weex bot? BotSpot is the hosted home for LumiBot strategies and AI trading agents: build with AI, backtest, connect a broker, and watch every trade with logs and alerts.
 
+Step-by-step BotSpot guides: `Weex on BotSpot <https://botspot.trade/brokers/weex?utm_source=documentation&utm_medium=exchange_page&utm_campaign=lumibot_ccxt&utm_content=weex_broker_page>`_.
+
 `Try BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=exchange_page&utm_campaign=lumibot_ccxt&utm_content=weex>`_
 
 Related guides

@@ -11,6 +11,11 @@ markets, read order books, backtest historical prices, and submit live orders th
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Polymarket (BotSpot Guide)
+   :class: tip
+
+   Want to connect Polymarket prediction markets to Claude, ChatGPT, or hosted AI research and trading workflows? Follow the `Connect AI to Polymarket Guide <https://botspot.trade/guides/connect-ai-to-polymarket?utm_source=documentation&utm_medium=polymarket&utm_campaign=lumibot&utm_content=polymarket_ai_guide>`_.
+
 Quick Start
 -----------
 

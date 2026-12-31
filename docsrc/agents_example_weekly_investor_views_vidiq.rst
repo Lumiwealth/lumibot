@@ -22,7 +22,7 @@ Every week, prominent fund managers, macro strategists, and market commentators 
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_weekly_investor_views_vidiq_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/f7687252-9672-4a0c-a8cb-650bab095be6?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_weekly_investor_views_vidiq_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -38,7 +38,7 @@ Want to follow a different list of investors, industry podcasts, or sector exper
 Run it on BotSpot
 -----------------
 
-Explore AI strategies and run bots in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_weekly_investor_views_vidiq>`_. BotSpot hosts LumiBot strategies, tracks backtests, and links your broker account without local server maintenance.
+Explore AI strategies and run bots in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace/strategy/f7687252-9672-4a0c-a8cb-650bab095be6?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_weekly_investor_views_vidiq>`_. BotSpot hosts LumiBot strategies, tracks backtests, and links your broker account without local server maintenance.
 
 Using Claude, Codex, Antigravity, or Cursor to customize this bot? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot strategy skills and cloud backtesting. Want structured guidance on connecting external MCP servers and live trading bots? Check out `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_weekly_investor_views_vidiq_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_weekly_investor_views_vidiq_challenge>`_.
 

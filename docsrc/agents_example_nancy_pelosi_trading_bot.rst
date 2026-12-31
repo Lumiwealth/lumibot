@@ -24,7 +24,7 @@ Want her Stocks & Options portfolio too? The :doc:`agents_example_nancy_pelosi_c
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_nancy_pelosi_trading_bot_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/d40a88b7-ea51-4075-b3a0-a08ecc9c682f?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_nancy_pelosi_trading_bot_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -40,7 +40,7 @@ There is no other code. Want a different member of Congress? Change the name in 
 Run it on BotSpot
 -----------------
 
-Run this bot on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
+Run this bot on `BotSpot Marketplace <https://botspot.trade/marketplace/strategy/d40a88b7-ea51-4075-b3a0-a08ecc9c682f?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
 
 Want to build and customize your own AI trading bots with guided training? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_nancy_pelosi_trading_bot_challenge>`_.
 

@@ -8,6 +8,14 @@ Bitunix API Perpetual Futures Trading with LumiBot
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Bitunix (BotSpot Guides)
+   :class: tip
+
+   Want to connect Bitunix perpetual futures to Claude, ChatGPT, or hosted 24/7 LumiBot strategies? Follow the matching BotSpot guides:
+
+   * `Connect AI to Bitunix Guide <https://botspot.trade/guides/connect-ai-to-bitunix?utm_source=documentation&utm_medium=bitunix&utm_campaign=lumibot&utm_content=bitunix_ai_guide>`_
+   * `Bitunix on BotSpot (Managed Cloud & Exchange Connection) <https://botspot.trade/brokers/bitunix?utm_source=documentation&utm_medium=bitunix&utm_campaign=lumibot&utm_content=bitunix_broker_page>`_
+
 How to Use Bitunix
 ------------------
 

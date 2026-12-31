@@ -22,7 +22,7 @@ Most stock screeners lock you into a fixed watchlist of twenty tickers. This ope
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_diamonds_in_the_rough_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/8963c154-7c6e-40d3-b2d6-eebef0bd05a8?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_diamonds_in_the_rough_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -38,7 +38,7 @@ Want a more concentrated basket or a different holding cap? Adjust ``max_positio
 Run it on BotSpot
 -----------------
 
-Browse ready-to-run AI strategies or deploy this bot in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough>`_. BotSpot runs LumiBot in the cloud, manages historical backtests, and connects directly to your broker.
+Browse ready-to-run AI strategies or deploy this bot in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace/strategy/8963c154-7c6e-40d3-b2d6-eebef0bd05a8?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough>`_. BotSpot runs LumiBot in the cloud, manages historical backtests, and connects directly to your broker.
 
 Prefer to customize this strategy inside Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to edit code, run cloud backtests, and inspect charts from your AI assistant. Want guided step-by-step training on building AI trading systems? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_diamonds_in_the_rough_challenge>`_.
 

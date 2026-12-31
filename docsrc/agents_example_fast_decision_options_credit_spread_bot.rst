@@ -45,6 +45,11 @@ Run it on BotSpot
 
 Explore ready-to-run options strategies and deploy continuously in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot>`_. BotSpot hosts LumiBot strategies continuously, runs historical options backtests, and connects directly to Alpaca, Schwab, Interactive Brokers, and Tradier.
 
+See live SPY put credit spread strategies running on BotSpot Marketplace right now:
+
+* `Put Credit Spread AI Trading Bot on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/185f9234-170c-4365-9f08-a695492e78f1?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_credit_spread_live_ai>`_
+* `SPY Monday Put Credit Spread on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/08dfa861-caa2-4bc9-9dfe-20e40a99c36c?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_credit_spread_live_monday>`_
+
 Building custom options AI bots with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on AI options bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_options_credit_spread_bot_challenge>`_.
 
 The code

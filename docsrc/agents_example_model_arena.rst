@@ -22,7 +22,7 @@ Which frontier AI model actually makes better portfolio decisions under the exac
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_model_arena_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/e14e0f3c-bfd0-4de4-b227-6cd48078d9e9?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_model_arena_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -38,7 +38,7 @@ Change ``parameters["model"]`` to any of the four arena contestants (``openai/gp
 Run it on BotSpot
 -----------------
 
-Compare live and backtested AI strategies side by side on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena>`_. BotSpot runs LumiBot in the cloud with managed access to frontier models, backtest tear sheets, and broker connections.
+Compare live and backtested AI strategies side by side on `BotSpot Marketplace <https://botspot.trade/marketplace/strategy/e14e0f3c-bfd0-4de4-b227-6cd48078d9e9?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena>`_. BotSpot runs LumiBot in the cloud with managed access to frontier models, backtest tear sheets, and broker connections.
 
 Want to run multi-model comparisons directly from Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` to build, backtest, and inspect agent reasoning traces. Looking for hands-on training on AI trading architecture? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_model_arena_challenge>`_.
 

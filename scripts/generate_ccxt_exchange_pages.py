@@ -77,6 +77,34 @@ CREDENTIAL_LABEL = {
 WALLET_CREDENTIALS = {"privateKey", "walletAddress"}
 # LumiBot broker names that keep priority over a CCXT id with the same name.
 NATIVE_BROKER_NAMES = {"alpaca", "tradier", "schwab", "tradovate", "bitunix", "polymarket", "polymarket_clob", "projectx"}
+# Matched BotSpot AI guide and broker integration pages for top exchanges.
+BOTSPOT_EXCHANGE_GUIDES = {
+    "coinbase": (
+        "Connect AI to Coinbase & Kraken Guide",
+        "https://botspot.trade/guides/connect-ai-to-coinbase-and-kraken",
+        "https://botspot.trade/brokers/coinbase",
+    ),
+    "kraken": (
+        "Connect AI to Coinbase & Kraken Guide",
+        "https://botspot.trade/guides/connect-ai-to-coinbase-and-kraken",
+        "https://botspot.trade/brokers/kraken",
+    ),
+    "binance": (
+        "Connect AI to Binance & Bybit Guide",
+        "https://botspot.trade/guides/connect-ai-to-binance-and-bybit",
+        None,
+    ),
+    "bybit": (
+        "Connect AI to Binance & Bybit Guide",
+        "https://botspot.trade/guides/connect-ai-to-binance-and-bybit",
+        None,
+    ),
+    "weex": (
+        None,
+        None,
+        "https://botspot.trade/brokers/weex",
+    ),
+}
 MARKET_LABEL = {
     "spot": "Spot",
     "margin": "Margin",
@@ -625,6 +653,22 @@ def render(exchange_id, facts_by_id, notes, affiliates, meta, rendered_ids=None)
         f"Do not want to keep a computer running for your {display} bot? BotSpot is the hosted home for LumiBot strategies "
         "and AI trading agents: build with AI, backtest, connect a broker, and watch every trade with logs and alerts.\n"
     )
+    guide_info = BOTSPOT_EXCHANGE_GUIDES.get(fx["id"])
+    if guide_info:
+        guide_title, guide_url, broker_url = guide_info
+        guide_links = []
+        if guide_title and guide_url:
+            guide_links.append(
+                f"`{guide_title} <{guide_url}?utm_source=documentation&utm_medium=exchange_page"
+                f"&utm_campaign=lumibot_ccxt&utm_content={fx['id']}_ai_guide>`_"
+            )
+        if broker_url:
+            guide_links.append(
+                f"`{display} on BotSpot <{broker_url}?utm_source=documentation&utm_medium=exchange_page"
+                f"&utm_campaign=lumibot_ccxt&utm_content={fx['id']}_broker_page>`_"
+            )
+        if guide_links:
+            out.append("Step-by-step BotSpot guides: " + " | ".join(guide_links) + ".\n")
     out.append(
         f"`Try BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=exchange_page"
         f"&utm_campaign=lumibot_ccxt&utm_content={fx['id']}>`_\n"

@@ -232,14 +232,13 @@ Supported Assets & Order Types
 - Schwab OTO, OCO, and bracket orders use Schwab's trigger and one-cancels-other support and should be live-tested with the target account and order shape before relying on them in production.
 - **Futures trading is not supported; only streaming quotes are available.**
 
-Sandbox vs Production
----------------------
+Live trading vs. testing before going live
+------------------------------------------
 
-Schwab offers a **Sandbox** environment for safe testing with synthetic accounts and data.
+LumiBot's Schwab broker connects directly to Schwab's live Trader API and submits real orders when you run a strategy live.
 
-- Enable Sandbox when creating your app, or promote your app later in the Developer Portal.
-- Use the same credentials; only the API base URL changes.
-- Use separate apps for production and sandbox to avoid confusion.
+- Test every strategy first with :doc:`LumiBot backtesting <backtesting>` or a separate simulated paper account (such as BotSpot's free simulated paper account or :doc:`Alpaca paper <brokers.alpaca>`).
+- Verify your position sizing and order parameters before scaling live capital on Schwab.
 
 Order lifecycle and rejection details
 -------------------------------------

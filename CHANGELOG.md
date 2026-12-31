@@ -1,8 +1,12 @@
 # Changelog
 
-## 4.6.153 - Unreleased
+## 4.6.153 - 2026-12-31
 
-## 4.6.152 - Unreleased
+### Fixed
+- **CCXT Multi-Asset Balance Valuation Batching, HTTP 429 Backoff & Bounded WebSocket Subscriptions (`lumibot/brokers/ccxt.py`, `lumibot/data_sources/ccxt_data.py`, `lumibot/trading_builtins/ccxt_stream.py`):** Batched multi-asset balance valuation via `fetch_tickers` (grouped by market type and chunked to 200 symbols) with a thread-safe 15-second valuation cache so accounts holding dozens or hundreds of crypto pairs no longer hammer per-symbol public ticker endpoints into HTTP 429 rate limits; added bounded exponential backoff retries on `RateLimitExceeded` for CCXT REST ticker reads; and bounded concurrent `CcxtStream` market-data subscriptions (`watch_ticker`, `watch_order_book`, `watch_trades`, `watch_ohlcv`) via LRU eviction (preserving private `watch_orders` / `watch_balance`) with staggered rate-limit reconnect backoff.
+- **Bitunix Position Snapshot Diagnostics Redaction (`lumibot/brokers/bitunix.py`):** Redacted credentials, JWTs, auth schemes, and high-diversity tokens from bounded scalar position-snapshot error diagnostics.
+
+## 4.6.152 - 2026-12-31
 
 ### Fixed
 - **Live Order Fill Reconciliation, Per-Order Locking & Safe Rollback (`lumibot/brokers/broker.py`, `lumibot/brokers/alpaca.py`, `lumibot/brokers/ccxt.py`, `lumibot/strategies/strategy_executor.py`):** Serialized concurrent REST and WebSocket fill reconciliation per order using an instance-bound `RLock` (stable across mutable `order.identifier` replacements), finalized zero-delta and below-requested-quantity terminal fills cleanly with incremental `0.0` callback delta and atomic rollback (including cache invalidation on failure), prevented Alpaca WebSocket updates without a cumulative average price from distorting fill prices or double-recording late partial fills, and hardened CCXT closed-order fill inference without premature finalization.

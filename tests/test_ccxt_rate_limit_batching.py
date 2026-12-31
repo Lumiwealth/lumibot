@@ -1,10 +1,10 @@
 """Regression tests for CCXT multi-asset balance batching, 429 retry, and stream bounds."""
 
 import asyncio
-from copy import deepcopy
-from decimal import Decimal
 import threading
 import time
+from copy import deepcopy
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,7 +13,7 @@ import pytest
 
 from lumibot.entities import Asset
 from lumibot.trading_builtins.ccxt_stream import CcxtStream
-from tests.test_ccxt_unified_spot import make_broker
+from tests.test_ccxt_unified_spot import make_broker  # noqa: F401
 
 
 def _spot_market(template, base, quote="USD"):

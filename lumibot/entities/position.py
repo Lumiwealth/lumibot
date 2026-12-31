@@ -120,7 +120,7 @@ class Position:
         result = self._quantity_float
 
         # If result is less than 0.000001, return 0.0 to avoid rounding errors.
-        if self.asset.asset_type not in ("crypto", "crypto_future") and abs(result) < 0.000001:
+        if -0.000001 < result < 0.000001 and self.asset.asset_type not in ("crypto", "crypto_future"):
             return 0.0
 
         return result

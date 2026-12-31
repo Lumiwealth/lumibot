@@ -1,3 +1,5 @@
+import copy
+import hashlib
 import json
 import logging
 import math
@@ -804,10 +806,19 @@ class BacktestingBroker(Broker):
         return int(dt.timestamp()) * 1_000_000_000 + int(getattr(dt, "microsecond", 0)) * 1_000
 
     def _between_run_pending_orders(self, strategy_name) -> list:
+        u = getattr(self, "_unprocessed_orders", None)
+        n = getattr(self, "_new_orders", None)
+        p = getattr(self, "_partially_filled_orders", None)
+        # PERF: Fast-exit when all three SafeLists are empty without allocating list/set.
+        if (
+            (u is None or (hasattr(u, "_list") and not u._list))
+            and (n is None or (hasattr(n, "_list") and not n._list))
+            and (p is None or (hasattr(p, "_list") and not p._list))
+        ):
+            return []
         pending = []
         seen = set()
-        for bucket in (getattr(self, "_unprocessed_orders", None), getattr(self, "_new_orders", None),
-                       getattr(self, "_partially_filled_orders", None)):
+        for bucket in (u, n, p):
             if not bucket:
                 continue
             get_list = getattr(bucket, "get_list", None)
@@ -829,6 +840,36 @@ class BacktestingBroker(Broker):
             return False
         return order.is_buy_order() or order.is_sell_order()
 
+    @staticmethod
+    def _datalines_match_live_df(data_obj) -> bool:
+        """True iff `data_obj.datalines` and `_index_values_ns` still match live `data_obj.df`
+        (same DataFrame object, same index identity, same length, and identical BlockManager blocks)."""
+        df = getattr(data_obj, "df", None)
+        if not isinstance(df, pd.DataFrame) or len(df) == 0:
+            return False
+        index_ns = getattr(data_obj, "_index_values_ns", None)
+        if index_ns is None or len(index_ns) != len(df):
+            return False
+        expected_idx_ref = getattr(data_obj, "_index_values_ns_index_ref", None)
+        if expected_idx_ref is not None and df.index is not expected_idx_ref:
+            return False
+        dl_df_ref = getattr(data_obj, "_datalines_df_ref", None)
+        if dl_df_ref is not None and df is not dl_df_ref:
+            return False
+        dl_cols_ref = getattr(data_obj, "_datalines_cols_ref", None)
+        if dl_cols_ref is not None and df.columns is not dl_cols_ref:
+            return False
+        dl_block_vals = getattr(data_obj, "_datalines_block_vals", None)
+        if dl_block_vals is not None:
+            df_mgr = getattr(df, "_mgr", None)
+            blocks = getattr(df_mgr, "blocks", None) if df_mgr is not None else None
+            if blocks is None or len(blocks) != len(dl_block_vals):
+                return False
+            for i in range(len(blocks)):
+                if blocks[i].values is not dl_block_vals[i]:
+                    return False
+        return True
+
     def _between_run_bar_arrays(self, order):
         """Loaded intraday bars the engine fills ``order`` from, as arrays; None when there are none."""
         data_source = self.data_source
@@ -836,15 +877,24 @@ class BacktestingBroker(Broker):
         store = getattr(data_source, "_data_store", None)
         if not callable(finder) or not isinstance(store, dict):
             return None
-        # Which loaded series an order fills from only changes when the store gains a series,
-        # so the lookup is remembered per order until the store's size changes.
+        # Remember the resolved store key per order, invalidating whenever the store size,
+        # revision, or key presence changes, and always reading the live Data / datalines /
+        # index arrays from `store` so same-size reloads or in-place df refreshes are never stale.
         cache = self.__dict__.setdefault("_between_run_series_keys", {})
         store_size = len(store)
+        store_rev = getattr(data_source, "_data_store_revision", 0)
         cached = cache.get(order.identifier)
-        if cached is not None and cached[0] == store_size:
-            key = cached[1]
+        key = None
+        if (
+            cached is not None
+            and cached[0] == store_size
+            and cached[1] == store_rev
+            and cached[2] is data_source
+            and cached[3] is store
+            and (cached[4] is None or cached[4] in store)
+        ):
+            key = cached[4]
         else:
-            key = None
             timestep = self._resolve_order_fill_timestep(order, getattr(data_source, "_timestep", "minute"))
             try:
                 unit = parse_timestep_qty_and_unit(str(timestep))[1]
@@ -858,12 +908,32 @@ class BacktestingBroker(Broker):
                     key = None
             if len(cache) > 4096:
                 cache.clear()
-            cache[order.identifier] = (store_size, key)
+            cache[order.identifier] = (store_size, store_rev, data_source, store, key)
         data = store.get(key) if key is not None else None
         if data is None or str(getattr(data, "timestep", "") or "") == "day":
             return None
+        df = getattr(data, "df", None)
         lines = getattr(data, "datalines", None)
         index_ns = getattr(data, "_index_values_ns", None)
+        stale_against_df = isinstance(df, pd.DataFrame) and len(df) > 0 and not self._datalines_match_live_df(data)
+        if stale_against_df:
+            if not isinstance(df.index, pd.DatetimeIndex) or any(c not in df.columns for c in ("open", "high", "low")):
+                return None
+            try:
+                dti = df.index
+                try:
+                    dti = dti.as_unit("ns")
+                except (AttributeError, TypeError):
+                    pass
+                live_index_ns = dti.asi8
+                live_lines = {}
+                for col_name in ("open", "high", "low", "bar_is_observed"):
+                    if col_name in df.columns:
+                        col_arr = df[col_name].to_numpy()
+                        live_lines[col_name] = type("_LiveLine", (), {"dataline": col_arr})()
+                return data, live_index_ns, live_lines
+            except Exception:
+                return None
         if index_ns is None or not lines or any(name not in lines for name in ("open", "high", "low")):
             return None
         return data, index_ns, lines
@@ -968,7 +1038,7 @@ class BacktestingBroker(Broker):
             return valid & (before > 0) & (low <= before)
         return valid & np.isfinite(before) & (high >= before)
 
-    def _next_between_run_event(self, strategy, target, forced_orders=()):
+    def _next_between_run_event(self, strategy, target, forced_orders=(), pending=None):
         """Time of the next loaded bar before ``target`` on which a pending order can fill.
 
         Also moves trailing stops along the bars that are skipped, so a stop that is not
@@ -976,16 +1046,24 @@ class BacktestingBroker(Broker):
         """
         if callable(getattr(self.data_source, "get_backtest_fill_price", None)):
             return None
-        pending = self._between_run_pending_orders(strategy.name)
+        if pending is None:
+            pending = self._between_run_pending_orders(strategy.name)
         if not pending:
             return None
         now_ns = self._between_run_ns(self.datetime)
         end_ns = self._between_run_ns(target)
-        forced_ids = {id(order) for order in forced_orders}
+        forced_ids = {id(order) for order in forced_orders} if forced_orders else ()
         event_ns = None
         trail_work = []
+        bounds_by_idx = {}
         for order in pending:
-            forced = id(order) in forced_ids
+            forced = (
+                (id(order) in forced_ids if forced_ids else False)
+                or (
+                    order.order_type is Order.OrderType.MARKET
+                    and self._normalize_time_in_force(order) not in {"cls", "opg"}
+                )
+            )
             if not forced and order.order_type not in self._BETWEEN_RUN_RESTING_TYPES:
                 continue
             if not self._between_run_order_is_checked(order):
@@ -993,11 +1071,36 @@ class BacktestingBroker(Broker):
             found = self._between_run_bar_arrays(order)
             if found is None:
                 continue
-            _, index_ns, lines = found
-            # Bars strictly between now and the target: the bar at `now` was checked by the
-            # run that just finished, the bar at `target` is checked by the next run.
-            start = int(np.searchsorted(index_ns, now_ns, side="right"))
-            stop = int(np.searchsorted(index_ns, end_ns, side="left"))
+            data_obj, index_ns, lines = found
+            idx_id = id(index_ns)
+            cached_bounds = bounds_by_idx.get(idx_id)
+            if cached_bounds is None:
+                # Bars strictly between now and the target: the bar at `now` was checked by the
+                # run that just finished, the bar at `target` is checked by the next run.
+                # Fast-path using Data's monotonic cursor (avoids 2x np.searchsorted when no
+                # intermediate bar exists, e.g., 5m strategy running on native 5m bars!).
+                cur_i = getattr(data_obj, "_iter_count_cursor_i", None)
+                n_idx = len(index_ns)
+                if (
+                    cur_i is not None
+                    and 0 <= cur_i < n_idx
+                    and int(index_ns[cur_i]) == now_ns
+                    and (cur_i + 1 >= n_idx or int(index_ns[cur_i + 1]) > now_ns)
+                ):
+                    start = cur_i + 1
+                    if start >= n_idx or int(index_ns[start]) >= end_ns:
+                        stop = start
+                    else:
+                        stop = int(np.searchsorted(index_ns, end_ns, side="left"))
+                else:
+                    start = int(np.searchsorted(index_ns, now_ns, side="right"))
+                    if start >= n_idx or int(index_ns[start]) >= end_ns:
+                        stop = start
+                    else:
+                        stop = int(np.searchsorted(index_ns, end_ns, side="left"))
+                cached_bounds = (start, stop)
+                bounds_by_idx[idx_id] = cached_bounds
+            start, stop = cached_bounds
             if stop <= start:
                 continue
             trail_count = len(trail_work)
@@ -1031,11 +1134,10 @@ class BacktestingBroker(Broker):
         callback is processed on the following bar, as it would be for a strategy that runs
         on every bar.
         """
-        if (
-            strategy is None
-            or not self._check_resting_orders_between_runs
-            or not self._between_run_pending_orders(strategy.name)
-        ):
+        if strategy is None or not self._check_resting_orders_between_runs:
+            return self._update_datetime(update_dt, **progress)
+        initial_pending = self._between_run_pending_orders(strategy.name)
+        if not initial_pending:
             return self._update_datetime(update_dt, **progress)
 
         now = self.datetime
@@ -1056,8 +1158,10 @@ class BacktestingBroker(Broker):
 
         forced_orders = ()
         moved = False
+        cur_pending = initial_pending
         while True:
-            event_dt = self._next_between_run_event(strategy, target, forced_orders)
+            event_dt = self._next_between_run_event(strategy, target, forced_orders, pending=cur_pending)
+            cur_pending = None
             if event_dt is None or not (self.datetime < event_dt < target):
                 break
             moved = True
@@ -2157,20 +2261,27 @@ class BacktestingBroker(Broker):
         now = getattr(self, "datetime", None)
         if now is None:
             return
-        try:
-            today = now.astimezone(LUMIBOT_DEFAULT_PYTZ).date()
-        except Exception:
+        now_tz = getattr(now, "tzinfo", None)
+        if now_tz is LUMIBOT_DEFAULT_PYTZ or getattr(now_tz, "zone", None) == LUMIBOT_DEFAULT_PYTZ.zone:
             today = now.date()
+        else:
+            try:
+                today = now.astimezone(LUMIBOT_DEFAULT_PYTZ).date()
+            except Exception:
+                today = now.date()
         strategy_name = getattr(strategy, "name", None)
         has_past_expiry_future = False
+        fut_at = Asset.AssetType.FUTURE
+        at_cls = Asset.AssetType
         filled_positions = getattr(self, "_filled_positions", None)
         if filled_positions is not None:
             for position in filled_positions:
                 if strategy_name is not None and getattr(position, "strategy", None) != strategy_name:
                     continue
                 asset = getattr(position, "asset", None)
+                at = getattr(asset, "asset_type", None)
                 if (
-                    getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
+                    (at is fut_at or (type(at) is not at_cls and at == fut_at))
                     and getattr(asset, "expiration", None) is not None
                     and float(getattr(position, "quantity", 0) or 0) != 0.0
                 ):
@@ -2182,8 +2293,9 @@ class BacktestingBroker(Broker):
             try:
                 for order in self.get_active_tracked_orders(strategy=strategy_name):
                     asset = getattr(order, "asset", None)
+                    at = getattr(asset, "asset_type", None)
                     if (
-                        getattr(asset, "asset_type", None) == Asset.AssetType.FUTURE
+                        (at is fut_at or (type(at) is not at_cls and at == fut_at))
                         and getattr(asset, "expiration", None) is not None
                     ):
                         exp = asset.expiration.date() if isinstance(asset.expiration, datetime) else asset.expiration
@@ -2450,6 +2562,11 @@ class BacktestingBroker(Broker):
                 nominal = pd.Timedelta(hours=max(1, qty))
             else:
                 nominal = pd.Timedelta(minutes=max(1, qty))
+            src_len_ns = 0 if isinstance(data_obj_or_ts, str) else int(getattr(data_obj_or_ts, "_source_bar_length_ns", 0) or 0)
+            if src_len_ns > 0:
+                src_td = pd.Timedelta(src_len_ns, unit="ns")
+                if src_td > nominal:
+                    nominal = src_td
             # Match Data._intraday_bar_state: multi-minute bars supplied with timestep="minute"
             # (e.g. 5-minute Pandas Data without private adapter metadata) must not be treated
             # as closed after 1 minute; use the larger of nominal step and modal intraday spacing,
@@ -2488,6 +2605,17 @@ class BacktestingBroker(Broker):
                 if now_local.date() > exp_date or now_local.hour >= 16:
                     return df.loc[idx <= bound]
                 return df.loc[idx.normalize() < bound.normalize()]
+            if "bar_timestamp" in df.columns:
+                try:
+                    bt_series = pd.to_datetime(df["bar_timestamp"], errors="coerce")
+                    if getattr(idx, "tz", None) is not None and getattr(bt_series.dt, "tz", None) is None:
+                        bt_series = bt_series.dt.tz_localize(idx.tz)
+                    elif getattr(idx, "tz", None) is not None and getattr(bt_series.dt, "tz", None) is not None:
+                        bt_series = bt_series.dt.tz_convert(idx.tz)
+                    eff_start = bt_series.fillna(pd.Series(idx, index=idx))
+                    return df.loc[(eff_start + bar_delta) <= bound]
+                except Exception:
+                    pass
             return df.loc[(idx + bar_delta) <= bound]
 
         # 2. Scan loaded data-store series for this exact contract up to `cutoff` (preferring finest intraday).
@@ -3264,8 +3392,66 @@ class BacktestingBroker(Broker):
         # Prefetching: Track assets and schedule prefetch
         current_dt = self.datetime
         audit_enabled = self._audit_enabled()
+        _logger = getattr(self, "logger", None)
+        _debug_enabled = _logger.isEnabledFor(logging.DEBUG) if _logger is not None else False
         # PERF: Used in multiple branches below; avoid recomputing per order.
         data_source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
+        # PERF: Reuse OHLCV / direct execution bar / store lookups across multiple resting orders
+        # for the same asset on the same bar (e.g. bracket TP + SL legs).
+        per_bar_ohlc_cache = {}
+        per_bar_direct_bar_cache = {}
+        per_bar_store_cache = {}
+        PandasData = getattr(type(self), "_cached_pandas_data_cls", None)
+        _DataCls = getattr(type(self), "_cached_data_cls", None)
+        if PandasData is None or _DataCls is None:
+            from lumibot.data_sources.pandas_data import PandasData as _PD
+            from lumibot.entities import Data as _DC
+
+            type(self)._cached_pandas_data_cls = _PD
+            type(self)._cached_data_cls = _DC
+            PandasData = _PD
+            _DataCls = _DC
+
+        ds_cls = type(self.data_source)
+        ds_dict = getattr(self.data_source, "__dict__", ())
+        self_dict = self.__dict__
+        can_skip_no_bid_ask_quote = (
+            not audit_enabled
+            and isinstance(self.data_source, PandasData)
+            and ds_cls.get_quote is PandasData.get_quote
+            and "get_quote" not in ds_dict
+            and type(self).get_quote is BacktestingBroker.get_quote
+            and "get_quote" not in self_dict
+            and type(self)._try_fill_with_quote is BacktestingBroker._try_fill_with_quote
+            and "_try_fill_with_quote" not in self_dict
+        )
+        can_direct_pandas_exec_bar = (
+            isinstance(self.data_source, PandasData)
+            and ds_cls.get_historical_prices is PandasData.get_historical_prices
+            and "get_historical_prices" not in ds_dict
+            and ds_cls._pull_source_symbol_bars is PandasData._pull_source_symbol_bars
+            and "_pull_source_symbol_bars" not in ds_dict
+            and ds_cls._parse_source_symbol_bars is PandasData._parse_source_symbol_bars
+            and "_parse_source_symbol_bars" not in ds_dict
+        )
+        _loop_ds = self.data_source
+        _loop_store = getattr(_loop_ds, "_data_store", None)
+        _loop_store_len = len(_loop_store) if isinstance(_loop_store, dict) else -1
+        _loop_store_rev = getattr(_loop_ds, "_data_store_revision", 0)
+        _loop_dt = self.datetime
+        _loop_bucket_revs = (
+            getattr(getattr(self, "_filled_orders", None), "revision", 0),
+            getattr(getattr(self, "_canceled_orders", None), "revision", 0),
+            getattr(getattr(self, "_new_orders", None), "revision", 0),
+            getattr(getattr(self, "_partially_filled_orders", None), "revision", 0),
+            getattr(getattr(self, "_error_orders", None), "revision", 0),
+        )
+        _current_dt_ns = None
+        if can_direct_pandas_exec_bar and getattr(current_dt, "tzinfo", None) is not None:
+            try:
+                _current_dt_ns = self._between_run_ns(current_dt)
+            except Exception:
+                _current_dt_ns = None
 
         if self.hybrid_prefetcher:
             # Use advanced hybrid prefetcher
@@ -3334,6 +3520,63 @@ class BacktestingBroker(Broker):
                 logger.debug(f"Standard prefetching error (non-critical): {e}")
 
         for order in pending_orders:
+            cur_ds = self.data_source
+            cur_store = getattr(cur_ds, "_data_store", None)
+            cur_store_len = len(cur_store) if isinstance(cur_store, dict) else -1
+            cur_store_rev = getattr(cur_ds, "_data_store_revision", 0)
+            cur_dt = self.datetime
+            cur_bucket_revs = (
+                getattr(getattr(self, "_filled_orders", None), "revision", 0),
+                getattr(getattr(self, "_canceled_orders", None), "revision", 0),
+                getattr(getattr(self, "_new_orders", None), "revision", 0),
+                getattr(getattr(self, "_partially_filled_orders", None), "revision", 0),
+                getattr(getattr(self, "_error_orders", None), "revision", 0),
+            )
+            if (
+                cur_ds is not _loop_ds
+                or cur_store is not _loop_store
+                or cur_store_len != _loop_store_len
+                or cur_store_rev != _loop_store_rev
+                or cur_dt != _loop_dt
+                or cur_bucket_revs != _loop_bucket_revs
+            ):
+                _loop_ds = cur_ds
+                _loop_store = cur_store
+                _loop_store_len = cur_store_len
+                _loop_store_rev = cur_store_rev
+                _loop_dt = cur_dt
+                _loop_bucket_revs = cur_bucket_revs
+                current_dt = cur_dt
+                per_bar_ohlc_cache.clear()
+                per_bar_direct_bar_cache.clear()
+                per_bar_store_cache.clear()
+                ds_cls = type(cur_ds)
+                ds_dict = getattr(cur_ds, "__dict__", ())
+                can_skip_no_bid_ask_quote = (
+                    not audit_enabled
+                    and isinstance(cur_ds, PandasData)
+                    and ds_cls.get_quote is PandasData.get_quote
+                    and "get_quote" not in ds_dict
+                    and type(self).get_quote is BacktestingBroker.get_quote
+                    and "get_quote" not in self_dict
+                    and type(self)._try_fill_with_quote is BacktestingBroker._try_fill_with_quote
+                    and "_try_fill_with_quote" not in self_dict
+                )
+                can_direct_pandas_exec_bar = (
+                    isinstance(cur_ds, PandasData)
+                    and ds_cls.get_historical_prices is PandasData.get_historical_prices
+                    and "get_historical_prices" not in ds_dict
+                    and ds_cls._pull_source_symbol_bars is PandasData._pull_source_symbol_bars
+                    and "_pull_source_symbol_bars" not in ds_dict
+                    and ds_cls._parse_source_symbol_bars is PandasData._parse_source_symbol_bars
+                    and "_parse_source_symbol_bars" not in ds_dict
+                )
+                _current_dt_ns = None
+                if can_direct_pandas_exec_bar and getattr(current_dt, "tzinfo", None) is not None:
+                    try:
+                        _current_dt_ns = self._between_run_ns(current_dt)
+                    except Exception:
+                        _current_dt_ns = None
             if not order.is_active():
                 continue
             if order.dependent_order_filled:
@@ -3525,12 +3768,42 @@ class BacktestingBroker(Broker):
                 (uses_native_day_fill_timestep and order.order_type == Order.OrderType.MARKET)
                 or order_tif in {"cls", "opg"}
             )
+            order_is_option = self._is_option_asset(getattr(order, "asset", None))
+            ohlcv_only_no_quote = False
+            if can_skip_no_bid_ask_quote and not order_is_option:
+                _qk = (order.asset, order.quote, None)
+                _qcached = per_bar_store_cache.get(_qk)
+                if (
+                    _qcached is not None
+                    and isinstance(_loop_store, dict)
+                    and _qcached[0] is not None
+                    and _loop_store.get(_qcached[0]) is _qcached[1]
+                ):
+                    _qdata = _qcached[1]
+                else:
+                    _qkey = self.data_source.find_asset_in_data_store(order.asset, order.quote)
+                    _qdata = self.data_source._data_store.get(_qkey) if _qkey is not None else None
+                    per_bar_store_cache[_qk] = (_qkey, _qdata)
+                if (
+                    _qdata is not None
+                    and isinstance(_qdata, _DataCls)
+                    and type(_qdata).get_quote is _DataCls.get_quote
+                    and "get_quote" not in getattr(_qdata, "__dict__", ())
+                    and self._datalines_match_live_df(_qdata)
+                ):
+                    _qdl = getattr(_qdata, "datalines", None)
+                    if _qdl is not None and "bid" not in _qdl and "ask" not in _qdl:
+                        ohlcv_only_no_quote = True
+
+            tried_limit_quote = False
             if (
                 should_try_quote_first
-                and
-                order.order_type in (Order.OrderType.MARKET, Order.OrderType.LIMIT)
+                and not ohlcv_only_no_quote
+                and order.order_type in (Order.OrderType.MARKET, Order.OrderType.LIMIT)
                 and (order.is_buy_order() or order.is_sell_order())
             ):
+                if order.order_type == Order.OrderType.LIMIT and can_skip_no_bid_ask_quote:
+                    tried_limit_quote = True
                 quote = None
                 if not skip_quote_fills:
                     try:
@@ -3686,6 +3959,7 @@ class BacktestingBroker(Broker):
             #############################
             # Get OHLCV data for the asset
             #############################
+            _dobj = None
 
             # Get the OHLCV data for the asset if we're using the YAHOO, CCXT data source
             if data_source_name in ["CCXT", "YAHOO", "ALPACA", "DATABENTO", "DATABENTO_POLARS"]:
@@ -3757,6 +4031,7 @@ class BacktestingBroker(Broker):
                     order.order_type == Order.OrderType.MARKET
                     and order_tif not in {"cls", "opg"}
                     and not skip_quote_fills
+                    and not ohlcv_only_no_quote
                     and not uses_native_day_fill_timestep
                 ):
                     quote_fill_price = self._try_fill_with_quote(order, strategy, None, None, None)
@@ -3774,9 +4049,9 @@ class BacktestingBroker(Broker):
                         continue
 
                 # LIMIT orders: if the limit is immediately marketable against the current NBBO,
-                # fill from quotes and skip the OHLC fetch. This is especially important for options,
-                # where OHLC bars can be sparse/missing and would otherwise trigger a slow downloader call.
-                if order.order_type == Order.OrderType.LIMIT:
+                # fill from quotes and skip the OHLC fetch. Skip if quote_first already checked
+                # quotes for this LIMIT order or the backing Data has no bid/ask columns.
+                if order.order_type == Order.OrderType.LIMIT and not tried_limit_quote and not ohlcv_only_no_quote:
                     try:
                         quote = self.get_quote(order.asset, quote=order.quote)
                     except Exception:
@@ -3858,6 +4133,7 @@ class BacktestingBroker(Broker):
                 # (especially for ThetaData where multileg assets are unsupported). For package
                 # SMART_LIMIT orders, we fill from the child legs' quotes instead of attempting
                 # to fetch OHLC for the parent.
+                direct_bar_hit = None
                 if (
                     order.order_class is Order.OrderClass.MULTILEG
                     and order.child_orders
@@ -3866,34 +4142,192 @@ class BacktestingBroker(Broker):
                     ohlc = None
                 else:
                     timestep = order_fill_timestep
-                    # PandasData's bar slicing is already careful about day-vs-minute lookahead
-                    # (see Data._get_bars_dict). For daily bars, a negative `timeshift` can
-                    # accidentally *advance* the slice into future sessions.
-                    #
-                    # For intraday bars, we still need a deterministic bar available for order fills.
-                    #
-                    # Default (`-1`) includes the current bar while avoiding pulling far-future bars.
-                    #
-                    # NOTE (IBKR futures): we intentionally avoid the older "force next bar" behavior
-                    # here. Correctness is driven by data availability (no synthetic bars) and by
-                    # ensuring orders do not fill during gaps (handled below).
                     timeshift = 0 if str(timestep) == "day" else -1
-                    ohlc = self.data_source.get_historical_prices(
-                        asset=asset,
-                        length=2,
-                        quote=order.quote,
-                        timeshift=timeshift,
-                        timestep=timestep,
+                    ts_str = str(timestep)
+                    should_use_next_bar_fast = (
+                        data_source_name in {"INTERACTIVEBROKERSREST"}
+                        and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"future", "cont_future"}
+                        and str(getattr(self.data_source, "_timestep", "minute")) != "day"
                     )
-                    # ThetaData daily bars are timestamped at the end of the trading session (e.g.
-                    # 16:00 NY / 21:00 UTC). At intraday times (or midnight), PandasData slicing
-                    # (Data.get_iter_count) returns the *previous* session as "last bar <= now",
-                    # which can cause fills to incorrectly use yesterday's open.
-                    #
-                    # For ORDER FILLS ONLY, we need the current session's bar available so market
-                    # orders price off the correct day's open. If the last bar we received is from
-                    # an earlier NY date than `self.datetime`, retry once including the next bar.
-                    if str(timestep) == "day" and ohlc is not None and not ohlc.empty:
+                    bar_cache_key = (asset, order.quote, ts_str, timeshift)
+                    _dobj_uses_default_get_bars = False
+                    _dkey = None
+                    if can_direct_pandas_exec_bar:
+                        _dk = (asset, order.quote, timestep)
+                        _dcached = per_bar_store_cache.get(_dk)
+                        if (
+                            _dcached is not None
+                            and isinstance(_loop_store, dict)
+                            and _dcached[0] is not None
+                            and _loop_store.get(_dcached[0]) is _dcached[1]
+                        ):
+                            _dkey, _dobj = _dcached
+                        else:
+                            _dkey = self.data_source.find_asset_in_data_store(asset, order.quote, timestep)
+                            _dobj = self.data_source._data_store.get(_dkey) if _dkey is not None else None
+                            per_bar_store_cache[_dk] = (_dkey, _dobj)
+                        _dobj_uses_default_get_bars = (
+                            _dobj is not None
+                            and isinstance(_dobj, _DataCls)
+                            and type(_dobj).get_bars is _DataCls.get_bars
+                            and "get_bars" not in getattr(_dobj, "__dict__", ())
+                        )
+                    else:
+                        _dobj = None
+                    _can_cache_bar = can_direct_pandas_exec_bar and _dobj_uses_default_get_bars
+                    if (
+                        _can_cache_bar
+                        and _current_dt_ns is not None
+                        and ts_str != "day"
+                        and not should_use_next_bar_fast
+                    ):
+                        _live_dl_ok = (
+                            isinstance(_loop_store, dict)
+                            and _dkey is not None
+                            and _loop_store.get(_dkey) is _dobj
+                            and getattr(_dobj, "_index_is_unique", False)
+                            and self._datalines_match_live_df(_dobj)
+                            and getattr(_dobj.df.index, "tz", None) is not None
+                            and not getattr(_dobj, "_ohlc_has_nan", True)
+                        )
+                        _cached_pos_entry = per_bar_direct_bar_cache.get(bar_cache_key)
+                        if (
+                            _live_dl_ok
+                            and _cached_pos_entry is not None
+                            and _cached_pos_entry[0] == _dkey
+                            and _cached_pos_entry[1] is _dobj
+                            and _cached_pos_entry[2] is getattr(_dobj, "_index_values_ns", None)
+                        ):
+                            _abs_pos, _used_past, _bar_ns, _sim_ns = _cached_pos_entry[3:]
+                            if 0 <= _abs_pos < len(_dobj.df):
+                                _dobj._sync_tz_timestamp_row(_abs_pos)
+                                _dl = _dobj.datalines
+                                _row_dt = (
+                                    current_dt
+                                    if (_bar_ns == _sim_ns and not audit_enabled)
+                                    else _dobj.df.index[_abs_pos]
+                                )
+                                _row_obs = (
+                                    bool(_dl["bar_is_observed"].dataline[_abs_pos])
+                                    if "bar_is_observed" in _dl
+                                    else True
+                                )
+                                direct_bar_hit = (
+                                    _row_dt,
+                                    _dl["open"].dataline[_abs_pos],
+                                    _dl["high"].dataline[_abs_pos],
+                                    _dl["low"].dataline[_abs_pos],
+                                    _dl["close"].dataline[_abs_pos],
+                                    _dl["volume"].dataline[_abs_pos] if "volume" in _dl else 0,
+                                    _row_obs,
+                                    _used_past,
+                                    _bar_ns,
+                                    _sim_ns,
+                                )
+                        elif _live_dl_ok:
+                            _qty, _unit = parse_timestep_qty_and_unit(timestep)
+                            _native_qty = getattr(_dobj, "_native_timestep_quantity", 1)
+                            _native_unit = str(getattr(_dobj, "_native_timestep_unit", "") or "").strip().lower()
+                            _direct_native = (
+                                (_qty == 1 and _unit == _dobj.timestep and _unit in {"minute", "hour"})
+                                or (
+                                    _unit == "minute"
+                                    and _dobj.timestep == "minute"
+                                    and int(_qty) > 1
+                                    and int(_native_qty) == int(_qty)
+                                    and _native_unit == "minute"
+                                    and not getattr(_dobj, "_has_calendar_padding", False)
+                                )
+                            )
+                            if _direct_native:
+                                try:
+                                    _sr, _er, _ = _dobj._get_bars_row_bounds(
+                                        current_dt, length=2, timeshift=timeshift
+                                    )
+                                    if _er > _sr:
+                                        _idx_ns_full = _dobj._index_values_ns
+                                        _idx_ns = _idx_ns_full[_sr:_er]
+                                        _sim_ns = _current_dt_ns
+                                        _fw_ns = (
+                                            7_200_000_000_000
+                                            if ts_str == "hour"
+                                            else 300_000_000_000
+                                        )
+                                        _sp = int(np.searchsorted(_idx_ns, _sim_ns, side="left"))
+                                        _used_past = False
+                                        if _sp < len(_idx_ns) and int(_idx_ns[_sp]) <= _sim_ns + _fw_ns:
+                                            _abs_pos = _sr + _sp
+                                        else:
+                                            _pp = int(np.searchsorted(_idx_ns, _sim_ns, side="right")) - 1
+                                            if _pp >= 0:
+                                                _abs_pos = _sr + _pp
+                                                _used_past = True
+                                            else:
+                                                _abs_pos = -1
+                                        if _abs_pos >= 0:
+                                            _dobj._sync_tz_timestamp_row(_abs_pos)
+                                            _dl = _dobj.datalines
+                                            _bar_ns = int(_idx_ns_full[_abs_pos])
+                                            _row_dt = (
+                                                current_dt
+                                                if (_bar_ns == _sim_ns and not audit_enabled)
+                                                else _dobj.df.index[_abs_pos]
+                                            )
+                                            _row_obs = (
+                                                bool(_dl["bar_is_observed"].dataline[_abs_pos])
+                                                if "bar_is_observed" in _dl
+                                                else True
+                                            )
+                                            per_bar_direct_bar_cache[bar_cache_key] = (
+                                                _dkey,
+                                                _dobj,
+                                                _idx_ns_full,
+                                                _abs_pos,
+                                                _used_past,
+                                                _bar_ns,
+                                                _sim_ns,
+                                            )
+                                            direct_bar_hit = (
+                                                _row_dt,
+                                                _dl["open"].dataline[_abs_pos],
+                                                _dl["high"].dataline[_abs_pos],
+                                                _dl["low"].dataline[_abs_pos],
+                                                _dl["close"].dataline[_abs_pos],
+                                                _dl["volume"].dataline[_abs_pos] if "volume" in _dl else 0,
+                                                _row_obs,
+                                                _used_past,
+                                                _bar_ns,
+                                                _sim_ns,
+                                            )
+                                except Exception:
+                                    direct_bar_hit = None
+
+                    if direct_bar_hit is not None:
+                        ohlc = None
+                    else:
+                        _cached_ohlc = per_bar_ohlc_cache.get(bar_cache_key) if _can_cache_bar else None
+                        if (
+                            _cached_ohlc is not None
+                            and _dobj is not None
+                            and isinstance(_loop_store, dict)
+                            and _dkey is not None
+                            and _cached_ohlc[0] == _dkey
+                            and _cached_ohlc[1] is _dobj
+                            and _loop_store.get(_dkey) is _dobj
+                            and self._datalines_match_live_df(_dobj)
+                        ):
+                            ohlc = _cached_ohlc[2]
+                        else:
+                            ohlc = self.data_source.get_historical_prices(
+                                asset=asset,
+                                length=2,
+                                quote=order.quote,
+                                timeshift=timeshift,
+                                timestep=timestep,
+                            )
+                            if _can_cache_bar and _dobj is not None and self._datalines_match_live_df(_dobj):
+                                per_bar_ohlc_cache[bar_cache_key] = (_dkey, _dobj, ohlc)
+                    if direct_bar_hit is None and str(timestep) == "day" and ohlc is not None and not ohlc.empty:
                         try:
                             df_check = getattr(ohlc, "df", None)
                             last_dt = None
@@ -3934,8 +4368,94 @@ class BacktestingBroker(Broker):
                                     ohlc = ohlc_next
                         except Exception:
                             pass
+                if direct_bar_hit is not None:
+                    dt, open, high, low, close, volume, _row_obs, _used_past, _bar_ns, _sim_ns = direct_bar_hit
+                    if not _row_obs:
+                        self._handle_unavailable_execution_data(
+                            order, "selected execution row is calendar padding, not an observed bar", strategy=strategy
+                        )
+                        continue
+                    if _bar_ns != _sim_ns and self._requires_exact_intraday_bar_match(
+                        order, _dobj, bar_ns=_bar_ns, timestep=str(timestep)
+                    ):
+                        self._handle_unavailable_execution_data(
+                            order,
+                            f"selected intraday bar {dt} does not match current sim dt {self.datetime}",
+                            strategy=strategy,
+                        )
+                        continue
+                    if _bar_ns < _sim_ns and self._bar_is_forming_at_now(
+                        order.asset, order.quote, dt, dobj=_dobj, timestep=str(timestep)
+                    ):
+                        self._handle_unavailable_execution_data(
+                            order,
+                            f"selected forming intraday bar {dt} opened before current sim dt {self.datetime}",
+                            strategy=strategy,
+                        )
+                        continue
+                    if _used_past:
+                        count = int(getattr(self, "_past_bar_fallback_count", 0)) + 1
+                        self._past_bar_fallback_count = count
+                        if count == 1 and strategy is not None:
+                            try:
+                                strategy.log_message(
+                                    f"[FILL_DIAG] Past-bar execution fallback triggered "
+                                    f"(symbol={getattr(order.asset, 'symbol', order.asset)}, "
+                                    f"clock={self.datetime}, fallback_bar={dt}); "
+                                    f"recorded for diagnostics without changing fill rules.",
+                                    color="yellow",
+                                )
+                            except Exception:
+                                pass
+                    if self._requires_current_execution_bar(order, str(timestep), data_source_name):
+                        if not self._execution_bar_matches_datetime(dt, self.datetime, str(timestep)):
+                            if self._defer_market_order_with_unavailable_execution_data(
+                                order,
+                                f"selected {timestep} bar {dt} does not match current sim dt {self.datetime}",
+                                strategy=strategy,
+                            ):
+                                continue
+                            logger.warning(
+                                "[FILL][REJECT] Selected %s bar %s does not match current sim dt %s for %s; "
+                                "leaving non-market order open instead of using stale/as-of data (order=%s).",
+                                timestep,
+                                dt,
+                                self.datetime,
+                                getattr(order.asset, "symbol", order.asset),
+                                getattr(order, "identifier", getattr(order, "id", "<unknown>")),
+                            )
+                            continue
+                    # 1-day max_fill_distance fabrication guard (86,400 seconds in ns)
+                    if abs(_bar_ns - _sim_ns) > 86_400_000_000_000:
+                        selected_ts = pd.Timestamp(dt)
+                        sim_ts_for_check = pd.Timestamp(self.datetime)
+                        if getattr(selected_ts, "tz", None) is not None:
+                            sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
+                        elif sim_ts_for_check.tz is not None:
+                            sim_ts_for_check = sim_ts_for_check.tz_localize(None)
+                        reason = (
+                            f"selected bar {selected_ts} is "
+                            f"{abs(selected_ts - sim_ts_for_check)} away from sim dt {sim_ts_for_check}"
+                        )
+                        if self._defer_market_order_with_unavailable_execution_data(
+                            order,
+                            reason,
+                            strategy=strategy,
+                        ):
+                            continue
+                        log_fn = logger.error if self.is_market_open() else logger.debug
+                        log_fn(
+                            "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
+                            "refusing to fabricate fill (order=%s).",
+                            selected_ts,
+                            abs(selected_ts - sim_ts_for_check),
+                            sim_ts_for_check,
+                            getattr(order.asset, "symbol", order.asset),
+                            getattr(order, "identifier", getattr(order, "id", "<unknown>")),
+                        )
+                        continue
                 # Check if we got any ohlc data
-                if ohlc is None or ohlc.empty:
+                elif ohlc is None or ohlc.empty:
                     # SmartLimit should attempt quote-based fills regardless of asset type or data source.
                     if str(order.order_type) == str(Order.OrderType.SMART_LIMIT):
                         smart_price, smart_timed_out = self._smart_limit_backtest_price(
@@ -4082,169 +4602,222 @@ class BacktestingBroker(Broker):
                     )
                     continue
 
-                df_original = ohlc.df
+                else:
+                    df_original = ohlc.df
 
-                # Handle both pandas and polars DataFrames
-                if hasattr(df_original, 'with_columns'):  # Polars DataFrame
-                    import polars as pl
-                    # Find datetime column
-                    dt_col = None
-                    for col in df_original.columns:
-                        if df_original[col].dtype in [pl.Datetime, pl.Date]:
-                            dt_col = col
-                            break
-                    if dt_col is None:
-                        dt_col = 'datetime'  # fallback
+                    # Handle both pandas and polars DataFrames
+                    if hasattr(df_original, 'with_columns'):  # Polars DataFrame
+                        import polars as pl
+                        # Find datetime column
+                        dt_col = None
+                        for col in df_original.columns:
+                            if df_original[col].dtype in [pl.Datetime, pl.Date]:
+                                dt_col = col
+                                break
+                        if dt_col is None:
+                            dt_col = 'datetime'  # fallback
 
-                    df = df_original.filter(pl.col(dt_col) >= self.datetime)
+                        df = df_original.filter(pl.col(dt_col) >= self.datetime)
 
-                    # If the dataframe is empty, get the last row
-                    if len(df) == 0:
-                        df = df_original.tail(1)
+                        # If the dataframe is empty, get the last row
+                        if len(df) == 0:
+                            df = df_original.tail(1)
 
-                    # Get values
-                    dt = df[dt_col][0]
-                    open = df["open"][0]
-                    high = df["high"][0]
-                    low = df["low"][0]
-                    close = df["close"][0]
-                    volume = df["volume"][0]
-                else:  # Pandas DataFrame
-                    # Avoid same-bar lookahead for IBKR futures: bars are commonly timestamped at
-                    # the bar start. When an order is submitted at `self.datetime` (end of bar),
-                    # it should execute no earlier than the *next* bar. However, orders that were
-                    # already working before `self.datetime` must still be evaluated on the
-                    # current bar, even when the next bar is a large session gap (daily
-                    # maintenance break / weekend reopen).
-                    should_use_next_bar = (
-                        data_source_name in {"INTERACTIVEBROKERSREST"}
-                        and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"future", "cont_future"}
-                        and str(getattr(self.data_source, "_timestep", "minute")) != "day"
-                    )
-                    selected_row_frame = None
-                    selected_row_pos = None
-                    if should_use_next_bar:
-                        # IMPORTANT (no synthetic bars / no fills in gaps):
-                        # IBKR historical bars can include real gaps (maintenance windows,
-                        # holiday early closes, weekend). If the backtest clock lands on a
-                        # timestamp with no bar, no fill is possible.
-                        #
-                        # We intentionally avoid the legacy "jump to next bar while keeping the
-                        # older timestamp" behavior. Orders remain working and become eligible to
-                        # fill once the clock reaches a bar timestamp.
-                        #
-                        # See: docs/BACKTESTING_SESSION_GAPS_AND_DATA_GAPS.md
-                        now_ts = pd.Timestamp(self.datetime)
-                        try:
-                            if getattr(df_original.index, "tz", None) is not None:
-                                now_ts = safe_tz_localize(now_ts, df_original.index.tz)
-                        except Exception:
-                            pass
-
-                        if now_ts not in df_original.index:
-                            continue
-                        df = df_original[df_original.index >= now_ts]
-                    else:
-                        # FABRICATION GUARD (2026-04-15 incident fix):
-                        # The previous logic (`df_original[>= self.datetime]` then
-                        # `iloc[-1:]` fallback) can silently fabricate fills by picking
-                        # a bar that is far in the future when `df_original` contains
-                        # rows well beyond `self.datetime`. Observed symptom: Alpha Picks
-                        # stock fills frozen at the *open of 2026-04-10* for every fill
-                        # across 2022-2024 because that row was the penultimate bar in
-                        # `df_original` and the forward filter caught it.
-                        #
-                        # Correct semantics for a daily-cadence market fill:
-                        # 1) Prefer a bar within a narrow future window (same session or
-                        #    the next session) so we still price forward when the current
-                        #    bar is available.
-                        # 2) Otherwise fall back to the most recent bar AT OR BEFORE
-                        #    `self.datetime` — never to an arbitrary future bar.
-                        # 3) If nothing is within a reasonable window of `self.datetime`,
-                        #    refuse to fill (skip the order) rather than inventing a price.
-                        sim_ts = pd.Timestamp(self.datetime)
-                        # Normalize timezone safely across DST fall-back/spring-forward transitions.
-                        try:
-                            if getattr(df_original.index, "tz", None) is not None:
-                                sim_ts = safe_tz_localize(sim_ts, df_original.index.tz)
-                        except Exception:
-                            pass
-
-                        if str(timestep) == "day":
-                            future_window = timedelta(days=2)
-                        elif str(timestep) == "hour":
-                            future_window = timedelta(hours=2)
-                        else:
-                            future_window = timedelta(minutes=5)
-
-                        df_idx = df_original.index
-                        ns_idx = None
-                        if (
-                            isinstance(df_idx, pd.DatetimeIndex)
-                            and len(df_idx) > 0
-                            and df_idx.is_monotonic_increasing
-                            and (df_idx.tz is not None) == (sim_ts.tzinfo is not None)
-                        ):
+                        # Get values
+                        dt = df[dt_col][0]
+                        open = df["open"][0]
+                        high = df["high"][0]
+                        low = df["low"][0]
+                        close = df["close"][0]
+                        volume = df["volume"][0]
+                    else:  # Pandas DataFrame
+                        # Avoid same-bar lookahead for IBKR futures: bars are commonly timestamped at
+                        # the bar start. When an order is submitted at `self.datetime` (end of bar),
+                        # it should execute no earlier than the *next* bar. However, orders that were
+                        # already working before `self.datetime` must still be evaluated on the
+                        # current bar, even when the next bar is a large session gap (daily
+                        # maintenance break / weekend reopen).
+                        should_use_next_bar = (
+                            data_source_name in {"INTERACTIVEBROKERSREST"}
+                            and self._normalize_asset_type(getattr(order.asset, "asset_type", "")) in {"future", "cont_future"}
+                            and str(getattr(self.data_source, "_timestep", "minute")) != "day"
+                        )
+                        selected_row_frame = None
+                        selected_row_pos = None
+                        used_past_fallback = False
+                        if should_use_next_bar:
+                            # IMPORTANT (no synthetic bars / no fills in gaps):
+                            # IBKR historical bars can include real gaps (maintenance windows,
+                            # holiday early closes, weekend). If the backtest clock lands on a
+                            # timestamp with no bar, no fill is possible.
+                            #
+                            # We intentionally avoid the legacy "jump to next bar while keeping the
+                            # older timestamp" behavior. Orders remain working and become eligible to
+                            # fill once the clock reaches a bar timestamp.
+                            #
+                            # See: docs/BACKTESTING_SESSION_GAPS_AND_DATA_GAPS.md
+                            now_ts = pd.Timestamp(self.datetime)
                             try:
-                                ns_idx = df_idx.as_unit("ns")
-                            except (AttributeError, TypeError):
-                                ns_idx = df_idx
+                                if getattr(df_original.index, "tz", None) is not None:
+                                    now_ts = safe_tz_localize(now_ts, df_original.index.tz)
                             except Exception:
-                                ns_idx = None
-                        if ns_idx is not None:
-                            idx_ns = ns_idx.asi8
-                            sim_ns = int(sim_ts.value)
-                            max_ns = sim_ns + int(future_window.total_seconds() * 1_000_000_000)
-                            start_pos = int(np.searchsorted(idx_ns, sim_ns, side="left"))
-                            if start_pos < len(idx_ns) and int(idx_ns[start_pos]) <= max_ns:
-                                selected_row_frame = df_original
-                                selected_row_pos = start_pos
-                                used_past_fallback = False
-                            else:
-                                past_pos = int(np.searchsorted(idx_ns, sim_ns, side="right")) - 1
-                                if past_pos < 0:
-                                    if strategy is not None:
-                                        display_symbol = getattr(order.asset, "symbol", order.asset)
-                                        order_identifier = getattr(order, "identifier", None)
-                                        if order_identifier is None:
-                                            order_identifier = getattr(order, "id", "<unknown>")
-                                        strategy.log_message(
-                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
-                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
-                                            color="yellow",
-                                        )
-                                    continue
-                                selected_row_frame = df_original
-                                selected_row_pos = past_pos
-                                used_past_fallback = True
-                        else:
-                            future_bars = df_original[
-                                (df_idx >= sim_ts)
-                                & (df_idx <= sim_ts + future_window)
-                            ]
-                            if len(future_bars) > 0:
-                                df = future_bars.iloc[:1]
-                                used_past_fallback = False
-                            else:
-                                past_bars = df_original[df_idx <= sim_ts]
-                                if len(past_bars) == 0:
-                                    # No bar at or before sim time AND no bar in the future
-                                    # window. Refuse to fabricate a fill. Skip this order this
-                                    # iteration; it will retry next bar.
-                                    if strategy is not None:
-                                        display_symbol = getattr(order.asset, "symbol", order.asset)
-                                        order_identifier = getattr(order, "identifier", None)
-                                        if order_identifier is None:
-                                            order_identifier = getattr(order, "id", "<unknown>")
-                                        strategy.log_message(
-                                            f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
-                                            f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
-                                            color="yellow",
-                                        )
-                                    continue
-                                df = past_bars.iloc[-1:]
-                                used_past_fallback = True
+                                pass
 
+                            if now_ts not in df_original.index:
+                                continue
+                            df = df_original[df_original.index >= now_ts]
+                        else:
+                            # FABRICATION GUARD (2026-04-15 incident fix):
+                            # The previous logic (`df_original[>= self.datetime]` then
+                            # `iloc[-1:]` fallback) can silently fabricate fills by picking
+                            # a bar that is far in the future when `df_original` contains
+                            # rows well beyond `self.datetime`. Observed symptom: Alpha Picks
+                            # stock fills frozen at the *open of 2026-04-10* for every fill
+                            # across 2022-2024 because that row was the penultimate bar in
+                            # `df_original` and the forward filter caught it.
+                            #
+                            # Correct semantics for a daily-cadence market fill:
+                            # 1) Prefer a bar within a narrow future window (same session or
+                            #    the next session) so we still price forward when the current
+                            #    bar is available.
+                            # 2) Otherwise fall back to the most recent bar AT OR BEFORE
+                            #    `self.datetime` — never to an arbitrary future bar.
+                            # 3) If nothing is within a reasonable window of `self.datetime`,
+                            #    refuse to fill (skip the order) rather than inventing a price.
+                            sim_ts = pd.Timestamp(self.datetime)
+                            # Normalize timezone safely across DST fall-back/spring-forward transitions.
+                            try:
+                                if getattr(df_original.index, "tz", None) is not None:
+                                    sim_ts = safe_tz_localize(sim_ts, df_original.index.tz)
+                            except Exception:
+                                pass
+
+                            if str(timestep) == "day":
+                                future_window = timedelta(days=2)
+                            elif str(timestep) == "hour":
+                                future_window = timedelta(hours=2)
+                            else:
+                                future_window = timedelta(minutes=5)
+
+                            df_idx = df_original.index
+                            ns_idx = None
+                            if (
+                                isinstance(df_idx, pd.DatetimeIndex)
+                                and len(df_idx) > 0
+                                and df_idx.is_monotonic_increasing
+                                and (df_idx.tz is not None) == (sim_ts.tzinfo is not None)
+                            ):
+                                try:
+                                    ns_idx = df_idx.as_unit("ns")
+                                except (AttributeError, TypeError):
+                                    ns_idx = df_idx
+                                except Exception:
+                                    ns_idx = None
+                            if ns_idx is not None:
+                                idx_ns = ns_idx.asi8
+                                sim_ns = int(sim_ts.value)
+                                max_ns = sim_ns + int(future_window.total_seconds() * 1_000_000_000)
+                                start_pos = int(np.searchsorted(idx_ns, sim_ns, side="left"))
+                                if start_pos < len(idx_ns) and int(idx_ns[start_pos]) <= max_ns:
+                                    selected_row_frame = df_original
+                                    selected_row_pos = start_pos
+                                    used_past_fallback = False
+                                else:
+                                    past_pos = int(np.searchsorted(idx_ns, sim_ns, side="right")) - 1
+                                    if past_pos < 0:
+                                        if strategy is not None:
+                                            display_symbol = getattr(order.asset, "symbol", order.asset)
+                                            order_identifier = getattr(order, "identifier", None)
+                                            if order_identifier is None:
+                                                order_identifier = getattr(order, "id", "<unknown>")
+                                            strategy.log_message(
+                                                f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                                f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                                color="yellow",
+                                            )
+                                        continue
+                                    selected_row_frame = df_original
+                                    selected_row_pos = past_pos
+                                    used_past_fallback = True
+                            else:
+                                future_bars = df_original[
+                                    (df_idx >= sim_ts)
+                                    & (df_idx <= sim_ts + future_window)
+                                ]
+                                if len(future_bars) > 0:
+                                    df = future_bars.iloc[:1]
+                                    used_past_fallback = False
+                                else:
+                                    past_bars = df_original[df_idx <= sim_ts]
+                                    if len(past_bars) == 0:
+                                        # No bar at or before sim time AND no bar in the future
+                                        # window. Refuse to fabricate a fill. Skip this order this
+                                        # iteration; it will retry next bar.
+                                        if strategy is not None:
+                                            display_symbol = getattr(order.asset, "symbol", order.asset)
+                                            order_identifier = getattr(order, "identifier", None)
+                                            if order_identifier is None:
+                                                order_identifier = getattr(order, "id", "<unknown>")
+                                            strategy.log_message(
+                                                f"[DIAG] No bar near {self.datetime} for {display_symbol}; "
+                                                f"refusing to fabricate fill for {order.order_type} id={order_identifier}",
+                                                color="yellow",
+                                            )
+                                        continue
+                                    df = past_bars.iloc[-1:]
+                                    used_past_fallback = True
+
+                        if selected_row_frame is not None:
+                            row_frame = selected_row_frame
+                            row_pos = selected_row_pos
+                        else:
+                            if len(df) == 0:
+                                self._handle_unavailable_execution_data(
+                                    order,
+                                    f"selected {timestep} execution frame is empty at {self.datetime}",
+                                    strategy=strategy,
+                                )
+                                continue
+                            row_frame = df
+                            row_pos = 0
+
+                        dt = row_frame.index[row_pos]
+                        if "bar_is_observed" in row_frame.columns and not bool(row_frame["bar_is_observed"].iat[row_pos]):
+                            self._handle_unavailable_execution_data(
+                                order, "selected execution row is calendar padding, not an observed bar", strategy=strategy
+                            )
+                            continue
+                        if str(timestep) != "day":
+                            try:
+                                bar_cmp_ts = pd.Timestamp(dt)
+                                sim_cmp_ts = pd.Timestamp(self.datetime)
+                                if bar_cmp_ts.tzinfo is not None and sim_cmp_ts.tzinfo is None:
+                                    sim_cmp_ts = safe_tz_localize(sim_cmp_ts, bar_cmp_ts.tzinfo)
+                                elif bar_cmp_ts.tzinfo is None and sim_cmp_ts.tzinfo is not None:
+                                    bar_cmp_ts = safe_tz_localize(bar_cmp_ts, sim_cmp_ts.tzinfo)
+                                if bar_cmp_ts != sim_cmp_ts and self._requires_exact_intraday_bar_match(
+                                    order,
+                                    _dobj,
+                                    bar_ns=int(bar_cmp_ts.value),
+                                    timestep=str(timestep),
+                                ):
+                                    self._handle_unavailable_execution_data(
+                                        order,
+                                        f"selected intraday bar {dt} does not match current sim dt {self.datetime}",
+                                        strategy=strategy,
+                                    )
+                                    continue
+                                if bar_cmp_ts < sim_cmp_ts and self._bar_is_forming_at_now(
+                                    order.asset, order.quote, dt, dobj=_dobj, timestep=str(timestep)
+                                ):
+                                    self._handle_unavailable_execution_data(
+                                        order,
+                                        f"selected forming intraday bar {dt} opened before current sim dt {self.datetime}",
+                                        strategy=strategy,
+                                    )
+                                    continue
+                            except Exception:
+                                pass
                         if used_past_fallback:
                             # Telemetry-only counter for past-bar execution fallbacks (no behavior change):
                             # tracks how often orders rely on the pre-4.6.107 past-bar fallback path.
@@ -4252,159 +4825,145 @@ class BacktestingBroker(Broker):
                             self._past_bar_fallback_count = count
                             if count == 1 and strategy is not None:
                                 try:
-                                    if selected_row_frame is not None:
-                                        fallback_ts = selected_row_frame.index[selected_row_pos]
-                                    else:
-                                        fallback_ts = df.index[0] if len(df) else None
                                     strategy.log_message(
                                         f"[FILL_DIAG] Past-bar execution fallback triggered "
                                         f"(symbol={getattr(order.asset, 'symbol', order.asset)}, "
-                                        f"clock={self.datetime}, fallback_bar={fallback_ts}); "
+                                        f"clock={self.datetime}, fallback_bar={dt}); "
                                         f"recorded for diagnostics without changing fill rules.",
                                         color="yellow",
                                     )
                                 except Exception:
                                     pass
-
-                    if selected_row_frame is not None:
-                        row_frame = selected_row_frame
-                        row_pos = selected_row_pos
-                    else:
-                        if len(df) == 0:
-                            self._handle_unavailable_execution_data(
-                                order,
-                                f"selected {timestep} execution frame is empty at {self.datetime}",
-                                strategy=strategy,
-                            )
-                            continue
-                        row_frame = df
-                        row_pos = 0
-
-                    dt = row_frame.index[row_pos]
-                    if "bar_is_observed" in row_frame.columns and not bool(row_frame["bar_is_observed"].iat[row_pos]):
-                        self._handle_unavailable_execution_data(
-                            order, "selected execution row is calendar padding, not an observed bar", strategy=strategy
-                        )
-                        continue
-                    if self._requires_current_execution_bar(order, str(timestep), data_source_name):
-                        if not self._execution_bar_matches_datetime(dt, self.datetime, str(timestep)):
-                            if self._defer_market_order_with_unavailable_execution_data(
-                                order,
-                                f"selected {timestep} bar {dt} does not match current sim dt {self.datetime}",
-                                strategy=strategy,
-                            ):
-                                continue
-                            logger.warning(
-                                "[FILL][REJECT] Selected %s bar %s does not match current sim dt %s for %s; "
-                                "leaving non-market order open instead of using stale/as-of data (order=%s).",
-                                timestep,
-                                dt,
-                                self.datetime,
-                                getattr(order.asset, "symbol", order.asset),
-                                getattr(order, "identifier", getattr(order, "id", "<unknown>")),
-                            )
-                            continue
-                    # FABRICATION GUARD (2026-04-15 incident fix): never price a fill
-                    # from a bar that is more than `max_fill_distance_days` away from the
-                    # simulated clock. This catches the flat-price class of bugs where
-                    # upstream returns a frame whose rows are far in the future relative
-                    # to `self.datetime`.
-                    try:
-                        selected_ts = pd.Timestamp(dt)
-                        sim_ts_for_check = pd.Timestamp(self.datetime)
-                        if getattr(selected_ts, "tz", None) is not None:
-                            sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
-                        elif sim_ts_for_check.tz is not None:
-                            sim_ts_for_check = sim_ts_for_check.tz_localize(None)
-                        max_fill_distance = timedelta(days=7) if str(timestep) == "day" else timedelta(days=1)
-                        if abs(selected_ts - sim_ts_for_check) > max_fill_distance:
-                            reason = (
-                                f"selected bar {selected_ts} is "
-                                f"{abs(selected_ts - sim_ts_for_check)} away from sim dt {sim_ts_for_check}"
-                            )
-                            if self._defer_market_order_with_unavailable_execution_data(
-                                order,
-                                reason,
-                                strategy=strategy,
-                            ):
-                                continue
-                            log_fn = logger.error if self.is_market_open() else logger.debug
-                            log_fn(
-                                "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
-                                "refusing to fabricate fill (order=%s).",
-                                selected_ts,
-                                abs(selected_ts - sim_ts_for_check),
-                                sim_ts_for_check,
-                                getattr(order.asset, "symbol", order.asset),
-                                getattr(order, "identifier", getattr(order, "id", "<unknown>")),
-                            )
-                            continue
-                    except Exception as _distance_err:  # noqa: F841
-                        pass
-                    # PERF: read OHLCV scalars via cached column numpy arrays for multi-row
-                    # shared frames, or direct single-row manager extraction for 1-row frames
-                    # (avoiding 5 DataFrame.__getitem__ + Series.iloc[0] calls per order).
-                    n_rows = len(row_frame)
-                    if n_rows > 4:
-                        ohlc_cache = getattr(self, "_exec_ohlcv_cache", None)
-                        if ohlc_cache is None:
-                            ohlc_cache = {}
-                            self._exec_ohlcv_cache = ohlc_cache
-                        frame_id = id(row_frame)
-                        cached_cols = ohlc_cache.get(frame_id)
-                        if cached_cols is not None and cached_cols[0] is row_frame and cached_cols[1] == n_rows:
-                            open_arr, high_arr, low_arr, close_arr, vol_arr = cached_cols[2]
-                            open = open_arr[row_pos]
-                            high = high_arr[row_pos]
-                            low = low_arr[row_pos]
-                            close = close_arr[row_pos]
-                            volume = vol_arr[row_pos]
-                        else:
-                            try:
-                                arrays_tuple = (
-                                    row_frame["open"].to_numpy(),
-                                    row_frame["high"].to_numpy(),
-                                    row_frame["low"].to_numpy(),
-                                    row_frame["close"].to_numpy(),
-                                    row_frame["volume"].to_numpy(),
+                        if self._requires_current_execution_bar(order, str(timestep), data_source_name):
+                            if not self._execution_bar_matches_datetime(dt, self.datetime, str(timestep)):
+                                if self._defer_market_order_with_unavailable_execution_data(
+                                    order,
+                                    f"selected {timestep} bar {dt} does not match current sim dt {self.datetime}",
+                                    strategy=strategy,
+                                ):
+                                    continue
+                                logger.warning(
+                                    "[FILL][REJECT] Selected %s bar %s does not match current sim dt %s for %s; "
+                                    "leaving non-market order open instead of using stale/as-of data (order=%s).",
+                                    timestep,
+                                    dt,
+                                    self.datetime,
+                                    getattr(order.asset, "symbol", order.asset),
+                                    getattr(order, "identifier", getattr(order, "id", "<unknown>")),
                                 )
-                                if len(ohlc_cache) > 512:
-                                    ohlc_cache.clear()
-                                ohlc_cache[frame_id] = (row_frame, n_rows, arrays_tuple)
-                                open = arrays_tuple[0][row_pos]
-                                high = arrays_tuple[1][row_pos]
-                                low = arrays_tuple[2][row_pos]
-                                close = arrays_tuple[3][row_pos]
-                                volume = arrays_tuple[4][row_pos]
+                                continue
+                        # FABRICATION GUARD (2026-04-15 incident fix): never price a fill
+                        # from a bar that is more than `max_fill_distance_days` away from the
+                        # simulated clock. This catches the flat-price class of bugs where
+                        # upstream returns a frame whose rows are far in the future relative
+                        # to `self.datetime`.
+                        try:
+                            selected_ts = pd.Timestamp(dt)
+                            sim_ts_for_check = pd.Timestamp(self.datetime)
+                            if getattr(selected_ts, "tz", None) is not None:
+                                sim_ts_for_check = safe_tz_localize(sim_ts_for_check, selected_ts.tz)
+                            elif sim_ts_for_check.tz is not None:
+                                sim_ts_for_check = sim_ts_for_check.tz_localize(None)
+                            max_fill_distance = timedelta(days=7) if str(timestep) == "day" else timedelta(days=1)
+                            if abs(selected_ts - sim_ts_for_check) > max_fill_distance:
+                                reason = (
+                                    f"selected bar {selected_ts} is "
+                                    f"{abs(selected_ts - sim_ts_for_check)} away from sim dt {sim_ts_for_check}"
+                                )
+                                if self._defer_market_order_with_unavailable_execution_data(
+                                    order,
+                                    reason,
+                                    strategy=strategy,
+                                ):
+                                    continue
+                                log_fn = logger.error if self.is_market_open() else logger.debug
+                                log_fn(
+                                    "[FILL][REJECT] Selected bar %s is %s away from sim dt %s for %s; "
+                                    "refusing to fabricate fill (order=%s).",
+                                    selected_ts,
+                                    abs(selected_ts - sim_ts_for_check),
+                                    sim_ts_for_check,
+                                    getattr(order.asset, "symbol", order.asset),
+                                    getattr(order, "identifier", getattr(order, "id", "<unknown>")),
+                                )
+                                continue
+                        except Exception as _distance_err:  # noqa: F841
+                            pass
+                        # PERF: read OHLCV scalars via cached column numpy arrays for multi-row
+                        # shared frames, or direct single-row manager extraction for 1-row frames
+                        # (avoiding 5 DataFrame.__getitem__ + Series.iloc[0] calls per order).
+                        n_rows = len(row_frame)
+                        if n_rows > 4:
+                            ohlc_cache = getattr(self, "_exec_ohlcv_cache", None)
+                            if ohlc_cache is None:
+                                ohlc_cache = {}
+                                self._exec_ohlcv_cache = ohlc_cache
+                            frame_id = id(row_frame)
+                            cached_cols = ohlc_cache.get(frame_id)
+                            if cached_cols is not None and cached_cols[0] is row_frame and cached_cols[1] == n_rows:
+                                open_arr, high_arr, low_arr, close_arr, vol_arr = cached_cols[2]
+                                open = open_arr[row_pos]
+                                high = high_arr[row_pos]
+                                low = low_arr[row_pos]
+                                close = close_arr[row_pos]
+                                volume = vol_arr[row_pos]
+                            else:
+                                try:
+                                    arrays_tuple = (
+                                        row_frame["open"].to_numpy(),
+                                        row_frame["high"].to_numpy(),
+                                        row_frame["low"].to_numpy(),
+                                        row_frame["close"].to_numpy(),
+                                        row_frame["volume"].to_numpy(),
+                                    )
+                                    if len(ohlc_cache) > 512:
+                                        ohlc_cache.clear()
+                                    ohlc_cache[frame_id] = (row_frame, n_rows, arrays_tuple)
+                                    open = arrays_tuple[0][row_pos]
+                                    high = arrays_tuple[1][row_pos]
+                                    low = arrays_tuple[2][row_pos]
+                                    close = arrays_tuple[3][row_pos]
+                                    volume = arrays_tuple[4][row_pos]
+                                except Exception:
+                                    open = row_frame["open"].iat[row_pos]
+                                    high = row_frame["high"].iat[row_pos]
+                                    low = row_frame["low"].iat[row_pos]
+                                    close = row_frame["close"].iat[row_pos]
+                                    volume = row_frame["volume"].iat[row_pos]
+                        else:
+                            cols_idx = row_frame.columns
+                            try:
+                                o_loc = cols_idx.get_loc("open")
+                                h_loc = cols_idx.get_loc("high")
+                                l_loc = cols_idx.get_loc("low")
+                                c_loc = cols_idx.get_loc("close")
+                                v_loc = cols_idx.get_loc("volume")
+                                open = row_frame.iat[row_pos, o_loc]
+                                high = row_frame.iat[row_pos, h_loc]
+                                low = row_frame.iat[row_pos, l_loc]
+                                close = row_frame.iat[row_pos, c_loc]
+                                volume = row_frame.iat[row_pos, v_loc]
                             except Exception:
                                 open = row_frame["open"].iat[row_pos]
                                 high = row_frame["high"].iat[row_pos]
                                 low = row_frame["low"].iat[row_pos]
                                 close = row_frame["close"].iat[row_pos]
                                 volume = row_frame["volume"].iat[row_pos]
-                    else:
-                        cols_idx = row_frame.columns
-                        try:
-                            o_loc = cols_idx.get_loc("open")
-                            h_loc = cols_idx.get_loc("high")
-                            l_loc = cols_idx.get_loc("low")
-                            c_loc = cols_idx.get_loc("close")
-                            v_loc = cols_idx.get_loc("volume")
-                            open = row_frame.iat[row_pos, o_loc]
-                            high = row_frame.iat[row_pos, h_loc]
-                            low = row_frame.iat[row_pos, l_loc]
-                            close = row_frame.iat[row_pos, c_loc]
-                            volume = row_frame.iat[row_pos, v_loc]
-                        except Exception:
-                            open = row_frame["open"].iat[row_pos]
-                            high = row_frame["high"].iat[row_pos]
-                            low = row_frame["low"].iat[row_pos]
-                            close = row_frame["close"].iat[row_pos]
-                            volume = row_frame["volume"].iat[row_pos]
 
             #############################
             # Determine transaction price.
             #############################
+            # Never execute on a forming intraday bar whose `open` was fabricated from its future
+            # `close` during repair.
+            if str(order_fill_timestep) != "day" and self._is_forming_open_fabricated(
+                asset,
+                order.quote,
+                dt,
+                dobj=_dobj,
+                timestep=order_fill_timestep,
+            ):
+                open = None
+
             simple_side = "buy" if order.is_buy_order() else "sell"
             if order.order_type == Order.OrderType.MARKET:
                 price, defer_auction = self._resolve_market_order_auction_fill(
@@ -4416,6 +4975,8 @@ class BacktestingBroker(Broker):
                 )
                 if defer_auction:
                     continue
+                if price is not None and self._is_invalid_price(price):
+                    price = None
 
             elif order.order_type == Order.OrderType.LIMIT:
                 if str(order_fill_timestep) == "day" and self._normalize_asset_type(
@@ -4613,7 +5174,7 @@ class BacktestingBroker(Broker):
                     strategy=strategy,
                 ):
                     continue
-                if strategy is not None:
+                if strategy is not None and _debug_enabled:
                     display_symbol = getattr(order.asset, "symbol", order.asset)
                     order_identifier = getattr(order, "identifier", None)
                     if order_identifier is None:
@@ -5087,6 +5648,11 @@ class BacktestingBroker(Broker):
         Same-date DAY/GFD orders are allowed to evaluate the current bar, including a
         final session bar. Missing-data paths still cancel them at session close.
         """
+        if order is None:
+            return False
+        raw_tif = getattr(order, "time_in_force", None)
+        if raw_tif == "gtc" or raw_tif == "GTC":
+            return False
         return self._cancel_order_if_time_in_force_elapsed(
             order,
             strategy=strategy,
@@ -5244,6 +5810,8 @@ class BacktestingBroker(Broker):
 
     def _quote_matches_current_execution_bar(self, quote, order: Order, timestep: Optional[str] = None) -> bool:
         raw = getattr(quote, "raw_data", None)
+        if isinstance(raw, dict) and raw.get("bar_is_observed") is False:
+            return False
         source_timestep = getattr(getattr(self, "data_source", None), "_timestep", None)
         execution_timestep = self._resolve_order_fill_timestep(order, source_timestep)
         # A daily quote must not bypass the current intraday execution contract
@@ -5344,16 +5912,47 @@ class BacktestingBroker(Broker):
         except Exception:
             exchange_key = (str(effective_exchange or "").strip().upper() or "AUTO")
 
-        cache_key = (id(asset), id(quote), str(timestep), exchange_key)
-        if cache_key in cache:
-            data_obj, bid_line, ask_line = cache[cache_key]
+        store = getattr(data_source, "_data_store", None)
+        cache_key = (id(data_source), id(store) if store is not None else 0, id(asset), id(quote), str(timestep), exchange_key)
+        canonical_key = None
+        legacy_key = None
+        data_obj = None
+        bid_line = None
+        ask_line = None
+        cached_entry = cache.get(cache_key)
+        if cached_entry is not None:
+            canonical_key, legacy_key, data_obj, bid_line, ask_line = cached_entry
+            if isinstance(store, dict):
+                live_obj = store.get(canonical_key)
+                if live_obj is None and str(timestep) == "minute" and legacy_key is not None:
+                    live_obj = store.get(legacy_key)
+                if live_obj is not None:
+                    if not self._datalines_match_live_df(live_obj):
+                        ensure_synced = getattr(live_obj, "_ensure_datalines_synced", None)
+                        if callable(ensure_synced):
+                            try:
+                                ensure_synced()
+                            except Exception:
+                                pass
+                    try:
+                        dl_map = getattr(live_obj, "datalines", None) or {}
+                        live_bid = dl_map.get("bid")
+                        live_ask = dl_map.get("ask")
+                    except Exception:
+                        live_bid = None
+                        live_ask = None
+                    if live_obj is not data_obj or live_bid is not bid_line or live_ask is not ask_line:
+                        data_obj = live_obj
+                        bid_line = live_bid
+                        ask_line = live_ask
+                        cache[cache_key] = (canonical_key, legacy_key, data_obj, bid_line, ask_line)
+                elif data_obj is not None or bid_line is not None or ask_line is not None:
+                    data_obj = None
+                    bid_line = None
+                    ask_line = None
+                    cache[cache_key] = (canonical_key, legacy_key, data_obj, bid_line, ask_line)
         else:
-            data_obj = None
-            bid_line = None
-            ask_line = None
-
             quote_asset = quote if quote is not None else Asset("USD", asset_type=Asset.AssetType.FOREX)
-            store = getattr(data_source, "_data_store", None)
             if isinstance(store, dict):
                 try:
                     canonical_key, legacy_key = data_source._build_dataset_keys(  # type: ignore[attr-defined]
@@ -5371,14 +5970,22 @@ class BacktestingBroker(Broker):
                     data_obj = store.get(legacy_key)
 
             if data_obj is not None:
+                if not self._datalines_match_live_df(data_obj):
+                    ensure_synced = getattr(data_obj, "_ensure_datalines_synced", None)
+                    if callable(ensure_synced):
+                        try:
+                            ensure_synced()
+                        except Exception:
+                            pass
                 try:
-                    bid_line = getattr(data_obj, "datalines", {}).get("bid")
-                    ask_line = getattr(data_obj, "datalines", {}).get("ask")
+                    dl_map = getattr(data_obj, "datalines", None) or {}
+                    bid_line = dl_map.get("bid")
+                    ask_line = dl_map.get("ask")
                 except Exception:
                     bid_line = None
                     ask_line = None
 
-            cache[cache_key] = (data_obj, bid_line, ask_line)
+            cache[cache_key] = (canonical_key, legacy_key, data_obj, bid_line, ask_line)
 
         if data_obj is None or bid_line is None or ask_line is None:
             return None, None
@@ -5414,6 +6021,18 @@ class BacktestingBroker(Broker):
             i = data_obj.get_iter_count(now)
             if i < 0:
                 return None, None
+            sync_row = getattr(data_obj, "_sync_tz_timestamp_row", None)
+            if callable(sync_row):
+                sync_row(i)
+            dl_map = getattr(data_obj, "datalines", None) or {}
+            cur_bid = dl_map.get("bid")
+            cur_ask = dl_map.get("ask")
+            if cur_bid is not bid_line or cur_ask is not ask_line:
+                bid_line = cur_bid
+                ask_line = cur_ask
+                cache[cache_key] = (canonical_key, legacy_key, data_obj, bid_line, ask_line)
+                if bid_line is None or ask_line is None:
+                    return None, None
             try:
                 bar_ts = data_obj._timestamp_for_iter_count(i)
             except Exception:
@@ -5423,29 +6042,42 @@ class BacktestingBroker(Broker):
                 return None, None
             bid = bid_line.dataline[i]
             ask = ask_line.dataline[i]
+            if bid is not None and pd.isna(bid):
+                bid = None
+            if ask is not None and pd.isna(ask):
+                ask = None
             # Trades history may synthesize both quote sides from the bar close.
             # Match Data.get_quote: that close is unknown while the bar forms.
             # Keep genuine bid/ask values, but price derived quotes at its open.
             if data_obj._intraday_state_at(i, now) == "forming":
-                close_line = data_obj.datalines.get("close")
-                open_line = data_obj.datalines.get("open")
+                close_line = dl_map.get("close")
+                open_line = dl_map.get("open")
                 if close_line is not None and open_line is not None:
                     close = close_line.dataline[i]
-                    if bid == close and ask == close:
-                        bid = ask = open_line.dataline[i]
+                    if (
+                        bid is not None
+                        and ask is not None
+                        and close is not None
+                        and not pd.isna(close)
+                        and bid == close
+                        and ask == close
+                    ):
+                        open_val = open_line.dataline[i]
+                        if (
+                            open_val is None
+                            or pd.isna(open_val)
+                            or (
+                                callable(getattr(data_obj, "_open_is_fabricated_at", None))
+                                and data_obj._open_is_fabricated_at(i)
+                            )
+                        ):
+                            bid = ask = None
+                        else:
+                            bid = ask = open_val
         except Exception:
             return None, None
 
-        # Mirror `Data.get_quote()` rounding (bid/ask are rounded to 2 decimals).
-        try:
-            bid = round(bid, 2) if bid is not None else None
-        except TypeError:
-            pass
-        try:
-            ask = round(ask, 2) if ask is not None else None
-        except TypeError:
-            pass
-
+        # Mirror `Data.get_quote()` precision (no cent rounding; sub-cent futures/crypto keep full precision).
         return bid, ask
 
     def _resolve_provider_key_for_asset(self, asset: Asset) -> Optional[str]:
@@ -6483,17 +7115,260 @@ class BacktestingBroker(Broker):
             self._option_fill_price_counts = counts
         counts[source] = counts.get(source, 0) + 1
 
+    def _resolve_backing_data_obj(self, asset, quote=None, timestep=None):
+        """Resolve the live backing `Data` object in `self.data_source._data_store` if present."""
+        ds = getattr(self, "data_source", None)
+        store = getattr(ds, "_data_store", None) if ds is not None else None
+        if not isinstance(store, dict):
+            return None
+        lookup_asset = asset
+        lookup_quote = quote
+        if isinstance(asset, tuple) and len(asset) == 2:
+            lookup_asset, lookup_quote = asset
+        finder = getattr(ds, "find_asset_in_data_store", None)
+        if callable(finder):
+            for args in (
+                (lookup_asset, lookup_quote, timestep),
+                (lookup_asset, lookup_quote),
+            ):
+                try:
+                    key = finder(*args)
+                    if key is not None and key in store:
+                        return store[key]
+                except TypeError:
+                    continue
+                except Exception:
+                    break
+        build_keys = getattr(ds, "_build_dataset_keys", None)
+        if callable(build_keys):
+            try:
+                q_for = lookup_quote if lookup_quote is not None else Asset("USD", asset_type=Asset.AssetType.FOREX)
+                ts = str(timestep or getattr(ds, "_timestep", "minute") or "minute")
+                for ck in build_keys(lookup_asset, q_for, ts, getattr(ds, "exchange", None)):
+                    if ck in store:
+                        return store[ck]
+            except Exception:
+                pass
+        return None
+
+    def _is_forming_open_fabricated(self, asset, quote, bar_dt, *, dobj=None, timestep=None) -> bool:
+        """Return True when *bar_dt* is a forming intraday bar whose `open` was fabricated from `close`."""
+        from lumibot.entities import data as _data_mod
+
+        if dobj is None and not getattr(_data_mod, "_ANY_DATA_HAS_FABRICATED_OPEN", False):
+            return False
+        target = dobj if dobj is not None else self._resolve_backing_data_obj(asset, quote, timestep=timestep)
+        if (
+            target is None
+            or not getattr(target, "_open_fabricated_by_ns", None)
+            or getattr(target, "timestep", None) == "day"
+        ):
+            return False
+        try:
+            pos = target.get_iter_count(bar_dt)
+            if (
+                pos is not None
+                and pos >= 0
+                and target._open_is_fabricated_at(pos)
+                and target._intraday_state_at(pos, self.datetime) == "forming"
+            ):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _requires_exact_intraday_bar_match(
+        self,
+        order: Optional[Order],
+        dobj,
+        *,
+        bar_ns: Optional[int] = None,
+        timestep: Optional[str] = None,
+    ) -> bool:
+        """Return True when a mismatched intraday execution bar (`bar_ts != sim_ts`) must defer
+        the order instead of falling back to an earlier candle.
+
+        This decision is strictly causal (never inspects future bars):
+        1. Any native multi-minute/multi-hour bar series (`5min`, `15min`, etc.).
+        2. Any futures/cont_future or 24/7 crypto intraday series.
+        3. Any stock/index/forex/option intraday series (deferring premarket, mid-session, and
+           after-close orders to the next eligible observation instead of filling on past bars)."""
+        asset = getattr(order, "asset", None) if order is not None else None
+        quote = getattr(order, "quote", None) if order is not None else None
+        if self._is_native_multiminute_data(dobj, asset=asset, quote=quote, timestep=timestep):
+            return True
+        asset_type = (
+            self._normalize_asset_type(getattr(asset, "asset_type", ""))
+            if asset is not None
+            else ""
+        )
+        if asset_type in {"future", "cont_future", "crypto"}:
+            return True
+        target = dobj if dobj is not None else (
+            self._resolve_backing_data_obj(asset, quote, timestep=timestep) if asset is not None else None
+        )
+        if target is None or getattr(target, "timestep", None) == "day":
+            return False
+        if bar_ns is not None and getattr(self, "datetime", None) is not None:
+            return True
+        return False
+
+    def _is_native_multiminute_data(
+        self,
+        dobj,
+        *,
+        asset=None,
+        quote=None,
+        timestep=None,
+    ) -> bool:
+        """Return True when the backing intraday series has a multi-minute (or multi-hour)
+        native cadence where missing candles must defer fills to the next observed bar
+        instead of falling back to an earlier candle."""
+        target = dobj if dobj is not None else (
+            self._resolve_backing_data_obj(asset, quote, timestep=timestep) if asset is not None else None
+        )
+        if target is not None:
+            if getattr(target, "timestep", None) == "day":
+                return False
+            try:
+                native_qty = int(getattr(target, "_native_timestep_quantity", 1) or 1)
+            except Exception:
+                native_qty = 1
+            native_unit = str(getattr(target, "_native_timestep_unit", "") or "").strip().lower()
+            if native_qty > 1 and native_unit in {"minute", "hour"}:
+                return True
+            try:
+                src_len_ns = int(getattr(target, "_source_bar_length_ns", 0) or 0)
+            except Exception:
+                src_len_ns = 0
+            if getattr(target, "timestep", None) == "minute" and src_len_ns > 60_000_000_000:
+                return True
+        if timestep is not None:
+            try:
+                qty, unit = parse_timestep_qty_and_unit(timestep)
+                if unit in {"minute", "hour"} and int(qty) > 1:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _bar_is_forming_at_now(self, asset, quote, bar_dt, *, dobj=None, timestep=None) -> bool:
+        """Return True if the intraday bar stamped *bar_dt* is still forming at `self.datetime`."""
+        target = dobj if dobj is not None else self._resolve_backing_data_obj(asset, quote, timestep=timestep)
+        if target is None or getattr(target, "timestep", None) == "day":
+            return False
+        try:
+            pos = target.get_iter_count(bar_dt)
+            if pos is not None and pos >= 0:
+                return target._intraday_state_at(pos, self.datetime) == "forming"
+        except Exception:
+            pass
+        return False
+
+    def _recent_bars_live_sig(self, asset, quote, timestep: str, length: int = 2, *, target_ts=None):
+        """Return `(sig, strong_refs)` for the live backing `Data` object & full window of OHLC
+        cells scanned by `_recent_real_bars(..., length)` (plus any anchored `target_ts` window)
+        so per-bar memos invalidate immediately on same-bar store/frame/cell edits at ANY row
+        in the window (both CoW False and True)."""
+        ds = getattr(self, "data_source", None)
+        store = getattr(ds, "_data_store", None) if ds is not None else None
+        dobj = self._resolve_backing_data_obj(asset, quote, timestep=timestep)
+        if dobj is None:
+            rev = getattr(ds, "_data_store_revision", 0) if ds is not None else 0
+            return (None, len(store) if isinstance(store, dict) else -1, rev), None
+        df_obj = getattr(dobj, "df", None)
+        if not isinstance(df_obj, pd.DataFrame):
+            return (id(dobj), None), (dobj,)
+        if not self._datalines_match_live_df(dobj):
+            return None, None
+        mgr = getattr(df_obj, "_mgr", None)
+        blocks = getattr(mgr, "blocks", None) if mgr is not None else None
+        bvals = tuple(b.values for b in blocks) if blocks is not None else None
+        block_ids = tuple(id(v) for v in bvals) if bvals is not None else None
+        pos = None
+        window_digest = None
+        now_dt = getattr(self, "datetime", None)
+        if now_dt is not None:
+            try:
+                pos = dobj.get_iter_count(now_dt)
+                if pos is not None and 0 <= pos < len(df_obj):
+                    hi = min(len(df_obj), pos + 1)
+                    dobj_ts = getattr(dobj, "timestep", "minute")
+                    ts_mult = 1440 if (timestep == "day" and dobj_ts == "minute") else (60 if (timestep == "hour" and dobj_ts == "minute") else 1)
+                    win_len = max(4, (int(length) + 2) * ts_mult)
+                    lo = max(0, hi - win_len)
+                    ranges = [(lo, hi)]
+                    if target_ts is not None:
+                        t_pos = dobj.get_iter_count(target_ts)
+                        if t_pos is not None and 0 <= t_pos < len(df_obj):
+                            t_lo = max(0, t_pos - 5)
+                            t_hi = min(len(df_obj), t_pos + 2)
+                            if t_lo < lo:
+                                ranges.append((t_lo, min(t_hi, lo)))
+                    sync_row = getattr(dobj, "_sync_tz_timestamp_row", None)
+                    has_ext = bool(getattr(dobj, "_ext_dl_baseline", None))
+                    if callable(sync_row) and has_ext:
+                        for r_lo, r_hi in ranges:
+                            for p_sync in range(r_lo, r_hi):
+                                sync_row(p_sync)
+                    elif callable(sync_row):
+                        sync_row(pos)
+                    dl_map = dobj.datalines
+                    h = hashlib.blake2b(digest_size=16)
+                    for cname in ("open", "high", "low", "close", "volume", "bar_is_observed", "missing", "bar_timestamp"):
+                        de = dl_map.get(cname)
+                        if de is None:
+                            h.update(b"\x00")
+                            continue
+                        arr = de.dataline
+                        for r_lo, r_hi in ranges:
+                            end_i = min(r_hi, len(arr))
+                            if r_lo >= end_i:
+                                h.update(b"\x01")
+                                continue
+                            sub = arr[r_lo:end_i]
+                            if isinstance(sub, np.ndarray) and sub.dtype.kind in ("f", "i", "u", "b"):
+                                h.update(np.ascontiguousarray(sub).tobytes())
+                            elif isinstance(sub, np.ndarray) and sub.dtype.kind == "M":
+                                h.update(np.ascontiguousarray(sub.view("int64")).tobytes())
+                            else:
+                                for v in sub:
+                                    if v is None:
+                                        h.update(b"N;")
+                                    else:
+                                        try:
+                                            if pd.isna(v):
+                                                h.update(b"N;")
+                                                continue
+                                        except Exception:
+                                            pass
+                                        h.update(repr(v).encode("utf-8", errors="ignore"))
+                                        h.update(b";")
+                    window_digest = (tuple(ranges), h.digest())
+            except Exception:
+                return None, None
+        sig = (
+            id(dobj),
+            id(df_obj),
+            len(df_obj),
+            id(df_obj.index),
+            tuple(df_obj.columns),
+            block_ids,
+            pos,
+            window_digest,
+        )
+        strong_refs = (dobj, df_obj, df_obj.index, df_obj.columns, bvals)
+        return sig, strong_refs
+
     def _recent_real_bars(self, asset, quote, length: int, *, allow_extend_history: bool = False):
         """Recent bars up to and including the current bar, padding rows dropped.
 
         Returns a frame indexed by tz-aware bar start, or None. Nothing after the current
         backtest time is returned.
 
-        The answer for one (asset, quote, length) cannot change while the backtest clock stays
-        on one bar, yet the fill and valuation paths ask for it many times per bar (every leg of
-        every pending package, every estimate step, every valuation row). It is read once per
-        bar and reused. Callers only read the returned frame. "No bars" is remembered too; a
-        lookup that raised is not, so it is tried again exactly as before.
+        The answer for one (asset, quote, length) is cached per bar while the live backing
+        Data object and its full window of OHLC cells remain unchanged, and invalidates
+        immediately on same-bar store/frame/cell edits.
         """
         timestep = str(getattr(self.data_source, "_timestep", "minute"))
         now_key = self.datetime
@@ -6510,13 +7385,28 @@ class BacktestingBroker(Broker):
             hit = memo[1].get(key)
         except TypeError:  # an unhashable asset: no reuse
             key, hit = None, None
-        if hit is not None:
-            return None if hit is _NO_RECENT_BARS else hit
+        hit_anchor = hit[3] if (hit is not None and len(hit) > 3) else None
+        live_sig, live_refs = self._recent_bars_live_sig(asset, quote, timestep, length=length, target_ts=hit_anchor)
+        if hit is not None and live_sig is not None and hit[1] == live_sig:
+            val = hit[0]
+            return None if val is _NO_RECENT_BARS else val
         frame, cacheable = self._read_recent_real_bars(
             asset, quote, length, timestep, allow_extend_history=allow_extend_history
         )
         if key is not None and cacheable:
-            memo[1][key] = _NO_RECENT_BARS if frame is None else frame
+            anchor_ts = frame.index[0] if (frame is not None and len(frame) > 0) else None
+            if anchor_ts is not None and anchor_ts != hit_anchor:
+                post_sig, post_refs = self._recent_bars_live_sig(
+                    asset, quote, timestep, length=length, target_ts=anchor_ts
+                )
+            else:
+                post_sig, post_refs = (
+                    (live_sig, live_refs)
+                    if live_sig is not None
+                    else self._recent_bars_live_sig(asset, quote, timestep, length=length, target_ts=anchor_ts)
+                )
+            if post_sig is not None:
+                memo[1][key] = (_NO_RECENT_BARS if frame is None else frame, post_sig, post_refs, anchor_ts)
         return frame
 
     def _read_recent_real_bars(
@@ -6635,6 +7525,10 @@ class BacktestingBroker(Broker):
                     stamps, opens, _closes = arrays_full
                     if len(stamps) == 0 or (int(stamps[-1]) // 60_000_000_000) != minute_bucket:
                         return None
+                    if self._is_forming_open_fabricated(
+                        leg.asset, leg.quote, pd.Timestamp(int(stamps[-1]), tz="UTC")
+                    ):
+                        return None
                     raw_open = opens[-1].item() if hasattr(opens[-1], "item") else opens[-1]
                     price = self._coerce_price(raw_open)
                     if price is None or self._is_invalid_price(price):
@@ -6643,6 +7537,8 @@ class BacktestingBroker(Broker):
 
         frame = self._recent_real_bars(leg.asset, leg.quote, 2)
         if frame is None or not self._bar_matches_now(frame.index[-1]):
+            return None
+        if self._is_forming_open_fabricated(leg.asset, leg.quote, frame.index[-1]):
             return None
         price = self._coerce_price(frame["open"].iloc[-1])
         if price is None or self._is_invalid_price(price):
@@ -6750,7 +7646,26 @@ class BacktestingBroker(Broker):
                 continue
             if before_now:
                 frame = frame[~self._bars_match_now(frame.index)]
+            backing_dobj = (
+                self._resolve_backing_data_obj(asset, quote, timestep=timestep)
+                if before_now and timestep != "day"
+                else None
+            )
             for ts, close in zip(reversed(frame.index), reversed(frame["close"].tolist())):
+                if (
+                    backing_dobj is not None
+                    and getattr(backing_dobj, "timestep", None) != "day"
+                ):
+                    try:
+                        b_pos = backing_dobj.get_iter_count(ts)
+                        if (
+                            b_pos is not None
+                            and b_pos >= 0
+                            and backing_dobj._intraday_state_at(b_pos, self.datetime) == "forming"
+                        ):
+                            continue
+                    except Exception:
+                        pass
                 price = self._coerce_price(close)
                 if price is not None and not self._is_invalid_price(price) and float(price) > 0:
                     return ts, float(price)
@@ -6788,8 +7703,10 @@ class BacktestingBroker(Broker):
             hit = memo[1].get(cache_key)
         except TypeError:
             cache_key, hit = None, None
-        if hit is not None:
-            return None if hit is _NO_RECENT_BARS else hit
+        ref_sig, ref_refs = self._recent_bars_live_sig(underlying, quote, timestep, length=lookback, target_ts=target)
+        if hit is not None and ref_sig is not None and hit[1] == ref_sig:
+            val = hit[0]
+            return None if val is _NO_RECENT_BARS else val
 
         lookup_asset = underlying if getattr(underlying, "asset_type", None) != "crypto" else (underlying, quote)
         source_name = str(getattr(self.data_source, "SOURCE", "") or "").upper()
@@ -6849,7 +7766,13 @@ class BacktestingBroker(Broker):
         df = getattr(bars, "df", None)
         if df is None or df.empty:
             if cache_key is not None:
-                memo[1][cache_key] = _NO_RECENT_BARS
+                post_sig, post_refs = (
+                    (ref_sig, ref_refs)
+                    if ref_sig is not None
+                    else self._recent_bars_live_sig(underlying, quote, timestep, length=lookback, target_ts=target)
+                )
+                if post_sig is not None:
+                    memo[1][cache_key] = (_NO_RECENT_BARS, post_sig, post_refs)
             return None
         index = pd.DatetimeIndex(df.index)
         if index.tz is None:
@@ -6867,7 +7790,13 @@ class BacktestingBroker(Broker):
             frame = frame[safe_tz_floor(frame.index, "min") <= safe_tz_floor(now, "min")]
         result = frame if not frame.empty else None
         if cache_key is not None:
-            memo[1][cache_key] = _NO_RECENT_BARS if result is None else result
+            post_sig, post_refs = (
+                (ref_sig, ref_refs)
+                if ref_sig is not None
+                else self._recent_bars_live_sig(underlying, quote, timestep, length=lookback, target_ts=target)
+            )
+            if post_sig is not None:
+                memo[1][cache_key] = (_NO_RECENT_BARS if result is None else result, post_sig, post_refs)
         return result
 
     def _underlying_price_at(self, underlying, quote, ts) -> Optional[float]:
@@ -6879,6 +7808,7 @@ class BacktestingBroker(Broker):
         )
         frame = self._recent_real_bars(underlying, quote, lookback)
         ts_val = pd.Timestamp(ts)
+        und_dobj = None if timestep == "day" else self._resolve_backing_data_obj(underlying, quote, timestep=timestep)
 
         def _extract_prior(bars_frame):
             if bars_frame is None or bars_frame.empty:
@@ -6891,6 +7821,15 @@ class BacktestingBroker(Broker):
             prior = bars_frame[bars_frame.index <= target]
             if prior.empty:
                 return None
+            if und_dobj is not None and getattr(und_dobj, "timestep", None) != "day":
+                keep_u = [
+                    not self._bar_is_forming_at_now(underlying, quote, t, dobj=und_dobj)
+                    for t in prior.index
+                ]
+                if not all(keep_u):
+                    prior = prior[keep_u]
+                    if prior.empty:
+                        return None
             price = self._coerce_price(prior["close"].iloc[-1])
             return None if price is None or self._is_invalid_price(price) else float(price)
 
@@ -6958,7 +7897,10 @@ class BacktestingBroker(Broker):
             return []
         speculative = getattr(self.data_source, "_option_speculative_keys", None) or ()
         cache = getattr(self, "_option_chain_store_cache", None)
-        stamp = (id(store), len(store), len(speculative))
+        ds_rev = getattr(self.data_source, "_data_store_revision", 0)
+        val_refs = tuple(store.values()) if len(store) <= 256 else None
+        val_ids = tuple(id(v) for v in val_refs) if val_refs is not None else None
+        stamp = (id(store), len(store), len(speculative), ds_rev, val_ids)
         if cache is None or cache.get("stamp") != stamp:
             grouped = {}
             for key, data in list(store.items()):
@@ -6972,11 +7914,11 @@ class BacktestingBroker(Broker):
                 if str(getattr(data, "timestep", "")) != "minute":
                     continue
                 grouped.setdefault((contract.symbol, contract.expiration), {}).setdefault(contract, data)
-            cache = {"stamp": stamp, "groups": {k: list(v.items()) for k, v in grouped.items()}}
+            cache = {"stamp": stamp, "val_refs": val_refs, "groups": {k: list(v.items()) for k, v in grouped.items()}}
             self._option_chain_store_cache = cache
         return cache["groups"].get((asset.symbol, asset.expiration), [])
 
-    def _last_loaded_trade_before_now(self, data, now):
+    def _last_loaded_trade_before_now(self, data, now, *, contract=None, quote=None):
         """(bar start, close) of the latest real trade bar that ended before the current bar."""
         df = getattr(data, "df", None)
         if not isinstance(df, pd.DataFrame) or df.empty or "close" not in df.columns:
@@ -6989,7 +7931,8 @@ class BacktestingBroker(Broker):
         end = int(index.searchsorted(cutoff, side="left"))
         if end <= 0:
             return None
-        window = df.iloc[max(0, end - self.OPTION_CHAIN_SESSION_MINUTES):end]
+        start_pos = max(0, end - self.OPTION_CHAIN_SESSION_MINUTES)
+        window = df.iloc[start_pos:end]
         close = pd.to_numeric(window["close"], errors="coerce").to_numpy(dtype=float)
         real = np.isfinite(close) & (close > 0)
         if "bar_is_observed" in window.columns:
@@ -7004,8 +7947,22 @@ class BacktestingBroker(Broker):
         hits = np.nonzero(real)[0]
         if hits.size == 0:
             return None
-        ts = safe_tz_localize(pd.Timestamp(window.index[hits[-1]]), now.tz)
-        return ts, float(close[hits[-1]])
+        state_fn = getattr(data, "_intraday_state_at", None)
+        is_intraday = getattr(data, "timestep", "minute") != "day"
+        for h_idx in reversed(hits):
+            h_i = int(h_idx)
+            ts = safe_tz_localize(pd.Timestamp(window.index[h_i]), now.tz)
+            if is_intraday:
+                if callable(state_fn):
+                    try:
+                        if state_fn(start_pos + h_i, now) == "forming":
+                            continue
+                    except Exception:
+                        pass
+                elif contract is not None and self._bar_is_forming_at_now(contract, quote, ts):
+                    continue
+            return ts, float(close[h_i])
+        return None
 
     def _chain_option_estimate_now(self, order, asset, underlying, spot, years_now) -> Optional[float]:
         """Smile-based estimate from the expiration's contracts held in memory, or None."""
@@ -7020,7 +7977,7 @@ class BacktestingBroker(Broker):
 
             trades = {}
             for contract, data in contracts:
-                trade = self._last_loaded_trade_before_now(data, now)
+                trade = self._last_loaded_trade_before_now(data, now, contract=contract, quote=order.quote)
                 if trade is not None and trade[0] >= session_start:
                     trades[contract] = trade
             others = [contract for contract in trades if contract != asset]
@@ -7030,6 +7987,16 @@ class BacktestingBroker(Broker):
             underlying_frame = self._recent_real_bars(underlying, order.quote, self.OPTION_CHAIN_SESSION_MINUTES + 2)
             if underlying_frame is None:
                 return None
+            und_dobj = self._resolve_backing_data_obj(underlying, order.quote)
+            if und_dobj is not None and getattr(und_dobj, "timestep", None) != "day":
+                keep_u = [
+                    not self._bar_is_forming_at_now(underlying, order.quote, t, dobj=und_dobj)
+                    for t in underlying_frame.index
+                ]
+                if not all(keep_u):
+                    underlying_frame = underlying_frame[keep_u]
+                    if underlying_frame.empty:
+                        return None
             underlying_index = underlying_frame.index
             underlying_close = pd.to_numeric(underlying_frame["close"], errors="coerce").to_numpy(dtype=float)
 
@@ -7110,6 +8077,8 @@ class BacktestingBroker(Broker):
         underlying = self._option_underlying_asset(asset)
         underlying_frame = self._recent_real_bars(underlying, order.quote, 2)
         if underlying_frame is None or not self._bar_matches_now(underlying_frame.index[-1]):
+            return None
+        if self._is_forming_open_fabricated(underlying, order.quote, underlying_frame.index[-1]):
             return None
         spot = self._coerce_price(underlying_frame["open"].iloc[-1])
         years_now = self._option_years_to_expiry(asset, self.datetime)
@@ -7277,43 +8246,320 @@ class BacktestingBroker(Broker):
             self.__dict__["_per_bar_broker_quote_cache"] = quote_cache
             self.__dict__["_per_bar_broker_quote_stamp"] = quote_cache_stamp
 
-        # When _data_store is an untracked plain dict, also check backing entry object ids so
-        # direct same-key replacements invalidate immediately even without revision tracking.
-        check_plain_primary = store_rev is None and isinstance(data_store, dict)
-        check_plain_comp = comp_store_rev is None and isinstance(comp_store, dict)
-
+        # Always validate live backing store entry, DataFrame/block identities, cadence metadata,
+        # and all live quote/OHLCV/timestamp cell scalars so same-bar store reloads, df/column
+        # replacements, and in-place cell edits invalidate cached quotes immediately even without
+        # revision bumps.
         can_cache_quote = (
             now_dt is not None
             and not suppress_synth
             and "get_quote" not in getattr(ds, "__dict__", {})
+            and (comp is None or "get_quote" not in getattr(comp, "__dict__", {}))
         )
+
+        _quote_sig_cols = (
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "bid",
+            "ask",
+            "bid_size",
+            "ask_size",
+            "bid_condition",
+            "ask_condition",
+            "bid_exchange",
+            "ask_exchange",
+            "last_bid_time",
+            "last_ask_time",
+            "last_trade_time",
+            "bar_timestamp",
+            "bar_is_observed",
+            "datetime",
+            "stock_splits",
+        )
+
+        def _norm_quote_cell(raw_v):
+            if raw_v is None:
+                return None
+            t = type(raw_v)
+            if t is float or t is np.float64 or isinstance(raw_v, np.floating):
+                f_v = float(raw_v)
+                return None if math.isnan(f_v) else f_v
+            if t is int or t is bool or isinstance(raw_v, (np.integer, np.bool_)):
+                return raw_v.item() if hasattr(raw_v, "item") else raw_v
+            if isinstance(raw_v, pd.Timestamp):
+                return None if pd.isna(raw_v) else (raw_v.value, str(raw_v.tz))
+            if isinstance(raw_v, np.datetime64):
+                return None if pd.isna(raw_v) else int(raw_v.view("int64"))
+            try:
+                if pd.isna(raw_v):
+                    return None
+            except Exception:
+                pass
+            return raw_v
+
+        def _live_data_entry_sig(dkey, dobj):
+            df_obj = getattr(dobj, "df", None)
+            if not isinstance(df_obj, pd.DataFrame):
+                stub_dict = getattr(dobj, "__dict__", None)
+                if isinstance(stub_dict, dict) and len(stub_dict) <= 16:
+                    try:
+                        stub_items = tuple(
+                            (k, _norm_quote_cell(v))
+                            for k, v in sorted(stub_dict.items())
+                        )
+                        hash(stub_items)
+                        return (dkey, id(dobj), stub_items), (dobj,), True
+                    except TypeError:
+                        return None, None, False
+                return None, None, False
+            mgr_obj = getattr(df_obj, "_mgr", None)
+            blocks_obj = getattr(mgr_obj, "blocks", None) if mgr_obj is not None else None
+            bvals = tuple(b.values for b in blocks_obj) if blocks_obj is not None else None
+            block_ids = tuple(id(v) for v in bvals) if bvals is not None else None
+            dl_ok = self._datalines_match_live_df(dobj)
+            if not dl_ok:
+                return None, None, False
+            meta = (
+                getattr(dobj, "timestep", None),
+                getattr(dobj, "_native_timestep_quantity", None),
+                getattr(dobj, "_native_timestep_unit", None),
+                getattr(dobj, "datetime_start", None),
+                getattr(dobj, "datetime_end", None),
+                bool(getattr(dobj, "strict_end_check", False)),
+            )
+            live_prices = None
+            if now_dt is not None:
+                try:
+                    pos = dobj.get_iter_count(now_dt)
+                    if pos is not None and 0 <= pos < len(df_obj):
+                        sync_tz = getattr(dobj, "_sync_tz_timestamp_row", None)
+                        if callable(sync_tz):
+                            sync_tz(pos)
+                        dl_map = dobj.datalines
+                        vals = [pos]
+                        for col_name in _quote_sig_cols:
+                            dl_entry = dl_map.get(col_name)
+                            if dl_entry is not None:
+                                dl_arr = dl_entry.dataline
+                                if pos < len(dl_arr):
+                                    vals.append((col_name, _norm_quote_cell(dl_arr[pos])))
+                        live_prices = tuple(vals)
+                    else:
+                        live_prices = (pos,)
+                except Exception:
+                    return None, None, False
+            sig_t = (
+                dkey,
+                id(dobj),
+                id(df_obj),
+                len(df_obj),
+                id(df_obj.index),
+                tuple(df_obj.columns),
+                block_ids,
+                meta,
+                live_prices,
+            )
+            strong_refs = (dobj, df_obj, df_obj.index, df_obj.columns, bvals)
+            return sig_t, strong_refs, True
+
+        def _live_quote_store_sig(ds_obj, store_obj):
+            if not isinstance(store_obj, dict):
+                return None, None, True
+            get_quote_mod = getattr(getattr(type(ds_obj), "get_quote", None), "__module__", "") or ""
+            ds_mod = getattr(type(ds_obj), "__module__", "") or ""
+            is_custom_subclass = (
+                not isinstance(ds_obj, DataSourceBacktesting)
+                or not get_quote_mod.startswith("lumibot.")
+                or not ds_mod.startswith("lumibot.")
+            )
+            if is_custom_subclass:
+                if len(store_obj) > 64:
+                    return None, None, False
+                stub_sigs = []
+                stub_refs = []
+                for sk, sv in store_obj.items():
+                    sig_entry, refs_entry, sig_ok = _live_data_entry_sig(sk, sv)
+                    if not sig_ok:
+                        return None, None, False
+                    stub_sigs.append(sig_entry)
+                    if refs_entry is not None:
+                        stub_refs.append(refs_entry)
+                return tuple(stub_sigs), tuple(stub_refs), True
+
+            lookup_asset = asset
+            lookup_quote = quote
+            if isinstance(asset, tuple) and len(asset) == 2:
+                lookup_asset, lookup_quote = asset
+            norm_lookup_asset = lookup_asset
+            norm_asset_fn = getattr(ds_obj, "_normalize_lookup_asset", None)
+            if callable(norm_asset_fn):
+                try:
+                    norm_lookup_asset = norm_asset_fn(lookup_asset)
+                except Exception:
+                    norm_lookup_asset = lookup_asset
+
+            candidate_keys = []
+            finder = getattr(ds_obj, "find_asset_in_data_store", None)
+            if callable(finder):
+                for fa, fq in (
+                    (lookup_asset, lookup_quote),
+                    (norm_lookup_asset, lookup_quote),
+                    (asset, quote),
+                ):
+                    try:
+                        found_key = finder(fa, fq)
+                        if found_key is not None:
+                            candidate_keys.append(found_key)
+                    except Exception:
+                        pass
+            # Collect ALL matching 1/2/3/4-tuple keys (including tuple (asset, quote) args,
+            # exchange-qualified IBKR keys, custom timestep strings like "5min", hour keys,
+            # and mixed minute/day feeds) instead of stopping at the first match.
+            usd_default = BacktestingBroker.__dict__.get("_USD_FOREX_ASSET")
+            if usd_default is None:
+                usd_default = Asset("USD", asset_type=Asset.AssetType.FOREX)
+                BacktestingBroker._USD_FOREX_ASSET = usd_default
+            quote_for_keys = lookup_quote if lookup_quote is not None else usd_default
+            eff_ex = exchange if exchange is not None else getattr(ds_obj, "exchange", None)
+            ex_key = None
+            norm_ex_fn = getattr(ds_obj, "_normalize_exchange_key", None)
+            if callable(norm_ex_fn):
+                try:
+                    ex_key = norm_ex_fn(eff_ex)
+                except Exception:
+                    ex_key = None
+            ex_variants = []
+            for ex_v in (exchange, eff_ex, ex_key):
+                if ex_v is not None and ex_v not in ex_variants:
+                    ex_variants.append(ex_v)
+
+            asset_cands = [lookup_asset]
+            if norm_lookup_asset != lookup_asset:
+                asset_cands.append(norm_lookup_asset)
+            quote_cands = [lookup_quote]
+            if lookup_quote is None or lookup_quote != usd_default:
+                quote_cands.append(usd_default)
+
+            ts_probes = ["minute", "hour", "day"]
+            ds_ts_val = getattr(ds_obj, "_timestep", None)
+            if isinstance(ds_ts_val, str) and ds_ts_val and ds_ts_val not in ts_probes:
+                ts_probes.append(ds_ts_val)
+
+            build_keys = getattr(ds_obj, "_build_dataset_keys", None)
+            if callable(build_keys):
+                for a_cand in asset_cands:
+                    for ts_probe in ts_probes:
+                        try:
+                            built = build_keys(a_cand, quote_for_keys, ts_probe, eff_ex)
+                            if isinstance(built, (tuple, list)):
+                                candidate_keys.extend(built)
+                        except Exception:
+                            pass
+
+            for a_cand in asset_cands:
+                for q_cand in quote_cands:
+                    for ts_probe in ts_probes:
+                        candidate_keys.append((a_cand, q_cand, ts_probe))
+                        for ex_v in ex_variants:
+                            candidate_keys.append((a_cand, q_cand, ts_probe, ex_v))
+                    for ex_v in ex_variants:
+                        candidate_keys.append((a_cand, q_cand, ex_v))
+                    candidate_keys.append((a_cand, q_cand))
+                candidate_keys.append((a_cand,))
+                candidate_keys.append(a_cand)
+
+            # Also match any additional store keys referencing `lookup_asset` (e.g. custom
+            # multi-minute timestep keys like `(asset, quote, "5min")`).
+            if len(store_obj) <= 128:
+                for sk in store_obj:
+                    try:
+                        if sk in asset_cands or (
+                            isinstance(sk, tuple) and any(part in asset_cands for part in sk)
+                        ):
+                            candidate_keys.append(sk)
+                    except Exception:
+                        continue
+
+            seen_keys = set()
+            entry_sigs = []
+            entry_refs = []
+            for probe_key in candidate_keys:
+                if probe_key is None:
+                    continue
+                try:
+                    if probe_key in seen_keys:
+                        continue
+                    seen_keys.add(probe_key)
+                    cand = store_obj.get(probe_key)
+                except TypeError:
+                    continue
+                if cand is None:
+                    continue
+                sig_entry, refs_entry, sig_ok = _live_data_entry_sig(probe_key, cand)
+                if not sig_ok:
+                    return None, None, False
+                entry_sigs.append(sig_entry)
+                if refs_entry is not None:
+                    entry_refs.append(refs_entry)
+
+            if not entry_sigs:
+                return (None, 0, len(store_obj)), None, True
+            return tuple(entry_sigs), tuple(entry_refs), True
+
+        def _compute_quote_sig():
+            p_sig, p_refs, p_ok = _live_quote_store_sig(ds, data_store)
+            if not p_ok:
+                return None, None, False
+            if comp is not None:
+                c_sig, c_refs, c_ok = _live_quote_store_sig(comp, comp_store)
+                if not c_ok:
+                    return None, None, False
+                return (p_sig, c_sig), (p_refs, c_refs), True
+            return (p_sig, None), (p_refs, None), True
+
+        def _clone_cached_quote(q_obj):
+            if q_obj is None:
+                return None
+            cloned = copy.copy(q_obj)
+            raw_d = getattr(cloned, "raw_data", None)
+            if isinstance(raw_d, dict):
+                cloned.raw_data = dict(raw_d)
+            return cloned
+
         q_cache_key = None
         cur_sig = ()
+        cur_refs = None
+        cur_sig_ok = False
         if can_cache_quote:
             try:
                 q_cache_key = (asset, quote, exchange)
-                if check_plain_primary or check_plain_comp:
-                    sig_parts = []
-                    if check_plain_primary:
-                        sig_parts.extend((
-                            id(data_store.get((asset, quote, "minute"))),
-                            id(data_store.get((asset, quote, "day"))),
-                            id(data_store.get((asset, quote))),
-                            id(data_store.get(asset)),
-                        ))
-                    if check_plain_comp:
-                        sig_parts.extend((
-                            id(comp_store.get((asset, quote, "minute"))),
-                            id(comp_store.get((asset, quote, "day"))),
-                            id(comp_store.get((asset, quote))),
-                            id(comp_store.get(asset)),
-                        ))
-                    cur_sig = tuple(sig_parts)
-                cached_entry = quote_cache.get(q_cache_key)
-                if cached_entry is not None and cached_entry[1] == cur_sig:
-                    return cached_entry[0]
+                cur_sig, cur_refs, cur_sig_ok = _compute_quote_sig()
+                if cur_sig_ok:
+                    cached_entry = quote_cache.get(q_cache_key)
+                    if cached_entry is not None and cached_entry[1] == cur_sig:
+                        return _clone_cached_quote(cached_entry[0])
             except TypeError:
                 q_cache_key = None
+                cur_sig_ok = False
+
+        def _store_quote_cache(quote_val):
+            if q_cache_key is None:
+                return
+            sig_to_store = cur_sig
+            refs_to_store = cur_refs
+            sig_ok = cur_sig_ok
+            if not sig_ok:
+                # `data_source.get_quote()` may have lazily repaired datalines or loaded data;
+                # capture the post-call signature only if live datalines are now synchronized.
+                try:
+                    sig_to_store, refs_to_store, sig_ok = _compute_quote_sig()
+                except Exception:
+                    sig_ok = False
+            if sig_ok:
+                quote_cache[q_cache_key] = (_clone_cached_quote(quote_val), sig_to_store, refs_to_store)
 
         cached_type = getattr(asset, "_cached_asset_type_key", None)
         asset_type = cached_type if cached_type is not None else self._normalize_asset_type(getattr(asset, "asset_type", ""))
@@ -7332,15 +8578,13 @@ class BacktestingBroker(Broker):
             if suppress_synth:
                 return raw_quote
             if asset_type != "option":
-                if q_cache_key is not None:
-                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                _store_quote_cache(raw_quote)
                 return raw_quote
 
             existing_bid = self._coerce_price(getattr(raw_quote, "bid", None)) if raw_quote is not None else None
             existing_ask = self._coerce_price(getattr(raw_quote, "ask", None)) if raw_quote is not None else None
             if existing_bid is not None and existing_ask is not None and existing_bid > 0 and existing_ask >= existing_bid:
-                if q_cache_key is not None:
-                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
+                _store_quote_cache(raw_quote)
                 return raw_quote
 
         probe = self._MarkProbe(asset, quote)
@@ -7365,8 +8609,6 @@ class BacktestingBroker(Broker):
                 mid_val = raw_price
                 price_source = price_source or "trade_bar"
             else:
-                if q_cache_key is not None:
-                    quote_cache[q_cache_key] = (raw_quote, cur_sig)
                 return raw_quote
 
         synth_fn = getattr(self, "_synthetic_option_bid_ask_fn", None)
@@ -7408,8 +8650,8 @@ class BacktestingBroker(Broker):
             timestamp=now_dt or (getattr(raw_quote, "timestamp", None) if raw_quote is not None else None),
             raw_data=merged_raw,
         )
-        if q_cache_key is not None:
-            quote_cache[q_cache_key] = (result_quote, cur_sig)
+        # Do not cache synthetic/estimated option quotes in the single-asset quote cache:
+        # they depend on the underlying spot, historical option trades, and smile neighbors.
         return result_quote
 
     def _option_fill_price_at_bar(self, order) -> tuple:
@@ -7493,27 +8735,37 @@ class BacktestingBroker(Broker):
         On daily bars the answer is the same for every valuation row of one day, so the
         lookup is paid once per contract per day, not once per row.
         """
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
         cache = getattr(self, "_option_valuation_bar_cache", None)
         if cache is None:
             cache = {}
             self._option_valuation_bar_cache = cache
         key = (asset, quote, length)
         hit = cache.get(key)
-        if hit is not None and hit[0] == bucket:
+        live_sig, live_refs = self._recent_bars_live_sig(asset, quote, timestep, length=length)
+        if hit is not None and hit[0] == bucket and live_sig is not None and hit[2] == live_sig:
             return hit[1]
         frame = self._recent_real_bars(asset, quote, length)
-        cache[key] = (bucket, frame)
+        post_sig, post_refs = (
+            (live_sig, live_refs)
+            if live_sig is not None
+            else self._recent_bars_live_sig(asset, quote, timestep, length=length)
+        )
+        if post_sig is not None:
+            cache[key] = (bucket, frame, post_sig, post_refs)
         return frame
 
     def _valuation_arrays_full(self, asset, quote, length: int, bucket):
         """(UTC nanosecond stamps, opens, closes) of ``_recent_real_bars`` from data source arrays."""
+        timestep = str(getattr(self.data_source, "_timestep", "minute"))
         cache = self.__dict__.get("_option_valuation_array_full_cache")
         if cache is None:
             cache = {}
             self.__dict__["_option_valuation_array_full_cache"] = cache
         key = (asset, quote, int(length))
         hit = cache.get(key)
-        if hit is not None and hit[0] == bucket:
+        live_sig, live_refs = self._recent_bars_live_sig(asset, quote, timestep, length=length)
+        if hit is not None and hit[0] == bucket and live_sig is not None and hit[2] == live_sig:
             return hit[1]
         ds = self.data_source
         ds_cap = self.__dict__.get("_valuation_arrays_source_cap")
@@ -7544,7 +8796,13 @@ class BacktestingBroker(Broker):
                     keep = (stamps // 60_000_000_000) <= cur_min
                     stamps, opens, closes = stamps[keep], opens[keep], closes[keep]
                     result = (stamps, opens, closes) if len(stamps) else None
-        cache[key] = (bucket, result)
+        post_sig, post_refs = (
+            (live_sig, live_refs)
+            if live_sig is not None
+            else self._recent_bars_live_sig(asset, quote, timestep, length=length)
+        )
+        if post_sig is not None:
+            cache[key] = (bucket, result, post_sig, post_refs)
         return result
 
     def _valuation_arrays(self, asset, quote, length: int, bucket):
@@ -7588,17 +8846,30 @@ class BacktestingBroker(Broker):
             self._option_valuation_iv_cache = iv_cache
         spot_now = {}
 
-        def earlier_rows(frame):
-            # Daily bars: today's bar is not a mark for this moment (see the rule above).
-            if frame is None or not daily:
-                return frame
-            rows = frame[[pd.Timestamp(ts).date() < today for ts in frame.index]]
-            return rows if not rows.empty else None
+        def earlier_rows(frame, target_asset=None, target_dobj=None):
+            if frame is None:
+                return None
+            if daily:
+                # Daily bars: today's bar is not a mark for this moment (see the rule above).
+                rows = frame[[pd.Timestamp(ts).date() < today for ts in frame.index]]
+                return rows if not rows.empty else None
+            # Intraday bars: never read the unfinished close of a still-forming multi-minute or
+            # padded bar (e.g. a 2:55 PM 5m bar evaluated at 2:56 PM or 2:59 PM).
+            if target_dobj is not None and getattr(target_dobj, "timestep", None) != "day":
+                keep = [
+                    not self._bar_is_forming_at_now(target_asset, quote, ts, dobj=target_dobj)
+                    for ts in frame.index
+                ]
+                if not all(keep):
+                    rows = frame[keep]
+                    return rows if not rows.empty else None
+            return frame
 
         for asset in assets:
             try:
                 if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
                     continue
+                opt_dobj = None if daily else self._resolve_backing_data_obj(asset, quote)
                 # A short look first: most rows only need to know when the contract last traded.
                 # Minute bars: read the data source's stored arrays when it offers them (the
                 # same rows, no Bars object per leg per bar); otherwise the frame path below.
@@ -7637,9 +8908,9 @@ class BacktestingBroker(Broker):
                     continue
 
                 if arrays is None:
-                    earlier = earlier_rows(frame)
+                    earlier = earlier_rows(frame, asset, opt_dobj)
                     if earlier is None:
-                        earlier = earlier_rows(self._valuation_bars(asset, quote, lookback, bucket))
+                        earlier = earlier_rows(self._valuation_bars(asset, quote, lookback, bucket), asset, opt_dobj)
                         if earlier is None:
                             continue
 
@@ -7668,9 +8939,11 @@ class BacktestingBroker(Broker):
                 reference = None
                 if arrays is not None:
                     for position in range(len(closes) - 1, -1, -1):
+                        stamp = pd.Timestamp(int(stamps[position]), tz="UTC").tz_convert(now.tz)
+                        if self._bar_is_forming_at_now(asset, quote, stamp, dobj=opt_dobj):
+                            continue
                         value = self._coerce_price(closes[position].item())
                         if value is not None and not self._is_invalid_price(value) and float(value) > 0:
-                            stamp = pd.Timestamp(int(stamps[position]), tz="UTC").tz_convert(now.tz)
                             reference = (stamp, float(value))
                             break
                 else:
@@ -7687,24 +8960,59 @@ class BacktestingBroker(Broker):
                 strike = float(asset.strike)
 
                 cached = iv_cache.get(asset)
-                if cached is not None and cached[0] == reference_ts:
-                    volatility = cached[1]
-                else:
-                    # Computed once per real trade of the contract, then reused on every row.
+                iv_hit = False
+                volatility = None
+                if cached is not None and cached[0] == (reference_ts, reference_price) and len(cached) == 8:
+                    c_vol, c_und, c_ref_spot_ts, c_ref_spot, c_und_dobj, c_und_df, c_und_idx = cached[1:]
+                    if c_und == underlying and c_ref_spot_ts == reference_ts and c_und_dobj is not None:
+                        cur_und_dobj = self._resolve_backing_data_obj(underlying, quote)
+                        cur_und_df = getattr(cur_und_dobj, "df", None) if cur_und_dobj is not None else None
+                        if (
+                            cur_und_dobj is c_und_dobj
+                            and cur_und_df is c_und_df
+                            and isinstance(cur_und_df, pd.DataFrame)
+                            and cur_und_df.index is c_und_idx
+                            and self._datalines_match_live_df(cur_und_dobj)
+                            and (daily or not self._bar_is_forming_at_now(underlying, quote, c_ref_spot_ts, dobj=cur_und_dobj))
+                        ):
+                            try:
+                                u_pos = cur_und_dobj.get_iter_count(c_ref_spot_ts)
+                                if u_pos is not None and 0 <= u_pos < len(cur_und_df):
+                                    sync_u = getattr(cur_und_dobj, "_sync_tz_timestamp_row", None)
+                                    if callable(sync_u):
+                                        sync_u(u_pos)
+                                    u_dl = cur_und_dobj.datalines
+                                    obs_dl = u_dl.get("bar_is_observed")
+                                    u_obs = True if obs_dl is None else bool(obs_dl.dataline[u_pos])
+                                    if u_obs and "close" in u_dl:
+                                        live_ref_spot = self._coerce_price(u_dl["close"].dataline[u_pos])
+                                        if live_ref_spot is not None and float(live_ref_spot) == c_ref_spot:
+                                            volatility = c_vol
+                                            iv_hit = True
+                            except Exception:
+                                iv_hit = False
+                if not iv_hit:
+                    # Computed once per real trade of the contract, then reused while the
+                    # underlying reference bar remains unchanged.
                     underlying_frame = self._valuation_bars(underlying, quote, lookback, bucket)
                     # A daily bar's close is the end of that session, not the midnight it is labeled with.
                     reference_time = reference_ts.normalize() + pd.Timedelta(hours=16) if daily else reference_ts
                     years_then = self._option_years_to_expiry(asset, reference_time)
                     if underlying_frame is None or years_then is None:
                         continue
+                    und_dobj = self._resolve_backing_data_obj(underlying, quote)
                     if daily:
                         prior = underlying_frame[
                             [pd.Timestamp(ts).date() <= reference_ts.date() for ts in underlying_frame.index]
                         ]
                     else:
-                        prior = underlying_frame[underlying_frame.index <= reference_ts]
+                        und_closed = earlier_rows(underlying_frame, underlying, und_dobj)
+                        if und_closed is None:
+                            continue
+                        prior = und_closed[und_closed.index <= reference_ts]
                     if prior.empty:
                         continue
+                    ref_spot_ts = pd.Timestamp(prior.index[-1])
                     reference_spot = self._coerce_price(prior["close"].iloc[-1])
                     if reference_spot is None or self._is_invalid_price(reference_spot):
                         continue
@@ -7726,7 +9034,17 @@ class BacktestingBroker(Broker):
                             volatility = low
                         else:
                             continue
-                    iv_cache[asset] = (reference_ts, volatility)
+                    und_df_ref = getattr(und_dobj, "df", None) if und_dobj is not None else None
+                    iv_cache[asset] = (
+                        (reference_ts, reference_price),
+                        volatility,
+                        underlying,
+                        ref_spot_ts,
+                        reference_spot,
+                        und_dobj,
+                        und_df_ref if isinstance(und_df_ref, pd.DataFrame) else None,
+                        und_df_ref.index if isinstance(und_df_ref, pd.DataFrame) else None,
+                    )
 
                 estimate = float(black_scholes_forward_price(spot, strike, years_now, volatility, is_call))
                 if not math.isfinite(estimate) or estimate < 0:

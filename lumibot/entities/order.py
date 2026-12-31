@@ -36,6 +36,46 @@ def _smart_limit_config_class():
     return SmartLimitConfig
 
 
+class _TrackedChildOrdersList(list):
+    """Picklable list subclass that notifies `Order._terminal_order_mutation_rev` if a child
+    order is attached AFTER the parent order was indexed as childless in a terminal bucket."""
+
+    def __init__(self, iterable=(), scanned_flag=None):
+        super().__init__(iterable)
+        self._scanned_flag = scanned_flag
+
+    def _notify_if_scanned(self) -> None:
+        flag = self.__dict__.get("_scanned_flag")
+        if flag is not None and flag[0]:
+            flag[0] = False
+            Order._terminal_order_mutation_rev += 1
+
+    def append(self, item):
+        super().append(item)
+        self._notify_if_scanned()
+
+    def extend(self, iterable):
+        before = len(self)
+        super().extend(iterable)
+        if len(self) != before:
+            self._notify_if_scanned()
+
+    def insert(self, index, item):
+        super().insert(index, item)
+        self._notify_if_scanned()
+
+    def __setitem__(self, index, value):
+        super().__setitem__(index, value)
+        self._notify_if_scanned()
+
+    def __iadd__(self, other):
+        before = len(self)
+        res = super().__iadd__(other)
+        if len(self) != before:
+            self._notify_if_scanned()
+        return res
+
+
 class _LazyEvent:
     """Event-like helper that only allocates a real threading.Event when `.wait()` is used.
 
@@ -49,6 +89,35 @@ class _LazyEvent:
     def __init__(self) -> None:
         self._flag = False
         self._event: Event | None = None
+
+    def __getstate__(self) -> bool:
+        return bool(self._flag)
+
+    def __setstate__(self, state) -> None:
+        # Support both new compact bool state and legacy pre-4.6.150 __slots__ pickle
+        # payloads `(None, {'_flag': bool, '_event': None})` or dicts.
+        flag = False
+        if isinstance(state, tuple) and len(state) == 2:
+            dict_state, slot_state = state
+            if isinstance(slot_state, dict):
+                if "_flag" in slot_state:
+                    flag = bool(slot_state["_flag"])
+                elif "_is_set" in slot_state:
+                    flag = bool(slot_state["_is_set"])
+            elif isinstance(dict_state, dict):
+                if "_flag" in dict_state:
+                    flag = bool(dict_state["_flag"])
+                elif "_is_set" in dict_state:
+                    flag = bool(dict_state["_is_set"])
+        elif isinstance(state, dict):
+            if "_flag" in state:
+                flag = bool(state["_flag"])
+            elif "_is_set" in state:
+                flag = bool(state["_is_set"])
+        else:
+            flag = bool(state)
+        self._flag = flag
+        self._event = None
 
     def is_set(self) -> bool:
         return bool(self._flag)
@@ -163,6 +232,7 @@ class Order:
     # Turned on by live brokers (Broker._enable_order_status_times); backtests create
     # many orders and never pay for the wall-clock call.
     _record_status_times = _status_clock.ENABLED
+    _terminal_order_mutation_rev: int = 0
 
     class OrderClass(StrEnum):
         SIMPLE = "simple"
@@ -456,8 +526,14 @@ class Order:
         'test'
 
         """
-        # Ensure child_orders is properly initialized
-        self.child_orders = child_orders if isinstance(child_orders, list) else []
+        # Ensure child_orders is properly initialized as a plain instance attribute (picklable
+        # tracked list, zero weakrefs, 100% compatible with Mock(spec=Order) and legacy pickles).
+        flag = [False]
+        self.__dict__["_terminal_scanned_flag"] = flag
+        self.__dict__["child_orders"] = _TrackedChildOrdersList(
+            child_orders if isinstance(child_orders, list) else (),
+            flag,
+        )
 
         if asset == quote and asset is not None:
             logger.error(
@@ -496,7 +572,7 @@ class Order:
         self.side = None
         self.time_in_force = time_in_force
         self.good_till_date = good_till_date
-        self.position_filled = position_filled
+        self.__dict__["position_filled"] = position_filled
         self.limit_price = None
         self.stop_price = None
         self.stop_limit_price = None
@@ -1157,6 +1233,57 @@ class Order:
                 raise ValueError(f"Order class is OTO found {len(self.child_orders)} child orders. OTO requires exactly"
                                  f" one child order.")
 
+    def __setattr__(self, name, value):
+        if name == "child_orders":
+            d = self.__dict__
+            flag = d.get("_terminal_scanned_flag")
+            if flag is None:
+                flag = [False]
+                d["_terminal_scanned_flag"] = flag
+            if value is not None:
+                if flag[0] and len(value) > 0:
+                    flag[0] = False
+                    Order._terminal_order_mutation_rev += 1
+                value = _TrackedChildOrdersList(value, flag)
+            d["child_orders"] = value
+            return
+        if name == "position_filled" and not value:
+            flag = self.__dict__.get("_terminal_scanned_flag")
+            if flag is not None and flag[0]:
+                flag[0] = False
+                Order._terminal_order_mutation_rev += 1
+        object.__setattr__(self, name, value)
+
+    def __setstate__(self, state) -> None:
+        d = self.__dict__
+        if isinstance(state, dict):
+            d.update(state)
+        elif isinstance(state, tuple) and len(state) == 2 and isinstance(state[0], dict):
+            d.update(state[0])
+        flag = d.get("_terminal_scanned_flag")
+        if not isinstance(flag, list) or len(flag) != 1:
+            flag = [False]
+            d["_terminal_scanned_flag"] = flag
+        # Migrate either pre-4.6.150 (`child_orders`, `position_filled`) or intermediate
+        # (`_child_orders`, `_position_filled`) pickle layouts cleanly into plain attributes.
+        if "_child_orders" in d and "child_orders" not in d:
+            d["child_orders"] = d.pop("_child_orders")
+        else:
+            d.pop("_child_orders", None)
+        existing_children = d.get("child_orders")
+        if existing_children is not None:
+            if not isinstance(existing_children, _TrackedChildOrdersList):
+                d["child_orders"] = _TrackedChildOrdersList(existing_children, flag)
+            elif existing_children.__dict__.get("_scanned_flag") is None:
+                existing_children._scanned_flag = flag
+        if "_position_filled" in d and "position_filled" not in d:
+            d["position_filled"] = d.pop("_position_filled")
+        else:
+            d.pop("_position_filled", None)
+        for ev_name in ("_new_event", "_canceled_event", "_partial_filled_event", "_filled_event", "_closed_event"):
+            if d.get(ev_name) is None:
+                d[ev_name] = _LazyEvent()
+
     @property
     def avg_fill_price(self):
         return self._avg_fill_price
@@ -1198,8 +1325,7 @@ class Order:
     def _set_status_value(self, value):
         if isinstance(value, Order.OrderStatus):
             self._status = value
-            return
-        if value and isinstance(value, str):
+        elif value and isinstance(value, str):
             normalized = value.lower()
             canonical = STATUS_ALIAS_MAP.get(normalized, normalized)
             enum_member = Order._ORDER_STATUS_BY_VALUE.get(canonical)
@@ -1211,6 +1337,10 @@ class Order:
                 self._status = canonical
                 # Log an error
                 logger.error(f"Invalid order status: {value}")
+        flag = self.__dict__.get("_terminal_scanned_flag")
+        if flag is not None and flag[0] and not self.is_filled() and not self.is_canceled():
+            flag[0] = False
+            Order._terminal_order_mutation_rev += 1
 
     @property
     def quantity(self):
@@ -1340,6 +1470,14 @@ class Order:
         average = sum(float(x.price) * float(x.quantity) for x in self.transactions) / filled
         return average if self.asset.asset_type == "prediction_contract" else round(average, 2)
 
+    _CANCELED_STATUS_STRINGS = frozenset({"cancelled", "canceled", "cancel", "error", "expired", "replaced"})
+    _FILLED_STATUS_STRINGS = frozenset(
+        {"filled", "fill", "cash_settled", "assigned", "assignment", "exercise", "exercised"}
+    )
+    _FAST_ACTIVE_STATUS_STRINGS = frozenset(
+        {"open", "submitted", "new", "accepted", "pending_new", "partially_filled", "partial_fill", "cancelling", "pending_cancel", "held", "unsubmitted"}
+    )
+
     def is_active(self):
         """
         Returns whether this order is active.
@@ -1349,8 +1487,14 @@ class Order:
             True if the order is active, False otherwise.
         """
         # Fast-path: most orders are simple and active; avoid recursively scanning children
-        # unless the parent itself is no longer active.
-        if self.status == self.OrderStatus.UNKNOWN:
+        # or allocating lowercase strings unless the parent itself is no longer active.
+        st = self.status
+        if st is self.OrderStatus.UNKNOWN:
+            return False
+        if type(st) is self.OrderStatus:
+            if not self.position_filled and st._value_ in self._FAST_ACTIVE_STATUS_STRINGS:
+                return True
+        elif st == self.OrderStatus.UNKNOWN:
             return False
         if not self.is_filled() and not self.is_canceled():
             return True
@@ -1370,7 +1514,10 @@ class Order:
         # ``cancelling`` means the broker has accepted or is processing a cancel
         # request.  It is deliberately active/non-terminal because a fill can
         # still win the race before the broker confirms cancellation.
-        return self.status.lower() in ["cancelled", "canceled", "cancel", "error", "expired", "replaced"]
+        st = self.status
+        if type(st) is self.OrderStatus:
+            return st._value_ in self._CANCELED_STATUS_STRINGS
+        return st.lower() in self._CANCELED_STATUS_STRINGS
 
     def is_filled(self):
         """
@@ -1383,18 +1530,10 @@ class Order:
         """
         if self.position_filled:
             return True
-        elif self.status.lower() in [
-            "filled",
-            "fill",
-            "cash_settled",
-            "assigned",
-            "assignment",
-            "exercise",
-            "exercised",
-        ]:
-            return True
-        else:
-            return False
+        st = self.status
+        if type(st) is self.OrderStatus:
+            return st._value_ in self._FILLED_STATUS_STRINGS
+        return st.lower() in self._FILLED_STATUS_STRINGS
 
     def equivalent_status(self, status) -> bool:
         """Returns if the status is equivalent to the order status."""

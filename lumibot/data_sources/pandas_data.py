@@ -1,3 +1,5 @@
+import threading
+import weakref
 from collections import OrderedDict, defaultdict
 from datetime import timedelta
 from decimal import Decimal
@@ -6,9 +8,25 @@ from typing import Union
 import pandas as pd
 
 from lumibot.data_sources import DataSourceBacktesting
-from lumibot.entities import Asset, Bars, Quote
+from lumibot.entities import Asset, Bars, Data, Quote
 from lumibot.tools.helpers import parse_timestep_qty_and_unit
 from lumibot.tools.lumibot_logger import get_logger
+
+_EVIDENCE_HANDOFF_LOCAL = threading.local()
+
+
+def _clear_last_bars_evidence_slice() -> None:
+    _EVIDENCE_HANDOFF_LOCAL.slice_handoff = None
+
+
+def _pop_last_bars_evidence_slice(ds):
+    handoff = getattr(_EVIDENCE_HANDOFF_LOCAL, "slice_handoff", None)
+    _EVIDENCE_HANDOFF_LOCAL.slice_handoff = None
+    if handoff is None:
+        return None
+    if handoff[0]() is not ds:
+        return None
+    return handoff[1:]
 
 logger = get_logger(__name__)
 
@@ -18,6 +36,12 @@ logger = get_logger(__name__)
 # lookups reuse the same object (Asset is effectively value-typed for USD/forex).
 _USD_FOREX = Asset("USD", "forex")
 _USD_CRYPTO = Asset("USD", "crypto")
+_FUTURES_ASSET_TYPES = frozenset({
+    Asset.AssetType.FUTURE,
+    Asset.AssetType.CONT_FUTURE,
+    "future",
+    "cont_future",
+})
 
 
 class PandasData(DataSourceBacktesting):
@@ -64,6 +88,7 @@ class PandasData(DataSourceBacktesting):
         # Asset("MGC", CONT_FUTURE) across cache hits or order submissions never resets back to 1x.
         self._futures_contract_metadata = {}
         self._futures_root_metadata = {}
+        self._futures_metadata_revision = 0
         for _data in self._data_store.values():
             if _data is not None and hasattr(_data, "asset"):
                 self._record_futures_contract_metadata(_data.asset)
@@ -148,22 +173,32 @@ class PandasData(DataSourceBacktesting):
         root_store = self.__dict__.setdefault("_futures_root_metadata", {})
         exact_key = (symbol, asset_type, getattr(base, "expiration", None))
         prev_mult, prev_tick = exact_store.get(exact_key, (None, None))
-        exact_store[exact_key] = (
+        new_exact = (
             mult if (overwrite_mult and mult is not None) else (prev_mult if prev_mult is not None else mult),
             tick if (overwrite_tick and tick is not None) else (prev_tick if prev_tick is not None else tick),
         )
         prev_root_mult, prev_root_tick = root_store.get(symbol, (None, None))
-        root_store[symbol] = (
+        new_root = (
             mult if (overwrite_mult and mult is not None) else (prev_root_mult if prev_root_mult is not None else mult),
             tick if (overwrite_tick and tick is not None) else (prev_root_tick if prev_root_tick is not None else tick),
         )
+        changed = (new_exact != (prev_mult, prev_tick)) or (new_root != (prev_root_mult, prev_root_tick))
+        if changed:
+            exact_store[exact_key] = new_exact
+            root_store[symbol] = new_root
+            self._futures_metadata_revision = self.__dict__.get("_futures_metadata_revision", 0) + 1
+        elif not ((overwrite_mult and mult is not None) or (overwrite_tick and tick is not None)):
+            return
         if (overwrite_mult and mult is not None) or (overwrite_tick and tick is not None):
             for key_item, (k_mult, k_tick) in list(exact_store.items()):
                 if key_item[0] == symbol:
-                    exact_store[key_item] = (
+                    updated_item = (
                         mult if (overwrite_mult and mult is not None) else k_mult,
                         tick if (overwrite_tick and tick is not None) else k_tick,
                     )
+                    if updated_item != (k_mult, k_tick):
+                        exact_store[key_item] = updated_item
+                        changed = True
             store = getattr(self, "_data_store", None)
             if isinstance(store, dict):
                 for s_key, data_obj in list(store.items()):
@@ -180,13 +215,17 @@ class PandasData(DataSourceBacktesting):
                             if overwrite_mult and mult is not None:
                                 try:
                                     c_base.multiplier = mult
+                                    changed = True
                                 except Exception:
                                     pass
                             if overwrite_tick and tick is not None:
                                 try:
                                     setattr(c_base, "min_tick", tick)
+                                    changed = True
                                 except Exception:
                                     pass
+            if changed:
+                self._futures_metadata_revision = self.__dict__.get("_futures_metadata_revision", 0) + 1
 
     def _record_futures_contract_metadata(self, asset) -> None:
         """Record non-default futures multiplier and min_tick from an authoritative stored Asset."""
@@ -322,27 +361,104 @@ class PandasData(DataSourceBacktesting):
         Never overwrites an explicit caller-supplied non-default multiplier or positive min_tick,
         and never records a caller's override into shared provider metadata.
         """
-        base = asset[0] if isinstance(asset, tuple) and asset else asset
-        if not isinstance(base, Asset):
+        base = asset[0] if type(asset) is tuple and asset else asset
+        if type(base) is not Asset and not isinstance(base, Asset):
             return
-        asset_type = self._futures_asset_type(base)
-        if asset_type not in {"future", "cont_future"}:
+        raw_at = base.asset_type
+        if raw_at is Asset.AssetType.CONT_FUTURE:
+            asset_type = "cont_future"
+        elif raw_at is Asset.AssetType.FUTURE:
+            asset_type = "future"
+        elif type(raw_at) is Asset.AssetType:
             return
+        elif raw_at in _FUTURES_ASSET_TYPES:
+            asset_type = "cont_future" if raw_at == "cont_future" else "future"
+        else:
+            asset_type = self._futures_asset_type(base)
+            if asset_type not in {"future", "cont_future"}:
+                return
+
+        self_dict = self.__dict__
+        rev = self_dict.get("_futures_metadata_revision", 0)
+        store_rev = self_dict.get("_data_store_revision", 0)
+        src_base = source_asset[0] if type(source_asset) is tuple and source_asset else source_asset
+        src_id = id(src_base) if src_base is not None else 0
+        if src_base is not None and src_base is not base:
+            sd = src_base.__dict__
+            src_mult = sd.get("multiplier")
+            src_tick = sd.get("min_tick")
+            src_ident = (
+                src_id,
+                sd.get("symbol"),
+                sd.get("asset_type"),
+                sd.get("expiration"),
+                sd.get("strike"),
+                sd.get("right"),
+                sd.get("underlying_asset"),
+                src_mult,
+                src_tick,
+            )
+        else:
+            src_mult = None
+            src_tick = None
+            src_ident = None
+        base_dict = base.__dict__
+        base_mult = base_dict.get("multiplier")
+        base_tick = base_dict.get("min_tick")
+        base_explicit = base_dict.get("_explicit_multiplier", False)
+        base_contract_ident = (
+            base_dict.get("symbol"),
+            raw_at,
+            base_dict.get("expiration"),
+            base_dict.get("strike"),
+            base_dict.get("right"),
+            base_dict.get("underlying_asset"),
+        )
+        state_token = (
+            id(self),
+            rev,
+            store_rev,
+            src_ident,
+            base_contract_ident,
+            base_mult,
+            base_tick,
+            base_explicit,
+        )
+        if base_dict.get("_lumibot_synced_meta_state") == state_token:
+            return
+
         symbol = str(getattr(base, "symbol", "") or "").strip().upper()
         if not symbol:
             return
 
-        if source_asset is not None and source_asset is not base:
-            self._record_futures_contract_metadata(source_asset)
+        if src_base is not None and src_base is not base:
+            rec_token = (id(self), rev, store_rev, src_ident)
+            if getattr(src_base, "_lumibot_recorded_meta_state", None) != rec_token:
+                self._record_futures_contract_metadata(src_base)
+                rev = self_dict.get("_futures_metadata_revision", 0)
+                try:
+                    setattr(src_base, "_lumibot_recorded_meta_state", (id(self), rev, store_rev, src_ident))
+                except Exception:
+                    pass
 
         explicit_mult = self._has_explicit_futures_multiplier(base)
         explicit_tick = self._has_explicit_futures_min_tick(base)
         if explicit_mult and explicit_tick:
+            base_dict["_lumibot_synced_meta_state"] = (
+                id(self),
+                rev,
+                self_dict.get("_data_store_revision", 0),
+                src_ident,
+                base_contract_ident,
+                base_dict.get("multiplier"),
+                base_dict.get("min_tick"),
+                base_dict.get("_explicit_multiplier", False),
+            )
             return
 
         mult, tick = None, None
-        exact_store = self.__dict__.setdefault("_futures_contract_metadata", {})
-        root_store = self.__dict__.setdefault("_futures_root_metadata", {})
+        exact_store = self_dict.setdefault("_futures_contract_metadata", {})
+        root_store = self_dict.setdefault("_futures_root_metadata", {})
         exact_key = (symbol, asset_type, getattr(base, "expiration", None))
         cached_mult, cached_tick = exact_store.get(exact_key, (None, None))
         if cached_mult is not None:
@@ -356,12 +472,11 @@ class PandasData(DataSourceBacktesting):
             if tick is None:
                 tick = root_tick
 
-        src_base = source_asset[0] if isinstance(source_asset, tuple) and source_asset else source_asset
         if (mult is None or tick is None) and isinstance(src_base, Asset) and str(getattr(src_base, "symbol", "") or "").strip().upper() == symbol:
             if mult is None:
-                mult = self._valid_futures_multiplier(getattr(src_base, "multiplier", None))
+                mult = self._valid_futures_multiplier(src_mult)
             if tick is None:
-                tick = self._valid_futures_min_tick(getattr(src_base, "min_tick", None))
+                tick = self._valid_futures_min_tick(src_tick)
 
         if mult is None or tick is None:
             store = getattr(self, "_data_store", None)
@@ -395,6 +510,17 @@ class PandasData(DataSourceBacktesting):
                 setattr(base, "_lumibot_auto_synced_min_tick", tick)
             except Exception:
                 pass
+        rev = self_dict.get("_futures_metadata_revision", 0)
+        base_dict["_lumibot_synced_meta_state"] = (
+            id(self),
+            rev,
+            self_dict.get("_data_store_revision", 0),
+            src_ident,
+            base_contract_ident,
+            base_dict.get("multiplier"),
+            base_dict.get("min_tick"),
+            base_dict.get("_explicit_multiplier", False),
+        )
 
     @staticmethod
     def _set_pandas_data_keys(pandas_data):
@@ -437,6 +563,7 @@ class PandasData(DataSourceBacktesting):
         self._data_store_revision = getattr(self, "_data_store_revision", 0) + 1
         self.__dict__.get("_futures_contract_metadata", {}).clear()
         self.__dict__.get("_futures_root_metadata", {}).clear()
+        self._futures_metadata_revision = self.__dict__.get("_futures_metadata_revision", 0) + 1
         for _data in self._data_store.values():
             if _data is not None and hasattr(_data, "asset"):
                 self._record_futures_contract_metadata(_data.asset)
@@ -599,9 +726,11 @@ class PandasData(DataSourceBacktesting):
         # Takes an asset and returns the last known price
         tuple_to_find = self.find_asset_in_data_store(asset, quote)
 
+        data = self._data_store.get(tuple_to_find) if tuple_to_find is not None else None
+
         # If the asset is not yet cached, try a quick fetch using the current timestep
         # so daily-cadence strategies do not trigger minute downloads by default.
-        if tuple_to_find not in self._data_store:
+        if data is None:
             try:
                 target_ts = self._timestep or self.MIN_TIMESTEP
                 # Fetch a single bar to seed the cache
@@ -609,9 +738,9 @@ class PandasData(DataSourceBacktesting):
             except Exception:
                 pass
             tuple_to_find = self.find_asset_in_data_store(asset, quote)
+            data = self._data_store.get(tuple_to_find) if tuple_to_find is not None else None
 
-        if tuple_to_find in self._data_store:
-            data = self._data_store[tuple_to_find]
+        if data is not None:
             try:
                 dt = self.get_datetime()
                 price = data.get_last_price(dt)
@@ -744,6 +873,36 @@ class PandasData(DataSourceBacktesting):
             result[asset] = self.get_last_price(asset, quote=quote, exchange=exchange)
         return result
 
+    @staticmethod
+    def _fast_asset_cache_key(obj):
+        if obj is None:
+            return None
+        if type(obj) is Asset:
+            od = obj.__dict__
+            if od.get("underlying_asset") is not None and od.get("_futures_underlier_key") is None:
+                return None
+            at = obj.asset_type
+            right = obj.right
+            return (
+                "__A__",
+                obj.symbol,
+                at._value_ if type(at) is Asset.AssetType else at,
+                obj.expiration,
+                obj.strike,
+                right._value_ if type(right) is Asset.OptionRight else right,
+                obj.auto_expiry,
+                obj.outcome,
+                obj.chain_id,
+                obj.token_address,
+                od.get("_futures_underlier_key"),
+            )
+        if type(obj) is tuple and len(obj) == 2 and type(obj[0]) is Asset and (obj[1] is None or type(obj[1]) is Asset):
+            k0 = PandasData._fast_asset_cache_key(obj[0])
+            k1 = PandasData._fast_asset_cache_key(obj[1]) if obj[1] is not None else None
+            if k0 is not None and (obj[1] is None or k1 is not None):
+                return ("__T__", k0, k1)
+        return None
+
     def find_asset_in_data_store(self, asset, quote=None, timestep=None):
         # PERF: Avoid rebuilding candidate lists and repeatedly probing `_data_store` when the same
         # `(asset, quote, timestep)` is requested every iteration (common in backtests).
@@ -754,9 +913,19 @@ class PandasData(DataSourceBacktesting):
         # during the run by fetching/warming new datasets on-demand. If we cache "misses" (None),
         # a lookup performed *before* the dataset is fetched will poison all future lookups for that
         # `(asset, quote, timestep)` and make the freshly loaded data unreachable.
+        cache_key = None
         try:
-            cache_key = (asset, quote, timestep)
-            cached = self._find_asset_in_data_store_cache.get(cache_key)
+            cache_dict = self._find_asset_in_data_store_cache
+            fast_a = self._fast_asset_cache_key(asset)
+            fast_q = self._fast_asset_cache_key(quote) if quote is not None else None
+            if fast_a is not None and (quote is None or fast_q is not None):
+                cache_key = (fast_a, fast_q, timestep)
+                cached = cache_dict.get(cache_key)
+                if cached is None and cache_dict:
+                    cached = cache_dict.get((asset, quote, timestep))
+            else:
+                cache_key = (asset, quote, timestep)
+                cached = cache_dict.get(cache_key)
             if cached is not None:
                 data_obj = self._data_store.get(cached)
                 if data_obj is not None:
@@ -937,9 +1106,8 @@ class PandasData(DataSourceBacktesting):
 
         asset_to_find = self.find_asset_in_data_store(asset, quote, timestep)
 
-        if asset_to_find in self._data_store:
-            data = self._data_store[asset_to_find]
-        else:
+        data = self._data_store.get(asset_to_find) if asset_to_find is not None else None
+        if data is None:
             # PERF: Gate to first-encounter per (asset, timestep). In 1-min backtests this warning
             # fired ~65K times/run with no new info, costing ~4s of logger overhead.
             warn_key = (asset, str(timestep))
@@ -956,14 +1124,33 @@ class PandasData(DataSourceBacktesting):
                     logger.warning(f"The asset: `{asset}` does not exist or does not have data.")
             return
 
+        self._last_pulled_bars_slice_meta = None
         now = self.get_datetime()
         try:
             res = data.get_bars(now, length=length, timestep=timestep, timeshift=timeshift)
         # Return None if data.get_bars returns a ValueError
         except ValueError as e:
             logger.info(f"Error getting bars for {asset}: {e}")
+            self._last_pulled_bars_slice_meta = None
             return None
 
+        meta = getattr(data, "_last_bars_slice_meta", None)
+        if meta is not None:
+            data._last_bars_slice_meta = None
+        if getattr(data, "_get_bars_slice_cache_df", None) is res:
+            # Release slice cache reference so caller mutations on returned Bars.df cannot
+            # corrupt subsequent get_historical_prices calls on the same bar.
+            data._get_bars_slice_cache_key = None
+            data._get_bars_slice_cache_df = None
+        if (
+            meta is not None
+            and meta[0] is res
+            and type(data).get_bars is Data.get_bars
+            and "get_bars" not in getattr(data, "__dict__", ())
+        ):
+            self._last_pulled_bars_slice_meta = meta
+        else:
+            self._last_pulled_bars_slice_meta = None
         return res
 
     def _pull_source_symbol_bars_between_dates(
@@ -1149,6 +1336,8 @@ class PandasData(DataSourceBacktesting):
 
         if not timestep:
             timestep = self.get_timestep()
+        self._last_pulled_bars_slice_meta = None
+        _clear_last_bars_evidence_slice()
         response = self._pull_source_symbol_bars(
             asset,
             length,
@@ -1164,4 +1353,28 @@ class PandasData(DataSourceBacktesting):
             return None
 
         bars = self._parse_source_symbol_bars(response, asset, quote=quote, length=length, return_polars=return_polars)
+        meta = getattr(self, "_last_pulled_bars_slice_meta", None)
+        self._last_pulled_bars_slice_meta = None
+        if (
+            meta is not None
+            and meta[0] is response
+            and type(self)._pull_source_symbol_bars is PandasData._pull_source_symbol_bars
+            and "_pull_source_symbol_bars" not in self.__dict__
+            and type(self)._parse_source_symbol_bars is PandasData._parse_source_symbol_bars
+            and "_parse_source_symbol_bars" not in self.__dict__
+            and bars is not None
+            and isinstance(getattr(bars, "_df", None), pd.DataFrame)
+            and len(bars._df) == (meta[3] - meta[2])
+        ):
+            # Keep backing-store slice handoff strictly in thread-local weakrefs (NEVER on `bars`
+            # or `self.__dict__`), so returned `Bars` objects hold zero references to future rows
+            # and both `Bars` and `PandasData` remain free of weakref instance attributes.
+            _EVIDENCE_HANDOFF_LOCAL.slice_handoff = (
+                weakref.ref(self),
+                weakref.ref(bars),
+                weakref.ref(bars._df),
+                weakref.ref(meta[1]),
+                meta[2],
+                meta[3],
+            )
         return bars

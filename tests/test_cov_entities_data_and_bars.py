@@ -1424,8 +1424,10 @@ class TestDataGetBarsAndResampling:
         d.repair_times_and_fill(d.df.index)
         t = d.df.index[15]
         b1 = d.get_bars(t, length=5, timestep="minute")
-        b2 = d.get_bars(t, length=5, timestep="minute")  # cache hit
-        assert b1 is b2
+        b2 = d.get_bars(t, length=5, timestep="minute")  # cache hit (returns detached copy)
+        pd.testing.assert_frame_equal(b1, b2)
+        assert b1 is not b2
+        assert not np.shares_memory(b1["close"].to_numpy(), b2["close"].to_numpy())
         assert len(b1) == 5
 
         # Clear cached schema flags & set NaN flags to cover fillna + dropna branch on native_1
@@ -1450,8 +1452,10 @@ class TestDataGetBarsAndResampling:
         d15._native_timestep_unit = "minute"
         d15.repair_times_and_fill(idx15)
         m1 = d15.get_bars(idx15[5], length=3, timestep="15minute")
-        m2 = d15.get_bars(idx15[5], length=3, timestep="15minute")  # cache hit
-        assert m1 is m2
+        m2 = d15.get_bars(idx15[5], length=3, timestep="15minute")  # cache hit (returns detached copy)
+        pd.testing.assert_frame_equal(m1, m2)
+        assert m1 is not m2
+        assert not np.shares_memory(m1["close"].to_numpy(), m2["close"].to_numpy())
         assert len(m1) == 3
 
         # Trigger fillna/dropna & missing schema cache flags on native multi-minute path

@@ -4336,9 +4336,11 @@ class Broker(ABC):
             order._local_order_ownership = True
         except Exception:
             pass
-        for child in getattr(order, "child_orders", None) or ():
-            if child is not None:
-                Broker._mark_local_order_ownership(child)
+        children = getattr(order, "child_orders", None)
+        if isinstance(children, (list, tuple)):
+            for child in children:
+                if child is not None:
+                    Broker._mark_local_order_ownership(child)
 
     def _refuse_unsupported_order(self, order) -> bool:
         """Mark an order the broker declares unsupported as an error; True if refused."""
@@ -4635,6 +4637,93 @@ class Broker(ABC):
             ) from first_exc
         return results
 
+    def _sync_terminal_active_candidates(self, bucket):
+        """Incrementally track orders in a terminal bucket (`_filled_orders`, `_error_orders`,
+        `_canceled_orders`) that have `child_orders` or were active when appended, in O(delta) time.
+
+        Preserves exact `get_tracked_orders()` membership and ordering for active bracket/OCO/OTO
+        parents even when their child orders are not individually listed in `_new_orders` or lack
+        parent back-pointers.
+        """
+        cache = self.__dict__.get("_terminal_active_candidate_index")
+        if cache is None:
+            cache = {}
+            self.__dict__["_terminal_active_candidate_index"] = cache
+        bucket_id = id(bucket)
+        items = bucket.get_list()
+        cur_len = len(items)
+        if cur_len <= 256:
+            # Small buckets are cheap to scan verbatim and catch even post-append mutations.
+            return items
+        cur_rev = getattr(bucket, "revision", None)
+        cur_trimmed = getattr(bucket, "trimmed_count", None)
+        cur_non_fifo = getattr(bucket, "non_fifo_revision", None)
+        cur_mut_rev = Order._terminal_order_mutation_rev
+        cur_total_seq = (cur_trimmed + cur_len) if cur_trimmed is not None else None
+        state = cache.get(bucket_id)
+        if state is not None and state[0] is bucket:
+            prev_rev, prev_trimmed, prev_non_fifo, prev_mut_rev, prev_total_seq, seqs, candidates = state[1:]
+            if prev_mut_rev == cur_mut_rev:
+                if cur_rev is not None and prev_rev == cur_rev and prev_total_seq == cur_total_seq:
+                    return candidates
+                if (
+                    cur_trimmed is not None
+                    and prev_trimmed is not None
+                    and cur_non_fifo is not None
+                    and cur_non_fifo == prev_non_fifo
+                    and cur_trimmed >= prev_trimmed
+                    and cur_total_seq >= prev_total_seq
+                ):
+                    if cur_trimmed > prev_trimmed:
+                        while seqs and seqs[0] < cur_trimmed:
+                            seqs.popleft()
+                            candidates.popleft()
+                    appended = cur_total_seq - prev_total_seq
+                    if appended > 0:
+                        start_idx = max(0, cur_len - appended)
+                        seq = cur_trimmed + start_idx
+                        for order in items[start_idx:]:
+                            flag = getattr(order, "_terminal_scanned_flag", None)
+                            if flag is None or getattr(order, "child_orders", None) or order.is_active():
+                                seqs.append(seq)
+                                candidates.append(order)
+                            else:
+                                flag[0] = True
+                            seq += 1
+                    cache[bucket_id] = (
+                        bucket,
+                        cur_rev,
+                        cur_trimmed,
+                        cur_non_fifo,
+                        cur_mut_rev,
+                        cur_total_seq,
+                        seqs,
+                        candidates,
+                    )
+                    return candidates
+
+        seqs = deque()
+        candidates = deque()
+        base_seq = cur_trimmed if cur_trimmed is not None else 0
+        for offset, order in enumerate(items):
+            flag = getattr(order, "_terminal_scanned_flag", None)
+            if flag is None or getattr(order, "child_orders", None) or order.is_active():
+                seqs.append(base_seq + offset)
+                candidates.append(order)
+            else:
+                flag[0] = True
+        cache[bucket_id] = (
+            bucket,
+            cur_rev,
+            cur_trimmed,
+            cur_non_fifo,
+            cur_mut_rev,
+            cur_total_seq,
+            seqs,
+            candidates,
+        )
+        return candidates
+
     def cancel_open_orders(self, strategy, orders: list[Order] | None = None):
         """Cancel all open orders for a given strategy.
 
@@ -4649,7 +4738,31 @@ class Broker(ABC):
             the active orders itself.
         """
         if orders is None:
-            orders = [o for o in self.get_tracked_orders(strategy) if o.is_active()]
+            if (
+                self.IS_BACKTESTING_BROKER
+                and type(self).get_tracked_orders is Broker.get_tracked_orders
+                and "get_tracked_orders" not in self.__dict__
+            ):
+                # Mirror `get_tracked_orders()` exact 7-bucket membership & ordering in O(active)
+                # by incrementally indexing terminal buckets for orders with children / active status.
+                strategy_name = self._strategy_name_from_input(strategy)
+                orders = []
+                with self._lock:
+                    bucket_scans = (
+                        self._unprocessed_orders.get_list(),
+                        self._new_orders.get_list(),
+                        self._partially_filled_orders.get_list(),
+                        list(self._sync_terminal_active_candidates(self._filled_orders)),
+                        list(self._sync_terminal_active_candidates(self._error_orders)),
+                        list(self._sync_terminal_active_candidates(self._canceled_orders)),
+                        self._placeholder_orders.get_list(),
+                    )
+                for items in bucket_scans:
+                    for o in items:
+                        if (strategy_name is None or o.strategy == strategy_name) and o.is_active():
+                            orders.append(o)
+            else:
+                orders = [o for o in self.get_tracked_orders(strategy) if o.is_active()]
         else:
             orders = [o for o in orders if o.is_active()]
         if not orders:

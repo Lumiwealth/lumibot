@@ -23,7 +23,11 @@ def _scheduled_live_strategy_import() -> bool:
     )
 
 
-_DEFER_CREDENTIALS_ON_IMPORT = _scheduled_live_strategy_import()
+def _backtest_deferred_credentials_import() -> bool:
+    return _env_flag_enabled("IS_BACKTESTING") and _env_flag_enabled("LUMIBOT_DISABLE_DOTENV")
+
+
+_DEFER_CREDENTIALS_ON_IMPORT = _scheduled_live_strategy_import() or _backtest_deferred_credentials_import()
 
 
 def _credentials():
@@ -44,7 +48,7 @@ def _db_connection_str_from_env():
 
 
 if _DEFER_CREDENTIALS_ON_IMPORT:
-    IS_BACKTESTING = False
+    IS_BACKTESTING = _env_flag_enabled("IS_BACKTESTING")
     BACKTESTING_START = None
     BACKTESTING_END = None
     BACKTESTING_DATA_SOURCE = os.environ.get("BACKTESTING_DATA_SOURCE", "ThetaData")
@@ -1266,12 +1270,13 @@ class _Strategy:
 
     def _get_cash_position(self):
         cash_position = getattr(self, "_cash_position", None)
-        if (
-            cash_position is not None
-            and getattr(cash_position, "asset", None) == self._quote_asset
-            and getattr(cash_position, "strategy", None) == self._name
-        ):
-            return cash_position
+        if cash_position is not None:
+            cp_asset = getattr(cash_position, "asset", None)
+            if (
+                (cp_asset is self._quote_asset or cp_asset == self._quote_asset)
+                and getattr(cash_position, "strategy", None) == self._name
+            ):
+                return cash_position
 
         cash_position = self.broker.get_tracked_position(self._name, self._quote_asset)
         self._cash_position = cash_position
@@ -1671,35 +1676,6 @@ class _Strategy:
                 self._portfolio_value_cache_value = portfolio_value
                 return portfolio_value
 
-            # Option quotes are frequently sparse/unreliable outside regular session hours.
-            # For backtests, avoid ingesting off-session option marks into portfolio valuation,
-            # which can otherwise poison forward-fill with stale placeholder values.
-            option_mark_time_local = None
-            broker_dt = getattr(self.broker, "datetime", None)
-            if isinstance(broker_dt, datetime.datetime):
-                try:
-                    if broker_dt.tzinfo is None:
-                        option_mark_time_local = _default_pytz().localize(broker_dt)
-                    else:
-                        option_mark_time_local = broker_dt.astimezone(_default_pytz())
-                except Exception:
-                    option_mark_time_local = None
-
-            option_marking_allowed = True
-            if option_mark_time_local is not None:
-                t_local = option_mark_time_local.time()
-                option_marking_allowed = (t_local >= datetime.time(9, 30)) and (t_local <= datetime.time(16, 0))
-                if not option_marking_allowed and self.is_backtesting:
-                    try:
-                        cadence_seconds = self._get_sleeptime_seconds()
-                    except Exception:
-                        cadence_seconds = None
-                    if cadence_seconds is not None and cadence_seconds >= 20 * 3600:
-                        # Daily-cadence backtests commonly evaluate at midnight while using
-                        # daily/EOD bars. Treat those marks as valid for portfolio valuation;
-                        # intraday backtests still reject off-session option marks.
-                        option_marking_allowed = True
-
             def _asset_type_key(asset_obj):
                 cached_asset_type_key = getattr(asset_obj, "_cached_asset_type_key", None)
                 if cached_asset_type_key is not None:
@@ -1707,6 +1683,40 @@ class _Strategy:
                 raw_asset_type = getattr(asset_obj, "asset_type", "")
                 raw_asset_type = getattr(raw_asset_type, "value", raw_asset_type)
                 return str(raw_asset_type).lower()
+
+            has_option_positions = any(
+                p.asset != quote_asset and _asset_type_key(p.asset) == "option"
+                for p in positions
+            )
+            option_mark_time_local = None
+            option_marking_allowed = True
+            if has_option_positions:
+                # Option quotes are frequently sparse/unreliable outside regular session hours.
+                # For backtests, avoid ingesting off-session option marks into portfolio valuation,
+                # which can otherwise poison forward-fill with stale placeholder values.
+                broker_dt = getattr(self.broker, "datetime", None)
+                if isinstance(broker_dt, datetime.datetime):
+                    try:
+                        if broker_dt.tzinfo is None:
+                            option_mark_time_local = _default_pytz().localize(broker_dt)
+                        else:
+                            option_mark_time_local = broker_dt.astimezone(_default_pytz())
+                    except Exception:
+                        option_mark_time_local = None
+
+                if option_mark_time_local is not None:
+                    t_local = option_mark_time_local.time()
+                    option_marking_allowed = (t_local >= datetime.time(9, 30)) and (t_local <= datetime.time(16, 0))
+                    if not option_marking_allowed and self.is_backtesting:
+                        try:
+                            cadence_seconds = self._get_sleeptime_seconds()
+                        except Exception:
+                            cadence_seconds = None
+                        if cadence_seconds is not None and cadence_seconds >= 20 * 3600:
+                            # Daily-cadence backtests commonly evaluate at midnight while using
+                            # daily/EOD bars. Treat those marks as valid for portfolio valuation;
+                            # intraday backtests still reject off-session option marks.
+                            option_marking_allowed = True
 
             data_source = self.broker.data_source
             option_source = self.broker.option_source
@@ -1724,7 +1734,7 @@ class _Strategy:
             # BacktestingBroker.option_marks_for_valuation. Compute estimated marks first so
             # legs that get an estimated mark skip a redundant _get_price_from_source() read.
             estimated_marks = {}
-            option_marker = getattr(self.broker, "option_marks_for_valuation", None)
+            option_marker = getattr(self.broker, "option_marks_for_valuation", None) if has_option_positions else None
             if callable(option_marker) and option_marking_allowed:
                 held_options = []
                 seen_opts = set()
@@ -1892,6 +1902,16 @@ class _Strategy:
                     portfolio_value += position_value
 
             if carried_marks:
+                if option_mark_time_local is None:
+                    broker_dt = getattr(self.broker, "datetime", None)
+                    if isinstance(broker_dt, datetime.datetime):
+                        try:
+                            if broker_dt.tzinfo is None:
+                                option_mark_time_local = _default_pytz().localize(broker_dt)
+                            else:
+                                option_mark_time_local = broker_dt.astimezone(_default_pytz())
+                        except Exception:
+                            option_mark_time_local = None
                 session = getattr(option_mark_time_local, "date", lambda: None)() if option_mark_time_local else None
                 if session not in self._forward_fill_warning_cache:
                     self._forward_fill_warning_cache.add(session)
@@ -2326,14 +2346,19 @@ class _Strategy:
                 if cash_position is not None and cash_position.quantity is not None
                 else 0.0
             )
+        current_dt = self.get_datetime()
+        current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
+        if getattr(self, "_dividends_done_date", None) == current_date:
+            if hasattr(self, "cash"):
+                return self.cash
+            cash_position = self._get_cash_position()
+            return cash_position.quantity if cash_position is not None else 0.0
         with self._executor.lock:
             # IDEMPOTENCY CHECK: Track which (date, asset) combinations have already had dividends applied.
             # This prevents double/multiple dividend application when this method is called multiple times
             # per day from different locations in strategy_executor.py.
             if not hasattr(self, '_dividends_applied_tracker'):
                 self._dividends_applied_tracker = set()
-
-            current_date = self.get_datetime().date() if hasattr(self.get_datetime(), 'date') else self.get_datetime()
 
             positions = self.broker.get_tracked_positions(self._name)
 
@@ -2362,6 +2387,7 @@ class _Strategy:
 
             # Early return if no unchecked entitled assets - avoid expensive per-minute dividend lookups
             if not assets:
+                self._dividends_done_date = current_date
                 if hasattr(self, "cash"):
                     return self.cash
                 cash_position = self._get_cash_position()
@@ -2376,6 +2402,8 @@ class _Strategy:
                     sym = getattr(asset, "symbol", str(asset))
                     if sym not in unverified_syms:
                         checked_today.add(sym)
+                if not unverified_syms:
+                    self._dividends_done_date = current_date
             cash_position = self._get_cash_position()
             cash = cash_position.quantity if cash_position is not None else 0.0
             cash_delta = 0.0
@@ -2435,28 +2463,45 @@ class _Strategy:
         if not self.is_backtesting:
             return 0
 
+        current_dt = self.get_datetime()
+        current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
+        broker = self.broker
+        pos_rev = getattr(getattr(broker, "_filled_positions", None), "revision", None)
+        ord_revs = (
+            getattr(getattr(broker, "_unprocessed_orders", None), "revision", None),
+            getattr(getattr(broker, "_new_orders", None), "revision", None),
+            getattr(getattr(broker, "_partially_filled_orders", None), "revision", None),
+        )
+        split_fast_sig = (current_date, pos_rev, ord_revs)
+        if getattr(self, "_stock_splits_noop_sig", None) == split_fast_sig:
+            return 0
+
         with self._executor.lock:
             if not hasattr(self, '_stock_splits_applied_tracker'):
                 self._stock_splits_applied_tracker = set()
 
-            current_dt = self.get_datetime()
-            current_date = current_dt.date() if hasattr(current_dt, 'date') else current_dt
             if getattr(self, "_stock_splits_checked_date", None) != current_date:
                 self._stock_splits_checked_date = current_date
                 self._stock_splits_checked_today = set()
             splits_checked_today = self._stock_splits_checked_today
-            positions = self.broker.get_tracked_positions(self._name)
+            positions = broker.get_tracked_positions(self._name)
 
             stock_positions = {}
             assets = []
+            stock_at = Asset.AssetType.STOCK
+            at_cls = Asset.AssetType
             for position in positions:
                 asset = position.asset
-                if asset == self._quote_asset:
+                if asset is self._quote_asset or asset == self._quote_asset:
                     continue
                 asset_type = getattr(asset, "asset_type", "")
-                asset_type = getattr(asset_type, "value", asset_type)
-                if str(asset_type).lower() != "stock":
-                    continue
+                if type(asset_type) is at_cls:
+                    if asset_type is not stock_at:
+                        continue
+                else:
+                    asset_type = getattr(asset_type, "value", asset_type)
+                    if str(asset_type).lower() != "stock":
+                        continue
                 if not position.quantity:
                     continue
                 stock_positions[asset] = position
@@ -2467,9 +2512,13 @@ class _Strategy:
             for order in self.broker.get_active_tracked_orders(strategy=self._name):
                 asset = order.asset
                 asset_type = getattr(asset, "asset_type", "")
-                asset_type = getattr(asset_type, "value", asset_type)
-                if asset == self._quote_asset or str(asset_type).lower() != "stock":
-                    continue
+                if type(asset_type) is at_cls:
+                    if asset_type is not stock_at or asset is self._quote_asset or asset == self._quote_asset:
+                        continue
+                else:
+                    asset_type = getattr(asset_type, "value", asset_type)
+                    if asset == self._quote_asset or str(asset_type).lower() != "stock":
+                        continue
                 created = getattr(order, "_date_created", None)
                 # Orders created this session already use the post-split units.
                 # An undated legacy order cannot safely retain pre-split prices.
@@ -2480,6 +2529,7 @@ class _Strategy:
                     assets.append(asset)
 
             if not assets:
+                self._stock_splits_noop_sig = split_fast_sig
                 return 0
 
             data_source = getattr(getattr(self, "broker", None), "data_source", None)
@@ -3264,6 +3314,9 @@ class _Strategy:
 
         drawdown_details = pd.DataFrame()
         try:
+            from lumibot.tools.report_speedups import wait_for_report_imports
+
+            wait_for_report_imports()
             import quantstats_lumi as _qs
 
             drawdown_details = _qs.stats.drawdown_details(drawdown)
@@ -3631,37 +3684,65 @@ class _Strategy:
         >>>     benchmark_asset=benchmark_asset,
         >>> )
         """
+        import sys as _sys
+
         from lumibot.tools import backtest_telemetry
 
         backtest_telemetry.reset()
-        backtesting_credentials = _credentials()
-        default_backtesting_start = getattr(backtesting_credentials, "BACKTESTING_START", BACKTESTING_START)
-        default_backtesting_end = getattr(backtesting_credentials, "BACKTESTING_END", BACKTESTING_END)
-        default_backtesting_data_source = getattr(
-            backtesting_credentials,
-            "BACKTESTING_DATA_SOURCE",
-            BACKTESTING_DATA_SOURCE,
-        )
-        default_show_plot = getattr(backtesting_credentials, "SHOW_PLOT", SHOW_PLOT)
-        default_show_tearsheet = getattr(backtesting_credentials, "SHOW_TEARSHEET", SHOW_TEARSHEET)
-        default_show_indicators = getattr(backtesting_credentials, "SHOW_INDICATORS", SHOW_INDICATORS)
-        default_polygon_api_key = getattr(backtesting_credentials, "POLYGON_API_KEY", POLYGON_API_KEY)
-        default_thetadata_config = getattr(backtesting_credentials, "THETADATA_CONFIG", THETADATA_CONFIG)
-        default_show_progress_bar = getattr(
-            backtesting_credentials,
-            "BACKTESTING_SHOW_PROGRESS_BAR",
-            BACKTESTING_SHOW_PROGRESS_BAR,
-        )
-        default_polygon_max_memory_bytes = getattr(
-            backtesting_credentials,
-            "POLYGON_MAX_MEMORY_BYTES",
-            POLYGON_MAX_MEMORY_BYTES,
-        )
-        default_log_backtest_progress_to_file = getattr(
-            backtesting_credentials,
-            "LOG_BACKTEST_PROGRESS_TO_FILE",
-            LOG_BACKTEST_PROGRESS_TO_FILE,
-        )
+        loaded_credentials = _sys.modules.get("lumibot.credentials")
+        if loaded_credentials is None and _env_flag_enabled("LUMIBOT_DISABLE_DOTENV"):
+            def _parse_env_dt(env_key):
+                raw = os.environ.get(env_key)
+                if not raw:
+                    return None
+                try:
+                    return datetime.datetime.fromisoformat(raw.strip())
+                except Exception:
+                    return getattr(_credentials(), env_key, None)
+
+            default_backtesting_start = _parse_env_dt("BACKTESTING_START") if backtesting_start is None else None
+            default_backtesting_end = _parse_env_dt("BACKTESTING_END") if backtesting_end is None else None
+            default_backtesting_data_source = os.environ.get("BACKTESTING_DATA_SOURCE", "ThetaData")
+            default_show_plot = os.environ.get("SHOW_PLOT", "True") == "True"
+            default_show_tearsheet = os.environ.get("SHOW_TEARSHEET", "True") == "True"
+            default_show_indicators = os.environ.get("SHOW_INDICATORS", "True") == "True"
+            default_polygon_api_key = os.environ.get("POLYGON_API_KEY")
+            default_thetadata_config = {
+                "THETADATA_USERNAME": os.environ.get("THETADATA_USERNAME"),
+                "THETADATA_PASSWORD": os.environ.get("THETADATA_PASSWORD"),
+            }
+            default_show_progress_bar = os.environ.get("BACKTESTING_SHOW_PROGRESS_BAR", "true").lower() == "true"
+            default_polygon_max_memory_bytes = os.environ.get("POLYGON_MAX_MEMORY_BYTES")
+            default_log_backtest_progress_to_file = os.environ.get("LOG_BACKTEST_PROGRESS_TO_FILE")
+        else:
+            backtesting_credentials = loaded_credentials if loaded_credentials is not None else _credentials()
+            default_backtesting_start = getattr(backtesting_credentials, "BACKTESTING_START", BACKTESTING_START)
+            default_backtesting_end = getattr(backtesting_credentials, "BACKTESTING_END", BACKTESTING_END)
+            default_backtesting_data_source = getattr(
+                backtesting_credentials,
+                "BACKTESTING_DATA_SOURCE",
+                BACKTESTING_DATA_SOURCE,
+            )
+            default_show_plot = getattr(backtesting_credentials, "SHOW_PLOT", SHOW_PLOT)
+            default_show_tearsheet = getattr(backtesting_credentials, "SHOW_TEARSHEET", SHOW_TEARSHEET)
+            default_show_indicators = getattr(backtesting_credentials, "SHOW_INDICATORS", SHOW_INDICATORS)
+            default_polygon_api_key = getattr(backtesting_credentials, "POLYGON_API_KEY", POLYGON_API_KEY)
+            default_thetadata_config = getattr(backtesting_credentials, "THETADATA_CONFIG", THETADATA_CONFIG)
+            default_show_progress_bar = getattr(
+                backtesting_credentials,
+                "BACKTESTING_SHOW_PROGRESS_BAR",
+                BACKTESTING_SHOW_PROGRESS_BAR,
+            )
+            default_polygon_max_memory_bytes = getattr(
+                backtesting_credentials,
+                "POLYGON_MAX_MEMORY_BYTES",
+                POLYGON_MAX_MEMORY_BYTES,
+            )
+            default_log_backtest_progress_to_file = getattr(
+                backtesting_credentials,
+                "LOG_BACKTEST_PROGRESS_TO_FILE",
+                LOG_BACKTEST_PROGRESS_TO_FILE,
+            )
 
         if name is None:
             name = self.__name__
@@ -4095,44 +4176,54 @@ class _Strategy:
                 self.logger.warning("IBKR history-health telemetry reset failed: %s", exc)
             start = datetime.datetime.now()
 
-            result = self._trader.run_all(
-                show_plot=show_plot,
-                show_tearsheet=show_tearsheet,
-                save_tearsheet=save_tearsheet,
-                show_indicators=show_indicators,
-                plot_file_html=plot_file_html,
-                trades_file=trades_file,
-                settings_file=settings_file,
-                indicators_file=indicators_file,
-                tearsheet_file=tearsheet_file,
-                tearsheet_metrics_file=tearsheet_metrics_file,
-                base_filename=base_filename,
+            from contextlib import ExitStack
+
+            from lumibot.backtesting.market_input_evidence import (
+                market_input_deferred_commits,
+                write_market_input_evidence,
             )
-
-            try:
-                from lumibot.backtesting.data_provenance import write_backtest_data_provenance
-
-                write_backtest_data_provenance(
-                    data_source,
-                    logdir,
-                    fill_price_counts=getattr(strategy.broker, "_option_fill_price_counts", None),
-                    valuation_mark_counts=getattr(strategy.broker, "_option_valuation_mark_counts", None),
-                )
-            except Exception as exc:
-                # Diagnostics must not make an otherwise valid simulation fail.
-                self.logger.warning("Backtest data provenance artifact could not be written: %s", exc)
 
             capture_sources = [(data_source, "")]
             option_source = getattr(strategy.broker, "option_source", None)
             if option_source is not None and option_source is not data_source:
                 capture_sources.append((option_source, "option_"))
-            for capture_source, prefix in capture_sources:
-                try:
-                    from lumibot.backtesting.market_input_evidence import write_market_input_evidence
 
-                    write_market_input_evidence(capture_source, logdir, prefix=prefix, finalize=True)
+            with ExitStack() as _backtest_evidence_stack:
+                for capture_source, _prefix in capture_sources:
+                    _backtest_evidence_stack.enter_context(market_input_deferred_commits(capture_source))
+
+                result = self._trader.run_all(
+                    show_plot=show_plot,
+                    show_tearsheet=show_tearsheet,
+                    save_tearsheet=save_tearsheet,
+                    show_indicators=show_indicators,
+                    plot_file_html=plot_file_html,
+                    trades_file=trades_file,
+                    settings_file=settings_file,
+                    indicators_file=indicators_file,
+                    tearsheet_file=tearsheet_file,
+                    tearsheet_metrics_file=tearsheet_metrics_file,
+                    base_filename=base_filename,
+                )
+
+                try:
+                    from lumibot.backtesting.data_provenance import write_backtest_data_provenance
+
+                    write_backtest_data_provenance(
+                        data_source,
+                        logdir,
+                        fill_price_counts=getattr(strategy.broker, "_option_fill_price_counts", None),
+                        valuation_mark_counts=getattr(strategy.broker, "_option_valuation_mark_counts", None),
+                    )
                 except Exception as exc:
-                    self.logger.warning("Backtest market-input artifact could not be written: %s", exc)
+                    # Diagnostics must not make an otherwise valid simulation fail.
+                    self.logger.warning("Backtest data provenance artifact could not be written: %s", exc)
+
+                for capture_source, prefix in capture_sources:
+                    try:
+                        write_market_input_evidence(capture_source, logdir, prefix=prefix, finalize=True)
+                    except Exception as exc:
+                        self.logger.warning("Backtest market-input artifact could not be written: %s", exc)
 
             try:
                 # Wait for background cache uploads here (the process would wait at exit
@@ -4187,6 +4278,12 @@ class _Strategy:
     ):
         if not self._analyze_backtest:
             return
+
+        from lumibot.tools.report_speedups import wait_for_report_imports
+
+        # Join any background report-stack import before analysis/plots/tearsheet touch matplotlib
+        # or QuantStats so short runs never race a half-imported module.
+        wait_for_report_imports()
 
         try:
             self.broker.data_source.record_runtime_milestone("reports_started_at")

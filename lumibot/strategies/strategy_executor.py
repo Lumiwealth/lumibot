@@ -925,6 +925,14 @@ class StrategyExecutor(Thread):
             self.strategy.logger.error(f"Event {event} not recognized. Payload: {payload}")
 
     def process_queue(self, skip_first_iteration_events=True):
+        # PERF: Backtests execute synchronously on one thread; skip acquiring the drain lock
+        # and raising two `queue.Empty` exceptions 4x per bar when both queues are empty.
+        if (
+            self.broker.IS_BACKTESTING_BROKER
+            and not self.priority_queue.queue
+            and not self.queue.queue
+        ):
+            return
         # A callback may itself drain newly queued events; keep that reentrant,
         # while preventing the background and iteration workers from overlapping.
         with self._event_drain_lock:
@@ -1427,51 +1435,57 @@ class StrategyExecutor(Thread):
         # and their quantities have not changed (avoids hundreds of thousands of
         # `Asset.to_minimal_dict()` allocations on high-frequency backtests).
         positions = self.strategy.get_positions()
-        filled_positions = getattr(getattr(self.strategy, "broker", None), "_filled_positions", None)
-        positions_rev = getattr(filled_positions, "revision", None)
-        pos_sig = (
-            positions_rev,
-            tuple((id(getattr(p, "asset", None)), getattr(p, "quantity", None)) for p in positions),
-        )
-        def _clone_positions_list(serialized):
-            return [
-                {
-                    "asset": dict(p["asset"]) if isinstance(p["asset"], dict) else p["asset"],
-                    "quantity": p["quantity"],
-                }
-                for p in serialized
-            ]
-
-        cached_positions = getattr(self, "_trace_positions_cache", None)
-        if cached_positions is not None and cached_positions[0] == pos_sig:
-            result["positions"] = _clone_positions_list(cached_positions[1])
+        if not positions:
+            result["positions"] = []
         else:
-            positions_list = []
-            for position in positions:
-                # IMPORTANT: Never put raw Asset objects into stats rows.
-                # They break parquet export (pyarrow cannot serialize arbitrary Python objects),
-                # and they bloat logs. Keep this minimal and JSON/parquet-friendly.
-                asset_value = getattr(position, "asset", None)
-                try:
-                    if asset_value is not None and hasattr(asset_value, "to_minimal_dict"):
-                        asset_value = asset_value.to_minimal_dict()
-                except Exception:
-                    # Fall back to a string representation to keep tracing resilient.
-                    asset_value = str(asset_value)
+            filled_positions = getattr(getattr(self.strategy, "broker", None), "_filled_positions", None)
+            positions_rev = getattr(filled_positions, "revision", None)
+            pos_sig = (
+                positions_rev,
+                tuple((id(getattr(p, "asset", None)), getattr(p, "quantity", None)) for p in positions),
+            )
+            cached_positions = getattr(self, "_trace_positions_cache", None)
+            if cached_positions is not None and cached_positions[0] == pos_sig:
+                result["positions"] = [
+                    {
+                        "asset": dict(p["asset"]) if isinstance(p["asset"], dict) else p["asset"],
+                        "quantity": p["quantity"],
+                    }
+                    for p in cached_positions[1]
+                ]
+            else:
+                positions_list = []
+                for position in positions:
+                    # IMPORTANT: Never put raw Asset objects into stats rows.
+                    # They break parquet export (pyarrow cannot serialize arbitrary Python objects),
+                    # and they bloat logs. Keep this minimal and JSON/parquet-friendly.
+                    asset_value = getattr(position, "asset", None)
+                    try:
+                        if asset_value is not None and hasattr(asset_value, "to_minimal_dict"):
+                            asset_value = asset_value.to_minimal_dict()
+                    except Exception:
+                        # Fall back to a string representation to keep tracing resilient.
+                        asset_value = str(asset_value)
 
-                quantity_value = getattr(position, "quantity", None)
-                try:
-                    quantity_value = float(quantity_value) if quantity_value is not None else 0.0
-                except Exception:
-                    quantity_value = 0.0
+                    quantity_value = getattr(position, "quantity", None)
+                    try:
+                        quantity_value = float(quantity_value) if quantity_value is not None else 0.0
+                    except Exception:
+                        quantity_value = 0.0
 
-                pos_dict = {
-                    "asset": asset_value,
-                    "quantity": quantity_value,
-                }
-                positions_list.append(pos_dict)
-            self._trace_positions_cache = (pos_sig, tuple(positions_list))
-            result["positions"] = _clone_positions_list(positions_list)
+                    pos_dict = {
+                        "asset": asset_value,
+                        "quantity": quantity_value,
+                    }
+                    positions_list.append(pos_dict)
+                self._trace_positions_cache = (pos_sig, tuple(positions_list))
+                result["positions"] = [
+                    {
+                        "asset": dict(p["asset"]) if isinstance(p["asset"], dict) else p["asset"],
+                        "quantity": p["quantity"],
+                    }
+                    for p in positions_list
+                ]
 
         self.strategy._append_row(result)
         return result
@@ -1620,9 +1634,11 @@ class StrategyExecutor(Thread):
 
     def _on_trading_iteration_body(self):
         self._in_trading_iteration = True
+        is_backtest_broker = self.broker.IS_BACKTESTING_BROKER
+        is_backtesting = self.strategy.is_backtesting
 
         # If we are running live, we need to check if it's time to execute the trading iteration.
-        if not self.strategy.is_backtesting:
+        if not is_backtesting:
             # Increase the cron count by 1.
             self.cron_count += 1
 
@@ -1635,10 +1651,17 @@ class StrategyExecutor(Thread):
                 # on_trading_iteration method.
                 return
 
-        # Check if self.strategy.sleeptime is a number or a string.
-        sleep_units = self._parse_sleeptime(self.strategy.sleeptime)[1].lower()
-        start_dt = datetime.now()
-        self.sync_broker()
+        log_iteration_heartbeat = self._log_iteration_heartbeat
+        if is_backtest_broker and is_backtesting and not log_iteration_heartbeat:
+            sleep_units = None
+            start_dt = None
+            start_perf = time.perf_counter()
+        else:
+            # Check if self.strategy.sleeptime is a number or a string.
+            sleep_units = self._parse_sleeptime(self.strategy.sleeptime)[1].lower()
+            start_dt = datetime.now()
+            start_perf = None
+            self.sync_broker()
 
         # Check if we are in market hours.
         if not self.broker.is_market_open():
@@ -1649,11 +1672,11 @@ class StrategyExecutor(Thread):
         else:
             self._market_closed_logged = False  # Reset when market opens
 
-        # Send the account summary to Discord
-        self.strategy.send_account_summary_to_discord()
+        # Send the account summary to Discord (live only)
+        if not is_backtesting:
+            self.strategy.send_account_summary_to_discord()
 
         self._strategy_context = None
-        log_iteration_heartbeat = self._log_iteration_heartbeat
         if log_iteration_heartbeat:
             # Optimization: avoid tz conversions/strftime unless we are actually logging.
             if start_dt.tzinfo is None:
@@ -1666,20 +1689,27 @@ class StrategyExecutor(Thread):
                 color="green",
             )
         on_trading_iteration = self._on_trading_iteration_callable
-        self._prefetch_live_quotes()
+        if not is_backtest_broker:
+            self._prefetch_live_quotes()
 
         # Time-consuming
         try:
             # Variable Restore
-            if not self._run_once_requested:
+            if not self._run_once_requested and (not is_backtest_broker or getattr(self.strategy, "_db_connection", None) is not None):
                 self.strategy.load_variables_from_db()
-            if self.broker.IS_BACKTESTING_BROKER:
-                self._record_backtest_milestone("first_callback_entered_at")
-                iteration_started = _telemetry.iteration_started()
+            if is_backtest_broker:
+                if not getattr(self, "_first_callback_recorded", False):
+                    self._first_callback_recorded = True
+                    self._record_backtest_milestone("first_callback_entered_at")
+                telemetry_mod = getattr(self, "_resolved_telemetry", None)
+                if telemetry_mod is None:
+                    telemetry_mod = _telemetry._load()
+                    self._resolved_telemetry = telemetry_mod
+                iteration_started = telemetry_mod.iteration_started()
                 try:
                     on_trading_iteration()
                 finally:
-                    _telemetry.iteration_finished(iteration_started, getattr(self.broker, "datetime", None))
+                    telemetry_mod.iteration_finished(iteration_started, getattr(self.broker, "datetime", None))
             else:
                 # Live: drain fill/hedge events while the user scan runs so a
                 # 100s+ on_trading_iteration cannot gate order management.
@@ -1691,12 +1721,29 @@ class StrategyExecutor(Thread):
                 self._strategy_context = getattr(on_trading_iteration, "locals", None)
             else:
                 self._strategy_context = None
+            if is_backtest_broker and is_backtesting and not log_iteration_heartbeat:
+                self.strategy._last_on_trading_iteration_datetime = datetime.now()
+                self.process_queue()
+                self._in_trading_iteration = False
+                if getattr(self.strategy, "_db_connection", None) is not None:
+                    self.strategy.backup_variables_to_db()
+                runtime = time.perf_counter() - start_perf
+                if runtime > _ITERATION_OVERRUN_WARN_SECONDS:
+                    self.strategy.log_message(
+                        f"on_trading_iteration took {runtime:.1f}s. Fill/hedge callbacks use a priority path and "
+                        f"are not gated on the scan finishing, but any deadline/cancel logic that only runs inside "
+                        f"on_trading_iteration still waits (sleeptime={self.strategy.sleeptime!r} does not interrupt "
+                        "a running iteration). Prefer on_filled_order for hedges; cache option chains/quotes and "
+                        "narrow get_orders calls in the hot path.",
+                        color="yellow",
+                    )
+                return
             self.strategy._last_on_trading_iteration_datetime = datetime.now()
             self.process_queue()
 
             end_dt = datetime.now()
             runtime = (end_dt - start_dt).total_seconds()
-            if not self.broker.IS_BACKTESTING_BROKER:
+            if not is_backtest_broker:
                 try:
                     self.broker._get_order_health().iteration(runtime)
                 except Exception:
@@ -2145,11 +2192,14 @@ class StrategyExecutor(Thread):
             # no user handler defined—just log the error
             self.strategy.logger.error(f"Unhandled order error: {order}, error: {error}")
 
+    _SLEEPTIME_PARSE_CACHE: dict = {}
+    _SLEEPTIME_SECONDS_MULT = {"S": 1, "M": 60, "H": 3600, "D": 86400}
+
     @staticmethod
     def _sleeptime_to_seconds(sleeptime):
         """Convert the sleeptime to seconds."""
         count, unit = StrategyExecutor._parse_sleeptime(sleeptime)
-        return count * {"S": 1, "M": 60, "H": 3600, "D": 86400}[unit]
+        return count * StrategyExecutor._SLEEPTIME_SECONDS_MULT[unit]
 
     _SLEEPTIME_UNITS = {
         "s": "S", "sec": "S", "secs": "S", "second": "S", "seconds": "S",
@@ -2166,9 +2216,23 @@ class StrategyExecutor(Thread):
         out the way bar sizes are: "15M", "15T", "1H", "1D", "300S", "15 minutes", "1 hour",
         "2 hours", "1 day".
         """
-        if isinstance(sleeptime, int) and not isinstance(sleeptime, bool):
+        if type(sleeptime) is int:
             return sleeptime, "M"
-        if isinstance(sleeptime, str):
+        if type(sleeptime) is str:
+            cached = StrategyExecutor._SLEEPTIME_PARSE_CACHE.get(sleeptime)
+            if cached is not None:
+                return cached
+            match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]+)\s*", sleeptime)
+            if match:
+                unit = StrategyExecutor._SLEEPTIME_UNITS.get(match.group(2).lower())
+                if unit is not None:
+                    res = (int(match.group(1)), unit)
+                    if len(StrategyExecutor._SLEEPTIME_PARSE_CACHE) < 256:
+                        StrategyExecutor._SLEEPTIME_PARSE_CACHE[sleeptime] = res
+                    return res
+        elif isinstance(sleeptime, int) and not isinstance(sleeptime, bool):
+            return sleeptime, "M"
+        elif isinstance(sleeptime, str):
             match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]+)\s*", sleeptime)
             if match:
                 unit = StrategyExecutor._SLEEPTIME_UNITS.get(match.group(2).lower())
@@ -2367,7 +2431,7 @@ class StrategyExecutor(Thread):
         # Raises a clear ValueError listing valid forms when the sleeptime cannot be parsed.
         _count, units = self._parse_sleeptime(self.strategy.sleeptime)
 
-        strategy_sleeptime = self._sleeptime_to_seconds(self.strategy.sleeptime)
+        strategy_sleeptime = _count * self._SLEEPTIME_SECONDS_MULT[units]
 
         # Check if we should stop
         if not self.should_continue or strategy_sleeptime == 0:
@@ -2394,7 +2458,8 @@ class StrategyExecutor(Thread):
                 # For live trading, stop when market closes
                 return False
 
-        self.strategy.logger.debug("Sleeping for %s seconds", strategy_sleeptime)
+        if self.strategy.logger.isEnabledFor(10):
+            self.strategy.logger.debug("Sleeping for %s seconds", strategy_sleeptime)
 
         # Run process orders at the market close time first (if not continuous market)
         if not is_continuous_market:
@@ -3035,6 +3100,10 @@ class StrategyExecutor(Thread):
             self.broker.set_strategy_name(self.strategy._name)
 
             self._initialize()
+            if self.strategy.is_backtesting:
+                from lumibot.tools.report_speedups import start_requested_report_prewarm
+
+                start_requested_report_prewarm()
 
             # Get the trading days based on the market that the strategy is trading on
             market = self.broker.market

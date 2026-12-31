@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
 import time
 import warnings
 
@@ -55,7 +56,47 @@ def get_risk_free_rate(*args, **kwargs):
     return _get_risk_free_rate(*args, **kwargs)
 
 
+_FAST_NAMED_COLORS = frozenset({
+    "b", "g", "r", "c", "m", "y", "k", "w",
+    "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+    "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse",
+    "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan",
+    "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta",
+    "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen",
+    "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+    "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen",
+    "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow",
+    "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender",
+    "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+    "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
+    "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+    "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
+    "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue",
+    "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream",
+    "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange",
+    "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise", "palevioletred",
+    "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple",
+    "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell",
+    "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen",
+    "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat", "white",
+    "whitesmoke", "yellow", "yellowgreen",
+})
+_FAST_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_CACHED_MIE_MODULE = None
+_CACHED_PANDAS_SLICE_HANDOFF = None
+
+
 def is_color_like(*args, **kwargs):
+    mpl_colors = sys.modules.get("matplotlib.colors")
+    if mpl_colors is not None:
+        return mpl_colors.is_color_like(*args, **kwargs)
+    if len(args) == 1 and not kwargs and isinstance(args[0], str):
+        raw = args[0]
+        if raw.lower() in _FAST_NAMED_COLORS or _FAST_HEX_COLOR_RE.match(raw):
+            return True
+    from ..tools.report_speedups import wait_for_report_imports
+
+    wait_for_report_imports()
     from matplotlib.colors import is_color_like as _is_color_like
 
     return _is_color_like(*args, **kwargs)
@@ -5209,6 +5250,8 @@ class Strategy(_Strategy):
             json = jsonpickle.encode(settings, context=SettingsPickler())
             outfile.write(json)
 
+    _PARSED_TIMESTEP_CACHE: dict = {}
+
     def _parse_timestep(self, timestep: str) -> tuple:
         """Parse various timestep formats into (multiplier, base_unit).
 
@@ -5222,22 +5265,32 @@ class Strategy(_Strategy):
 
         Returns None if unparseable.
         """
+        if type(timestep) is str:
+            cached = self._PARSED_TIMESTEP_CACHE.get(timestep, False)
+            if cached is not False:
+                return cached
         from lumibot.tools.helpers import parse_canonical_timestep
 
         parsed = parse_canonical_timestep(timestep)
         if parsed is None:
-            return None
-
-        multiplier, unit = parsed
-        if unit == "hour":
-            # Convert hours to minutes for the Strategy resample path.
-            return (multiplier * 60, "minute")
-        if unit == "week":
-            return (multiplier * 7, "day")
-        if unit == "month":
-            # Approximate months as 30 days
-            return (multiplier * 30, "day")
-        return (multiplier, unit)
+            result = None
+        else:
+            multiplier, unit = parsed
+            if unit == "hour":
+                # Convert hours to minutes for the Strategy resample path.
+                result = (multiplier * 60, "minute")
+            elif unit == "week":
+                result = (multiplier * 7, "day")
+            elif unit == "month":
+                # Approximate months as 30 days
+                result = (multiplier * 30, "day")
+            else:
+                result = (multiplier, unit)
+        if type(timestep) is str:
+            if len(self._PARSED_TIMESTEP_CACHE) >= 1024:
+                self._PARSED_TIMESTEP_CACHE.clear()
+            self._PARSED_TIMESTEP_CACHE[timestep] = result
+        return result
 
     def _prefetch_indicator_history(self, *args, **kwargs):
         """Populate optional indicator history through normal asset/timeframe handling.
@@ -5484,8 +5537,22 @@ class Strategy(_Strategy):
             actual_timestep = self.broker.data_source.get_timestep()
 
         # Only log once per asset to reduce noise.
-        # PERF: avoid per-call f-string construction in hot loops; use a tuple key.
-        asset_key = (asset, int(length), original_timestep)
+        # PERF: avoid per-call f-string construction and Asset.__eq__ in hot loops.
+        if type(asset) is Asset:
+            ad = asset.__dict__
+            at = ad.get("asset_type")
+            right = ad.get("right")
+            asset_key = (
+                ad.get("symbol"),
+                at._value_ if type(at) is Asset.AssetType else at,
+                ad.get("expiration"),
+                ad.get("strike"),
+                right._value_ if type(right) is Asset.OptionRight else right,
+                int(length),
+                original_timestep,
+            )
+        else:
+            asset_key = (asset, int(length), original_timestep)
         if asset_key not in self._logged_get_historical_prices_assets:
             if needs_resampling:
                 self.logger.info(
@@ -5528,6 +5595,17 @@ class Strategy(_Strategy):
                 supports_return_polars = False
             supports_cache[ds_type] = bool(supports_return_polars)
 
+        global _CACHED_PANDAS_SLICE_HANDOFF
+        _handoff_fns = _CACHED_PANDAS_SLICE_HANDOFF
+        if _handoff_fns is None:
+            from lumibot.data_sources.pandas_data import (
+                _clear_last_bars_evidence_slice,
+                _pop_last_bars_evidence_slice,
+            )
+
+            _handoff_fns = (_clear_last_bars_evidence_slice, _pop_last_bars_evidence_slice)
+            _CACHED_PANDAS_SLICE_HANDOFF = _handoff_fns
+        _handoff_fns[0]()
         fn = ds.get_historical_prices
         if supports_return_polars:
             bars = fn(
@@ -5550,6 +5628,7 @@ class Strategy(_Strategy):
                 include_after_hours=include_after_hours,
                 quote=quote,
             )
+        raw_ev_slice = _handoff_fns[1](ds)
 
         # If we need to resample the data
         if needs_resampling and bars and len(bars) > 0:
@@ -5612,14 +5691,49 @@ class Strategy(_Strategy):
             self._note_backtest_data(asset, bars is not None and getattr(bars, "df", None) is not None
                                      and not bars.df.empty)
         if self.is_backtesting and history_requirement == "required":
-            from lumibot.backtesting.market_input_evidence import record_market_input
+            global _CACHED_MIE_MODULE
+            _mie = _CACHED_MIE_MODULE
+            if _mie is None:
+                import lumibot.backtesting.market_input_evidence as _mie_mod
 
-            record_market_input(source=ds, asset=asset, quote=quote,
-                timestep=original_timestep or actual_timestep, when=self.get_datetime(),
-                frame=bars.pandas_df if bars is not None else None, purpose="history")
+                _CACHED_MIE_MODULE = _mie_mod
+                _mie = _mie_mod
+
+            ev_ts = original_timestep or actual_timestep
+            ev_slice = raw_ev_slice if (bars is not None and not needs_resampling) else None
+            ev_base = ev_slice[2]() if ev_slice is not None else None
+            if (
+                ev_slice is not None
+                and ev_base is not None
+                and ev_slice[0]() is bars
+                and ev_slice[1]() is getattr(bars, "_df", None)
+                and _mie.record_market_input is _mie._DEFAULT_RECORD_MARKET_INPUT
+                and _mie._bars_frame_matches_source_slice(bars._df, ev_base, ev_slice[3], ev_slice[4])
+            ):
+                _mie.record_market_input_slice(
+                    source=ds,
+                    asset=asset,
+                    quote=quote,
+                    timestep=ev_ts,
+                    when=self.get_datetime(),
+                    base_frame=ev_base,
+                    start=ev_slice[3],
+                    end=ev_slice[4],
+                    purpose="history",
+                )
+            else:
+                _mie.record_market_input(
+                    source=ds,
+                    asset=asset,
+                    quote=quote,
+                    timestep=ev_ts,
+                    when=self.get_datetime(),
+                    frame=bars.pandas_df if bars is not None else None,
+                    purpose="history",
+                )
             record_requirement = getattr(ds, "record_history_requirement", None)
             if callable(record_requirement):
-                record_requirement(asset=asset, timestep=original_timestep or actual_timestep,
+                record_requirement(asset=asset, timestep=ev_ts,
                                    requested_bars=length if minimum_bars is None else minimum_bars,
                                    bars=bars, timeshift=timeshift)
         return bars

@@ -3034,7 +3034,16 @@ class Broker(ABC):
                         pass
                     try:
                         # Expired/settled contracts should not leave active close orders behind.
-                        self._cancel_open_orders_for_asset(order.strategy, order.asset, {order.identifier})
+                        try:
+                            self._cancel_open_orders_for_asset(
+                                order.strategy,
+                                order.asset,
+                                {order.identifier},
+                                quote=getattr(order, "quote", None),
+                                exchange=getattr(order, "exchange", None),
+                            )
+                        except TypeError:
+                            self._cancel_open_orders_for_asset(order.strategy, order.asset, {order.identifier})
                     except Exception:
                         pass
             else:
@@ -3522,6 +3531,43 @@ class Broker(ABC):
     def _position_for_order(self, order):
         selectors = {key: getattr(order, key, None) for key in ("position_side", "position_id")
                      if getattr(order, key, None) is not None}
+        asset = getattr(order, "asset", None)
+        raw_type = str(getattr(asset, "asset_type", "") or "").strip().lower()
+        if "." in raw_type:
+            raw_type = raw_type.split(".")[-1]
+        if raw_type in {"future", "cont_future"}:
+            filled_positions = getattr(self, "_filled_positions", None)
+            if filled_positions is None:
+                return self.get_tracked_position(order.strategy, order.asset, **selectors)
+            strategy_name = self._strategy_name_from_input(order.strategy)
+            pos_side = str(selectors["position_side"]).lower() if "position_side" in selectors else None
+            pos_id = selectors.get("position_id")
+            default_exch = getattr(getattr(self, "data_source", None), "exchange", None)
+
+            def _norm_q(q_val) -> str:
+                if isinstance(q_val, str):
+                    return q_val.strip().upper() or "USD"
+                return str(getattr(q_val, "symbol", "") or "").strip().upper() or "USD"
+
+            def _norm_e(e_val) -> str:
+                raw_e = e_val if e_val is not None else default_exch
+                return str(raw_e or "").strip().upper() or "AUTO"
+
+            order_q = _norm_q(getattr(order, "quote", None))
+            order_e = _norm_e(getattr(order, "exchange", None))
+            matches = [
+                position
+                for position in filled_positions
+                if position.asset == asset
+                and (strategy_name is None or position.strategy == strategy_name)
+                and (pos_side is None or getattr(position, "position_side", None) == pos_side)
+                and (pos_id is None or getattr(position, "position_id", None) == pos_id)
+                and _norm_q(getattr(position, "quote", None)) == order_q
+                and _norm_e(getattr(position, "exchange", None)) == order_e
+            ]
+            if len(matches) > 1:
+                raise ValueError(f"Multiple positions for {asset}; select position_side or position_id, or use get_positions()")
+            return matches[0] if matches else None
         return self.get_tracked_position(order.strategy, order.asset, **selectors)
 
     def get_tracked_position(self, strategy, asset, position_side=None, position_id=None):
@@ -4336,9 +4382,11 @@ class Broker(ABC):
             order._local_order_ownership = True
         except Exception:
             pass
-        for child in getattr(order, "child_orders", None) or ():
-            if child is not None:
-                Broker._mark_local_order_ownership(child)
+        children = getattr(order, "child_orders", None)
+        if isinstance(children, (list, tuple)):
+            for child in children:
+                if child is not None:
+                    Broker._mark_local_order_ownership(child)
 
     def _refuse_unsupported_order(self, order) -> bool:
         """Mark an order the broker declares unsupported as an error; True if refused."""
@@ -4635,6 +4683,93 @@ class Broker(ABC):
             ) from first_exc
         return results
 
+    def _sync_terminal_active_candidates(self, bucket):
+        """Incrementally track orders in a terminal bucket (`_filled_orders`, `_error_orders`,
+        `_canceled_orders`) that have `child_orders` or were active when appended, in O(delta) time.
+
+        Preserves exact `get_tracked_orders()` membership and ordering for active bracket/OCO/OTO
+        parents even when their child orders are not individually listed in `_new_orders` or lack
+        parent back-pointers.
+        """
+        cache = self.__dict__.get("_terminal_active_candidate_index")
+        if cache is None:
+            cache = {}
+            self.__dict__["_terminal_active_candidate_index"] = cache
+        bucket_id = id(bucket)
+        items = bucket.get_list()
+        cur_len = len(items)
+        if cur_len <= 256:
+            # Small buckets are cheap to scan verbatim and catch even post-append mutations.
+            return items
+        cur_rev = getattr(bucket, "revision", None)
+        cur_trimmed = getattr(bucket, "trimmed_count", None)
+        cur_non_fifo = getattr(bucket, "non_fifo_revision", None)
+        cur_mut_rev = Order._terminal_order_mutation_rev
+        cur_total_seq = (cur_trimmed + cur_len) if cur_trimmed is not None else None
+        state = cache.get(bucket_id)
+        if state is not None and state[0] is bucket:
+            prev_rev, prev_trimmed, prev_non_fifo, prev_mut_rev, prev_total_seq, seqs, candidates = state[1:]
+            if prev_mut_rev == cur_mut_rev:
+                if cur_rev is not None and prev_rev == cur_rev and prev_total_seq == cur_total_seq:
+                    return candidates
+                if (
+                    cur_trimmed is not None
+                    and prev_trimmed is not None
+                    and cur_non_fifo is not None
+                    and cur_non_fifo == prev_non_fifo
+                    and cur_trimmed >= prev_trimmed
+                    and cur_total_seq >= prev_total_seq
+                ):
+                    if cur_trimmed > prev_trimmed:
+                        while seqs and seqs[0] < cur_trimmed:
+                            seqs.popleft()
+                            candidates.popleft()
+                    appended = cur_total_seq - prev_total_seq
+                    if appended > 0:
+                        start_idx = max(0, cur_len - appended)
+                        seq = cur_trimmed + start_idx
+                        for order in items[start_idx:]:
+                            flag = getattr(order, "_terminal_scanned_flag", None)
+                            if flag is None or getattr(order, "child_orders", None) or order.is_active():
+                                seqs.append(seq)
+                                candidates.append(order)
+                            else:
+                                flag[0] = True
+                            seq += 1
+                    cache[bucket_id] = (
+                        bucket,
+                        cur_rev,
+                        cur_trimmed,
+                        cur_non_fifo,
+                        cur_mut_rev,
+                        cur_total_seq,
+                        seqs,
+                        candidates,
+                    )
+                    return candidates
+
+        seqs = deque()
+        candidates = deque()
+        base_seq = cur_trimmed if cur_trimmed is not None else 0
+        for offset, order in enumerate(items):
+            flag = getattr(order, "_terminal_scanned_flag", None)
+            if flag is None or getattr(order, "child_orders", None) or order.is_active():
+                seqs.append(base_seq + offset)
+                candidates.append(order)
+            else:
+                flag[0] = True
+        cache[bucket_id] = (
+            bucket,
+            cur_rev,
+            cur_trimmed,
+            cur_non_fifo,
+            cur_mut_rev,
+            cur_total_seq,
+            seqs,
+            candidates,
+        )
+        return candidates
+
     def cancel_open_orders(self, strategy, orders: list[Order] | None = None):
         """Cancel all open orders for a given strategy.
 
@@ -4649,7 +4784,31 @@ class Broker(ABC):
             the active orders itself.
         """
         if orders is None:
-            orders = [o for o in self.get_tracked_orders(strategy) if o.is_active()]
+            if (
+                self.IS_BACKTESTING_BROKER
+                and type(self).get_tracked_orders is Broker.get_tracked_orders
+                and "get_tracked_orders" not in self.__dict__
+            ):
+                # Mirror `get_tracked_orders()` exact 7-bucket membership & ordering in O(active)
+                # by incrementally indexing terminal buckets for orders with children / active status.
+                strategy_name = self._strategy_name_from_input(strategy)
+                orders = []
+                with self._lock:
+                    bucket_scans = (
+                        self._unprocessed_orders.get_list(),
+                        self._new_orders.get_list(),
+                        self._partially_filled_orders.get_list(),
+                        list(self._sync_terminal_active_candidates(self._filled_orders)),
+                        list(self._sync_terminal_active_candidates(self._error_orders)),
+                        list(self._sync_terminal_active_candidates(self._canceled_orders)),
+                        self._placeholder_orders.get_list(),
+                    )
+                for items in bucket_scans:
+                    for o in items:
+                        if (strategy_name is None or o.strategy == strategy_name) and o.is_active():
+                            orders.append(o)
+            else:
+                orders = [o for o in self.get_tracked_orders(strategy) if o.is_active()]
         else:
             orders = [o for o in orders if o.is_active()]
         if not orders:
@@ -4718,8 +4877,23 @@ class Broker(ABC):
 
     def _create_position_closing_order(self, position, quote_asset=None):
         """Build a close order, including reduce-only crypto-futures fallback."""
-        order = position.get_selling_order(quote_asset=quote_asset)
+        raw_type = str(getattr(getattr(position, "asset", None), "asset_type", "") or "").strip().lower()
+        if "." in raw_type:
+            raw_type = raw_type.split(".")[-1]
+        pos_quote = getattr(position, "quote", None)
+        pos_exchange = getattr(position, "exchange", None)
+        effective_quote = (
+            (pos_quote if pos_quote is not None else quote_asset)
+            if raw_type in {"future", "cont_future"}
+            else quote_asset
+        )
+        order = position.get_selling_order(quote_asset=effective_quote)
         if order is not None:
+            if raw_type in {"future", "cont_future"}:
+                if effective_quote is not None:
+                    order.quote = effective_quote
+                if pos_exchange is not None:
+                    order.exchange = pos_exchange
             order.position_side = getattr(position, "position_side", None)
             order.position_id = getattr(position, "position_id", None)
             return order
@@ -4731,12 +4905,54 @@ class Broker(ABC):
             position.asset,
             abs(position.quantity),
             side=Order.OrderSide.SELL if position.quantity > 0 else Order.OrderSide.BUY,
-            quote=quote_asset,
+            quote=effective_quote,
+            exchange=pos_exchange if raw_type in {"future", "cont_future"} else None,
             position_side=getattr(position, "position_side", None),
             position_id=getattr(position, "position_id", None),
         )
         order.reduce_only = True
         return order
+
+    def _close_tracked_position(self, strategy_name: str, pos, fraction, fraction_value: float):
+        """Build and submit a closing order for a specific tracked position without re-querying."""
+        asset = pos.asset
+        self.logger.info(
+            "close_position(strategy=%s, asset=%s, fraction=%s) -> qty=%s",
+            strategy_name,
+            getattr(asset, "symbol", asset),
+            fraction,
+            pos.quantity,
+        )
+        subscriber = self._get_subscriber(strategy_name)
+        quote_asset = getattr(subscriber, "quote_asset", None)
+        if quote_asset is None:
+            # Compatibility fallback for callers that do not register a
+            # strategy subscriber (for example, small broker unit tests).
+            quote_asset = next(iter(self.quote_assets), None)
+        order = self._create_position_closing_order(pos, quote_asset=quote_asset)
+        if order is None:
+            self.logger.warning(
+                "close_position(strategy=%s, asset=%s) could not build a close order",
+                strategy_name,
+                getattr(asset, "symbol", asset),
+            )
+            return None
+        if fraction != 1.00:
+            if isinstance(order.quantity, Decimal):
+                multiplier = fraction if isinstance(fraction, Decimal) else Decimal(str(fraction_value))
+                order.quantity = order.quantity * multiplier
+            else:
+                order.quantity = order.quantity * fraction_value
+        order_id = getattr(order, "identifier", None) or getattr(order, "id", None) or getattr(order, "order_id", None)
+        self.logger.info(
+            "close_position(strategy=%s) submitting order %s qty=%s side=%s type=%s",
+            strategy_name,
+            order_id,
+            getattr(order, "quantity", None),
+            getattr(order, "side", None),
+            getattr(order, "order_type", None),
+        )
+        return self.submit_order(order)
 
     def close_position(self, strategy_name: str, asset: Asset, fraction: float = 1.00, position_side=None, position_id=None):
         """
@@ -4771,47 +4987,10 @@ class Broker(ABC):
         if not selectors:
             legs = [pos for pos in self.get_tracked_positions(strategy_name) if pos.asset == asset and pos.quantity != 0]
             if len(legs) > 1:
-                return [self.close_position(strategy_name, asset, fraction, position_side=pos.position_side,
-                                            position_id=pos.position_id) for pos in legs]
+                return [self._close_tracked_position(strategy_name, pos, fraction, fraction_value) for pos in legs]
         pos = self.get_tracked_position(strategy_name, asset, **selectors)
         if pos and pos.quantity != 0:
-            self.logger.info(
-                "close_position(strategy=%s, asset=%s, fraction=%s) -> qty=%s",
-                strategy_name,
-                getattr(asset, "symbol", asset),
-                fraction,
-                pos.quantity,
-            )
-            subscriber = self._get_subscriber(strategy_name)
-            quote_asset = getattr(subscriber, "quote_asset", None)
-            if quote_asset is None:
-                # Compatibility fallback for callers that do not register a
-                # strategy subscriber (for example, small broker unit tests).
-                quote_asset = next(iter(self.quote_assets), None)
-            order = self._create_position_closing_order(pos, quote_asset=quote_asset)
-            if order is None:
-                self.logger.warning(
-                    "close_position(strategy=%s, asset=%s) could not build a close order",
-                    strategy_name,
-                    getattr(asset, "symbol", asset),
-                )
-                return None
-            if fraction != 1.00:
-                if isinstance(order.quantity, Decimal):
-                    multiplier = fraction if isinstance(fraction, Decimal) else Decimal(str(fraction_value))
-                    order.quantity = order.quantity * multiplier
-                else:
-                    order.quantity = order.quantity * fraction_value
-            order_id = getattr(order, "identifier", None) or getattr(order, "id", None) or getattr(order, "order_id", None)
-            self.logger.info(
-                "close_position(strategy=%s) submitting order %s qty=%s side=%s type=%s",
-                strategy_name,
-                order_id,
-                getattr(order, "quantity", None),
-                getattr(order, "side", None),
-                getattr(order, "order_type", None),
-            )
-            return self.submit_order(order)
+            return self._close_tracked_position(strategy_name, pos, fraction, fraction_value)
         self.logger.info(
             "close_position(strategy=%s, asset=%s) -> no tracked position or zero quantity",
             strategy_name,

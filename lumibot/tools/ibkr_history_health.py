@@ -12,14 +12,27 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from functools import lru_cache
 import json
 import logging
+import re
 import sys
 from threading import Lock
 from typing import Any, Iterable, Optional, Sequence
 
 import numpy as np
 import pandas as pd
+
+from lumibot.tools.data_downloader_queue_client import (
+    RESPONSE_ERROR_CLASSIFICATIONS,
+    _pick_priority_http_code,
+    _safe_error_text,
+    _safe_lower_str,
+    classify_provider_error_details,
+    details_deny_cache_write,
+    extract_provider_http_code,
+    parse_error_http_code,
+)
 
 IBKR_HISTORY_HEALTH_MISSING_SESSION_LIMIT = 100
 
@@ -47,13 +60,59 @@ class HistoryPayloadError(RuntimeError):
         self.details = {
             key: value[:500] if isinstance(value, str) else value
             for key, value in metadata.items()
-            if key in {"provider", "backend", "classification", "cache_write_policy", "error",
-                       "request_id", "status_code", "retry_at"}
+            if key in {
+                "provider",
+                "backend",
+                "classification",
+                "cache_write_policy",
+                "cacheable",
+                "error",
+                "last_error",
+                "message",
+                "detail",
+                "request_id",
+                "status",
+                "status_code",
+                "provider_status_code",
+                "http_status",
+                "http_status_code",
+                "code",
+                "retry_at",
+            }
             and (isinstance(value, (str, int, float, bool)) or value is None)
         }
-        super().__init__("partial_history:non_cacheable_downloader_payload "
-                         f"classification={metadata.get('classification') or 'unknown'} "
-                         f"cache_write_policy={metadata.get('cache_write_policy') or 'unknown'}")
+        if details_deny_cache_write(metadata):
+            self.details["cache_write_policy"] = "deny"
+            self.details["cacheable"] = False
+        extracted_code = extract_provider_http_code(metadata)
+        if extracted_code is not None:
+            cur_code = parse_error_http_code(self.details.get("status_code"))
+            best_code = _pick_priority_http_code([c for c in (cur_code, extracted_code) if c is not None])
+            if best_code is not None:
+                self.details["status_code"] = best_code
+        full_reason = classify_provider_error_details(metadata)
+        if full_reason is not None:
+            cur_cls = _safe_lower_str(self.details.get("classification"))
+            cur_cls_reason = (
+                classify_provider_error_details({"classification": cur_cls})
+                if cur_cls in RESPONSE_ERROR_CLASSIFICATIONS
+                else None
+            )
+            if cur_cls_reason != full_reason:
+                self.details["classification"] = full_reason
+        cls_label = (
+            _safe_error_text(self.details.get("classification"))
+            or _safe_error_text(metadata.get("classification"))
+            or "unknown"
+        )
+        policy_label = (
+            _safe_error_text(self.details.get("cache_write_policy"))
+            or _safe_error_text(metadata.get("cache_write_policy"))
+            or "unknown"
+        )
+        super().__init__(
+            f"partial_history:non_cacheable_downloader_payload classification={cls_label} cache_write_policy={policy_label}"
+        )
 
 
 def classify_history_failure(exc: BaseException) -> HistoryFailureClassification:
@@ -61,12 +120,17 @@ def classify_history_failure(exc: BaseException) -> HistoryFailureClassification
 
     details = exc.details if isinstance(exc, HistoryPayloadError) else None
     provider_details = getattr(exc, "provider_details", None)
+    raw_details = details if details is not None else (provider_details if isinstance(provider_details, dict) else None)
     if details is None and isinstance(provider_details, dict):
         details = HistoryPayloadError(provider_details).details
-    if details and (details.get("classification") == "rate_limited" or details.get("status_code") == 429):
-        return HistoryFailureClassification(outcome=HistoryOutcome.TRANSIENT_FAILURE,
-                                            reason="rate_limited", details=dict(details))
-    message = str((details or {}).get("error") or exc or "").strip()
+    provider_reason = classify_provider_error_details(raw_details)
+    if provider_reason == "rate_limited":
+        return HistoryFailureClassification(
+            outcome=HistoryOutcome.TRANSIENT_FAILURE,
+            reason="rate_limited",
+            details=dict(details or {}),
+        )
+    message = (_safe_error_text((details or {}).get("error")) or str(exc) or "").strip()
     normalized = message.lower()
 
     identity_tokens = (
@@ -86,6 +150,42 @@ def classify_history_failure(exc: BaseException) -> HistoryFailureClassification
             details=details,
         )
 
+    exc_name = type(exc).__name__
+    if (
+        provider_reason is not None
+        or isinstance(exc, (TimeoutError, ConnectionError, OSError))
+        or exc_name in {"DownloaderQueueTimeout", "DownloaderQueueStalled", "DownloaderQueueRequestLost"}
+        or bool(
+            re.search(
+                r"\b(?:http(?:/\d(?:\.\d)?)?\s*[:=]?\s*|status(?:_?code)?\s*[=:]?\s*|error(?:\s+code)?\s*[=:]?\s*|code\s*[=:]?\s*)5\d{2}\b"
+                r"|\b5(?:00\s+internal|02\s+bad\s+gateway|03\s+(?:service|gateway)|04\s+gateway)\b",
+                normalized,
+            )
+        )
+        or any(
+            token in normalized
+            for token in (
+                "queue is stuck",
+                "queue did not move",
+                "no longer has request",
+                "request lost",
+                "queue stalled",
+                "origin timed out",
+                "terminal authentication failure",
+            )
+        )
+    ):
+        return HistoryFailureClassification(
+            outcome=HistoryOutcome.TRANSIENT_FAILURE,
+            reason="transient_history_failure",
+            details=details,
+        )
+
+    cache_denied = (
+        isinstance(exc, HistoryPayloadError)
+        or details_deny_cache_write(raw_details)
+        or details_deny_cache_write(details)
+    )
     confirmed_tokens = (
         "asset does not exist",
         "unable to resolve ibkr conid",
@@ -93,7 +193,7 @@ def classify_history_failure(exc: BaseException) -> HistoryFailureClassification
         "secdef/search returned no",
         "contract is not available for trading",
     )
-    if any(token in normalized for token in confirmed_tokens):
+    if not cache_denied and any(token in normalized for token in confirmed_tokens):
         return HistoryFailureClassification(
             outcome=HistoryOutcome.CONFIRMED_NO_DATA,
             reason="confirmed_no_data",
@@ -370,6 +470,51 @@ def record_skipped_asset(*, asset, timestep, when, reason, provider=None, occurr
 _RECORD_FAST_PATH = True
 
 
+@lru_cache(maxsize=256)
+def _canonical_timestep_key(value: Any) -> Any:
+    raw = str(value or "").strip()
+    try:
+        from lumibot.tools.helpers import parse_canonical_timestep
+
+        parsed = parse_canonical_timestep(raw)
+    except Exception:
+        parsed = None
+    if parsed is not None:
+        qty, unit = parsed
+        if unit == "minute" and qty >= 60 and qty % 60 == 0:
+            return (int(qty // 60), "hour")
+        return (int(qty), str(unit))
+    lowered = re.sub(r"\s+", "", raw.lower())
+    if lowered == "hourly":
+        return (1, "hour")
+    hour_match = re.fullmatch(r"(\d*)(?:hrs?|hours?)", lowered)
+    if hour_match:
+        return (int(hour_match.group(1) or 1), "hour")
+    return raw.lower()
+
+
+def _timestamp_to_utc(value: Any) -> pd.Timestamp:
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is None:
+        return ts.tz_localize("UTC")
+    return ts.tz_convert("UTC")
+
+
+def _is_preceding_expired_prefix_entry(health: dict[str, Any], first_ts_utc: Optional[pd.Timestamp]) -> bool:
+    """True when *health* is a confirmed leading expired roll-contract prefix strictly at/before
+    *first_ts_utc* (comparing UTC instants directly with zero slack)."""
+    if (
+        first_ts_utc is None
+        or health.get("outcome") != HistoryOutcome.CONFIRMED_NO_DATA.value
+        or health.get("reason") != "expired_prefix_roll_contract"
+        or health.get("missing_sessions")
+    ):
+        return False
+    req_start = _timestamp_to_utc(health["requested_start"])
+    req_end = _timestamp_to_utc(health["requested_end"])
+    return req_start < first_ts_utc and req_end <= first_ts_utc
+
+
 def _enough_bars_and_no_known_hole(symbol, asset_type, timestep, requested, frame) -> bool:
     """True after recording "has data" when the full path would record nothing else."""
     if not isinstance(frame, pd.DataFrame) or "close" not in frame:
@@ -390,10 +535,25 @@ def _enough_bars_and_no_known_hole(symbol, asset_type, timestep, requested, fram
                 keep &= column.notna().to_numpy()
     if int(keep.sum()) < requested:
         return False
+    target_ts_key = _canonical_timestep_key(timestep)
+    frame_first_utc: Optional[pd.Timestamp] = None
+    frame_first_computed = False
     with _HEALTH_LOCK:
         for health in _HEALTH_BY_SERIES.values():
             if (health["symbol"] == symbol and health["asset_type"] == asset_type
-                    and health["timestep"] == timestep and health["outcome"] != "complete"):
+                    and _canonical_timestep_key(health["timestep"]) == target_ts_key
+                    and health["outcome"] != "complete"):
+                if (
+                    health.get("outcome") == HistoryOutcome.CONFIRMED_NO_DATA.value
+                    and health.get("reason") == "expired_prefix_roll_contract"
+                    and not health.get("missing_sessions")
+                ):
+                    if not frame_first_computed:
+                        frame_first_computed = True
+                        if isinstance(frame.index, pd.DatetimeIndex) and len(frame.index):
+                            frame_first_utc = _timestamp_to_utc(frame.index.min())
+                    if _is_preceding_expired_prefix_entry(health, frame_first_utc):
+                        continue
                 return False
         _SERIES_WITH_DATA.add((symbol, asset_type))
     return True
@@ -421,31 +581,50 @@ def record_required_history(*, asset, timestep, requested_bars, frame, when, req
     returned = len(usable) if "close" in usable else 0
     missing = []
     unresolved_contract = False
+    target_ts_key = _canonical_timestep_key(timestep)
+    when_ts_utc = _timestamp_to_utc(when)
     with _HEALTH_LOCK:
         if returned:
             _SERIES_WITH_DATA.add((symbol, asset_type))
         if returned and isinstance(usable.index, pd.DatetimeIndex):
             first, last = usable.index.min().date().isoformat(), usable.index.max().date().isoformat()
+            first_ts_utc = _timestamp_to_utc(usable.index.min())
+            last_ts_utc = _timestamp_to_utc(usable.index.max())
+            upper_ts_utc = max(last_ts_utc, when_ts_utc)
+            first_utc_day = first_ts_utc.date().isoformat()
+            upper_utc_day = upper_ts_utc.date().isoformat()
             from lumibot.tools.helpers import parse_canonical_timestep
 
+            is_daily = parse_canonical_timestep(timestep) == (1, "day")
             # Prefetch telemetry may describe a route that failed before another
             # route/cache repair supplied the missing daily row. Validate the
             # prices this decision actually received, without erasing the failed
             # route's evidence. One intraday row does not prove a whole session.
-            daily_dates = ({stamp.date().isoformat() for stamp in usable.index}
-                           if parse_canonical_timestep(timestep) == (1, "day") else None)
+            daily_dates = ({stamp.date().isoformat() for stamp in usable.index} if is_daily else None)
             for health in _HEALTH_BY_SERIES.values():
                 if (health["symbol"] == symbol and health["asset_type"] == asset_type
-                        and health["timestep"] == str(timestep) and health["outcome"] != "complete"):
+                        and _canonical_timestep_key(health["timestep"]) == target_ts_key
+                        and health["outcome"] != "complete"):
                     missing.extend(day for day in health["missing_sessions"]
                                    if first <= day <= last and (daily_dates is None or day not in daily_dates))
-                    if health["reason"] == "unresolved_roll_contract":
-                        # This interval is an explicitly absent contract segment,
-                        # not the broader optional prefetch window. Older bars can
-                        # satisfy the row count while hiding this interior hole.
-                        gap_start = pd.Timestamp(health["requested_start"]).date().isoformat()
-                        gap_end = pd.Timestamp(health["requested_end"]).date().isoformat()
-                        unresolved_contract |= gap_start <= last and gap_end >= first
+                    if (
+                        health["reason"] in {"unresolved_roll_contract", "incomplete_history_coverage"}
+                        or (
+                            asset_type in {"cont_future", "future"}
+                            and health["outcome"] == HistoryOutcome.TRANSIENT_FAILURE.value
+                        )
+                    ):
+                        # This interval is an explicitly absent or failed contract segment,
+                        # not the broader optional prefetch window. Older bars can satisfy the
+                        # row count while hiding an interior or trailing hole up to `when`.
+                        if is_daily:
+                            gap_start = _timestamp_to_utc(health["requested_start"]).date().isoformat()
+                            gap_end = _timestamp_to_utc(health["requested_end"]).date().isoformat()
+                            unresolved_contract |= gap_start <= upper_utc_day and gap_end >= first_utc_day
+                        else:
+                            gap_start_utc = _timestamp_to_utc(health["requested_start"])
+                            gap_end_utc = _timestamp_to_utc(health["requested_end"])
+                            unresolved_contract |= gap_start_utc <= upper_ts_utc and gap_end_utc >= first_ts_utc
         if (requirement == "history" and 0 < returned < requested and not missing and not unresolved_contract
                 and isinstance(usable.index, pd.DatetimeIndex)
                 and _series_history_starts_at(symbol, asset_type, str(timestep), usable.index.min())):
@@ -470,19 +649,31 @@ def record_required_history(*, asset, timestep, requested_bars, frame, when, req
             return
         correlated = [h for h in _HEALTH_BY_SERIES.values()
                       if h["symbol"] == symbol and h["asset_type"] == asset_type
-                      and h["timestep"] == str(timestep) and h["outcome"] != "complete"
-                      and pd.Timestamp(h["requested_start"]) <= pd.Timestamp(when)
-                      and pd.Timestamp(h["requested_end"]) >= pd.Timestamp(when)]
+                      and _canonical_timestep_key(h["timestep"]) == target_ts_key
+                      and h["outcome"] != "complete"
+                      and _timestamp_to_utc(h["requested_start"]) <= when_ts_utc
+                      and _timestamp_to_utc(h["requested_end"]) >= when_ts_utc]
         transient = bool(correlated) and all(
             h["outcome"] == HistoryOutcome.TRANSIENT_FAILURE.value
             and h["reason"] in {"rate_limited", "transient_history_failure"}
             for h in correlated)
+        any_transient = any(
+            h["outcome"] == HistoryOutcome.TRANSIENT_FAILURE.value
+            or h.get("reason") in {
+                "malformed_provider_response",
+                "upstream_error",
+                "authentication_error",
+                "dead_job",
+                "http_error",
+            }
+            for h in correlated
+        )
         recovery_cause = ("data_not_yet_available" if requirement == "availability" else
                           "temporary_download_failure" if transient else "unknown")
         # One asset with no bars at all on this date (most often: not listed yet) is skipped
         # there instead of failing the run; the snapshot restores the failure if no asset
         # had any data. A temporary download failure is never skipped: the data exists.
-        skip_asset = (requirement == "history" and returned == 0 and not transient
+        skip_asset = (requirement == "history" and returned == 0 and not transient and not any_transient
                       and not _RECOVERABLE_HISTORY_REQUEST.get())
         key = (symbol, asset_type, str(getattr(base, "expiration", "")), str(timestep), reason)
         if not skip_asset and _RECOVERABLE_HISTORY_REQUEST.get() and requirement != "valuation":
@@ -530,29 +721,129 @@ def record_required_history(*, asset, timestep, requested_bars, frame, when, req
                              recovery_cause=recovery_cause, requested_bars=requested)
 
 
+def get_non_complete_history_windows(
+    *,
+    symbol: str,
+    asset_type: str,
+    timestep: str,
+    start: datetime,
+    end: datetime,
+) -> list[tuple[datetime, datetime, str, str]]:
+    """Return `(req_start_utc, req_end_utc, outcome, reason)` for non-complete health entries
+    (excluding confirmed leading expired roll prefixes) overlapping `[start, end]`."""
+    sym = str(symbol).upper()
+    kind = str(asset_type)
+    target_ts_key = _canonical_timestep_key(timestep)
+    start_utc = _timestamp_to_utc(start)
+    end_utc = _timestamp_to_utc(end)
+    matches: list[tuple[datetime, datetime, str, str]] = []
+    with _HEALTH_LOCK:
+        for health in _HEALTH_BY_SERIES.values():
+            if (
+                health["symbol"] == sym
+                and health["asset_type"] == kind
+                and _canonical_timestep_key(health["timestep"]) == target_ts_key
+                and health["outcome"] in {HistoryOutcome.TRANSIENT_FAILURE.value, HistoryOutcome.PARTIAL.value}
+                and health.get("reason") != "expired_prefix_roll_contract"
+            ):
+                req_start = _timestamp_to_utc(health["requested_start"])
+                req_end = _timestamp_to_utc(health["requested_end"])
+                if req_start <= end_utc and req_end >= start_utc:
+                    matches.append(
+                        (
+                            req_start.to_pydatetime(),
+                            req_end.to_pydatetime(),
+                            str(health["outcome"]),
+                            str(health.get("reason") or "transient_history_failure"),
+                        )
+                    )
+    return matches
+
+
+def get_transient_history_failure_reason(
+    *,
+    symbol: str,
+    asset_type: str,
+    timestep: str,
+    start: datetime,
+    end: datetime,
+) -> Optional[str]:
+    """Return the transient failure reason if any TRANSIENT_FAILURE health entry overlaps `[start, end]`."""
+    sym = str(symbol).upper()
+    kind = str(asset_type)
+    target_ts_key = _canonical_timestep_key(timestep)
+    start_utc = _timestamp_to_utc(start)
+    end_utc = _timestamp_to_utc(end)
+    with _HEALTH_LOCK:
+        for health in _HEALTH_BY_SERIES.values():
+            if (
+                health["symbol"] == sym
+                and health["asset_type"] == kind
+                and _canonical_timestep_key(health["timestep"]) == target_ts_key
+                and health["outcome"] == HistoryOutcome.TRANSIENT_FAILURE.value
+            ):
+                req_start = _timestamp_to_utc(health["requested_start"])
+                req_end = _timestamp_to_utc(health["requested_end"])
+                if req_start <= end_utc and req_end >= start_utc:
+                    reason = str(health.get("reason") or "")
+                    return reason if reason in {"rate_limited", "transient_history_failure"} else "transient_history_failure"
+    return None
+
+
+def has_transient_history_failure(
+    *,
+    symbol: str,
+    asset_type: str,
+    timestep: str,
+    start: datetime,
+    end: datetime,
+) -> bool:
+    """Return True if any TRANSIENT_FAILURE health entry overlaps `[start, end]` for the series."""
+    return (
+        get_transient_history_failure_reason(
+            symbol=symbol,
+            asset_type=asset_type,
+            timestep=timestep,
+            start=start,
+            end=end,
+        )
+        is not None
+    )
+
+
 def _series_history_starts_at(symbol, asset_type, timestep, first_bar) -> bool:
     """True when a non-failed request reached back before `first_bar` and found nothing earlier.
 
     Caller holds _HEALTH_LOCK. A transient failure, an unresolved hole at or after the first bar,
     or no request for an earlier window at all is NOT evidence that history starts here.
     """
-    first = pd.Timestamp(first_bar).date()
+    first_ts_utc = _timestamp_to_utc(first_bar)
+    first_local_date = pd.Timestamp(first_bar).date()
+    target_ts_key = _canonical_timestep_key(timestep)
     evidence = False
     for health in _HEALTH_BY_SERIES.values():
-        if not (health["symbol"] == symbol and health["asset_type"] == asset_type and health["timestep"] == timestep):
+        if not (
+            health["symbol"] == symbol
+            and health["asset_type"] == asset_type
+            and _canonical_timestep_key(health["timestep"]) == target_ts_key
+        ):
             continue
-        if pd.Timestamp(health["requested_start"]).date() >= first:
+        req_start_utc = _timestamp_to_utc(health["requested_start"])
+        if req_start_utc >= first_ts_utc:
             continue
         outcome = health["outcome"]
         if outcome == HistoryOutcome.TRANSIENT_FAILURE.value:
             return False
         missing = health.get("missing_sessions") or []
         if outcome == HistoryOutcome.PARTIAL.value:
-            if not missing or any(day >= first.isoformat() for day in missing):
+            if not missing or any(day >= first_local_date.isoformat() for day in missing):
                 return False
             # The stored list is capped (earliest first). A longer true count is fine only while it
             # still fits in the days before the first bar, so it cannot hide gaps after it.
-            if health.get("missing_session_count", len(missing)) > (first - pd.Timestamp(health["requested_start"]).date()).days:
+            if health.get("missing_session_count", len(missing)) > (first_local_date - req_start_utc.date()).days:
+                return False
+        elif health.get("reason") == "expired_prefix_roll_contract":
+            if not _is_preceding_expired_prefix_entry(health, first_ts_utc):
                 return False
         evidence = True
     return evidence
@@ -665,11 +956,23 @@ def reset_ibkr_history_health() -> None:
     # Reset the price-basis memo at the same boundary, without importing a data
     # adapter into runs that never use IBKR. Within one run it remains frozen.
     helper = sys.modules.get("lumibot.tools.ibkr_helper")
+    reset_trsrv = getattr(helper, "_reset_runtime_trsrv_futures_cache", None)
+    if callable(reset_trsrv):
+        reset_trsrv()
     for attr_name in (
         "_IBKR_EQUITY_BASIS_CACHE",
         "_RUNTIME_UNRESOLVED_ROLL_SEGMENTS",
         "_LOGGED_CONT_FUTURE_PREFIX_WARNINGS",
         "_LOGGED_CONT_FUTURE_EMPTY_WARNINGS",
+        "_RUNTIME_HISTORY_NO_DATA_WINDOWS",
+        "_RUNTIME_ATTEMPTED_HISTORY_SEGMENTS",
+        "_RUNTIME_EMPTY_TAIL_STREAK",
+        "_RUNTIME_DAILY_GAP_CHECKED_WINDOWS",
+        "_RUNTIME_HOURLY_GAP_CHECKED_SERIES",
+        "_RUNTIME_MINUTE_GAP_CHECKED_SERIES",
+        "_RUNTIME_MINUTE_GAP_FAILED_SESSIONS",
+        "_RUNTIME_MINUTE_GAP_REPAIR_STOPPED",
+        "_RUNTIME_FUTURES_GAPS_TRIED",
     ):
         cache = getattr(helper, attr_name, None)
         if cache is not None:

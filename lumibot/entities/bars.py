@@ -450,6 +450,8 @@ class Bars:
 
         try:
             current_tz = target_df.index.tz
+            if current_tz is tz:
+                return target_df
             if current_tz is None:
                 try:
                     target_df.index = target_df.index.tz_localize(tz, ambiguous="infer", nonexistent="shift_forward")

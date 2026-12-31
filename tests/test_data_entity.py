@@ -240,9 +240,18 @@ class TestDataGetLastPriceTradeOnly:
         data = Data(asset, df, timestep="minute", quote=quote)
         data.strict_end_check = True
 
+        # The recent bar is accepted (not treated as stale), which is what this test protects.
+        # Because this two-row series has no declared bar duration and only one bar exists by
+        # 05:25 (next print 05:35), closure of the 05:19 bar is not causally knowable yet, so
+        # the snapshot withholds its future close and exposes its known open (64400.0).
         snapshot = data.get_price_snapshot(request_dt)
+        assert snapshot["open"] == 64400.0
+        assert snapshot["close"] == 64400.0
 
-        assert snapshot["close"] == 64425.0
+        # When the feed declares a native 1-minute bar duration, the 05:19 bar is closed at 05:25.
+        data._native_timestep_quantity = 1
+        data._native_timestep_unit = "minute"
+        assert data.get_price_snapshot(request_dt)["close"] == 64425.0
 
     def test_strict_intraday_allows_multi_minute_history_at_bucket_boundary(self):
         asset = Asset("BTC", asset_type=Asset.AssetType.CRYPTO)

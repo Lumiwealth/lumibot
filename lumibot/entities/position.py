@@ -120,7 +120,7 @@ class Position:
         result = self._quantity_float
 
         # If result is less than 0.000001, return 0.0 to avoid rounding errors.
-        if self.asset.asset_type not in ("crypto", "crypto_future") and abs(result) < 0.000001:
+        if -0.000001 < result < 0.000001 and self.asset.asset_type not in ("crypto", "crypto_future"):
             return 0.0
 
         return result
@@ -190,14 +190,29 @@ class Position:
             logger.warning("get_selling_order is not supported for crypto futures. Use the broker's close_position method instead.")
             return None
         order = None
-        is_option = getattr(self.asset, "asset_type", None) == "option"
+        asset_type = getattr(self.asset, "asset_type", None)
+        is_option = asset_type == "option"
+        is_future = asset_type in ("future", "cont_future")
+        pos_quote = getattr(self, "quote", None)
+        effective_quote = (
+            (pos_quote if pos_quote is not None else quote_asset)
+            if is_future
+            else quote_asset
+        )
+        order_kwargs = {"quote": effective_quote}
+        if is_future and getattr(self, "exchange", None) is not None:
+            order_kwargs["exchange"] = getattr(self, "exchange", None)
+        if getattr(self, "position_side", None) is not None:
+            order_kwargs["position_side"] = getattr(self, "position_side", None)
+        if getattr(self, "position_id", None) is not None:
+            order_kwargs["position_id"] = getattr(self, "position_id", None)
         if self.quantity < 0:
             order = entities.Order(
                 self.strategy,
                 self.asset,
                 abs(self.quantity),
                 "buy_to_close" if is_option else "buy",
-                quote=quote_asset,
+                **order_kwargs,
             )
         else:
             order = entities.Order(
@@ -205,7 +220,7 @@ class Position:
                 self.asset,
                 self.quantity,
                 "sell_to_close" if is_option else "sell",
-                quote=quote_asset,
+                **order_kwargs,
             )
         return order
 

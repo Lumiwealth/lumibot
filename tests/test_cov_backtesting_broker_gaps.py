@@ -1221,7 +1221,7 @@ def test_fast_crypto_at_midnight_uses_daily_series_and_validates_index(broker):
     data.datetime_start = now.tz_localize(None)
     for _ in range(3):
         assert get(btc, USD) == (None, None)
-    assert get(btc, USD) == (98.99, 100.0)
+    assert get(btc, USD) == (98.987, 99.999)
 
 
 def test_native_fill_routing_filters_quotes_and_bad_metadata(broker):

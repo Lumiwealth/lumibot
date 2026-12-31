@@ -774,6 +774,9 @@ def plot_indicators(
     strategy_name=None,
     show_indicators=True,
 ):
+    from lumibot.tools import report_speedups
+
+    report_speedups.wait_for_report_imports()
     # When show_indicators is False, skip HTML rendering but still emit CSV/parquet
     # so that required-mode parquet uploads don't fail due to missing artifacts.
     if not show_indicators:
@@ -1239,6 +1242,9 @@ def plot_returns(
     # chart_markers_df=None,
     # chart_lines_df=None,
 ):
+    from lumibot.tools import report_speedups
+
+    report_speedups.wait_for_report_imports()
     disable_ui = _env_flag_enabled("LUMIBOT_DISABLE_UI", default=False) or bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
     logger.info("\nCreating trades CSV/parquet%s...", " and plot" if show_plot else " (show_plot=False, skipping HTML)")
@@ -1890,12 +1896,39 @@ def create_tearsheet(*args, **kwargs):
     """
     from lumibot.tools import report_speedups
 
+    report_speedups.wait_for_report_imports()
     save_tearsheet = kwargs.get("save_tearsheet", args[6] if len(args) > 6 else True)
     if not save_tearsheet:
         return _create_tearsheet_impl(*args, **kwargs)
-    report_speedups.wait_for_report_imports()
-    with report_speedups.report_computation_cache():
-        return _create_tearsheet_impl(*args, **kwargs)
+    # Tearsheet plots always render off-screen to SVG/HTML files; temporarily use headless Agg
+    # instead of interactive macOS/Tk GUI backends (saves ~200ms of Cocoa window/icon creation)
+    # and always restore the caller's backend on exit so interactive sessions are unaffected.
+    prev_backend = None
+    switched_backend = False
+    try:
+        import matplotlib
+        import matplotlib.pyplot as _plt
+
+        cur_backend = matplotlib.get_backend()
+        if str(cur_backend).lower() not in {"agg", "svg", "pdf", "ps", "cairo"} and not _plt.get_fignums():
+            prev_backend = cur_backend
+            _plt.switch_backend("Agg")
+            switched_backend = True
+    except Exception:
+        prev_backend = None
+        switched_backend = False
+    try:
+        with report_speedups.report_computation_cache():
+            return _create_tearsheet_impl(*args, **kwargs)
+    finally:
+        if switched_backend and prev_backend:
+            try:
+                import matplotlib.pyplot as _plt
+
+                _plt.close("all")
+                _plt.switch_backend(prev_backend)
+            except Exception:
+                pass
 
 
 def _create_tearsheet_impl(

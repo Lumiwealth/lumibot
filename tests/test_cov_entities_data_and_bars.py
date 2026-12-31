@@ -847,12 +847,30 @@ class TestDataHelpers:
             == "closed"
         )
 
-        # Single-row intraday series (n == 1) and overnight-only gaps (positive.size == 0)
+        # Single-row intraday series (n == 1) without declared native duration stays "forming"
+        # because closure is not causally knowable from one observation alone; declaring a native
+        # 1-minute duration closes it at +1min. Overnight-only gaps (positive.size == 0) fall back
+        # to nominal_ns (1 minute).
         single_idx = pd.date_range("2025-01-06 09:30", periods=1, freq="1min", tz=NY)
         single_ns = single_idx.as_unit("ns").asi8
         assert (
             _intraday_bar_state(
                 single_ns, 0, single_idx[0] + pd.Timedelta(minutes=1), timestep="minute", index_tz=NY, cache_owner=Owner()
+            )
+            == "forming"
+        )
+        assert (
+            _intraday_bar_state(
+                single_ns, 0, single_idx[0] + pd.Timedelta(minutes=15), timestep="minute", index_tz=NY, cache_owner=Owner()
+            )
+            == "forming"
+        )
+        declared_owner = Owner()
+        declared_owner._native_timestep_quantity = 1
+        declared_owner._native_timestep_unit = "minute"
+        assert (
+            _intraday_bar_state(
+                single_ns, 0, single_idx[0] + pd.Timedelta(minutes=1), timestep="minute", index_tz=NY, cache_owner=declared_owner
             )
             == "closed"
         )
@@ -1424,8 +1442,10 @@ class TestDataGetBarsAndResampling:
         d.repair_times_and_fill(d.df.index)
         t = d.df.index[15]
         b1 = d.get_bars(t, length=5, timestep="minute")
-        b2 = d.get_bars(t, length=5, timestep="minute")  # cache hit
-        assert b1 is b2
+        b2 = d.get_bars(t, length=5, timestep="minute")  # cache hit (returns detached copy)
+        pd.testing.assert_frame_equal(b1, b2)
+        assert b1 is not b2
+        assert not np.shares_memory(b1["close"].to_numpy(), b2["close"].to_numpy())
         assert len(b1) == 5
 
         # Clear cached schema flags & set NaN flags to cover fillna + dropna branch on native_1
@@ -1450,8 +1470,10 @@ class TestDataGetBarsAndResampling:
         d15._native_timestep_unit = "minute"
         d15.repair_times_and_fill(idx15)
         m1 = d15.get_bars(idx15[5], length=3, timestep="15minute")
-        m2 = d15.get_bars(idx15[5], length=3, timestep="15minute")  # cache hit
-        assert m1 is m2
+        m2 = d15.get_bars(idx15[5], length=3, timestep="15minute")  # cache hit (returns detached copy)
+        pd.testing.assert_frame_equal(m1, m2)
+        assert m1 is not m2
+        assert not np.shares_memory(m1["close"].to_numpy(), m2["close"].to_numpy())
         assert len(m1) == 3
 
         # Trigger fillna/dropna & missing schema cache flags on native multi-minute path

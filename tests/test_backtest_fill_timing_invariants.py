@@ -191,13 +191,10 @@ def test_daily_order_placed_while_the_market_is_closed_fills_at_the_next_session
     assert price == pytest.approx(float(frame.loc[monday, "open"])), (str(order_time), str(fill_time), price)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Pre-4.6.107 behavior, reported Nov 28 2026, not changed in 4.6.108: on minute bars an order "
-    "placed after the last bar of the session (17:00, stock or futures data with a gap) fills at once "
-    "at the open of the last bar before the order (15:59), a price from before the order. The "
-    "contract (and docs/BACKTESTING_SESSION_GAPS_AND_DATA_GAPS.md) says the next open after the gap."))
 @pytest.mark.parametrize("source", ["pandas", "theta", "routed_alpaca"])
 def test_minute_order_placed_after_the_close_fills_at_the_next_session_open(source):
+    """After-close minute orders (17:00 ET) must defer and fill at the next session's 09:30 open,
+    never at the earlier 15:59 bar."""
     after_close = lambda now: now.hour >= 17 and now.day == 2  # noqa: E731
     frame, rec, kind = _run(source, "stock", "minute", submit_on=after_close, market="24/7", sleeptime="30M",
                             start_offset=pd.Timedelta(days=1), length=pd.Timedelta(days=2))

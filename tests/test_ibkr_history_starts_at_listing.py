@@ -92,3 +92,81 @@ def test_enough_bars_records_nothing_extra():
     _ask(_bars(210))
     health = ibkr_history_health_snapshot()
     assert health["required_complete"] is True and health["history_starts"] == []
+
+
+@pytest.mark.parametrize(
+    "first_bar_str,tz",
+    [
+        ("2024-09-10 12:00", "America/New_York"),
+        # 2024-09-09 20:00 ET == 2024-09-10 00:00 UTC (exact UTC roll-boundary edge case).
+        ("2024-09-09 20:00", "America/New_York"),
+    ],
+)
+def test_expired_prefix_roll_contract_qualifies_as_history_start_across_roll_boundary(first_bar_str, tz):
+    mnq = SimpleNamespace(symbol="MNQ", asset_type="cont_future")
+    record_history_health(
+        symbol="MNQ",
+        asset_type="cont_future",
+        timestep="minute",
+        requested_start=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 9, 10, 0, 0, tzinfo=timezone.utc),
+        outcome=HistoryOutcome.CONFIRMED_NO_DATA,
+        reason="expired_prefix_roll_contract",
+        series_id="CME:MNQU24",
+    )
+    idx = pd.date_range(pd.Timestamp(first_bar_str, tz=tz), periods=714, freq="1min")
+    frame = pd.DataFrame({"close": range(len(idx))}, index=idx)
+    record_required_history(asset=mnq, timestep="minute", requested_bars=6200, frame=frame, when=idx[-1].to_pydatetime())
+    snap = ibkr_history_health_snapshot()
+    assert snap["required_complete"] is True, snap["required_failures"]
+    assert snap["required_failures"] == []
+    assert len(snap["history_starts"]) == 1
+    assert snap["history_starts"][0]["symbol"] == "MNQ"
+    assert snap["history_starts"][0]["requested_bars"] == 6200
+    assert snap["history_starts"][0]["returned_bars"] == 714
+
+
+def test_expired_prefix_roll_contract_does_not_mask_transient_failure_or_interior_overlap():
+    mnq = SimpleNamespace(symbol="MNQ", asset_type="cont_future")
+    record_history_health(
+        symbol="MNQ",
+        asset_type="cont_future",
+        timestep="minute",
+        requested_start=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 9, 10, 0, 0, tzinfo=timezone.utc),
+        outcome=HistoryOutcome.CONFIRMED_NO_DATA,
+        reason="expired_prefix_roll_contract",
+        series_id="CME:MNQU24",
+    )
+    record_history_health(
+        symbol="MNQ",
+        asset_type="cont_future",
+        timestep="minute",
+        requested_start=datetime(2024, 3, 10, 0, 0, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+        outcome=HistoryOutcome.TRANSIENT_FAILURE,
+        reason="unresolved_roll_contract",
+        series_id="CME:MNQM24",
+    )
+    idx = pd.date_range(pd.Timestamp("2024-09-10 12:00", tz="America/New_York"), periods=714, freq="1min")
+    frame = pd.DataFrame({"close": range(len(idx))}, index=idx)
+    record_required_history(asset=mnq, timestep="minute", requested_bars=6200, frame=frame, when=idx[-1].to_pydatetime())
+    assert ibkr_history_health_snapshot()["required_complete"] is False
+
+
+def test_expired_prefix_roll_contract_extending_past_first_bar_does_not_qualify():
+    mnq = SimpleNamespace(symbol="MNQ", asset_type="cont_future")
+    record_history_health(
+        symbol="MNQ",
+        asset_type="cont_future",
+        timestep="minute",
+        requested_start=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+        requested_end=datetime(2024, 9, 20, 0, 0, tzinfo=timezone.utc),
+        outcome=HistoryOutcome.CONFIRMED_NO_DATA,
+        reason="expired_prefix_roll_contract",
+        series_id="CME:MNQU24",
+    )
+    idx = pd.date_range(pd.Timestamp("2024-09-10 12:00", tz="America/New_York"), periods=714, freq="1min")
+    frame = pd.DataFrame({"close": range(len(idx))}, index=idx)
+    record_required_history(asset=mnq, timestep="minute", requested_bars=6200, frame=frame, when=idx[-1].to_pydatetime())
+    assert ibkr_history_health_snapshot()["required_complete"] is False

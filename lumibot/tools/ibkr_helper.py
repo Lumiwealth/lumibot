@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from lumibot.tools.shared_market_calendars import get_market_calendar
 import hashlib
@@ -7,6 +8,7 @@ import logging
 import math
 import re
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -20,7 +22,24 @@ import pandas as pd
 from lumibot.constants import LUMIBOT_CACHE_FOLDER, LUMIBOT_DEFAULT_PYTZ
 from lumibot.entities import Asset
 from lumibot.tools.backtest_cache import CacheMode, get_backtest_cache
-from lumibot.tools.data_downloader_queue_client import DownloaderQueueTimeout, queue_request
+from lumibot.tools.data_downloader_queue_client import (
+    RESPONSE_ERROR_CLASSIFICATIONS,
+    DownloaderQueueRequestLost,
+    DownloaderQueueStalled,
+    DownloaderQueueTimeout,
+    _merge_error_details,
+    _safe_error_text,
+    _safe_lower_str,
+    classify_provider_error_details,
+    details_cache_write_policies,
+    details_deny_cache_write,
+    details_forbid_positive_cache,
+    details_has_explicit_no_data,
+    extract_response_error_envelope,
+    is_nested_metadata_key,
+    parse_error_http_code,
+    queue_request,
+)
 from lumibot.tools.ibkr_secdef import (
     IbkrFuturesExchangeAmbiguousError,
     select_futures_exchange_from_secdef_search_payload,
@@ -216,8 +235,63 @@ _LOGGED_HISTORY_ALIASES: set[str] = set()
 # Keyed by (cache_folder, resolver_id, root_symbol, exchange, contract_symbol) -> (expires_monotonic, message).
 # Mirrors the 15-minute TWS identity cooldown so repeated calls do not re-read conids.json or spam ERROR logs.
 IBKR_UNRESOLVED_ROLL_SEGMENT_COOLDOWN_SECONDS = 900.0
-_RUNTIME_UNRESOLVED_ROLL_SEGMENTS: Dict[tuple[str, int, str, str, str], tuple[float, str]] = {}
+_RUNTIME_UNRESOLVED_ROLL_SEGMENTS: Dict[tuple[str, int, str, str, str], tuple[float, str, bool]] = {}
 _LOGGED_CONT_FUTURE_PREFIX_WARNINGS: set[tuple[str, str, str, str]] = set()
+# Bounded per-run memo for `/ibkr/trsrv/futures` active-contract lists so probing N expired
+# roll contracts for the same (root, exchange) queries trsrv/futures once instead of N times.
+# Maps (base_url, ibkr_root_upper, desired_exchange) -> (queue_request_ref, payload_dict).
+# Cleared on `reset_ibkr_history_health()`. Errors and empty contract lists are never cached.
+IBKR_RUNTIME_TRSRV_FUTURES_CACHE_MAX = 256
+_RUNTIME_CONID_PERSIST_LOCK = threading.RLock()
+_RUNTIME_TRSRV_FUTURES_LOCK = threading.Lock()
+_RUNTIME_TRSRV_FUTURES_GENERATION: int = 0
+_RUNTIME_CONID_KEY_EPOCHS: Dict[str, int] = {}
+_RUNTIME_CONID_LOCAL_WRITE_EPOCHS: Dict[str, int] = {}
+# Monotonic per-key counter advanced each time a local writer completes shared-store
+# verification for a key (or its blank/USD alias). Peer merges snapshot this counter BEFORE
+# their unlocked remote read so a stale pre-publication snapshot can never roll back a newer
+# completed publication even after its pending entry has been cleared.
+_RUNTIME_CONID_PUBLISH_EPOCHS: Dict[str, int] = {}
+# Keys whose latest authoritative local write has not yet been verified in shared storage.
+# Maps (resolved_local_path, registry_key) -> (conid, commit_epoch) until shared-store
+# verification succeeds (or is superseded or reset), so neither concurrent peers nor retries
+# after upload exhaustion can overwrite an unpublished local correction with older remote data.
+_RUNTIME_PENDING_CONID_WRITES: Dict[tuple[str, str], tuple[int, int]] = {}
+# Stale synthetic/holiday alias removals whose deletion has not yet been verified in shared
+# storage. Maps (resolved_local_path, registry_key) -> (frozenset(obsolete_conids), commit_epoch)
+# so concurrent peer merges (and post-exhaustion reads) refuse to re-import confirmed obsolete IDs
+# while still accepting a genuinely newer distinct contract ID for the same key.
+_RUNTIME_PENDING_CONID_REMOVALS: Dict[tuple[str, str], tuple[frozenset[int], int]] = {}
+# Maps synthetic/holiday future registry keys (e.g. third-Friday anchor when IBKR lists Thursday)
+# to (canonical_listed_blank_key, canonical_expiration_date) so hot reads always follow canonical
+# corrections and never retain stale synthetic IDs.
+_RUNTIME_CONID_EXPIRATION_ALIASES: Dict[str, tuple[str, Optional[date]]] = {}
+_RUNTIME_TRSRV_KEY_EPOCHS: Dict[tuple[str, str, str], int] = {}
+_RUNTIME_TRSRV_FUTURES_CACHE: Dict[tuple[str, str, str], tuple[Any, dict, Optional[threading.Event], Optional[int]]] = {}
+_RUNTIME_TRSRV_FUTURES_INFLIGHT: Dict[tuple[str, str, str], tuple[int, Any, threading.Event]] = {}
+
+
+def _reset_runtime_trsrv_futures_cache() -> None:
+    """Clear per-run trsrv/futures and conid caches and bump generation so in-flight lookups cannot overwrite post-reset state."""
+    global _RUNTIME_TRSRV_FUTURES_GENERATION
+    with _RUNTIME_CONID_PERSIST_LOCK:
+        with _RUNTIME_TRSRV_FUTURES_LOCK:
+            _RUNTIME_TRSRV_FUTURES_GENERATION += 1
+            _RUNTIME_CONID_CACHE.clear()
+            _RUNTIME_CONID_KEY_EPOCHS.clear()
+            _RUNTIME_CONID_LOCAL_WRITE_EPOCHS.clear()
+            _RUNTIME_CONID_PUBLISH_EPOCHS.clear()
+            _RUNTIME_PENDING_CONID_WRITES.clear()
+            _RUNTIME_PENDING_CONID_REMOVALS.clear()
+            _RUNTIME_CONID_EXPIRATION_ALIASES.clear()
+            _RUNTIME_TRSRV_KEY_EPOCHS.clear()
+            for entry in _RUNTIME_TRSRV_FUTURES_CACHE.values():
+                if len(entry) >= 3 and entry[2] is not None:
+                    entry[2].set()
+            _RUNTIME_TRSRV_FUTURES_CACHE.clear()
+            for _gen, _req, ev in _RUNTIME_TRSRV_FUTURES_INFLIGHT.values():
+                ev.set()
+            _RUNTIME_TRSRV_FUTURES_INFLIGHT.clear()
 _LOGGED_CONT_FUTURE_EMPTY_WARNINGS: set[tuple[str, str, str]] = set()
 
 
@@ -1362,12 +1436,19 @@ def get_price_data(
     # Rationale: backtests must match live semantics and must not depend on `date.today()` for
     # selecting a contract month.
     if is_roll_wrapper:
-        segments = _resolve_cont_future_segments(asset=asset, start_dt=start_utc, end_dt=end_utc,
-                                                exchange=effective_exchange, timestep=timestep)
+        segments = _resolve_cont_future_segments(
+            asset=asset,
+            start_dt=start_utc,
+            end_dt=end_utc,
+            exchange=effective_exchange,
+            timestep=timestep,
+            quote=quote,
+        )
         if not segments:
             empty_warn_key = (
                 str(LUMIBOT_CACHE_FOLDER),
                 str(getattr(asset, "symbol", "") or "").strip().upper(),
+                (str(getattr(quote, "symbol", "") or "").strip().upper() or "USD") if quote is not None else "USD",
                 (effective_exchange or "").strip().upper() or "AUTO",
             )
             if empty_warn_key not in _LOGGED_CONT_FUTURE_EMPTY_WARNINGS:
@@ -1391,7 +1472,7 @@ def get_price_data(
             first_asset, _, _ = segments[0]
             cont_auth_mult, cont_auth_tick = _unpack_future_contract_metadata(
                 _maybe_apply_future_contract_metadata(
-                    asset=first_asset, exchange=effective_exchange
+                    asset=first_asset, exchange=effective_exchange, quote=quote
                 )
             )
             first_multiplier = cont_auth_mult if cont_auth_mult not in (None, 0, 1) else getattr(first_asset, "multiplier", None)
@@ -1480,29 +1561,228 @@ def get_price_data(
         # Never advance across an empty current/future contract: that indicates a real gap.
         all_skipped_leading_expired = True
         first_non_empty_seg_start: Optional[datetime] = None
-        skipped_leading_count = 0
-        for (seg_asset, seg_start, _seg_end), df_seg in zip(segment_jobs, ordered_results):
+        skipped_leading_segments: list[tuple[Asset, datetime, datetime]] = []
+        empty_post_start_segments: list[tuple[Asset, datetime, datetime]] = []
+        non_empty_segments: list[tuple[Asset, datetime, datetime]] = []
+        for (seg_asset, seg_start, seg_end), df_seg in zip(segment_jobs, ordered_results):
             if df_seg is not None and not df_seg.empty:
                 if first_non_empty_seg_start is None:
                     first_non_empty_seg_start = seg_start
                 frames.append(df_seg)
+                non_empty_segments.append((seg_asset, seg_start, seg_end))
             elif first_non_empty_seg_start is None:
-                skipped_leading_count += 1
+                skipped_leading_segments.append((seg_asset, seg_start, seg_end))
                 seg_exp = getattr(seg_asset, "expiration", None)
                 if seg_exp is None or _is_future_or_current_expiration(seg_exp):
                     all_skipped_leading_expired = False
+            else:
+                empty_post_start_segments.append((seg_asset, seg_start, seg_end))
 
-        if skipped_leading_count > 0 and all_skipped_leading_expired and first_non_empty_seg_start is not None:
-            candidate_start = max(_to_utc(first_non_empty_seg_start), start_utc)
-            if unresolved_prefix_start is None or candidate_start > _to_utc(unresolved_prefix_start):
-                unresolved_prefix_start = candidate_start
+        from lumibot.tools.ibkr_history_health import (
+            get_non_complete_history_windows,
+            get_transient_history_failure_reason,
+        )
 
         if not frames:
+            if skipped_leading_segments:
+                all_empty_transient = get_transient_history_failure_reason(
+                    symbol=asset.symbol,
+                    asset_type="future",
+                    timestep=timestep,
+                    start=start_utc,
+                    end=end_utc,
+                )
+                if all_empty_transient is not None:
+                    record_history_health(
+                        symbol=asset.symbol,
+                        asset_type=asset_type,
+                        timestep=timestep,
+                        requested_start=start_utc,
+                        requested_end=end_utc,
+                        outcome=HistoryOutcome.TRANSIENT_FAILURE,
+                        reason=all_empty_transient,
+                        series_id=f"{effective_exchange or 'AUTO'}:empty_all_segments",
+                        transient_failures=1,
+                    )
             return pd.DataFrame()
+
         stitched = pd.concat(frames, axis=0)
         stitched = stitched[~stitched.index.duplicated(keep="last")]
         stitched = stitched.sort_index()
         stitched = stitched.loc[(stitched.index >= start_local) & (stitched.index <= end_local)]
+
+        if skipped_leading_segments and first_non_empty_seg_start is not None:
+            candidate_start = max(_to_utc(first_non_empty_seg_start), start_utc)
+            prefix_end = (
+                min(candidate_start, _to_utc(stitched.index.min()))
+                if not stitched.empty
+                else candidate_start
+            )
+            leading_transient_reason = get_transient_history_failure_reason(
+                symbol=asset.symbol,
+                asset_type="future",
+                timestep=timestep,
+                start=start_utc,
+                end=candidate_start,
+            )
+            if all_skipped_leading_expired and leading_transient_reason is None:
+                if unresolved_prefix_start is None or candidate_start > _to_utc(unresolved_prefix_start):
+                    unresolved_prefix_start = candidate_start
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=start_utc,
+                    requested_end=prefix_end,
+                    outcome=HistoryOutcome.CONFIRMED_NO_DATA,
+                    reason="expired_prefix_roll_contract",
+                    series_id=f"{effective_exchange or 'AUTO'}:empty_expired_prefix",
+                    transient_failures=0,
+                )
+            elif leading_transient_reason is not None:
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=start_utc,
+                    requested_end=candidate_start,
+                    outcome=HistoryOutcome.TRANSIENT_FAILURE,
+                    reason=leading_transient_reason,
+                    series_id=f"{effective_exchange or 'AUTO'}:empty_expired_prefix",
+                    transient_failures=1,
+                )
+            else:
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=start_utc,
+                    requested_end=candidate_start,
+                    outcome=HistoryOutcome.PARTIAL,
+                    reason="unresolved_roll_contract",
+                    series_id=f"{effective_exchange or 'AUTO'}:empty_leading_segment",
+                    transient_failures=1,
+                )
+
+        # Record any empty or transiently failed interior/trailing contract segments on the
+        # cont_future series so stale history from earlier contracts is never marked complete.
+        for seg_asset, seg_start, seg_end in empty_post_start_segments:
+            seg_exp_tag = getattr(seg_asset, "expiration", None)
+            seg_transient_reason = get_transient_history_failure_reason(
+                symbol=asset.symbol,
+                asset_type="future",
+                timestep=timestep,
+                start=seg_start,
+                end=seg_end,
+            )
+            if seg_transient_reason is not None:
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=seg_start,
+                    requested_end=seg_end,
+                    outcome=HistoryOutcome.TRANSIENT_FAILURE,
+                    reason=seg_transient_reason,
+                    series_id=f"{effective_exchange or 'AUTO'}:empty_segment:{seg_exp_tag}",
+                    transient_failures=1,
+                )
+            else:
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=seg_start,
+                    requested_end=seg_end,
+                    outcome=HistoryOutcome.PARTIAL,
+                    reason="unresolved_roll_contract",
+                    series_id=f"{effective_exchange or 'AUTO'}:empty_segment:{seg_exp_tag}",
+                    transient_failures=1,
+                )
+
+        # Propagate child `future` refresh failures (e.g. a partly cached contract whose tail
+        # refresh hit a rate limit, timeout, or partial failure) onto roll wrappers (`cont_future`
+        # and `auto_expiry` `future`) so stale cached bars cannot satisfy decisions after the
+        # failed sub-segment begins.
+        for seg_asset, seg_start, seg_end in non_empty_segments:
+            seg_exp_tag = getattr(seg_asset, "expiration", None)
+            child_issues = get_non_complete_history_windows(
+                symbol=asset.symbol,
+                asset_type="future",
+                timestep=timestep,
+                start=seg_start,
+                end=seg_end,
+            )
+            for idx_issue, (child_start, child_end, child_outcome, child_reason) in enumerate(child_issues):
+                if asset_type == "future" and (
+                    child_outcome == HistoryOutcome.TRANSIENT_FAILURE.value
+                    or child_reason == "unresolved_roll_contract"
+                ):
+                    continue
+                clamped_start = max(_to_utc(seg_start), _to_utc(child_start))
+                clamped_end = min(_to_utc(seg_end), _to_utc(child_end))
+                if clamped_start > clamped_end:
+                    continue
+                outcome_enum = (
+                    HistoryOutcome.TRANSIENT_FAILURE
+                    if child_outcome == HistoryOutcome.TRANSIENT_FAILURE.value
+                    else HistoryOutcome.PARTIAL
+                )
+                propagated_reason = (
+                    child_reason
+                    if outcome_enum is HistoryOutcome.TRANSIENT_FAILURE
+                    else "unresolved_roll_contract"
+                )
+                record_history_health(
+                    symbol=asset.symbol,
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=clamped_start,
+                    requested_end=clamped_end,
+                    outcome=outcome_enum,
+                    reason=propagated_reason,
+                    series_id=f"{effective_exchange or 'AUTO'}:partial_segment:{seg_exp_tag}:{idx_issue}",
+                    transient_failures=1,
+                )
+
+        # Also detect any substantial open interior hole in the stitched intraday series
+        # (for example a missing trading session or multi-day gap inside/across rolls).
+        if (
+            not stitched.empty
+            and len(stitched) >= 2
+            and not str(timestep_component).endswith("day")
+            and isinstance(stitched.index, pd.DatetimeIndex)
+        ):
+            try:
+                _roll_bar, _, _ = _timestep_to_ibkr_bar(timestep)
+                _rb = (_roll_bar or "").strip().lower()
+                if _rb.endswith("min"):
+                    _roll_step = timedelta(minutes=int(_rb.removesuffix("min") or "1"))
+                elif _rb.endswith("h"):
+                    _roll_step = timedelta(hours=int(_rb.removesuffix("h") or "1"))
+                else:
+                    _roll_step = timedelta(0)
+            except Exception:
+                _roll_step = timedelta(0)
+            if _roll_step > timedelta(0):
+                for _hole_start, _hole_end in _futures_intraday_open_holes(
+                    stitched,
+                    symbol=getattr(asset, "symbol", None),
+                    bar_step=_roll_step,
+                    include_after_hours=include_after_hours,
+                ):
+                    record_history_health(
+                        symbol=asset.symbol,
+                        asset_type=asset_type,
+                        timestep=timestep,
+                        requested_start=_to_utc(_hole_start),
+                        requested_end=_to_utc(_hole_end),
+                        outcome=HistoryOutcome.PARTIAL,
+                        reason="incomplete_history_coverage",
+                        series_id=f"{effective_exchange or 'AUTO'}:stitched_interior_gap:{_hole_start.isoformat()}",
+                        transient_failures=1,
+                    )
+
         if unresolved_prefix_start is not None and not stitched.empty:
             stitched = stitched.copy()
             stitched.attrs["ibkr_cont_future_earliest_resolvable_start"] = _to_utc(unresolved_prefix_start).isoformat()
@@ -1531,7 +1811,7 @@ def get_price_data(
 
     if asset_type in {"future", "cont_future"} and str(timestep_component).endswith("day"):
         auth_mult, auth_tick = _unpack_future_contract_metadata(
-            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
+            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange, quote=quote)
         )
         daily_df = _get_futures_daily_bars(
             asset=asset,
@@ -1548,7 +1828,7 @@ def get_price_data(
     fut_auth_mult, fut_auth_tick = None, None
     if asset_type in {"future", "cont_future"}:
         fut_auth_mult, fut_auth_tick = _unpack_future_contract_metadata(
-            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange)
+            _maybe_apply_future_contract_metadata(asset=asset, exchange=effective_exchange, quote=quote)
         )
 
     if asset_type == "stock" and history_source == "Trades":
@@ -1680,25 +1960,49 @@ def get_price_data(
         asset_type in {"future", "cont_future"}
         and window_cov_start is not None
         and start_local < window_cov_start
-        and _us_futures_closed_interval(start_local, window_cov_start, bar_step=bar_step)
+        and _us_futures_session_closed_interval(
+            start_local,
+            window_cov_start,
+            symbol=getattr(asset, "symbol", None),
+            bar_step=bar_step,
+            include_after_hours=include_after_hours,
+        )
     )
     cache_start_gap_closed = (
         asset_type in {"future", "cont_future"}
         and coverage_start is not None
         and start_local < coverage_start
-        and _us_futures_closed_interval(start_local, coverage_start, bar_step=bar_step)
+        and _us_futures_session_closed_interval(
+            start_local,
+            coverage_start,
+            symbol=getattr(asset, "symbol", None),
+            bar_step=bar_step,
+            include_after_hours=include_after_hours,
+        )
     )
     window_end_gap_closed = (
         asset_type in {"future", "cont_future"}
         and window_cov_end is not None
         and end_local > window_cov_end
-        and _us_futures_closed_interval(window_cov_end + bar_step, end_local)
+        and _us_futures_session_closed_interval(
+            window_cov_end + bar_step,
+            end_local,
+            symbol=getattr(asset, "symbol", None),
+            bar_step=bar_step,
+            include_after_hours=include_after_hours,
+        )
     )
     cache_end_gap_closed = (
         asset_type in {"future", "cont_future"}
         and coverage_end is not None
         and end_local > coverage_end
-        and _us_futures_closed_interval(coverage_end + bar_step, end_local)
+        and _us_futures_session_closed_interval(
+            coverage_end + bar_step,
+            end_local,
+            symbol=getattr(asset, "symbol", None),
+            bar_step=bar_step,
+            include_after_hours=include_after_hours,
+        )
     )
 
     # US stock intraday series have the same problem around weekends, exchange holidays and
@@ -1894,8 +2198,8 @@ def get_price_data(
                         symbol=str(getattr(asset, "symbol", "") or ""),
                         asset_type=asset_type,
                         timestep=timestep,
-                        requested_start=start_utc,
-                        requested_end=end_utc,
+                        requested_start=seg_start,
+                        requested_end=seg_end,
                         outcome=classification.outcome,
                         transient_failures=(
                             0
@@ -1988,8 +2292,8 @@ def get_price_data(
                     symbol=str(getattr(asset, "symbol", "") or ""),
                     asset_type=asset_type,
                     timestep=timestep,
-                    requested_start=start_utc,
-                    requested_end=end_utc,
+                    requested_start=seg_start,
+                    requested_end=seg_end,
                     outcome=HistoryOutcome.PARTIAL,
                     transient_failures=1,
                     reason="empty_history_payload",
@@ -2064,7 +2368,7 @@ def get_price_data(
     elif (
         not df_cache.empty
         and asset_type == "future"
-        and str(timestep_component).endswith("minute")
+        and str(timestep_component).endswith(("minute", "hour"))
     ):
         df_cache = _repair_futures_minute_gaps(
             df_cache,
@@ -2187,6 +2491,68 @@ def get_price_data(
                 history_source,
                 placeholder_covered,
             )
+            if (
+                not placeholder_covered
+                and asset_type in {"future", "cont_future"}
+                and not str(timestep_component).endswith("day")
+                and bar_step > timedelta(0)
+            ):
+                frame_end_utc = _to_utc(frame.index.max())
+                if (
+                    end_utc > frame_end_utc + end_tolerance
+                    and not _us_futures_session_closed_interval(
+                        frame_end_utc + bar_step,
+                        end_utc,
+                        symbol=getattr(asset, "symbol", None),
+                        bar_step=bar_step,
+                        include_after_hours=include_after_hours,
+                    )
+                ):
+                    gap_start = min(end_utc, frame_end_utc + bar_step)
+                    record_history_health(
+                        series_id=f"{_history_health_series_id(asset=asset, quote=quote, timestep=timestep, exchange=effective_exchange, source=history_source, include_after_hours=include_after_hours)}:underfilled_tail",
+                        symbol=str(getattr(asset, "symbol", "") or ""),
+                        asset_type=asset_type,
+                        timestep=timestep,
+                        requested_start=gap_start,
+                        requested_end=end_utc,
+                        outcome=HistoryOutcome.PARTIAL,
+                        transient_failures=1,
+                        reason="incomplete_history_coverage",
+                    )
+        if (
+            not placeholder_covered
+            and asset_type in {"future", "cont_future"}
+            and not str(timestep_component).endswith("day")
+            and bar_step > timedelta(0)
+            and len(frame) >= 2
+            and isinstance(frame.index, pd.DatetimeIndex)
+        ):
+            base_series_id = _history_health_series_id(
+                asset=asset,
+                quote=quote,
+                timestep=timestep,
+                exchange=effective_exchange,
+                source=history_source,
+                include_after_hours=include_after_hours,
+            )
+            for hole_start_ts, hole_end_ts in _futures_intraday_open_holes(
+                frame,
+                symbol=getattr(asset, "symbol", None),
+                bar_step=bar_step,
+                include_after_hours=include_after_hours,
+            ):
+                record_history_health(
+                    series_id=f"{base_series_id}:interior_gap:{hole_start_ts.isoformat()}",
+                    symbol=str(getattr(asset, "symbol", "") or ""),
+                    asset_type=asset_type,
+                    timestep=timestep,
+                    requested_start=_to_utc(hole_start_ts),
+                    requested_end=_to_utc(hole_end_ts),
+                    outcome=HistoryOutcome.PARTIAL,
+                    transient_failures=1,
+                    reason="incomplete_history_coverage",
+                )
     elif placeholder_covered:
         _attach_futures_contract_attrs(frame, fut_auth_mult, fut_auth_tick)
         return frame
@@ -2252,8 +2618,115 @@ def _normalize_equity_daily_prices_for_splits(frame: pd.DataFrame) -> tuple[pd.D
     return frame, False
 
 
+def _classify_roll_segment_failure(exc: BaseException) -> tuple[bool, bool, str]:
+    """Classify a cont_future roll-segment conid resolution failure.
+
+    Returns ``(is_confirmed_expired_identity, is_transient, transient_reason)``.
+    Any rate-limit, timeout, transport error, or 5xx upstream outage takes precedence over
+    identity tokens so provider outages are never cached or marked as confirmed absence.
+    Bare generic lookup messages (e.g. ``Unable to resolve IBKR conid``) stay ambiguous
+    (``(False, False, "")`` -> ``PARTIAL`` / ``unresolved_roll_contract``).
+    """
+    details = exc.details if isinstance(exc, HistoryPayloadError) else getattr(exc, "provider_details", None)
+    if isinstance(details, dict):
+        provider_reason = classify_provider_error_details(details)
+        if provider_reason is not None:
+            return False, True, provider_reason
+        err_text = (_safe_error_text(details.get("error")) or "").lower()
+        if any(
+            tok in err_text
+            for tok in (
+                "unavailable",
+                "timeout",
+                "timed out",
+                "bad gateway",
+                "gateway down",
+                "internal server error",
+                "queue is stuck",
+                "queue did not move",
+                "no longer has request",
+                "request lost",
+                "queue stalled",
+                "unauthorized",
+                "forbidden",
+                "access denied",
+            )
+        ):
+            return False, True, "transient_history_failure"
+
+    if isinstance(
+        exc,
+        (
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            DownloaderQueueTimeout,
+            DownloaderQueueStalled,
+            DownloaderQueueRequestLost,
+        ),
+    ):
+        return False, True, "transient_history_failure"
+
+    lower = str(exc or "").lower()
+    if (
+        any(tok in lower for tok in ("rate_limited", "rate limit", "too many requests"))
+        or bool(re.search(r"\b429\b", lower))
+    ):
+        return False, True, "rate_limited"
+    if any(tok in lower for tok in ("terminal authentication failure", "401 unauthorized", "403 forbidden", "access denied")):
+        return False, True, "authentication_error"
+    if (
+        any(
+            tok in lower
+            for tok in (
+                "timed out",
+                "timeout",
+                "connection",
+                "queue deadline",
+                "temporarily unavailable",
+                "service unavailable",
+                "bad gateway",
+                "gateway down",
+                "internal server error",
+                "gateway error",
+                "queue is stuck",
+                "queue did not move",
+                "no longer has request",
+                "request lost",
+                "queue stalled",
+                "origin timed out",
+                "permanently failed",
+            )
+        )
+        or bool(re.search(r"\b(?:http\s*|status(?:_?code)?\s*[=:]?\s*)5\d{2}\b|\b5(?:0[0-9]|2[0-9]|30|9[89])\b", lower))
+    ):
+        return False, True, "transient_history_failure"
+
+    if (
+        "returned no valid contracts" in lower
+        or "unexpected ibkr trsrv/futures" in lower
+        or "malformed ibkr trsrv/futures" in lower
+        or "malformed tws futures" in lower
+        or "mismatched tws futures" in lower
+        or "ambiguous tws futures" in lower
+        or "unexpected ibkr tws" in lower
+    ):
+        return False, True, "malformed_provider_response"
+
+    confirmed_identity = bool(
+        isinstance(exc, IbkrFuturesConidLookupError)
+        or "contract_identity_not_found" in lower
+        or "contract_identity_retry_cooldown" in lower
+        or "negatively cached" in lower
+        or "secdef/search returned no" in lower
+        or "asset does not exist" in lower
+    )
+    return confirmed_identity, False, ""
+
+
 def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: datetime,
-                                  exchange: Optional[str], timestep: str = "day") -> list[tuple[Asset, datetime, datetime]]:
+                                  exchange: Optional[str], timestep: str = "day",
+                                  quote: Optional[Asset] = None) -> list[tuple[Asset, datetime, datetime]]:
     """Resolve a `cont_future` asset into a list of explicit futures contract segments.
 
     This follows LumiBot's roll schedule (`lumibot.tools.futures_roll`) so that backtests
@@ -2277,28 +2750,47 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
         return []
 
     root_symbol = str(getattr(asset, "symbol", "") or "").strip().upper()
+    quote_key = (str(getattr(quote, "symbol", "") or "").strip().upper() or "USD") if quote is not None else "USD"
     exchange_key = (exchange or "").strip().upper() or "AUTO"
     cache_folder_key = str(LUMIBOT_CACHE_FOLDER)
     resolver_id = id(_resolve_conid)
     now_mono = time.monotonic()
 
     segments: list[tuple[Asset, datetime, datetime]] = []
-    failed_prefix_contracts: list[str] = []
+    # Collect failed attempts and classify leading expired prefixes AFTER the loop so we only
+    # mark `expired_prefix_roll_contract` when later contracts resolved, the failure strictly
+    # precedes `segments[0]`, the contract is strictly expired, and the failure is a confirmed
+    # contract-identity absence (never a rate limit, 5xx outage, timeout, or ambiguous error).
+    failed_attempts: list[tuple[str, Any, datetime, datetime, bool, bool, bool, str, bool]] = []
     for contract_symbol, seg_start, seg_end in schedule:
         year, month = _parse_contract_year_month(contract_symbol)
         expiration = _contract_expiration_date(asset.symbol, year=year, month=month)
         contract_asset = Asset(asset.symbol, asset_type=Asset.AssetType.FUTURE, expiration=expiration)
-        memo_key = (cache_folder_key, resolver_id, root_symbol, exchange_key, contract_symbol)
+        seg_start_clamped = max(start_utc, _to_utc(seg_start))
+        seg_end_clamped = min(end_utc, _to_utc(seg_end))
+        memo_key = (cache_folder_key, resolver_id, root_symbol, quote_key, exchange_key, contract_symbol)
         cached_failure = _RUNTIME_UNRESOLVED_ROLL_SEGMENTS.get(memo_key)
         if cached_failure is not None:
             if now_mono < cached_failure[0]:
-                if not segments:
-                    failed_prefix_contracts.append(contract_symbol)
+                cached_confirmed = bool(cached_failure[2]) if len(cached_failure) >= 3 else True
+                failed_attempts.append(
+                    (
+                        contract_symbol,
+                        expiration,
+                        seg_start_clamped,
+                        seg_end_clamped,
+                        not segments,
+                        cached_confirmed,
+                        False,
+                        "",
+                        True,
+                    )
+                )
                 continue
             _RUNTIME_UNRESOLVED_ROLL_SEGMENTS.pop(memo_key, None)
         # Validate that we can resolve an explicit conid for this contract month.
         try:
-            _resolve_conid(asset=contract_asset, quote=None, exchange=exchange)
+            _resolve_conid(asset=contract_asset, quote=quote, exchange=exchange)
         except Exception as exc:
             # Do not crash the whole backtest because one contract month cannot resolve.
             #
@@ -2306,16 +2798,12 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
             # - The root symbol is invalid (no contracts returned), or
             # - IBKR cannot discover a conid for an expired contract month via Client Portal.
             exc_text = str(exc)
-            if (
-                not _is_future_or_current_expiration(expiration)
-                or isinstance(exc, IbkrFuturesConidLookupError)
-                or "contract_identity_retry_cooldown" in exc_text
-                or "contract_identity_not_found" in exc_text
-                or "negatively cached" in exc_text
-            ):
+            confirmed_identity, is_transient, transient_reason = _classify_roll_segment_failure(exc)
+            if confirmed_identity:
                 _RUNTIME_UNRESOLVED_ROLL_SEGMENTS[memo_key] = (
                     now_mono + IBKR_UNRESOLVED_ROLL_SEGMENT_COOLDOWN_SECONDS,
                     exc_text,
+                    True,
                 )
             logger.error(
                 "IBKR roll segment conid resolution failed for %s %s (%s): %s",
@@ -2324,15 +2812,19 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
                 contract_symbol,
                 exc,
             )
-            record_history_health(
-                symbol=asset.symbol, asset_type=_normalize_asset_type(asset.asset_type), timestep=timestep,
-                requested_start=max(start_utc, _to_utc(seg_start)),
-                requested_end=min(end_utc, _to_utc(seg_end)), outcome=HistoryOutcome.PARTIAL,
-                reason="unresolved_roll_contract", series_id=f"{exchange or 'AUTO'}:{contract_symbol}",
-                transient_failures=1,
+            failed_attempts.append(
+                (
+                    contract_symbol,
+                    expiration,
+                    seg_start_clamped,
+                    seg_end_clamped,
+                    not segments,
+                    confirmed_identity,
+                    is_transient,
+                    transient_reason,
+                    False,
+                )
             )
-            if not segments:
-                failed_prefix_contracts.append(contract_symbol)
             continue
         resolved_expiration = _expiration_date_only(getattr(contract_asset, "_ibkr_resolved_expiration", None))
         if resolved_expiration is not None and resolved_expiration != expiration:
@@ -2345,7 +2837,64 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
             contract_asset = Asset(asset.symbol, asset_type=Asset.AssetType.FUTURE, expiration=resolved_expiration)
         segments.append((contract_asset, _to_utc(seg_start), _to_utc(seg_end)))
 
-    if segments and failed_prefix_contracts:
+    confirmed_prefix_contracts: list[str] = []
+    norm_asset_type = _normalize_asset_type(asset.asset_type)
+    for (
+        contract_symbol,
+        expiration,
+        seg_start_clamped,
+        seg_end_clamped,
+        is_leading_prefix,
+        confirmed_identity,
+        is_transient,
+        transient_reason,
+        from_cache,
+    ) in failed_attempts:
+        is_confirmed_expired_prefix = (
+            bool(segments)
+            and is_leading_prefix
+            and (not _is_future_or_current_expiration(expiration))
+            and confirmed_identity
+        )
+        if is_confirmed_expired_prefix:
+            confirmed_prefix_contracts.append(contract_symbol)
+            record_history_health(
+                symbol=asset.symbol,
+                asset_type=norm_asset_type,
+                timestep=timestep,
+                requested_start=seg_start_clamped,
+                requested_end=seg_end_clamped,
+                outcome=HistoryOutcome.CONFIRMED_NO_DATA,
+                reason="expired_prefix_roll_contract",
+                series_id=f"{exchange or 'AUTO'}:{contract_symbol}",
+                transient_failures=0,
+            )
+        elif is_transient:
+            record_history_health(
+                symbol=asset.symbol,
+                asset_type=norm_asset_type,
+                timestep=timestep,
+                requested_start=seg_start_clamped,
+                requested_end=seg_end_clamped,
+                outcome=HistoryOutcome.TRANSIENT_FAILURE,
+                reason=transient_reason or "transient_history_failure",
+                series_id=f"{exchange or 'AUTO'}:{contract_symbol}",
+                transient_failures=0 if from_cache else 1,
+            )
+        else:
+            record_history_health(
+                symbol=asset.symbol,
+                asset_type=norm_asset_type,
+                timestep=timestep,
+                requested_start=seg_start_clamped,
+                requested_end=seg_end_clamped,
+                outcome=HistoryOutcome.PARTIAL,
+                reason="unresolved_roll_contract",
+                series_id=f"{exchange or 'AUTO'}:{contract_symbol}",
+                transient_failures=0 if from_cache else 1,
+            )
+
+    if segments and confirmed_prefix_contracts:
         first_asset, first_seg_start, _ = segments[0]
         earliest_start = max(_to_utc(first_seg_start), start_utc)
         try:
@@ -2363,8 +2912,8 @@ def _resolve_cont_future_segments(*, asset: Asset, start_dt: datetime, end_dt: d
                 exchange_key,
                 earliest_start.date().isoformat(),
                 getattr(first_asset, "expiration", None),
-                len(failed_prefix_contracts),
-                ", ".join(failed_prefix_contracts),
+                len(confirmed_prefix_contracts),
+                ", ".join(confirmed_prefix_contracts),
                 earliest_start.date().isoformat(),
             )
     return segments
@@ -3478,18 +4027,111 @@ def _downloader_history_meta(payload: Any) -> Dict[str, Any]:
     return meta
 
 
+def _build_history_payload_error_context(payload: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge downloader metadata and sibling error/policy fields without price bar arrays."""
+    combined: Dict[str, Any] = dict(meta) if meta else {}
+    for k, v in payload.items():
+        if v is None or k == "data":
+            continue
+        if (
+            k in {
+                "error",
+                "errors",
+                "last_error",
+                "message",
+                "detail",
+                "classification",
+                "status",
+                "status_code",
+                "provider_status_code",
+                "http_status",
+                "http_status_code",
+                "code",
+                "error_details",
+                "cache_write_policy",
+                "cacheable",
+                "provider",
+                "backend",
+                "request_id",
+                "retry_at",
+            }
+            or is_nested_metadata_key(k)
+        ):
+            if k not in combined:
+                combined[k] = v
+            elif (
+                k in {
+                    "error",
+                    "errors",
+                    "error_details",
+                    "last_error",
+                    "detail",
+                    "message",
+                    "status",
+                    "status_code",
+                    "provider_status_code",
+                    "http_status",
+                    "http_status_code",
+                    "code",
+                    "classification",
+                }
+                or is_nested_metadata_key(k)
+            ):
+                existing = combined.get("errors")
+                if isinstance(existing, list):
+                    combined["errors"] = [*existing, {k: v}]
+                elif existing is not None:
+                    combined["errors"] = [existing, {k: v}]
+                else:
+                    combined["errors"] = [{k: v}]
+            elif k == "cacheable" and v is False:
+                combined["cacheable"] = False
+            elif k == "cache_write_policy" and _safe_lower_str(v) == "deny":
+                combined["cache_write_policy"] = "deny"
+    return combined
+
+
 def _ensure_cacheable_downloader_history_payload(payload: Any) -> None:
+    if not isinstance(payload, dict):
+        return
     meta = _downloader_history_meta(payload)
-    if not meta:
-        return
-    classification = str(meta.get("classification") or "").strip().lower()
-    cache_policy = str(meta.get("cache_write_policy") or "").strip().lower()
-    if classification in {"complete", "explicit_no_data"} and cache_policy in {"allow", "negative_only"}:
-        return
-    error = str(meta.get("error") or "").strip()
-    if error:
-        logger.warning("IBKR downloader rejected non-cacheable history payload: %s", error)
-    raise HistoryPayloadError(meta)
+    policies, denied, truncated = details_cache_write_policies(payload)
+    outage_reason = classify_provider_error_details(payload)
+    has_positive_bars = isinstance(payload.get("data"), list) and len(payload["data"]) > 0
+    positive_blocked_by_negative_only = has_positive_bars and (
+        "negative_only" in policies
+        or details_has_explicit_no_data(payload)
+        or _safe_lower_str(meta.get("classification")) == "explicit_no_data"
+    )
+    if meta:
+        classification = _safe_lower_str(meta.get("classification"))
+        cache_policy = _safe_lower_str(meta.get("cache_write_policy"))
+        if (
+            classification in {"complete", "explicit_no_data"}
+            and cache_policy in {"allow", "negative_only"}
+            and not denied
+            and not truncated
+            and not positive_blocked_by_negative_only
+            and outage_reason is None
+        ):
+            return
+        ctx = _build_history_payload_error_context(payload, meta)
+        if positive_blocked_by_negative_only or truncated:
+            ctx["cache_write_policy"] = "deny"
+            ctx["cacheable"] = False
+        error = _safe_error_text(ctx.get("error")) or ""
+        if error:
+            logger.warning("IBKR downloader rejected non-cacheable history payload: %s", error)
+        raise HistoryPayloadError(ctx)
+    if denied or truncated or positive_blocked_by_negative_only or outage_reason is not None:
+        ctx = _build_history_payload_error_context(payload, {})
+        if positive_blocked_by_negative_only or truncated:
+            ctx["cache_write_policy"] = "deny"
+            ctx["cacheable"] = False
+        error = _safe_error_text(ctx.get("error")) or ""
+        if error:
+            logger.warning("IBKR downloader rejected non-cacheable history payload: %s", error)
+        raise HistoryPayloadError(ctx)
 
 
 def _ibkr_history_request(
@@ -3543,25 +4185,73 @@ def _ibkr_history_request(
     result = queue_request(**queue_kwargs)
     if result is None:
         return {}
-    if isinstance(result, dict) and result.get("error"):
-        err = str(result.get("error") or "")
-        # IBKR occasionally rejects large day windows (e.g. 1000d) with "Chart data unavailable"
-        # for symbols that do return data over shorter periods. Fall back to smaller windows before
-        # surfacing a hard failure.
-        if "chart data unavailable" in err.lower() and str(bar).lower().endswith("d"):
-            for fallback_period in ("1y", "6m", "3m", "1m"):
-                fallback_query = dict(query)
-                fallback_query["period"] = fallback_period
-                fallback_kwargs = dict(queue_kwargs)
-                fallback_kwargs["querystring"] = fallback_query
-                fallback_result = queue_request(**fallback_kwargs)
-                if fallback_result is None:
+    if isinstance(result, dict):
+        # Always validate downloader cache policy and full-response metadata BEFORE examining
+        # sibling error text so explicit denials/outages are never discarded in favor of absence.
+        _ensure_cacheable_downloader_history_payload(result)
+        result_err_env = extract_response_error_envelope(result)
+        if result.get("error") or result_err_env is not None:
+            err = _safe_error_text(result.get("error")) or _safe_error_text((result_err_env or {}).get("error")) or ""
+            # IBKR occasionally rejects large day windows (e.g. 1000d) with "Chart data unavailable"
+            # for symbols that do return data over shorter periods. Fall back to smaller windows before
+            # surfacing a hard failure (only when no explicit upstream outage is present).
+            if (
+                "chart data unavailable" in err.lower()
+                and str(bar).lower().endswith("d")
+                and classify_provider_error_details(result) is None
+            ):
+                for fallback_period in ("1y", "6m", "3m", "1m"):
+                    fallback_query = dict(query)
+                    fallback_query["period"] = fallback_period
+                    fallback_kwargs = dict(queue_kwargs)
+                    fallback_kwargs["querystring"] = fallback_query
+                    fallback_result = queue_request(**fallback_kwargs)
+                    if fallback_result is None:
+                        continue
+                    if isinstance(fallback_result, dict) and (
+                        fallback_result.get("error") or extract_response_error_envelope(fallback_result) is not None
+                    ):
+                        continue
+                    _ensure_cacheable_downloader_history_payload(fallback_result)
+                    return fallback_result
+            # Preserve ONLY the explicit structured error fields from `result` (without
+            # synthesizing a transient classification for plain absence errors like
+            # `{"error": "asset does not exist"}`) so outages never persist as absence while
+            # genuine confirmed-absence errors keep their confirmed_no_data classification.
+            exc = RuntimeError(
+                f"IBKR history error: {err or (result_err_env or {}).get('classification') or 'unknown'}"
+            )
+            explicit_provider_details: Dict[str, Any] = {}
+            for k, val in result.items():
+                if val is None:
                     continue
-                if isinstance(fallback_result, dict) and fallback_result.get("error"):
-                    continue
-                return fallback_result
-        # Do not treat entitlement errors as NO_DATA; surface them to the caller.
-        raise RuntimeError(f"IBKR history error: {result.get('error')}")
+                if (
+                    k in {
+                        "error",
+                        "errors",
+                        "last_error",
+                        "message",
+                        "detail",
+                        "classification",
+                        "status",
+                        "status_code",
+                        "provider_status_code",
+                        "http_status",
+                        "http_status_code",
+                        "code",
+                        "error_details",
+                        "cache_write_policy",
+                        "cacheable",
+                        "provider",
+                        "backend",
+                        "request_id",
+                    }
+                    or is_nested_metadata_key(k)
+                ):
+                    explicit_provider_details[k] = val
+            if explicit_provider_details:
+                exc.provider_details = explicit_provider_details
+            raise exc
     _ensure_cacheable_downloader_history_payload(result)
     return result
 
@@ -4683,6 +5373,7 @@ def _futures_minute_interior_gaps(
     end_dt: datetime,
     bar_step: Optional[timedelta] = None,
     now: Optional[datetime] = None,
+    include_after_hours: bool = True,
 ) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """Stretches between two cached real bars, inside the window, where the exchange was open.
 
@@ -4723,19 +5414,23 @@ def _futures_minute_interior_gaps(
     step = pd.Timedelta(bar_step) if bar_step is not None else pd.Timedelta(minutes=1)
     if not pd.Timedelta(0) < step < pd.Timedelta(days=1):
         step = pd.Timedelta(minutes=1)
-    minimum = pd.Timedelta(IBKR_FUTURES_MINUTE_GAP_MIN)
+    minimum = max(pd.Timedelta(IBKR_FUTURES_MINUTE_GAP_MIN), step * 4)
     gaps: list[tuple[pd.Timestamp, pd.Timestamp]] = []
     spans = idx[1:] - idx[:-1]
-    for position in np.flatnonzero(spans > minimum):
+    for position in np.flatnonzero(spans >= minimum + step):
         gap_start, gap_end = idx[position] + step, idx[position + 1]
-        if gap_end <= gap_start:
+        if gap_end - gap_start < minimum:
             continue
         if (_us_futures_closed_interval(gap_start.to_pydatetime(), gap_end.to_pydatetime())
                 or _futures_exchange_holiday_closed_interval(
                     symbol, gap_start.to_pydatetime(), gap_end.to_pydatetime())):
             continue
-        open_time = sum(((seg_end - seg_start) for seg_start, seg_end in
-                         _futures_open_segments(gap_start, gap_end, symbol)), pd.Timedelta(0))
+        open_segs = (
+            _futures_open_segments(gap_start, gap_end, symbol)
+            if include_after_hours
+            else _futures_open_segments(gap_start, gap_end, symbol, include_after_hours=False)
+        )
+        open_time = sum(((seg_end - seg_start) for seg_start, seg_end in open_segs), pd.Timedelta(0))
         if open_time < minimum:
             continue
         if len(noted) and bool(((noted >= gap_start) & (noted < gap_end)).any()):
@@ -4744,8 +5439,38 @@ def _futures_minute_interior_gaps(
     return gaps
 
 
+def _us_futures_session_closed_interval(
+    start_dt: datetime,
+    end_dt: datetime,
+    *,
+    symbol: Optional[str] = None,
+    bar_step: Optional[timedelta] = None,
+    include_after_hours: bool = True,
+) -> bool:
+    """True when `[start_dt, end_dt)` contains zero open trading time for the requested session."""
+    if end_dt <= start_dt:
+        return True
+    if _us_futures_closed_interval(start_dt, end_dt, bar_step=bar_step):
+        return True
+    if symbol and _futures_exchange_holiday_closed_interval(symbol, start_dt, end_dt):
+        return True
+    if not include_after_hours:
+        s_ts = pd.Timestamp(start_dt)
+        e_ts = pd.Timestamp(end_dt)
+        if s_ts.tzinfo is None:
+            s_ts = s_ts.tz_localize(LUMIBOT_DEFAULT_PYTZ)
+        if e_ts.tzinfo is None:
+            e_ts = e_ts.tz_localize(LUMIBOT_DEFAULT_PYTZ)
+        return not _futures_open_segments(s_ts, e_ts, symbol, include_after_hours=False)
+    return False
+
+
 def _futures_open_segments(
-    start: pd.Timestamp, end: pd.Timestamp, symbol: Optional[str]
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    symbol: Optional[str],
+    *,
+    include_after_hours: bool = True,
 ) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """Split [start, end) into the stretches in which the exchange was open (30 minute steps)."""
     step = pd.Timedelta(minutes=30)
@@ -4753,9 +5478,24 @@ def _futures_open_segments(
     open_from: Optional[pd.Timestamp] = None
     cursor = start
     while cursor < end:
-        nxt = min(cursor + step, end)
+        if include_after_hours:
+            nxt = min(cursor + step, end)
+        else:
+            # Floor in UTC (never on a DST-observing zone) so fall-back / spring-forward clocks
+            # never raise AmbiguousTimeError or NonExistentTimeError while still aligning to
+            # exact :00/:30 Eastern boundaries (08:00 / 17:00 ET).
+            cursor_utc = cursor.tz_convert("UTC") if cursor.tzinfo is not None else cursor.tz_localize("UTC")
+            next_slot_utc = cursor_utc.floor("30min") + step
+            nxt = min(
+                next_slot_utc.tz_convert(cursor.tz) if cursor.tzinfo is not None else next_slot_utc.tz_localize(None),
+                end,
+            )
         closed = (_us_futures_closed_interval(cursor.to_pydatetime(), nxt.to_pydatetime())
                   or _futures_exchange_holiday_closed_interval(symbol, cursor.to_pydatetime(), nxt.to_pydatetime()))
+        if not closed and not include_after_hours:
+            c_et = cursor.tz_convert(LUMIBOT_DEFAULT_PYTZ) if cursor.tzinfo is not None else cursor.tz_localize(LUMIBOT_DEFAULT_PYTZ)
+            if c_et.weekday() >= 5 or c_et.hour < 8 or c_et.hour >= 17:
+                closed = True
         if closed:
             if open_from is not None:
                 segments.append((open_from, cursor))
@@ -4766,6 +5506,57 @@ def _futures_open_segments(
     if open_from is not None:
         segments.append((open_from, end))
     return segments
+
+
+def _futures_intraday_open_holes(
+    frame: pd.DataFrame,
+    *,
+    symbol: Optional[str],
+    bar_step: timedelta,
+    min_open_hours: float = 6.0,
+    include_after_hours: bool = True,
+) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Return open exchange stretches (`>= min_open_hours`) missing between consecutive intraday bars.
+
+    Regular daily maintenance breaks, weekends, exchange holidays, and overnight hours when
+    ``include_after_hours=False`` contribute zero open time and are never flagged; genuine missing
+    trading sessions (e.g. an 8h, 48h, or 72h hole) are.
+    """
+    if frame is None or len(frame) < 2 or not isinstance(frame.index, pd.DatetimeIndex):
+        return []
+    step = pd.Timedelta(bar_step)
+    if not pd.Timedelta(0) < step < pd.Timedelta(days=1):
+        return []
+    idx = pd.DatetimeIndex(frame.index)
+    idx = idx.tz_localize(LUMIBOT_DEFAULT_PYTZ) if idx.tz is None else idx.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+    if not idx.is_monotonic_increasing:
+        idx = idx.sort_values()
+    min_open = pd.Timedelta(hours=float(min_open_hours))
+    spans = idx[1:] - idx[:-1]
+    holes: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+    # Reject spans below min_open + step BEFORE consulting the calendar: subtracting one
+    # observed bar length leaves < min_open missing, so an open hole of >= min_open is impossible.
+    for pos in np.flatnonzero(spans >= min_open + step):
+        gap_start = idx[int(pos)] + step
+        gap_end = idx[int(pos) + 1]
+        if gap_end - gap_start < min_open:
+            continue
+        if (
+            _us_futures_closed_interval(gap_start.to_pydatetime(), gap_end.to_pydatetime())
+            or _futures_exchange_holiday_closed_interval(symbol, gap_start.to_pydatetime(), gap_end.to_pydatetime())
+        ):
+            continue
+        open_segs = (
+            _futures_open_segments(gap_start, gap_end, symbol)
+            if include_after_hours
+            else _futures_open_segments(gap_start, gap_end, symbol, include_after_hours=False)
+        )
+        if not open_segs:
+            continue
+        open_time = sum((seg_end - seg_start for seg_start, seg_end in open_segs), pd.Timedelta(0))
+        if open_time >= min_open:
+            holes.append((open_segs[0][0], open_segs[-1][1]))
+    return holes
 
 
 def _futures_gap_empty_notes(
@@ -4821,8 +5612,13 @@ def _repair_futures_minute_gaps(
     tried = _RUNTIME_FUTURES_GAPS_TRIED.setdefault(series_key, set())
     bar_step = _futures_series_bar_step(timestep)
     gaps = [gap for gap in _futures_minute_interior_gaps(
-        df_cache, symbol=getattr(asset, "symbol", None), start_dt=start_dt, end_dt=end_dt, bar_step=bar_step)
-        if gap not in tried]
+        df_cache,
+        symbol=getattr(asset, "symbol", None),
+        start_dt=start_dt,
+        end_dt=end_dt,
+        bar_step=bar_step,
+        include_after_hours=include_after_hours,
+    ) if gap not in tried]
     if not gaps:
         return df_cache
     logger.info("IBKR futures minute cache repair: %d hole(s) inside the cached window for %s (%s to %s)",
@@ -4836,7 +5632,12 @@ def _repair_futures_minute_gaps(
         got_bars = False
         # One request per open stretch: history pages backward and stops at the first
         # empty page, so a window that ends inside a closure or spans one comes back short.
-        for open_start, open_end in reversed(_futures_open_segments(gap[0], gap[1], symbol)):
+        repair_segs = (
+            _futures_open_segments(gap[0], gap[1], symbol)
+            if include_after_hours
+            else _futures_open_segments(gap[0], gap[1], symbol, include_after_hours=False)
+        )
+        for open_start, open_end in reversed(repair_segs):
             try:
                 fetched = _fetch_history_between_dates(
                     asset=asset, quote=quote, timestep=timestep,
@@ -4849,6 +5650,26 @@ def _repair_futures_minute_gaps(
                 failed = True
                 logger.warning("IBKR futures minute cache repair could not fetch %s %s to %s: %s",
                                symbol, open_start, open_end, exc)
+                cls = classify_history_failure(exc)
+                base_sid = _history_health_series_id(
+                    asset=asset,
+                    quote=quote,
+                    timestep=timestep,
+                    exchange=exchange or "",
+                    source=source,
+                    include_after_hours=include_after_hours,
+                )
+                record_history_health(
+                    series_id=f"{base_sid}:gap_repair:{open_start.isoformat()}",
+                    symbol=str(symbol or ""),
+                    asset_type=_normalize_asset_type(getattr(asset, "asset_type", "future")),
+                    timestep=timestep,
+                    requested_start=_to_utc(open_start),
+                    requested_end=_to_utc(open_end),
+                    outcome=cls.outcome,
+                    transient_failures=1,
+                    reason=cls.reason,
+                )
                 continue
             if fetched is not None and not fetched.empty:
                 working = _merge_frames(working, fetched)
@@ -5775,16 +6596,93 @@ def _resolve_conid(
     primary = _conid_key(asset=asset, quote=quote, exchange=effective_exchange)
     candidates = [primary.to_key()]
     if asset_type in {"future", "cont_future"}:
-        if primary.quote_symbol:
+        # Legacy blank quote aliasing belongs strictly to USD; explicit non-USD currencies
+        # stay isolated under their own currency key so USD and non-USD contracts never collide.
+        if primary.quote_symbol == "USD":
             candidates.append(IbkrConidKey(primary.asset_type, primary.symbol, "", primary.exchange, primary.expiration).to_key())
-        else:
+        elif not primary.quote_symbol:
             candidates.append(IbkrConidKey(primary.asset_type, primary.symbol, "USD", primary.exchange, primary.expiration).to_key())
 
+    with _RUNTIME_TRSRV_FUTURES_LOCK:
+        if force_refresh:
+            forced_old_vals: set[int] = set()
+            for key in candidates:
+                alias_target = _RUNTIME_CONID_EXPIRATION_ALIASES.pop(key, None)
+                if alias_target is not None:
+                    canon_k, _canon_dt = alias_target
+                    for ck in (canon_k, _future_quote_alias_key(canon_k)):
+                        if ck:
+                            old_ck_val = _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(ck))
+                            if old_ck_val is not None:
+                                forced_old_vals.add(old_ck_val)
+                            _RUNTIME_CONID_CACHE.pop(ck, None)
+                            _RUNTIME_CONID_KEY_EPOCHS[ck] = _RUNTIME_CONID_KEY_EPOCHS.get(ck, 0) + 1
+                old_val = _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(key))
+                if old_val is not None:
+                    forced_old_vals.add(old_val)
+                _RUNTIME_CONID_KEY_EPOCHS[key] = _RUNTIME_CONID_KEY_EPOCHS.get(key, 0) + 1
+                _RUNTIME_CONID_CACHE.pop(key, None)
+            candidate_set = set(candidates)
+            for alias_k, (canon_k, _canon_dt) in list(_RUNTIME_CONID_EXPIRATION_ALIASES.items()):
+                canon_sib = _future_quote_alias_key(canon_k)
+                if canon_k in candidate_set or (canon_sib is not None and canon_sib in candidate_set):
+                    _RUNTIME_CONID_EXPIRATION_ALIASES.pop(alias_k, None)
+                    _RUNTIME_CONID_CACHE.pop(alias_k, None)
+                    _RUNTIME_CONID_KEY_EPOCHS[alias_k] = _RUNTIME_CONID_KEY_EPOCHS.get(alias_k, 0) + 1
+            if forced_old_vals and asset_type in {"future", "cont_future"} and primary.expiration:
+                for old_v in forced_old_vals:
+                    for key in candidates:
+                        dropped = _reconcile_same_month_stale_aliases_locked(
+                            _RUNTIME_CONID_CACHE,
+                            [(key, old_v, -1)],
+                            also_clear_runtime=False,
+                        )
+                        for dk in dropped:
+                            _RUNTIME_CONID_KEY_EPOCHS[dk] = _RUNTIME_CONID_KEY_EPOCHS.get(dk, 0) + 1
+        start_gen = _RUNTIME_TRSRV_FUTURES_GENERATION
+        start_epochs_snapshot = dict(_RUNTIME_CONID_KEY_EPOCHS)
+        start_key_epochs = {key: start_epochs_snapshot.get(key, 0) for key in candidates}
+
+    def _conid_lookup_is_current_locked() -> bool:
+        return start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION and all(
+            _RUNTIME_CONID_KEY_EPOCHS.get(key, 0) == ep for key, ep in start_key_epochs.items()
+        )
+
+    def _clear_stale_resolved_expiration() -> None:
+        if hasattr(asset, "_ibkr_resolved_expiration"):
+            try:
+                delattr(asset, "_ibkr_resolved_expiration")
+            except Exception:
+                try:
+                    setattr(asset, "_ibkr_resolved_expiration", None)
+                except Exception:
+                    pass
+
     if not force_refresh:
-        for key in candidates:
-            cached_runtime = _RUNTIME_CONID_CACHE.get(key)
-            if isinstance(cached_runtime, int) and cached_runtime > 0:
-                return int(cached_runtime)
+        with _RUNTIME_TRSRV_FUTURES_LOCK:
+            for key in candidates:
+                cached_runtime = _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(key))
+                if cached_runtime is not None:
+                    _clear_stale_resolved_expiration()
+                    return cached_runtime
+            for key in candidates:
+                alias_target = _RUNTIME_CONID_EXPIRATION_ALIASES.get(key)
+                if alias_target is not None:
+                    canon_key, canon_date = alias_target
+                    canon_sib = _future_quote_alias_key(canon_key)
+                    canon_vals = {
+                        v
+                        for v in (
+                            _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(canon_key)),
+                            _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(canon_sib)) if canon_sib else None,
+                        )
+                        if v is not None
+                    }
+                    if len(canon_vals) == 1:
+                        if canon_date is not None:
+                            setattr(asset, "_ibkr_resolved_expiration", canon_date)
+                        return next(iter(canon_vals))
+                    continue
 
     try:
         cache_manager.ensure_local_file(cache_file, payload={"provider": "ibkr", "type": "conids"})
@@ -5794,7 +6692,9 @@ def _resolve_conid(
     mapping: Dict[str, int] = {}
     if cache_file.exists():
         try:
-            mapping = json.loads(cache_file.read_text(encoding="utf-8")) or {}
+            raw_mapping = json.loads(cache_file.read_text(encoding="utf-8")) or {}
+            if isinstance(raw_mapping, dict):
+                mapping = _sanitize_conid_registry_mapping(raw_mapping)
         except Exception:
             mapping = {}
 
@@ -5838,15 +6738,39 @@ def _resolve_conid(
                     seed_mapping = {}
 
             if seed_mapping:
-                mapping = dict(seed_mapping)
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
-                try:
-                    # Best-effort: upload into the current cache namespace so subsequent runs can
-                    # reuse without re-downloading from the seed namespace.
-                    _merge_upload_conids_json(cache_manager, cache_file, mapping=mapping, required_keys=set())
-                except Exception:
-                    pass
+                seed_written = False
+                seed_baseline_key_epochs: Dict[str, int] = {}
+                seed_baseline_local_write_epochs: Dict[str, int] = {}
+                with _RUNTIME_CONID_PERSIST_LOCK:
+                    with _RUNTIME_TRSRV_FUTURES_LOCK:
+                        still_current = _conid_lookup_is_current_locked()
+                        if still_current and not cache_file.exists():
+                            seed_baseline_key_epochs = dict(_RUNTIME_CONID_KEY_EPOCHS)
+                            seed_baseline_local_write_epochs = dict(_RUNTIME_CONID_LOCAL_WRITE_EPOCHS)
+                    if still_current and not cache_file.exists():
+                        mapping = dict(seed_mapping)
+                        cache_file.parent.mkdir(parents=True, exist_ok=True)
+                        cache_file.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
+                        seed_written = True
+                if seed_written:
+                    try:
+                        # Best-effort: upload into the current cache namespace so subsequent runs can
+                        # reuse without re-downloading from the seed namespace.
+                        with _RUNTIME_TRSRV_FUTURES_LOCK:
+                            still_current = _conid_lookup_is_current_locked()
+                        if still_current:
+                            _merge_upload_conids_json(
+                                cache_manager,
+                                cache_file,
+                                mapping=mapping,
+                                required_keys=set(),
+                                expected_generation=start_gen,
+                                expected_key_epochs=start_key_epochs,
+                                baseline_key_epochs=seed_baseline_key_epochs,
+                                baseline_local_write_epochs=seed_baseline_local_write_epochs,
+                            )
+                    except Exception:
+                        pass
 
     # Conid keying is not fully uniform across historical caches (some runs key futures with
     # quote_symbol="USD", others omit it). For robustness (and to avoid unnecessary remote
@@ -5854,9 +6778,12 @@ def _resolve_conid(
 
     if not force_refresh:
         for key in candidates:
-            cached = mapping.get(key)
-            if isinstance(cached, int) and cached > 0:
-                _RUNTIME_CONID_CACHE[key] = int(cached)
+            cached = _valid_positive_int_conid(mapping.get(key))
+            if cached is not None and _is_valid_conid_registry_key(key):
+                with _RUNTIME_TRSRV_FUTURES_LOCK:
+                    if _conid_lookup_is_current_locked():
+                        _RUNTIME_CONID_CACHE[key] = cached
+                _clear_stale_resolved_expiration()
                 return cached
 
     if asset_type not in {"future", "cont_future"} and not force_refresh:
@@ -5884,47 +6811,367 @@ def _resolve_conid(
                 primary.exchange,
                 actual_expiration,
             )
-            for key in candidates:
-                _RUNTIME_CONID_CACHE[key] = int(conid)
+            if primary.quote_symbol in {"", "USD"}:
+                canon_keys = (
+                    IbkrConidKey(primary.asset_type, primary.symbol, "", primary.exchange, actual_expiration).to_key(),
+                    IbkrConidKey(primary.asset_type, primary.symbol, "USD", primary.exchange, actual_expiration).to_key(),
+                )
+            else:
+                canon_keys = (
+                    IbkrConidKey(primary.asset_type, primary.symbol, primary.quote_symbol, primary.exchange, actual_expiration).to_key(),
+                )
+            canon_anchor = canon_keys[0]
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                canon_current = all(
+                    _RUNTIME_CONID_KEY_EPOCHS.get(ck, 0) == start_epochs_snapshot.get(ck, 0)
+                    for ck in canon_keys
+                )
+                if _conid_lookup_is_current_locked() and canon_current:
+                    for ck in canon_keys:
+                        if _valid_positive_int_conid(mapping.get(ck)) == int(conid):
+                            _RUNTIME_CONID_CACHE[ck] = int(conid)
+                    for key in candidates:
+                        _RUNTIME_CONID_CACHE.pop(key, None)
+                        _RUNTIME_CONID_EXPIRATION_ALIASES[key] = (canon_anchor, actual_date)
             return int(conid)
 
     keys_added: set[str] = set()
+    commit_events: list[threading.Event] = []
+    cache_path_key = _conid_cache_path_key(cache_file)
+    registered_pending: Dict[str, int] = {}
+    registered_pending_removals: Dict[str, int] = {}
+    upload_verified_or_local = False
     if force_refresh:
         for key in candidates:
-            _RUNTIME_CONID_CACHE.pop(key, None)
             _clear_negative_conid(key=key)
-    conid = _lookup_conid_remote(asset=asset, quote=quote, exchange=effective_exchange, mapping=mapping, keys_added=keys_added)
-    # Always persist under the primary key for forward consistency.
-    primary_key = primary.to_key()
-    conid_int = int(conid)
-    prior_primary = mapping.get(primary_key)
-    mapping[primary_key] = conid_int
-    _RUNTIME_CONID_CACHE[primary_key] = conid_int
-    if prior_primary != conid_int:
-        keys_added.add(primary_key)
-    if asset_type in {"future", "cont_future"}:
-        # Mirror the primary conid under both quote_symbol variants for compatibility with
-        # historical caches and older in-flight backtests.
-        if primary.quote_symbol:
-            alt_key = IbkrConidKey(primary.asset_type, primary.symbol, "", primary.exchange, primary.expiration).to_key()
-        else:
-            alt_key = IbkrConidKey(primary.asset_type, primary.symbol, "USD", primary.exchange, primary.expiration).to_key()
-        prior_alt = mapping.get(alt_key)
-        mapping[alt_key] = conid_int
-        _RUNTIME_CONID_CACHE[alt_key] = conid_int
-        if prior_alt != conid_int:
-            keys_added.add(alt_key)
-
-    for key in set(candidates + [primary_key]):
-        _clear_negative_conid(key=key)
-
-    cache_file.parent.mkdir(parents=True, exist_ok=True)
-    cache_file.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
     try:
-        _merge_upload_conids_json(cache_manager, cache_file, mapping=mapping, required_keys=keys_added)
-    except Exception:
-        pass
-    return int(conid)
+        _clear_stale_resolved_expiration()
+        conid = _lookup_conid_remote(
+            asset=asset,
+            quote=quote,
+            exchange=effective_exchange,
+            mapping=mapping,
+            keys_added=keys_added,
+            force_refresh=force_refresh,
+            on_commit_events=commit_events,
+        )
+        # When IBKR resolved a synthetic/holiday futures date to a different canonical listed
+        # expiration, persist and publish ONLY the canonical listed date so synthetic dates never
+        # linger on disk/S3 after the listed contract is corrected.
+        resolved_exp_date = (
+            _expiration_date_only(getattr(asset, "_ibkr_resolved_expiration", None))
+            if asset_type in {"future", "cont_future"}
+            else None
+        )
+        canonical_exp = (
+            resolved_exp_date.strftime("%Y%m%d")
+            if resolved_exp_date is not None
+            else primary.expiration
+        )
+        is_synthetic_alias = bool(
+            asset_type in {"future", "cont_future"}
+            and canonical_exp
+            and primary.expiration
+            and canonical_exp != primary.expiration
+        )
+        persist_primary = (
+            IbkrConidKey(primary.asset_type, primary.symbol, primary.quote_symbol, primary.exchange, canonical_exp)
+            if is_synthetic_alias
+            else primary
+        )
+        primary_key = persist_primary.to_key()
+        conid_int = int(conid)
+        prior_primary = mapping.get(primary_key)
+        mapping[primary_key] = conid_int
+        if prior_primary != conid_int:
+            keys_added.add(primary_key)
+        alt_key = None
+        if asset_type in {"future", "cont_future"}:
+            # Mirror the canonical conid under both blank and USD quote variants strictly for
+            # USD compatibility with historical caches; keep non-USD currencies isolated.
+            if persist_primary.quote_symbol == "USD":
+                alt_key = IbkrConidKey(persist_primary.asset_type, persist_primary.symbol, "", persist_primary.exchange, persist_primary.expiration).to_key()
+            elif not persist_primary.quote_symbol:
+                alt_key = IbkrConidKey(persist_primary.asset_type, persist_primary.symbol, "USD", persist_primary.exchange, persist_primary.expiration).to_key()
+            if alt_key is not None:
+                prior_alt = mapping.get(alt_key)
+                mapping[alt_key] = conid_int
+                if prior_alt != conid_int:
+                    keys_added.add(alt_key)
+        synthetic_alias_keys: set[str] = set(candidates) if is_synthetic_alias else set()
+        if synthetic_alias_keys:
+            for sk in synthetic_alias_keys:
+                keys_added.discard(sk)
+                mapping.pop(sk, None)
+
+        publish_keys: set[str] = set()
+        publish_key_epochs: Dict[str, int] = {}
+        baseline_key_epochs: Dict[str, int] = {}
+        baseline_local_write_epochs: Dict[str, int] = {}
+        stale_alias_obsolete_values: Dict[str, set[int]] = {}
+        with _RUNTIME_CONID_PERSIST_LOCK:
+            disk_mapping: Dict[str, int] = {}
+            if cache_file.exists():
+                try:
+                    raw_disk = json.loads(cache_file.read_text(encoding="utf-8")) or {}
+                    if isinstance(raw_disk, dict):
+                        disk_mapping = _sanitize_conid_registry_mapping(raw_disk)
+                except Exception:
+                    disk_mapping = {}
+
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                if not _conid_lookup_is_current_locked():
+                    upload_verified_or_local = True
+                    return int(conid)
+                candidate_publish = set(keys_added) | {primary_key} | ({alt_key} if alt_key is not None else set())
+
+                def _alias_pair_unchanged_since_start_locked(k: str) -> bool:
+                    if _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) != start_epochs_snapshot.get(k, 0):
+                        return False
+                    sib = _future_quote_alias_key(k)
+                    if sib is not None and _RUNTIME_CONID_KEY_EPOCHS.get(sib, 0) != start_epochs_snapshot.get(sib, 0):
+                        return False
+                    return True
+
+                for k in candidate_publish:
+                    if _alias_pair_unchanged_since_start_locked(k):
+                        publish_keys.add(k)
+                transitions: list[tuple[str, int, int]] = []
+                for k in publish_keys:
+                    iv_mem = _valid_positive_int_conid(mapping.get(k))
+                    if iv_mem is not None and _is_valid_conid_registry_key(k):
+                        for old_cand in (
+                            _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(k)),
+                            _valid_positive_int_conid(disk_mapping.get(k)),
+                        ):
+                            if old_cand is not None and old_cand != iv_mem:
+                                transitions.append((k, old_cand, iv_mem))
+                        _RUNTIME_CONID_CACHE[k] = iv_mem
+                        # Any exact date committed here supersedes any earlier synthetic alias or removal for that key.
+                        _RUNTIME_CONID_EXPIRATION_ALIASES.pop(k, None)
+                        _RUNTIME_PENDING_CONID_REMOVALS.pop((cache_path_key, k), None)
+                        sib_k = _future_quote_alias_key(k)
+                        if sib_k is not None:
+                            _RUNTIME_CONID_EXPIRATION_ALIASES.pop(sib_k, None)
+                            _RUNTIME_PENDING_CONID_REMOVALS.pop((cache_path_key, sib_k), None)
+                if primary_key in publish_keys:
+                    _RUNTIME_CONID_CACHE[primary_key] = conid_int
+                    _RUNTIME_CONID_EXPIRATION_ALIASES.pop(primary_key, None)
+                    _RUNTIME_PENDING_CONID_REMOVALS.pop((cache_path_key, primary_key), None)
+                if alt_key is not None and alt_key in publish_keys:
+                    _RUNTIME_CONID_CACHE[alt_key] = conid_int
+                    _RUNTIME_CONID_EXPIRATION_ALIASES.pop(alt_key, None)
+                    _RUNTIME_PENDING_CONID_REMOVALS.pop((cache_path_key, alt_key), None)
+                stale_alias_drops: set[str] = set()
+                if is_synthetic_alias and (primary_key in publish_keys or (alt_key is not None and alt_key in publish_keys)):
+                    canon_anchor_quote = "" if persist_primary.quote_symbol in {"", "USD"} else persist_primary.quote_symbol
+                    canon_anchor_k = IbkrConidKey(
+                        persist_primary.asset_type,
+                        persist_primary.symbol,
+                        canon_anchor_quote,
+                        persist_primary.exchange,
+                        persist_primary.expiration,
+                    ).to_key()
+                    for sk in synthetic_alias_keys:
+                        obs_vals: set[int] = {conid_int}
+                        for existing_v in (
+                            _valid_positive_int_conid(disk_mapping.get(sk)),
+                            _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(sk)),
+                        ):
+                            if existing_v is not None:
+                                obs_vals.add(existing_v)
+                        if (cache_path_key, sk) not in _RUNTIME_PENDING_CONID_WRITES:
+                            if sk in disk_mapping:
+                                disk_mapping.pop(sk, None)
+                                stale_alias_drops.add(sk)
+                            _RUNTIME_CONID_CACHE.pop(sk, None)
+                            stale_alias_obsolete_values.setdefault(sk, set()).update(obs_vals)
+                        _RUNTIME_CONID_EXPIRATION_ALIASES[sk] = (canon_anchor_k, resolved_exp_date)
+                if transitions:
+                    reconciled_drops = _reconcile_same_month_stale_aliases_locked(
+                        disk_mapping,
+                        transitions,
+                        also_clear_runtime=True,
+                        protect_fn=lambda ok: (cache_path_key, ok) in _RUNTIME_PENDING_CONID_WRITES,
+                    )
+                    for rk, robs in reconciled_drops.items():
+                        stale_alias_drops.add(rk)
+                        stale_alias_obsolete_values.setdefault(rk, set()).update(robs)
+                if asset_type in {"future", "cont_future"} and persist_primary.expiration and len(persist_primary.expiration) == 8:
+                    target_month_prefix = persist_primary.expiration[:6]
+                    target_quote_norm = str(persist_primary.quote_symbol or "").strip().upper()
+                    for (p_path, pk), (p_obs, _p_ep) in list(_RUNTIME_PENDING_CONID_REMOVALS.items()):
+                        if p_path != cache_path_key or pk in publish_keys or not p_obs:
+                            continue
+                        parsed_pk = _parse_future_conid_key(pk)
+                        if parsed_pk is None:
+                            continue
+                        p_type, p_sym, p_quote, p_exch, p_exp = parsed_pk
+                        p_quote_norm = str(p_quote or "").strip().upper()
+                        p_quotes_match = (
+                            (p_quote_norm in {"", "USD"} and target_quote_norm in {"", "USD"})
+                            or (p_quote_norm == target_quote_norm)
+                        )
+                        if (
+                            p_type == persist_primary.asset_type
+                            and p_sym == persist_primary.symbol
+                            and p_quotes_match
+                            and p_exch == persist_primary.exchange
+                            and p_exp != persist_primary.expiration
+                            and p_exp[:6] == target_month_prefix
+                        ):
+                            stale_alias_obsolete_values.setdefault(pk, set()).update(p_obs)
+                # Union obsolete removal sets across blank and USD equivalent sibling aliases so
+                # sparse local/remote placements cannot leave one alias holding a confirmed stale ID.
+                for dk in list(stale_alias_obsolete_values.keys()):
+                    dsib = _future_quote_alias_key(dk)
+                    if dsib is None:
+                        continue
+                    combined_obs = set(stale_alias_obsolete_values.get(dk, set())) | set(
+                        stale_alias_obsolete_values.get(dsib, set())
+                    )
+                    if combined_obs:
+                        stale_alias_obsolete_values[dk] = set(combined_obs)
+                        if dsib not in publish_keys and (cache_path_key, dsib) not in _RUNTIME_PENDING_CONID_WRITES:
+                            stale_alias_obsolete_values[dsib] = set(combined_obs)
+                # Advance the unified commit epoch at COMMIT time for every published key AND its
+                # blank/USD sibling alias (for both ordinary misses and forced refreshes), so:
+                # 1. any overlapping earlier wire lookup sees the commit and cannot overwrite it, and
+                # 2. any paused disk reader started before this commit cannot populate stale memory.
+                commit_epoch_keys: set[str] = set(stale_alias_drops) | set(stale_alias_obsolete_values)
+                for dk in list(stale_alias_obsolete_values):
+                    dsib = _future_quote_alias_key(dk)
+                    if dsib is not None:
+                        commit_epoch_keys.add(dsib)
+                for k in publish_keys:
+                    commit_epoch_keys.add(k)
+                    sib = _future_quote_alias_key(k)
+                    if sib is not None:
+                        commit_epoch_keys.add(sib)
+                for k in commit_epoch_keys:
+                    _RUNTIME_CONID_KEY_EPOCHS[k] = _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) + 1
+                for k in publish_keys:
+                    ep_k = _RUNTIME_CONID_KEY_EPOCHS.get(k, 0)
+                    publish_key_epochs[k] = ep_k
+                    _RUNTIME_CONID_LOCAL_WRITE_EPOCHS[k] = _RUNTIME_CONID_LOCAL_WRITE_EPOCHS.get(k, 0) + 1
+                    iv_p = _valid_positive_int_conid(mapping.get(k))
+                    if iv_p is not None:
+                        _RUNTIME_PENDING_CONID_WRITES[(cache_path_key, k)] = (iv_p, ep_k)
+                        registered_pending[k] = ep_k
+                removal_key_epochs: Dict[str, int] = {}
+                for dk, obs_set in list(stale_alias_obsolete_values.items()):
+                    if dk in publish_keys or not obs_set:
+                        continue
+                    dsib = _future_quote_alias_key(dk)
+                    prev_rem = _RUNTIME_PENDING_CONID_REMOVALS.get((cache_path_key, dk))
+                    prev_sib_rem = (
+                        _RUNTIME_PENDING_CONID_REMOVALS.get((cache_path_key, dsib))
+                        if dsib is not None and dsib not in publish_keys
+                        else None
+                    )
+                    merged_obs = (
+                        frozenset(obs_set)
+                        | (prev_rem[0] if prev_rem is not None else frozenset())
+                        | (prev_sib_rem[0] if prev_sib_rem is not None else frozenset())
+                    )
+                    target_rem_keys = [dk]
+                    if (
+                        dsib is not None
+                        and dsib not in publish_keys
+                        and (cache_path_key, dsib) not in _RUNTIME_PENDING_CONID_WRITES
+                    ):
+                        target_rem_keys.append(dsib)
+                    for rk in target_rem_keys:
+                        ep_rk = _RUNTIME_CONID_KEY_EPOCHS.get(rk, 0)
+                        stale_alias_obsolete_values[rk] = set(merged_obs)
+                        _RUNTIME_PENDING_CONID_REMOVALS[(cache_path_key, rk)] = (merged_obs, ep_rk)
+                        registered_pending_removals[rk] = ep_rk
+                        removal_key_epochs[rk] = ep_rk
+                baseline_key_epochs = dict(_RUNTIME_CONID_KEY_EPOCHS)
+                baseline_local_write_epochs = dict(_RUNTIME_CONID_LOCAL_WRITE_EPOCHS)
+
+            for key in set(candidates + [primary_key]):
+                _clear_negative_conid(key=key)
+
+            for k, v in mapping.items():
+                if k in synthetic_alias_keys:
+                    continue
+                iv = _valid_positive_int_conid(v)
+                if iv is None or not _is_valid_conid_registry_key(k):
+                    continue
+                if k in publish_keys:
+                    disk_mapping[k] = iv
+                elif k not in disk_mapping:
+                    with _RUNTIME_TRSRV_FUTURES_LOCK:
+                        sib = _future_quote_alias_key(k)
+                        k_current = (
+                            _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) == start_epochs_snapshot.get(k, 0)
+                            and (sib is None or _RUNTIME_CONID_KEY_EPOCHS.get(sib, 0) == start_epochs_snapshot.get(sib, 0))
+                        )
+                    if k_current:
+                        disk_mapping[k] = iv
+            mapping = disk_mapping
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
+
+        try:
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                if start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION:
+                    active_publish_keys = {
+                        k for k, ep in publish_key_epochs.items()
+                        if _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) == ep
+                    }
+                    active_publish_epochs = {k: publish_key_epochs[k] for k in active_publish_keys}
+                    active_removal_epochs = {
+                        dk: ep for dk, ep in removal_key_epochs.items()
+                        if _RUNTIME_CONID_KEY_EPOCHS.get(dk, 0) == ep
+                    }
+                    active_obsolete_values = {
+                        dk: stale_alias_obsolete_values[dk]
+                        for dk in active_removal_epochs
+                        if dk in stale_alias_obsolete_values
+                    }
+                else:
+                    active_publish_keys = set()
+                    active_publish_epochs = {}
+                    active_removal_epochs = {}
+                    active_obsolete_values = {}
+            if active_publish_keys or active_obsolete_values:
+                upload_verified_or_local = bool(
+                    _merge_upload_conids_json(
+                        cache_manager,
+                        cache_file,
+                        mapping=mapping,
+                        required_keys=active_publish_keys,
+                        expected_generation=start_gen,
+                        expected_key_epochs=active_publish_epochs,
+                        baseline_key_epochs=baseline_key_epochs,
+                        baseline_local_write_epochs=baseline_local_write_epochs,
+                        stale_alias_obsolete_values=active_obsolete_values,
+                        expected_removal_epochs=active_removal_epochs,
+                    )
+                )
+            else:
+                upload_verified_or_local = True
+        except Exception:
+            upload_verified_or_local = False
+        return int(conid)
+    finally:
+        # Only clear pending write/removal protection when publication was verified (or no remote S3
+        # store is configured, or the key was already superseded). If S3 upload exhausted retries,
+        # keep pending protection active so subsequent peer reads cannot resurrect obsolete entries.
+        if (registered_pending or registered_pending_removals) and upload_verified_or_local:
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                for rk, rep in registered_pending.items():
+                    cur_pending = _RUNTIME_PENDING_CONID_WRITES.get((cache_path_key, rk))
+                    if cur_pending is not None and cur_pending[1] == rep:
+                        _RUNTIME_PENDING_CONID_WRITES.pop((cache_path_key, rk), None)
+                for dk, dep in registered_pending_removals.items():
+                    cur_rem = _RUNTIME_PENDING_CONID_REMOVALS.get((cache_path_key, dk))
+                    if cur_rem is not None and cur_rem[1] == dep:
+                        _RUNTIME_PENDING_CONID_REMOVALS.pop((cache_path_key, dk), None)
+        for ev in commit_events:
+            ev.set()
 
 
 def _is_not_found_error(cache_manager, exc: Exception) -> bool:
@@ -5964,15 +7211,7 @@ def _download_remote_conids_json(cache_manager, *, bucket: str, key: str) -> Dic
         parsed = {}
     if not isinstance(parsed, dict):
         return {}
-    out: Dict[str, int] = {}
-    for k, v in parsed.items():
-        try:
-            iv = int(v)
-        except Exception:
-            continue
-        if iv > 0:
-            out[str(k)] = iv
-    return out
+    return _sanitize_conid_registry_mapping(parsed)
 
 
 def _persist_s3_marker(*, local_path: Path, remote_key: str) -> None:
@@ -5986,6 +7225,120 @@ def _persist_s3_marker(*, local_path: Path, remote_key: str) -> None:
         pass
 
 
+def _invalidate_trsrv_cache_for_conid_key_locked(key: str) -> None:
+    """Evict cached trsrv/futures lists for the (symbol, exchange) named by a future conid key."""
+    parts = str(key or "").split("|")
+    if len(parts) != 5:
+        return
+    asset_type, symbol, _quote_symbol, exchange, _expiration = parts
+    if asset_type not in {"future", "cont_future"} or not symbol:
+        return
+    sym_upper = symbol.strip().upper()
+    exch_upper = exchange.strip().upper()
+    roots = {sym_upper}
+    aliased_root = IBKR_FUTURES_ROOT_ALIASES.get(sym_upper)
+    if aliased_root:
+        roots.add(str(aliased_root).strip().upper())
+    to_evict = [
+        ck
+        for ck in _RUNTIME_TRSRV_FUTURES_CACHE
+        if ck[1] in roots and (not exch_upper or ck[2].strip().upper() == exch_upper)
+    ]
+    for ck in to_evict:
+        evicted = _RUNTIME_TRSRV_FUTURES_CACHE.pop(ck, None)
+        if evicted is not None and len(evicted) >= 3 and evicted[2] is not None:
+            evicted[2].set()
+        _RUNTIME_TRSRV_KEY_EPOCHS[ck] = _RUNTIME_TRSRV_KEY_EPOCHS.get(ck, 0) + 1
+    for ck in set(_RUNTIME_TRSRV_KEY_EPOCHS) | set(_RUNTIME_TRSRV_FUTURES_INFLIGHT):
+        if ck not in to_evict and ck[1] in roots and (not exch_upper or ck[2].strip().upper() == exch_upper):
+            _RUNTIME_TRSRV_KEY_EPOCHS[ck] = _RUNTIME_TRSRV_KEY_EPOCHS.get(ck, 0) + 1
+
+
+def _conid_cache_path_key(path: Path) -> str:
+    try:
+        return str(path.resolve())
+    except Exception:
+        return str(path)
+
+
+def _parse_future_conid_key(key: str) -> Optional[tuple[str, str, str, str, str]]:
+    parts = str(key or "").split("|")
+    if len(parts) != 5:
+        return None
+    asset_type, symbol, quote_symbol, exchange, expiration = parts
+    if asset_type not in {"future", "cont_future"}:
+        return None
+    if not (expiration.isdigit() and len(expiration) == 8):
+        return None
+    return asset_type, symbol, quote_symbol, exchange, expiration
+
+
+def _reconcile_same_month_stale_aliases_locked(
+    mapping_dict: Dict[str, int],
+    transitions: list[tuple[str, int, int]],
+    *,
+    also_clear_runtime: bool = True,
+    protect_fn: Optional[Callable[[str], bool]] = None,
+) -> Dict[str, set[int]]:
+    """Remove stale same-month synthetic/holiday date aliases that still point to an obsolete conid.
+
+    Caller holds ``_RUNTIME_TRSRV_FUTURES_LOCK``. Returns ``{dropped_key: {obsolete_conids}}`` so
+    remote publication removes an alias ONLY when its remote value still equals a confirmed obsolete
+    conid (never deleting a concurrent writer's distinct newer contract ID).
+    """
+    dropped: Dict[str, set[int]] = {}
+    for key, old_conid, new_conid in transitions:
+        if old_conid is None or old_conid == new_conid:
+            continue
+        parsed = _parse_future_conid_key(key)
+        if parsed is None:
+            continue
+        asset_type, symbol, quote_symbol, exchange, expiration = parsed
+        norm_quote = str(quote_symbol or "").strip().upper()
+        month_prefix = expiration[:6]
+        scan_keys = set(mapping_dict.keys())
+        if also_clear_runtime:
+            scan_keys.update(_RUNTIME_CONID_CACHE.keys())
+        for other_k in scan_keys:
+            other_parsed = _parse_future_conid_key(other_k)
+            if other_parsed is None:
+                continue
+            o_type, o_sym, o_quote, o_exch, o_exp = other_parsed
+            norm_o_quote = str(o_quote or "").strip().upper()
+            quotes_match = (norm_quote in {"", "USD"} and norm_o_quote in {"", "USD"}) or (norm_quote == norm_o_quote)
+            if o_type != asset_type or o_sym != symbol or not quotes_match or o_exch != exchange:
+                continue
+            if o_exp == expiration or o_exp[:6] != month_prefix:
+                continue
+            if protect_fn is not None and protect_fn(other_k):
+                continue
+            removed = False
+            if _valid_positive_int_conid(mapping_dict.get(other_k)) == old_conid:
+                mapping_dict.pop(other_k, None)
+                removed = True
+            if also_clear_runtime and _valid_positive_int_conid(_RUNTIME_CONID_CACHE.get(other_k)) == old_conid:
+                _RUNTIME_CONID_CACHE.pop(other_k, None)
+                removed = True
+            if removed:
+                dropped.setdefault(other_k, set()).add(old_conid)
+    return dropped
+
+
+def _future_quote_alias_key(key: str) -> Optional[str]:
+    """Return the equivalent blank/USD quote alias for a future/cont_future registry key."""
+    parts = str(key or "").split("|")
+    if len(parts) != 5:
+        return None
+    asset_type, symbol, quote_symbol, exchange, expiration = parts
+    if asset_type not in {"future", "cont_future"}:
+        return None
+    if quote_symbol == "":
+        return f"{asset_type}|{symbol}|USD|{exchange}|{expiration}"
+    if quote_symbol == "USD":
+        return f"{asset_type}|{symbol}||{exchange}|{expiration}"
+    return None
+
+
 def _merge_upload_conids_json(
     cache_manager,
     local_path: Path,
@@ -5993,51 +7346,208 @@ def _merge_upload_conids_json(
     mapping: Dict[str, int],
     required_keys: set[str],
     max_attempts: int = 3,
-) -> None:
+    expected_generation: Optional[int] = None,
+    expected_key_epochs: Optional[Dict[str, int]] = None,
+    baseline_key_epochs: Optional[Dict[str, int]] = None,
+    baseline_local_write_epochs: Optional[Dict[str, int]] = None,
+    stale_alias_obsolete_values: Optional[Dict[str, set[int]]] = None,
+    expected_removal_epochs: Optional[Dict[str, int]] = None,
+) -> bool:
     """Publish authoritative identities without overwriting unrelated stale local keys.
 
-    Only required_keys were resolved by this lookup. An empty set denotes a
-    namespace seed, which may fill absent keys but cannot replace existing ones.
-    Conditional writes protect the read/merge/write from concurrent publishers.
+    Returns ``True`` when publication verified in shared storage (or when no S3 backend is active
+    or keys were already superseded), and ``False`` when S3 publication failed/exhausted retries so
+    callers keep unpublished local-write and removal protection active.
     """
     global _DISABLE_CONIDS_REMOTE_UPLOAD, _LOGGED_CONIDS_REMOTE_UPLOAD_DISABLE
 
+    updates = {key: mapping[key] for key in required_keys if key in mapping}
+    seed = dict(mapping) if not required_keys and not stale_alias_obsolete_values else {}
+    local_path_key = _conid_cache_path_key(local_path)
+    obsolete_drop_map: Dict[str, set[int]] = {
+        k: set(vals) for k, vals in (stale_alias_obsolete_values or {}).items() if vals
+    }
+
+    def _active_obsolete_drops_locked(active_writes: Optional[Dict[str, int]]) -> Dict[str, set[int]]:
+        if expected_generation is not None and expected_generation != _RUNTIME_TRSRV_FUTURES_GENERATION:
+            return {}
+        if not obsolete_drop_map:
+            return {}
+        writes = active_writes or {}
+        active_drops: Dict[str, set[int]] = {}
+        for dk, obs_vals in obsolete_drop_map.items():
+            if dk in writes or (local_path_key, dk) in _RUNTIME_PENDING_CONID_WRITES:
+                continue
+            if (
+                expected_removal_epochs
+                and dk in expected_removal_epochs
+                and _RUNTIME_CONID_KEY_EPOCHS.get(dk, 0) != expected_removal_epochs[dk]
+            ):
+                continue
+            combined = set(obs_vals)
+            dsib = _future_quote_alias_key(dk)
+            for rk in (dk, dsib):
+                if rk is None or rk in writes:
+                    continue
+                rem_entry = _RUNTIME_PENDING_CONID_REMOVALS.get((local_path_key, rk))
+                if rem_entry is not None and (
+                    not expected_removal_epochs
+                    or rk not in expected_removal_epochs
+                    or rem_entry[1] == expected_removal_epochs[rk]
+                ):
+                    combined.update(rem_entry[0])
+                sib_obs = obsolete_drop_map.get(rk)
+                if sib_obs:
+                    combined.update(sib_obs)
+            active_drops[dk] = combined
+            if (
+                dsib is not None
+                and dsib not in writes
+                and (local_path_key, dsib) not in _RUNTIME_PENDING_CONID_WRITES
+                and (
+                    not expected_removal_epochs
+                    or dsib not in expected_removal_epochs
+                    or _RUNTIME_CONID_KEY_EPOCHS.get(dsib, 0) == expected_removal_epochs[dsib]
+                )
+            ):
+                active_drops.setdefault(dsib, set()).update(combined)
+        for dk in list(active_drops.keys()):
+            dsib = _future_quote_alias_key(dk)
+            if dsib is not None and dsib in active_drops:
+                unioned = active_drops[dk] | active_drops[dsib]
+                active_drops[dk] = unioned
+                active_drops[dsib] = set(unioned)
+        return active_drops
+
+    def _active_updates_locked() -> Optional[Dict[str, int]]:
+        if expected_generation is not None and expected_generation != _RUNTIME_TRSRV_FUTURES_GENERATION:
+            return None
+        if not updates:
+            if obsolete_drop_map:
+                return {} if _active_obsolete_drops_locked({}) else None
+            if expected_key_epochs and any(
+                _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) != ep for k, ep in expected_key_epochs.items()
+            ):
+                return None
+            return {}
+        if not expected_key_epochs:
+            return dict(updates)
+        active = {
+            k: v
+            for k, v in updates.items()
+            if k not in expected_key_epochs
+            or _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) == expected_key_epochs[k]
+        }
+        if active:
+            return active
+        return {} if _active_obsolete_drops_locked({}) else None
+
+    def _active_updates() -> Optional[Dict[str, int]]:
+        if expected_generation is None and not expected_key_epochs and not expected_removal_epochs:
+            return dict(updates)
+        with _RUNTIME_TRSRV_FUTURES_LOCK:
+            return _active_updates_locked()
+
     if _DISABLE_CONIDS_REMOTE_UPLOAD:
-        return
+        return False
+    if _active_updates() is None:
+        return True
 
     if not cache_manager.enabled or cache_manager.mode != CacheMode.S3_READWRITE:
-        cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
-        return
+        if _active_updates() is not None:
+            cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
+        return True
 
     settings = getattr(cache_manager, "_settings", None)
     if settings is None or getattr(settings, "backend", None) != "s3":
-        cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
-        return
+        if _active_updates() is not None:
+            cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
+        return True
 
     remote_key = cache_manager.remote_key_for(local_path, payload={"provider": "ibkr", "type": "conids"})
     if not remote_key:
-        cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
-        return
+        if _active_updates() is not None:
+            cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
+        return True
 
     bucket = str(getattr(settings, "bucket", "") or "")
     if not bucket:
-        cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
-        return
+        if _active_updates() is not None:
+            cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
+        return True
 
     client_fn = getattr(cache_manager, "_get_client", None)
     if not callable(client_fn):
-        cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
-        return
+        if _active_updates() is not None:
+            cache_manager.on_local_update(local_path, payload={"provider": "ibkr", "type": "conids"})
+        return True
     s3 = client_fn()
     if not hasattr(s3, "put_object") or not hasattr(s3, "get_object"):
         logger.warning("IBKR registry publication requires conditional object writes; keeping local identities.")
-        return
+        return True
 
-    updates = {key: mapping[key] for key in required_keys if key in mapping}
-    seed = dict(mapping) if not required_keys else {}
+    def _build_merged_remote(remote_doc: Dict[str, Any], cur_updates: Dict[str, int]) -> tuple[Dict[str, Any], Dict[str, int]]:
+        merged_doc = dict(remote_doc)
+        applied_seed_map: Dict[str, int] = {}
+        for key, value in seed.items():
+            if key in remote_doc:
+                continue
+            sib = _future_quote_alias_key(key)
+            if sib is not None and sib in remote_doc:
+                continue
+            merged_doc[key] = value
+            applied_seed_map[key] = value
+        remote_transitions: list[tuple[str, int, int]] = []
+        for uk, uv in cur_updates.items():
+            old_remote = _valid_positive_int_conid(remote_doc.get(uk))
+            if old_remote is not None and old_remote != uv:
+                remote_transitions.append((uk, old_remote, uv))
+            merged_doc[uk] = uv
+            sib = _future_quote_alias_key(uk)
+            if sib is not None and sib not in cur_updates and sib in merged_doc and merged_doc[sib] != uv:
+                merged_doc[sib] = uv
+        if remote_transitions or obsolete_drop_map:
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                if remote_transitions:
+                    _reconcile_same_month_stale_aliases_locked(
+                        merged_doc,
+                        remote_transitions,
+                        also_clear_runtime=False,
+                    )
+                for dk, obsolete_vals in _active_obsolete_drops_locked(cur_updates).items():
+                    if dk in cur_updates:
+                        continue
+                    # Recheck on EVERY attempt: delete a stale synthetic alias ONLY if its current
+                    # remote value still equals a confirmed obsolete conid (never delete a newer ID).
+                    cur_remote_val = _valid_positive_int_conid(merged_doc.get(dk))
+                    if cur_remote_val is not None and cur_remote_val in obsolete_vals:
+                        merged_doc.pop(dk, None)
+        return merged_doc, applied_seed_map
+
+    with _RUNTIME_CONID_PERSIST_LOCK:
+        disk_at_start: Dict[str, int] = {}
+        if local_path.exists():
+            try:
+                raw_start = json.loads(local_path.read_text(encoding="utf-8")) or {}
+                if isinstance(raw_start, dict):
+                    disk_at_start = _sanitize_conid_registry_mapping(raw_start)
+            except Exception:
+                disk_at_start = {}
+        with _RUNTIME_TRSRV_FUTURES_LOCK:
+            baseline_key_epochs_map = (
+                dict(baseline_key_epochs) if baseline_key_epochs is not None else dict(_RUNTIME_CONID_KEY_EPOCHS)
+            )
+            baseline_local_write_epochs_map = (
+                dict(baseline_local_write_epochs)
+                if baseline_local_write_epochs is not None
+                else dict(_RUNTIME_CONID_LOCAL_WRITE_EPOCHS)
+            )
 
     last_exc: Optional[Exception] = None
     for attempt in range(max_attempts):
+        active_updates = _active_updates()
+        if active_updates is None:
+            return True
         try:
             # Read the contents and ETag together. Never upload an entire stale map.
             conditions = {"IfNoneMatch": "*"}
@@ -6056,25 +7566,196 @@ def _merge_upload_conids_json(
                     remote = {}
                 else:
                     raise
-            merged = dict(remote)
-            for key, value in seed.items():
-                merged.setdefault(key, value)
-            merged.update(updates)
+            active_updates = _active_updates()
+            if active_updates is None:
+                return True
+            merged, applied_seed = _build_merged_remote(remote, active_updates)
             if merged != remote:
-                s3.put_object(Bucket=bucket, Key=remote_key,
-                              Body=json.dumps(merged, indent=2, sort_keys=True).encode("utf-8"),
-                              ContentType="application/json", **conditions)
+                pre_put_active = _active_updates()
+                if pre_put_active is None:
+                    return True
+                if pre_put_active != active_updates:
+                    active_updates = pre_put_active
+                    merged, applied_seed = _build_merged_remote(remote, active_updates)
+                if merged != remote:
+                    s3.put_object(Bucket=bucket, Key=remote_key,
+                                  Body=json.dumps(merged, indent=2, sort_keys=True).encode("utf-8"),
+                                  ContentType="application/json", **conditions)
 
-            # A matching key with the wrong value is not successful publication.
+            # Snapshot key, publish, and pending write/removal versions BEFORE the unlocked
+            # verification read so any concurrent local write, removal, or completed publication
+            # that occurs during the read can never be rolled back by this older snapshot.
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                pre_verify_key_epochs = dict(_RUNTIME_CONID_KEY_EPOCHS)
+                pre_verify_publish_epochs = dict(_RUNTIME_CONID_PUBLISH_EPOCHS)
+                pre_verify_pending_keys = {
+                    pk for (p_path, pk) in _RUNTIME_PENDING_CONID_WRITES if p_path == local_path_key
+                }
+                pre_verify_pending_removals = {
+                    pk: obs
+                    for (p_path, pk), (obs, _ep) in _RUNTIME_PENDING_CONID_REMOVALS.items()
+                    if p_path == local_path_key
+                }
+
+            # A matching key with the wrong value (or a still-present obsolete value) is not
+            # successful publication.
             verified = _download_remote_conids_json(cache_manager, bucket=bucket, key=remote_key)
-            if all(verified.get(key) == value for key, value in updates.items()) and set(seed).issubset(verified):
-                mapping.clear()
-                mapping.update(verified)
-                local_path.parent.mkdir(parents=True, exist_ok=True)
-                local_path.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
-                _persist_s3_marker(local_path=local_path, remote_key=remote_key)
-                return
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                post_active = _active_updates_locked()
+                post_obsolete_drops = _active_obsolete_drops_locked(post_active) if post_active is not None else {}
+            if post_active is None:
+                return True
+            if (
+                all(verified.get(key) == value for key, value in post_active.items())
+                and set(applied_seed).issubset(verified)
+                and all(
+                    _valid_positive_int_conid(verified.get(dk)) not in obs_vals
+                    for dk, obs_vals in post_obsolete_drops.items()
+                )
+            ):
+                with _RUNTIME_CONID_PERSIST_LOCK:
+                    disk_current: Dict[str, int] = {}
+                    if local_path.exists():
+                        try:
+                            raw_local = json.loads(local_path.read_text(encoding="utf-8")) or {}
+                            if isinstance(raw_local, dict):
+                                disk_current = _sanitize_conid_registry_mapping(raw_local)
+                        except Exception:
+                            disk_current = {}
+                    with _RUNTIME_TRSRV_FUTURES_LOCK:
+                        post_active_locked = _active_updates_locked()
+                        if post_active_locked is None:
+                            return True
+                        post_obsolete_drops_locked = _active_obsolete_drops_locked(post_active_locked)
+                        disk_before_merge = dict(disk_current)
 
+                        def _is_pending_other_write_locked(k: str) -> bool:
+                            pending = _RUNTIME_PENDING_CONID_WRITES.get((local_path_key, k))
+                            if pending is None:
+                                return False
+                            _p_conid, p_epoch = pending
+                            if expected_key_epochs and k in post_active_locked and expected_key_epochs.get(k) == p_epoch:
+                                return False
+                            return True
+
+                        def _is_obsolete_pending_removal_locked(k: str, val: int) -> bool:
+                            rem = _RUNTIME_PENDING_CONID_REMOVALS.get((local_path_key, k))
+                            if rem is not None and val in rem[0]:
+                                return True
+                            pre_obs = pre_verify_pending_removals.get(k)
+                            if pre_obs is not None and val in pre_obs:
+                                return True
+                            return False
+
+                        def _key_updated_locally_locked(k: str) -> bool:
+                            return (
+                                _is_pending_other_write_locked(k)
+                                or (k in pre_verify_pending_keys and k not in post_active_locked)
+                                or _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) != baseline_key_epochs_map.get(k, 0)
+                                or _RUNTIME_CONID_KEY_EPOCHS.get(k, 0) != pre_verify_key_epochs.get(k, 0)
+                                or _RUNTIME_CONID_PUBLISH_EPOCHS.get(k, 0) != pre_verify_publish_epochs.get(k, 0)
+                                or _RUNTIME_CONID_LOCAL_WRITE_EPOCHS.get(k, 0)
+                                != baseline_local_write_epochs_map.get(k, 0)
+                                or (k in disk_before_merge and disk_before_merge.get(k) != disk_at_start.get(k))
+                            )
+
+                        # Accept authoritative remote corrections while preserving keys (and
+                        # equivalent quote aliases) updated locally, pending write/removal, or
+                        # published after our verification snapshot started.
+                        keys_to_bump_epoch: set[str] = set()
+                        keys_to_invalidate_trsrv: set[str] = set()
+                        remote_correction_transitions: list[tuple[str, int, int]] = []
+                        for vk, vv in verified.items():
+                            sib = _future_quote_alias_key(vk)
+                            if _is_obsolete_pending_removal_locked(vk, vv) or (
+                                sib is not None and _is_obsolete_pending_removal_locked(sib, vv)
+                            ):
+                                continue
+                            locally_updated = _key_updated_locally_locked(vk) or (
+                                sib is not None and _key_updated_locally_locked(sib)
+                            )
+                            if (
+                                vk in post_active_locked
+                                and not _is_pending_other_write_locked(vk)
+                                and (sib is None or not _is_pending_other_write_locked(sib))
+                            ) or not locally_updated:
+                                prior_local_val = disk_before_merge.get(vk)
+                                disk_current[vk] = vv
+                                had_alias = vk in _RUNTIME_CONID_EXPIRATION_ALIASES or (
+                                    sib is not None and sib in _RUNTIME_CONID_EXPIRATION_ALIASES
+                                )
+                                _RUNTIME_CONID_EXPIRATION_ALIASES.pop(vk, None)
+                                _RUNTIME_PENDING_CONID_REMOVALS.pop((local_path_key, vk), None)
+                                if sib is not None:
+                                    _RUNTIME_CONID_EXPIRATION_ALIASES.pop(sib, None)
+                                    _RUNTIME_PENDING_CONID_REMOVALS.pop((local_path_key, sib), None)
+                                if vk in _RUNTIME_CONID_CACHE or had_alias:
+                                    _RUNTIME_CONID_CACHE[vk] = vv
+                                remote_corrected = vk not in post_active_locked and prior_local_val != vv
+                                if remote_corrected and prior_local_val is not None:
+                                    remote_correction_transitions.append((vk, prior_local_val, vv))
+                                # Drop stale unverified blank/USD alias for the same instrument so
+                                # a remote correction never coexists with an older local sibling.
+                                stale_sib_dropped = False
+                                if (
+                                    sib is not None
+                                    and sib not in verified
+                                    and sib not in post_active_locked
+                                    and not _key_updated_locally_locked(sib)
+                                ):
+                                    if sib in disk_current or sib in _RUNTIME_CONID_CACHE:
+                                        stale_sib_dropped = True
+                                    disk_current.pop(sib, None)
+                                    _RUNTIME_CONID_CACHE.pop(sib, None)
+                                if remote_corrected or stale_sib_dropped or had_alias:
+                                    keys_to_bump_epoch.add(vk)
+                                    if sib is not None:
+                                        keys_to_bump_epoch.add(sib)
+                                    keys_to_invalidate_trsrv.add(vk)
+                        if remote_correction_transitions:
+                            dropped_aliases = _reconcile_same_month_stale_aliases_locked(
+                                disk_current,
+                                remote_correction_transitions,
+                                also_clear_runtime=True,
+                                protect_fn=_key_updated_locally_locked,
+                            )
+                            keys_to_bump_epoch.update(dropped_aliases.keys())
+                        # Advance epochs and evict stale trsrv lists AFTER evaluating all verified
+                        # keys so bumping an alias does not mask its sibling in the same pass.
+                        for bk in keys_to_bump_epoch:
+                            _RUNTIME_CONID_KEY_EPOCHS[bk] = _RUNTIME_CONID_KEY_EPOCHS.get(bk, 0) + 1
+                        for ik in keys_to_invalidate_trsrv:
+                            _invalidate_trsrv_cache_for_conid_key_locked(ik)
+                        # Record verified shared-store publication for every published write AND
+                        # removal (plus blank/USD siblings) before releasing pending protection so
+                        # any peer holding an earlier remote snapshot cannot undo this publication.
+                        pub_epoch_keys: set[str] = set()
+                        for pk in set(post_active_locked) | set(post_obsolete_drops_locked):
+                            pub_epoch_keys.add(pk)
+                            psib = _future_quote_alias_key(pk)
+                            if psib is not None:
+                                pub_epoch_keys.add(psib)
+                        for pk in pub_epoch_keys:
+                            _RUNTIME_CONID_PUBLISH_EPOCHS[pk] = _RUNTIME_CONID_PUBLISH_EPOCHS.get(pk, 0) + 1
+                        if expected_key_epochs:
+                            for pk in post_active_locked:
+                                cur_pending = _RUNTIME_PENDING_CONID_WRITES.get((local_path_key, pk))
+                                if cur_pending is not None and cur_pending[1] == expected_key_epochs.get(pk):
+                                    _RUNTIME_PENDING_CONID_WRITES.pop((local_path_key, pk), None)
+                        if expected_removal_epochs:
+                            for dk in post_obsolete_drops_locked:
+                                cur_rem = _RUNTIME_PENDING_CONID_REMOVALS.get((local_path_key, dk))
+                                if cur_rem is not None and cur_rem[1] == expected_removal_epochs.get(dk):
+                                    _RUNTIME_PENDING_CONID_REMOVALS.pop((local_path_key, dk), None)
+                    mapping.clear()
+                    mapping.update(disk_current)
+                    local_path.parent.mkdir(parents=True, exist_ok=True)
+                    local_path.write_text(json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8")
+                    _persist_s3_marker(local_path=local_path, remote_key=remote_key)
+                return True
+
+            if _active_updates() is None:
+                return True
             # Lost update: retry after a short backoff.
             time.sleep(0.15 * (attempt + 1))
         except Exception as exc:
@@ -6084,11 +7765,14 @@ def _merge_upload_conids_json(
                 if not _LOGGED_CONIDS_REMOTE_UPLOAD_DISABLE:
                     logger.warning("Disabling remote conids.json uploads due to AccessDenied: %s", exc)
                     _LOGGED_CONIDS_REMOTE_UPLOAD_DISABLE = True
-                return
+                return False
+            if _active_updates() is None:
+                return True
             time.sleep(0.15 * (attempt + 1))
 
     if last_exc is not None:
         logger.warning("IBKR conids.json merge-upload failed after retries: %s", last_exc)
+    return False
 
 
 _INDEX_OPTION_UNDERLYINGS = {"SPX", "SPXW", "VIX", "RUT", "NDX", "XSP"}
@@ -6248,6 +7932,8 @@ def _lookup_conid_remote(
     exchange: Optional[str],
     mapping: Optional[Dict[str, int]] = None,
     keys_added: Optional[set[str]] = None,
+    force_refresh: bool = False,
+    on_commit_events: Optional[list[threading.Event]] = None,
 ) -> int:
     asset_type = _normalize_asset_type(getattr(asset, "asset_type", ""))
     if asset_type in {"future", "cont_future"}:
@@ -6256,7 +7942,15 @@ def _lookup_conid_remote(
                 "IBKR futures require an explicit expiration on Asset(asset_type='future'). "
                 "Use asset_type='cont_future' for continuous futures."
             )
-        return _lookup_conid_future(asset=asset, exchange=exchange, mapping=mapping, keys_added=keys_added)
+        return _lookup_conid_future(
+            asset=asset,
+            exchange=exchange,
+            quote=quote,
+            mapping=mapping,
+            keys_added=keys_added,
+            force_refresh=force_refresh,
+            on_commit_events=on_commit_events,
+        )
     if asset_type in {"crypto"}:
         return _lookup_conid_crypto(asset=asset, quote=quote)
     if asset_type == "option":
@@ -6515,25 +8209,129 @@ def _lookup_conid_crypto(*, asset: Asset, quote: Optional[Asset]) -> int:
     )
 
 
+def _valid_positive_int_conid(raw: Any) -> Optional[int]:
+    """Return a positive integer conid, rejecting booleans, floats, and non-numeric values."""
+    if raw is None or isinstance(raw, (bool, float)):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.isdigit():
+            val = int(text)
+            return val if val > 0 else None
+    return None
+
+
+def _is_valid_conid_registry_key(raw_key: Any) -> bool:
+    """Validate registry keys, rejecting impossible calendar expiries on futures entries."""
+    if not isinstance(raw_key, str) or not raw_key:
+        return False
+    parts = raw_key.split("|")
+    if len(parts) == 5 and parts[0] in {"future", "cont_future"} and parts[4]:
+        exp = parts[4]
+        if not (exp.isdigit() and len(exp) == 8 and _date_from_yyyymmdd(exp) is not None):
+            return False
+    return True
+
+
+def _sanitize_conid_registry_mapping(raw_mapping: Dict[Any, Any]) -> Dict[str, int]:
+    """Keep only registry entries with valid keys and strict positive integer conids.
+
+    Quarantines preexisting non-USD futures entries whose conid aliases a USD/blank entry
+    for the same `(asset_type, symbol, exchange)` (contaminated by pre-isolation mirroring),
+    forcing revalidation while preserving legacy blank/USD compatibility.
+    """
+    clean: Dict[str, int] = {}
+    for k, v in raw_mapping.items():
+        if not isinstance(k, str) or not _is_valid_conid_registry_key(k):
+            continue
+        iv = _valid_positive_int_conid(v)
+        if iv is not None:
+            clean[k] = iv
+
+    conid_currencies: Dict[tuple[str, str, str, int], set[str]] = {}
+    for k, iv in clean.items():
+        parts = k.split("|")
+        if len(parts) == 5 and parts[0] in {"future", "cont_future"}:
+            norm_q = parts[2].strip().upper()
+            canon_ccy = "USD" if norm_q in {"", "USD"} else norm_q
+            conid_currencies.setdefault((parts[0], parts[1].strip().upper(), parts[3].strip().upper(), iv), set()).add(canon_ccy)
+
+    contaminated = [
+        k
+        for k, iv in clean.items()
+        if (
+            len(parts := k.split("|")) == 5
+            and parts[0] in {"future", "cont_future"}
+            and parts[2].strip().upper() not in {"", "USD"}
+            and len(conid_currencies.get((parts[0], parts[1].strip().upper(), parts[3].strip().upper(), iv), ())) > 1
+        )
+    ]
+    for ck in contaminated:
+        clean.pop(ck, None)
+
+    return clean
+
+
 def _future_contract_date_strings(contract: Dict[str, Any]) -> list[str]:
-    """Return IBKR date fields for a listed futures contract in priority order."""
+    """Return valid calendar YYYYMMDD date fields for a listed futures contract in priority order."""
     dates: list[str] = []
     for field in ("expirationDate", "ltd", "lastTradeDate", "lastTradeDay", "lastTrade"):
         raw = contract.get(field)
-        if raw is None:
+        if raw is None or isinstance(raw, (bool, float)):
+            continue
+        if not isinstance(raw, (int, str)):
             continue
         value = str(raw).strip()
-        if value.isdigit() and len(value) == 8 and value not in dates:
+        if (
+            value.isdigit()
+            and len(value) == 8
+            and _date_from_yyyymmdd(value) is not None
+            and value not in dates
+        ):
             dates.append(value)
     return dates
 
 
+def _future_contract_has_invalid_date_field(contract: Dict[str, Any]) -> bool:
+    """Return True when any present non-empty date field on a contract row fails calendar validation."""
+    parsed_dates: list[date] = []
+    for field in ("expirationDate", "ltd", "lastTradeDate", "lastTradeDay", "lastTrade"):
+        if field not in contract:
+            continue
+        raw = contract.get(field)
+        if raw is None or raw == "":
+            continue
+        if isinstance(raw, (bool, float)) or not isinstance(raw, (int, str)):
+            return True
+        value = str(raw).strip()
+        if not value:
+            continue
+        parsed = _date_from_yyyymmdd(value) if (value.isdigit() and len(value) == 8) else None
+        if parsed is None:
+            return True
+        parsed_dates.append(parsed)
+    if len(parsed_dates) >= 2:
+        span_days = abs((max(parsed_dates) - min(parsed_dates)).days)
+        if span_days > 14:
+            return True
+    return False
+
+
 def _future_contract_conid(contract: Dict[str, Any]) -> Optional[int]:
-    try:
-        conid = int(contract.get("conid"))
-    except Exception:
+    return _valid_positive_int_conid(contract.get("conid"))
+
+
+def _payload_has_error_envelope(payload: Dict[str, Any], _depth: int = 0) -> Optional[Tuple[Optional[int], str, str]]:
+    """Return `(status_code, classification, error_text)` if *payload* carries an error envelope."""
+    extracted = extract_response_error_envelope(payload, _depth=_depth)
+    if extracted is None:
         return None
-    return conid if conid > 0 else None
+    err_status = parse_error_http_code(extracted.get("status_code"))
+    cls = _safe_lower_str(extracted.get("classification")) or "upstream_error"
+    err_text = _safe_error_text(extracted.get("error")) or cls
+    return err_status, cls, err_text
 
 
 def _remember_future_conid_mapping(
@@ -6544,36 +8342,102 @@ def _remember_future_conid_mapping(
     exchange: str,
     expiration: str,
     conid: int,
+    currency: str = "USD",
+    force_record: bool = False,
+    from_cache: bool = False,
 ) -> None:
     if mapping is None:
         return
-    if not (expiration.isdigit() and len(expiration) == 8 and conid > 0):
+    if not (expiration.isdigit() and len(expiration) == 8 and _date_from_yyyymmdd(expiration) is not None and conid > 0):
         return
-    key_blank = IbkrConidKey("future", symbol, "", exchange, expiration).to_key()
-    key_usd = IbkrConidKey("future", symbol, "USD", exchange, expiration).to_key()
-    for key in (key_blank, key_usd):
-        prior = mapping.get(key)
-        if prior != conid:
+    norm_ccy = str(currency or "").strip().upper() or "USD"
+    key_ccy = IbkrConidKey("future", symbol, norm_ccy, exchange, expiration).to_key()
+    target_keys = (
+        (IbkrConidKey("future", symbol, "", exchange, expiration).to_key(), key_ccy)
+        if norm_ccy == "USD"
+        else (key_ccy,)
+    )
+    if from_cache:
+        # Cached trsrv rows may fill an absent contract in the caller's map, but must never
+        # overwrite an existing identity (on any alias) or publish into keys_added.
+        if any(key in mapping for key in target_keys):
+            return
+        for key in target_keys:
             mapping[key] = conid
-            if keys_added is not None:
-                keys_added.add(key)
+        return
+    any_changed = any(mapping.get(key) != conid for key in target_keys)
+    for key in target_keys:
+        mapping[key] = conid
+        if keys_added is not None and (force_record or any_changed):
+            keys_added.add(key)
 
 
-def _select_future_contract_for_target(
+def _future_contract_matches_symbol(
+    contract: Dict[str, Any],
+    allowed_symbols: Optional[set[str]],
+) -> bool:
+    if not allowed_symbols:
+        return True
+    raw_sym = contract.get("symbol")
+    if raw_sym is None or not str(raw_sym).strip():
+        return True
+    return str(raw_sym).strip().upper() in allowed_symbols
+
+
+def _is_valid_trsrv_futures_contract(
+    contract: Any,
+    allowed_symbols: Optional[set[str]] = None,
     *,
-    contracts: list[Dict[str, Any]],
-    target: str,
-) -> tuple[Optional[Dict[str, Any]], str, bool, list[str]]:
-    """Select a contract by exact date, then by unambiguous same contract month.
+    expected_exchange: Optional[str] = None,
+    expected_currency: Optional[str] = None,
+) -> bool:
+    if not isinstance(contract, dict):
+        return False
+    if _payload_has_error_envelope(contract) is not None:
+        return False
+    if _future_contract_has_invalid_date_field(contract):
+        return False
+    if not (
+        _future_contract_conid(contract) is not None
+        and bool(_future_contract_date_strings(contract))
+        and _future_contract_matches_symbol(contract, allowed_symbols)
+    ):
+        return False
+    raw_sec_type = contract.get("secType")
+    if raw_sec_type is not None and str(raw_sec_type).strip():
+        if str(raw_sec_type).strip().upper() not in {"FUT", "CONTFUT"}:
+            return False
+    if expected_currency:
+        exp_ccy = str(expected_currency).strip().upper()
+        raw_ccy = contract.get("currency")
+        if raw_ccy is None:
+            if exp_ccy != "USD":
+                return False
+        else:
+            if not isinstance(raw_ccy, str):
+                return False
+            ccy_clean = raw_ccy.strip().upper()
+            if ccy_clean:
+                if ccy_clean != exp_ccy:
+                    return False
+            elif exp_ccy != "USD":
+                return False
+    if expected_exchange:
+        raw_exch = contract.get("exchange")
+        if raw_exch is not None and str(raw_exch).strip():
+            exch_u = str(raw_exch).strip().upper()
+            exp_u = str(expected_exchange).strip().upper()
+            allowed_exch = {exp_u}
+            if exp_u in {"CME", "GLOBEX"}:
+                allowed_exch.update({"CME", "GLOBEX"})
+            if exch_u not in allowed_exch:
+                return False
+    return True
 
-    IBKR's listed `expirationDate`/`ltd` can differ from LumiBot's synthetic expiration
-    anchor by a day when a third Friday is a holiday. Same-month fallback is still strict:
-    it only succeeds when IBKR returns exactly one conid for the target YYYYMM.
-    """
-    same_month: Dict[int, tuple[Dict[str, Any], str]] = {}
-    same_month_dates: set[str] = set()
-    target_month = target[:6]
 
+def _trsrv_contracts_have_conflicting_dates(contracts: list[Dict[str, Any]]) -> bool:
+    by_date: Dict[str, set[int]] = {}
+    by_conid_canonical: Dict[int, set[str]] = {}
     for contract in contracts:
         if not isinstance(contract, dict):
             continue
@@ -6583,13 +8447,59 @@ def _select_future_contract_for_target(
         dates = _future_contract_date_strings(contract)
         if not dates:
             continue
+        canonical_seen = by_conid_canonical.setdefault(conid, set())
+        canonical_seen.add(dates[0])
+        if len(canonical_seen) > 1:
+            return True
+        for exp_str in dates:
+            seen = by_date.setdefault(exp_str, set())
+            seen.add(conid)
+            if len(seen) > 1:
+                return True
+    return False
+
+
+def _select_future_contract_for_target(
+    *,
+    contracts: list[Dict[str, Any]],
+    target: str,
+    expected_symbols: Optional[set[str]] = None,
+) -> tuple[Optional[Dict[str, Any]], str, bool, list[str]]:
+    """Select a contract by exact date, then by unambiguous same contract month.
+
+    IBKR's listed `expirationDate`/`ltd` can differ from LumiBot's synthetic expiration
+    anchor by a day when a third Friday is a holiday. Same-month fallback is still strict:
+    it only succeeds when IBKR returns exactly one conid for the target YYYYMM.
+    """
+    exact_matches: Dict[int, tuple[Dict[str, Any], str]] = {}
+    same_month: Dict[int, tuple[Dict[str, Any], str]] = {}
+    same_month_dates: set[str] = set()
+    target_month = target[:6]
+
+    for contract in contracts:
+        if not isinstance(contract, dict):
+            continue
+        if not _future_contract_matches_symbol(contract, expected_symbols):
+            continue
+        conid = _future_contract_conid(contract)
+        if conid is None:
+            continue
+        dates = _future_contract_date_strings(contract)
+        if not dates:
+            continue
         canonical_date = dates[0]
         if target in dates:
-            return contract, canonical_date, False, []
+            exact_matches.setdefault(conid, (contract, canonical_date))
         for candidate in dates:
             if target_month and candidate[:6] == target_month:
                 same_month_dates.add(candidate)
                 same_month.setdefault(conid, (contract, canonical_date))
+
+    if len(exact_matches) == 1:
+        contract, canonical_date = next(iter(exact_matches.values()))
+        return contract, canonical_date, False, []
+    if len(exact_matches) > 1:
+        return None, "", False, sorted(same_month_dates)
 
     if len(same_month) == 1:
         contract, canonical_date = next(iter(same_month.values()))
@@ -6607,10 +8517,16 @@ def _lookup_same_month_future_conid_from_mapping(
     if not (target.isdigit() and len(target) == 8):
         return None
     target_month = target[:6]
-    prefixes = (
-        IbkrConidKey(key.asset_type, key.symbol, "", key.exchange, "").to_key(),
-        IbkrConidKey(key.asset_type, key.symbol, "USD", key.exchange, "").to_key(),
-    )
+    norm_quote = str(key.quote_symbol or "").strip().upper()
+    if norm_quote in {"", "USD"}:
+        prefixes = (
+            IbkrConidKey(key.asset_type, key.symbol, "", key.exchange, "").to_key(),
+            IbkrConidKey(key.asset_type, key.symbol, "USD", key.exchange, "").to_key(),
+        )
+    else:
+        prefixes = (
+            IbkrConidKey(key.asset_type, key.symbol, norm_quote, key.exchange, "").to_key(),
+        )
     matches: Dict[int, str] = {}
     for raw_key, raw_conid in mapping.items():
         raw_key_text = str(raw_key)
@@ -6619,13 +8535,15 @@ def _lookup_same_month_future_conid_from_mapping(
         expiration = raw_key_text.rsplit("|", 1)[-1]
         if expiration == target:
             continue
-        if not (expiration.isdigit() and len(expiration) == 8 and expiration[:6] == target_month):
+        if not (
+            expiration.isdigit()
+            and len(expiration) == 8
+            and expiration[:6] == target_month
+            and _date_from_yyyymmdd(expiration) is not None
+        ):
             continue
-        try:
-            conid = int(raw_conid)
-        except Exception:
-            continue
-        if conid > 0:
+        conid = _valid_positive_int_conid(raw_conid)
+        if conid is not None:
             matches.setdefault(conid, expiration)
 
     if len(matches) > 1:
@@ -6658,12 +8576,32 @@ def _previous_month_yyyymm(yyyymm: str) -> str:
 
 
 def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
-                             mapping: Optional[Dict[str, int]], keys_added: Optional[set[str]]) -> Optional[int]:
+                             mapping: Optional[Dict[str, int]], keys_added: Optional[set[str]],
+                             currency: str = "USD",
+                             expected_generation: Optional[int] = None,
+                             expected_trsrv_key: Optional[tuple[str, ...]] = None,
+                             expected_trsrv_epoch: Optional[int] = None) -> Optional[int]:
     """Discover one expired month through the shared downloader's existing TWS session."""
     symbol = str(asset.symbol).upper()
     root = IBKR_FUTURES_ROOT_ALIASES.get(symbol, symbol)
+    norm_ccy = str(currency or "").strip().upper() or "USD"
     target = asset.expiration.strftime("%Y%m%d")
     target_month = target[:6]
+    neg_quote = "" if norm_ccy == "USD" else norm_ccy
+    neg_key = IbkrConidKey("future", root.upper(), neg_quote, exchange, target).to_key()
+    watch_keys = (
+        (neg_key, IbkrConidKey("future", root.upper(), "USD", exchange, target).to_key())
+        if norm_ccy == "USD"
+        else (neg_key,)
+    )
+    with _RUNTIME_TRSRV_FUTURES_LOCK:
+        start_gen = _RUNTIME_TRSRV_FUTURES_GENERATION if expected_generation is None else expected_generation
+        start_watch_eps = {wk: _RUNTIME_CONID_KEY_EPOCHS.get(wk, 0) for wk in watch_keys}
+        start_trsrv_ep = (
+            _RUNTIME_TRSRV_KEY_EPOCHS.get(expected_trsrv_key, 0)
+            if expected_trsrv_key is not None and expected_trsrv_epoch is None
+            else expected_trsrv_epoch
+        )
     # For these roots the last trade date is in the month BEFORE delivery.
     # TWS interprets YYYYMM as delivery month, so truncating an expiry can return
     # the preceding delivery contract alongside the contract that last trades in that
@@ -6677,11 +8615,79 @@ def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
     identities: Dict[Tuple[int, str], dict] = {}
     for attempt_index, lookup_expiry in enumerate(lookup_expiries):
         payload = queue_request(url=f"{_downloader_base_url()}/ibkr/tws/secdef/contracts",
-                                querystring={"symbol": root, "exchange": exchange, "currency": "USD",
+                                querystring={"symbol": root, "exchange": exchange, "currency": norm_ccy,
                                              "expiry": lookup_expiry}, timeout=45.0, max_timeout_attempts=1)
-        if not isinstance(payload, dict) or not isinstance(payload.get("contracts"), list):
-            raise RuntimeError("partial_history: malformed TWS futures identity payload")
-        contracts = payload["contracts"]
+        if not isinstance(payload, dict):
+            err = RuntimeError("partial_history: malformed TWS futures identity payload")
+            err.provider_details = {"classification": "malformed_response", "error": str(err)}
+            raise err
+        # Merge parent-level error/policy signals with ALL child contract rows before raising
+        # so cross-level and multi-row ranking is strictly order- and nesting-independent.
+        merged_tws_err: Optional[Dict[str, Any]] = None
+        tws_err_env = _payload_has_error_envelope(payload)
+        if tws_err_env is not None:
+            err_status, err_cls, err_text = tws_err_env
+            p_details: Dict[str, Any] = {"classification": err_cls}
+            if err_status is not None:
+                p_details["status_code"] = err_status
+            if err_text:
+                p_details["error"] = err_text
+            merged_tws_err = _merge_error_details(merged_tws_err, p_details)
+        if details_deny_cache_write(payload):
+            merged_tws_err = _merge_error_details(
+                merged_tws_err,
+                {
+                    "classification": "upstream_error",
+                    "cache_write_policy": "deny",
+                    "cacheable": False,
+                    "error": "partial_history: non-cacheable TWS futures identity payload",
+                },
+            )
+        raw_contracts = payload.get("contracts")
+        if isinstance(raw_contracts, list):
+            if raw_contracts and details_forbid_positive_cache(payload):
+                merged_tws_err = _merge_error_details(
+                    merged_tws_err,
+                    {
+                        "classification": "upstream_error",
+                        "cache_write_policy": "deny",
+                        "cacheable": False,
+                        "error": "partial_history: non-cacheable TWS futures positive identity payload",
+                    },
+                )
+            for contract in raw_contracts:
+                if not isinstance(contract, dict):
+                    continue
+                row_err_env = _payload_has_error_envelope(contract)
+                if row_err_env is not None:
+                    r_status, r_cls, r_text = row_err_env
+                    r_details: Dict[str, Any] = {"classification": r_cls}
+                    if r_status is not None:
+                        r_details["status_code"] = r_status
+                    if r_text:
+                        r_details["error"] = r_text
+                    merged_tws_err = _merge_error_details(merged_tws_err, r_details)
+                elif details_forbid_positive_cache(contract):
+                    merged_tws_err = _merge_error_details(
+                        merged_tws_err,
+                        {
+                            "classification": "upstream_error",
+                            "cache_write_policy": "deny",
+                            "cacheable": False,
+                            "error": "partial_history: non-cacheable TWS futures contract row",
+                        },
+                    )
+        if merged_tws_err is not None:
+            err = RuntimeError(
+                f"Unexpected IBKR TWS futures error response: {merged_tws_err.get('error') or merged_tws_err.get('classification') or 'error'}"
+            )
+            err.provider_details = merged_tws_err
+            raise err
+        if not isinstance(raw_contracts, list):
+            err = RuntimeError("partial_history: malformed TWS futures identity payload")
+            err.provider_details = {"classification": "malformed_response", "error": str(err)}
+            raise err
+        contracts = raw_contracts
         month_fallback = is_prior_month_root and attempt_index > 0
         identities = {}
         for contract in contracts:
@@ -6690,8 +8696,10 @@ def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
             expiry = str(contract.get("expiry") or "")
             conid = _future_contract_conid(contract)
             expiry_date = _date_from_yyyymmdd(expiry)
+            raw_tws_ccy = contract.get("currency")
+            tws_ccy = raw_tws_ccy.strip().upper() if isinstance(raw_tws_ccy, str) else ""
             if (contract.get("symbol") != root or contract.get("exchange") != exchange
-                    or contract.get("secType") != "FUT" or contract.get("currency") != "USD"
+                    or contract.get("secType") != "FUT" or tws_ccy != norm_ccy
                     or len(expiry) != 8 or not expiry.isdigit()
                     or expiry_date is None or conid is None):
                 raise RuntimeError("partial_history: mismatched TWS futures contract identity")
@@ -6710,18 +8718,29 @@ def _lookup_conid_future_tws(*, asset: Asset, exchange: str,
             break
     if not identities:
         message = "partial_history: contract_identity_not_found; retry after 15 minutes or registry recovery"
-        key = IbkrConidKey("future", root.upper(), "", exchange, target).to_key()
-        _record_negative_conid(key=key, reason="tws_identity_retry_15m", message=message)
+        with _RUNTIME_CONID_PERSIST_LOCK:
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                still_current = (
+                    start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                    and all(_RUNTIME_CONID_KEY_EPOCHS.get(wk, 0) == ep for wk, ep in start_watch_eps.items())
+                    and (
+                        expected_trsrv_key is None
+                        or _RUNTIME_TRSRV_KEY_EPOCHS.get(expected_trsrv_key, 0) == start_trsrv_ep
+                    )
+                    and all(wk not in _RUNTIME_CONID_CACHE for wk in watch_keys)
+                )
+            if still_current:
+                _record_negative_conid(key=neg_key, reason="tws_identity_retry_15m", message=message)
         raise RuntimeError(message)
     if len(identities) != 1:
         raise RuntimeError("partial_history: ambiguous TWS futures contract identity")
     conid, expiry = next(iter(identities))
     setattr(asset, "_ibkr_resolved_expiration", _date_from_yyyymmdd(expiry))
     _remember_future_conid_mapping(mapping=mapping, keys_added=keys_added, symbol=symbol,
-                                   exchange=exchange, expiration=expiry, conid=conid)
+                                   exchange=exchange, expiration=expiry, conid=conid, currency=norm_ccy)
     if expiry != target:
-        _remember_future_conid_mapping(mapping=mapping, keys_added=keys_added, symbol=symbol,
-                                       exchange=exchange, expiration=target, conid=conid)
+        _remember_future_conid_mapping(mapping=mapping, keys_added=None, symbol=symbol,
+                                       exchange=exchange, expiration=target, conid=conid, currency=norm_ccy)
     return conid
 
 
@@ -6729,8 +8748,11 @@ def _lookup_conid_future(
     *,
     asset: Asset,
     exchange: Optional[str],
+    quote: Optional[Asset] = None,
     mapping: Optional[Dict[str, int]] = None,
     keys_added: Optional[set[str]] = None,
+    force_refresh: bool = False,
+    on_commit_events: Optional[list[threading.Event]] = None,
 ) -> int:
     base_url = _downloader_base_url()
     url = f"{base_url}/ibkr/trsrv/futures"
@@ -6743,6 +8765,12 @@ def _lookup_conid_future(
         except Exception:
             desired_exchange = (os.environ.get("IBKR_FUTURES_EXCHANGE") or IBKR_DEFAULT_FUTURES_EXCHANGE_FALLBACK).strip().upper()
 
+    desired_currency = (
+        str(getattr(quote, "symbol", "") or "").strip().upper()
+        if quote is not None
+        else ""
+    ) or "USD"
+
     symbol_upper = str(getattr(asset, "symbol", "") or "").strip().upper()
     ibkr_root = IBKR_FUTURES_ROOT_ALIASES.get(symbol_upper, str(asset.symbol))
     expiration = getattr(asset, "expiration", None)
@@ -6754,8 +8782,9 @@ def _lookup_conid_future(
     # the alias existed) do not block the corrected lookup.
     _load_negative_conid_cache()
     neg_symbol = ibkr_root.upper() if symbol_upper in IBKR_FUTURES_ROOT_ALIASES else symbol_upper
-    neg_root_key = IbkrConidKey("future", neg_symbol, "", desired_exchange, "").to_key()
-    neg_target_key = IbkrConidKey("future", neg_symbol, "", desired_exchange, target).to_key() if target else ""
+    neg_quote = "" if desired_currency == "USD" else desired_currency
+    neg_root_key = IbkrConidKey("future", neg_symbol, neg_quote, desired_exchange, "").to_key()
+    neg_target_key = IbkrConidKey("future", neg_symbol, neg_quote, desired_exchange, target).to_key() if target else ""
     neg_root_hit = _NEGATIVE_CONID_CACHE.get(neg_root_key)
     if isinstance(neg_root_hit, dict) and not expired:
         cached_msg = str(neg_root_hit.get("message") or "").strip() or (
@@ -6781,38 +8810,327 @@ def _lookup_conid_future(
             logger.error("IBKR negative conid cache hit: %s", cached_msg)
             raise IbkrFuturesConidLookupError(cached_msg)
 
-    query = {"symbols": ibkr_root, "exchange": desired_exchange, "secType": "FUT"}
-    payload = queue_request(url=url, querystring=query, headers=None, timeout=None)
-    # Response shape: { "<symbol>": [ {conid, expirationDate, ...}, ... ] }
-    if not isinstance(payload, dict):
-        # Some gateways require secType=CONTFUT to list contracts.
-        payload = queue_request(
-            url=url,
-            querystring={"symbols": ibkr_root, "exchange": desired_exchange, "secType": "CONTFUT"},
-            headers=None,
-            timeout=None,
+    def _parse_trsrv_error_payload(raw_payload: Dict[str, Any]) -> Optional[RuntimeError]:
+        has_root = (ibkr_root in raw_payload) or (ibkr_root.upper() in raw_payload)
+        root_val = (
+            raw_payload[ibkr_root]
+            if ibkr_root in raw_payload
+            else (raw_payload[ibkr_root.upper()] if ibkr_root.upper() in raw_payload else None)
         )
-    if not isinstance(payload, dict):
-        raise RuntimeError(f"Unexpected IBKR trsrv/futures response: {payload}")
-    contracts = payload.get(ibkr_root) or payload.get(ibkr_root.upper()) or []
+        err_env = _payload_has_error_envelope(raw_payload)
+        if err_env is not None or not has_root:
+            details: Dict[str, Any] = {}
+            for k, v in raw_payload.items():
+                if k in {"provider", "backend"} and isinstance(v, str):
+                    details[k] = v[:500]
+                elif k == "error":
+                    preview = _safe_error_text(v)
+                    if preview:
+                        details["error"] = preview
+                elif k == "status_code" and parse_error_http_code(v) is not None:
+                    details["status_code"] = parse_error_http_code(v)
+                elif k == "classification" and _safe_lower_str(v) in RESPONSE_ERROR_CLASSIFICATIONS:
+                    details["classification"] = _safe_lower_str(v)
+            if err_env is not None:
+                err_status, err_cls, err_text = err_env
+                if err_status is not None:
+                    details["status_code"] = err_status
+                details["classification"] = err_cls
+                if err_text and "error" not in details:
+                    details["error"] = err_text
+            else:
+                details.setdefault("classification", "malformed_response")
+                details.setdefault("error", f"Missing root key {ibkr_root} in trsrv/futures response")
+            # Merge any stronger child-row error signals alongside parent error so a lower-priority
+            # parent code (e.g. 401) never masks a stronger child row error (e.g. 429).
+            if isinstance(root_val, list):
+                for item in root_val:
+                    if not isinstance(item, dict):
+                        continue
+                    row_env = _payload_has_error_envelope(item)
+                    if row_env is not None:
+                        rs, rcls, rtext = row_env
+                        cand: Dict[str, Any] = {"classification": rcls}
+                        if rs is not None:
+                            cand["status_code"] = rs
+                        if rtext:
+                            cand["error"] = rtext
+                        details = _merge_error_details(details, cand)
+                    elif details_forbid_positive_cache(item):
+                        details = _merge_error_details(
+                            details,
+                            {
+                                "classification": "upstream_error",
+                                "cache_write_policy": "deny",
+                                "cacheable": False,
+                            },
+                        )
+            err_summary = _safe_error_text(details.get("error")) or _safe_error_text(details.get("classification")) or "error"
+            err = RuntimeError(f"Unexpected IBKR trsrv/futures error response: {err_summary}")
+            err.provider_details = details
+            return err
+        if details_deny_cache_write(raw_payload):
+            err = RuntimeError("partial_history: non-cacheable IBKR trsrv/futures payload")
+            err.provider_details = {
+                "classification": "upstream_error",
+                "cache_write_policy": "deny",
+                "cacheable": False,
+                "error": str(err),
+            }
+            return err
+        if has_root:
+            root_val = raw_payload[ibkr_root] if ibkr_root in raw_payload else raw_payload[ibkr_root.upper()]
+            if not isinstance(root_val, list):
+                root_preview = _safe_error_text(root_val) or type(root_val).__name__
+                err = RuntimeError(f"Malformed IBKR trsrv/futures response for {symbol_upper}: {root_preview}")
+                details = {"classification": "malformed_response", "error": root_preview}
+                if isinstance(root_val, dict):
+                    nested_env = _payload_has_error_envelope(root_val)
+                    if nested_env is not None:
+                        ns, ncls, ntext = nested_env
+                        if ns is not None:
+                            details["status_code"] = ns
+                        details["classification"] = ncls
+                        if ntext:
+                            details["error"] = ntext
+                err.provider_details = details
+                return err
+            if len(root_val) > 0 and details_forbid_positive_cache(raw_payload):
+                err = RuntimeError("partial_history: non-cacheable IBKR trsrv/futures positive payload")
+                err.provider_details = {
+                    "classification": "upstream_error",
+                    "cache_write_policy": "deny",
+                    "cacheable": False,
+                    "error": str(err),
+                }
+                return err
+            if len(root_val) == 0 and (raw_payload.get("message") or raw_payload.get("detail")):
+                msg_preview = (
+                    _safe_error_text(raw_payload.get("message"))
+                    or _safe_error_text(raw_payload.get("detail"))
+                    or "unexpected_error_response"
+                )
+                err = RuntimeError(f"Unexpected IBKR trsrv/futures error response: {msg_preview}")
+                err.provider_details = {
+                    "classification": "upstream_error",
+                    "error": msg_preview,
+                }
+                return err
+        return None
+
+    allowed_symbols = {ibkr_root.upper(), symbol_upper}
+    trsrv_cache_key = (base_url, ibkr_root.upper(), desired_exchange, desired_currency)
+    trsrv_from_cache = False
+    cur_tid = threading.get_ident()
+    while True:
+        pending_commit_event: Optional[threading.Event] = None
+        with _RUNTIME_TRSRV_FUTURES_LOCK:
+            if force_refresh:
+                _RUNTIME_TRSRV_KEY_EPOCHS[trsrv_cache_key] = _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) + 1
+                evicted = _RUNTIME_TRSRV_FUTURES_CACHE.pop(trsrv_cache_key, None)
+                if evicted is not None and len(evicted) >= 3 and evicted[2] is not None:
+                    evicted[2].set()
+            start_gen = _RUNTIME_TRSRV_FUTURES_GENERATION
+            start_trsrv_epoch = _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0)
+            req_fn = queue_request
+            cached_trsrv = None if force_refresh else _RUNTIME_TRSRV_FUTURES_CACHE.get(trsrv_cache_key)
+            if (
+                cached_trsrv is not None
+                and cached_trsrv[0] is req_fn
+                and isinstance(cached_trsrv[1], dict)
+            ):
+                if (
+                    len(cached_trsrv) >= 4
+                    and cached_trsrv[2] is not None
+                    and not cached_trsrv[2].is_set()
+                    and cached_trsrv[3] != cur_tid
+                ):
+                    pending_commit_event = cached_trsrv[2]
+                else:
+                    payload = copy.deepcopy(cached_trsrv[1])
+                    trsrv_from_cache = True
+                    break
+            if pending_commit_event is None:
+                inflight_entry = None if force_refresh else _RUNTIME_TRSRV_FUTURES_INFLIGHT.get(trsrv_cache_key)
+                if (
+                    inflight_entry is not None
+                    and inflight_entry[0] == start_gen
+                    and inflight_entry[1] is req_fn
+                ):
+                    wait_event = inflight_entry[2]
+                    is_leader = False
+                else:
+                    wait_event = threading.Event()
+                    if not force_refresh:
+                        _RUNTIME_TRSRV_FUTURES_INFLIGHT[trsrv_cache_key] = (start_gen, req_fn, wait_event)
+                    is_leader = True
+        if pending_commit_event is not None:
+            pending_commit_event.wait(timeout=10.0)
+            continue
+        if not is_leader:
+            wait_event.wait()
+            continue
+        try:
+            query = {"symbols": ibkr_root, "exchange": desired_exchange, "secType": "FUT"}
+            payload = req_fn(url=url, querystring=query, headers=None, timeout=None)
+            # Response shape: { "<symbol>": [ {conid, expirationDate, ...}, ... ] }
+            if not isinstance(payload, dict):
+                # Some gateways require secType=CONTFUT to list contracts.
+                payload = req_fn(
+                    url=url,
+                    querystring={"symbols": ibkr_root, "exchange": desired_exchange, "secType": "CONTFUT"},
+                    headers=None,
+                    timeout=None,
+                )
+            if not isinstance(payload, dict):
+                raise RuntimeError(f"Unexpected IBKR trsrv/futures response: {_safe_error_text(payload) or type(payload).__name__}")
+            payload_err = _parse_trsrv_error_payload(payload)
+            if payload_err is not None:
+                raise payload_err
+            contracts_cand = payload[ibkr_root] if ibkr_root in payload else payload.get(ibkr_root.upper())
+            if (
+                isinstance(contracts_cand, list)
+                and contracts_cand
+                and all(
+                    _is_valid_trsrv_futures_contract(
+                        c,
+                        allowed_symbols,
+                        expected_exchange=desired_exchange,
+                        expected_currency=desired_currency,
+                    )
+                    and not (isinstance(c, dict) and details_forbid_positive_cache(c))
+                    for c in contracts_cand
+                )
+                and not _trsrv_contracts_have_conflicting_dates(contracts_cand)
+            ):
+                payload_copy = copy.deepcopy(payload)
+                with _RUNTIME_TRSRV_FUTURES_LOCK:
+                    if (
+                        start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                        and _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) == start_trsrv_epoch
+                        and req_fn is queue_request
+                    ):
+                        if (
+                            trsrv_cache_key not in _RUNTIME_TRSRV_FUTURES_CACHE
+                            and len(_RUNTIME_TRSRV_FUTURES_CACHE) >= IBKR_RUNTIME_TRSRV_FUTURES_CACHE_MAX
+                        ):
+                            old_entry = _RUNTIME_TRSRV_FUTURES_CACHE.pop(next(iter(_RUNTIME_TRSRV_FUTURES_CACHE)), None)
+                            if old_entry is not None and len(old_entry) >= 3 and old_entry[2] is not None:
+                                old_entry[2].set()
+                        entry_commit_ev: Optional[threading.Event] = None
+                        entry_owner_tid: Optional[int] = None
+                        if on_commit_events is not None:
+                            entry_commit_ev = threading.Event()
+                            entry_owner_tid = cur_tid
+                            on_commit_events.append(entry_commit_ev)
+                        _RUNTIME_TRSRV_FUTURES_CACHE[trsrv_cache_key] = (
+                            req_fn,
+                            payload_copy,
+                            entry_commit_ev,
+                            entry_owner_tid,
+                        )
+            break
+        finally:
+            if not force_refresh:
+                with _RUNTIME_TRSRV_FUTURES_LOCK:
+                    cur_inflight = _RUNTIME_TRSRV_FUTURES_INFLIGHT.get(trsrv_cache_key)
+                    if cur_inflight is not None and cur_inflight[2] is wait_event:
+                        _RUNTIME_TRSRV_FUTURES_INFLIGHT.pop(trsrv_cache_key, None)
+                    wait_event.set()
+    payload_err = _parse_trsrv_error_payload(payload)
+    if payload_err is not None:
+        raise payload_err
+    contracts = payload[ibkr_root] if ibkr_root in payload else payload.get(ibkr_root.upper())
     if not isinstance(contracts, list) or not contracts:
         if expired:
-            discovered = _lookup_conid_future_tws(asset=asset, exchange=desired_exchange,
-                                                  mapping=mapping, keys_added=keys_added)
+            discovered = _lookup_conid_future_tws(
+                asset=asset,
+                exchange=desired_exchange,
+                mapping=mapping,
+                keys_added=keys_added,
+                currency=desired_currency,
+                expected_generation=start_gen,
+                expected_trsrv_key=trsrv_cache_key,
+                expected_trsrv_epoch=start_trsrv_epoch,
+            )
             if discovered is not None:
-                _clear_negative_conid(key=neg_target_key)
-                _clear_negative_conid(key=neg_root_key)
+                with _RUNTIME_CONID_PERSIST_LOCK:
+                    with _RUNTIME_TRSRV_FUTURES_LOCK:
+                        still_current = (
+                            start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                            and _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) == start_trsrv_epoch
+                        )
+                    if still_current:
+                        _clear_negative_conid(key=neg_target_key)
+                        _clear_negative_conid(key=neg_root_key)
                 return discovered
         msg = f"No futures contracts returned for {symbol_upper} on {desired_exchange}"
-        _record_negative_conid(key=neg_root_key, reason="no_contracts", message=msg)
+        with _RUNTIME_CONID_PERSIST_LOCK:
+            with _RUNTIME_TRSRV_FUTURES_LOCK:
+                still_current = (
+                    start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                    and _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) == start_trsrv_epoch
+                )
+            if still_current:
+                _record_negative_conid(key=neg_root_key, reason="no_contracts", message=msg)
         raise IbkrFuturesConidLookupError(msg)
 
-    # Bulk-refresh: update conids.json with *all* returned contract months for this root+exchange.
-    # This keeps the registry current via REST so we rarely/never need a new TWS backfill.
-    if mapping is not None:
-        for contract in contracts:
-            if not isinstance(contract, dict):
+    valid_contracts = [
+        c
+        for c in contracts
+        if _is_valid_trsrv_futures_contract(
+            c,
+            allowed_symbols,
+            expected_exchange=desired_exchange,
+            expected_currency=desired_currency,
+        )
+    ]
+    has_row_error = any(
+        isinstance(item, dict)
+        and (_payload_has_error_envelope(item) is not None or details_forbid_positive_cache(item))
+        for item in contracts
+    )
+    payload_has_invalid = (
+        len(valid_contracts) != len(contracts)
+        or _trsrv_contracts_have_conflicting_dates(valid_contracts)
+        or has_row_error
+    )
+    if not valid_contracts or _trsrv_contracts_have_conflicting_dates(valid_contracts) or has_row_error:
+        merged_row_details: Optional[Dict[str, Any]] = None
+        for item in contracts:
+            if not isinstance(item, dict):
                 continue
+            row_env = _payload_has_error_envelope(item)
+            if row_env is not None:
+                rs, rcls, rtext = row_env
+                cand: Dict[str, Any] = {"classification": rcls}
+                if rs is not None:
+                    cand["status_code"] = rs
+                if rtext:
+                    cand["error"] = rtext
+                merged_row_details = _merge_error_details(merged_row_details, cand)
+            elif details_forbid_positive_cache(item):
+                merged_row_details = _merge_error_details(
+                    merged_row_details,
+                    {
+                        "classification": "upstream_error",
+                        "cache_write_policy": "deny",
+                        "cacheable": False,
+                    },
+                )
+        err_details: Dict[str, Any] = merged_row_details or {"classification": "malformed_response"}
+        err = RuntimeError(
+            f"IBKR trsrv/futures returned no valid contracts for {symbol_upper} on {desired_exchange}"
+        )
+        err_details.setdefault("error", str(err))
+        err.provider_details = err_details
+        raise err
+
+    # Bulk-refresh: update conids.json with *all* valid freshly-fetched contract months for this
+    # root+exchange. Cached trsrv payloads may seed absent keys in the caller's mapping but must
+    # never overwrite later verified identities or publish into keys_added.
+    if mapping is not None:
+        for contract in valid_contracts:
             conid_int = _future_contract_conid(contract)
             if conid_int is None:
                 continue
@@ -6825,12 +9143,16 @@ def _lookup_conid_future(
                     exchange=desired_exchange,
                     expiration=exp_str,
                     conid=conid_int,
+                    currency=desired_currency,
+                    force_record=not trsrv_from_cache,
+                    from_cache=trsrv_from_cache,
                 )
 
     if expiration is not None:
         selected, actual_expiration, used_same_month, same_month_dates = _select_future_contract_for_target(
-            contracts=contracts,
+            contracts=valid_contracts,
             target=target,
+            expected_symbols=allowed_symbols,
         )
         if selected is not None:
             conid_int = _future_contract_conid(selected)
@@ -6846,15 +9168,21 @@ def _lookup_conid_future(
                         exchange=desired_exchange,
                         expiration=actual_expiration,
                         conid=conid_int,
+                        currency=desired_currency,
+                        force_record=not trsrv_from_cache,
+                        from_cache=trsrv_from_cache,
                     )
                 if used_same_month and actual_expiration:
                     _remember_future_conid_mapping(
                         mapping=mapping,
-                        keys_added=keys_added,
+                        keys_added=None,
                         symbol=symbol_upper,
                         exchange=desired_exchange,
                         expiration=target,
                         conid=conid_int,
+                        currency=desired_currency,
+                        force_record=False,
+                        from_cache=trsrv_from_cache,
                     )
                     logger.warning(
                         "IBKR did not list %s %s on %s exactly; using unambiguous same-month contract %s (conid=%s).",
@@ -6877,11 +9205,26 @@ def _lookup_conid_future(
                     _clear_negative_conid(key=neg_target_key)
                 return int(conid_int)
         if expired:
-            discovered = _lookup_conid_future_tws(asset=asset, exchange=desired_exchange,
-                                                  mapping=mapping, keys_added=keys_added)
+            discovered = _lookup_conid_future_tws(
+                asset=asset,
+                exchange=desired_exchange,
+                mapping=mapping,
+                keys_added=keys_added,
+                currency=desired_currency,
+                expected_generation=start_gen,
+                expected_trsrv_key=trsrv_cache_key,
+                expected_trsrv_epoch=start_trsrv_epoch,
+            )
             if discovered is not None:
-                _clear_negative_conid(key=neg_target_key)
-                _clear_negative_conid(key=neg_root_key)
+                with _RUNTIME_CONID_PERSIST_LOCK:
+                    with _RUNTIME_TRSRV_FUTURES_LOCK:
+                        still_current = (
+                            start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                            and _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) == start_trsrv_epoch
+                        )
+                    if still_current:
+                        _clear_negative_conid(key=neg_target_key)
+                        _clear_negative_conid(key=neg_root_key)
                 return discovered
         msg = (
             f"IBKR did not return a conid for {symbol_upper} expiring {target} on {desired_exchange}. "
@@ -6895,8 +9238,15 @@ def _lookup_conid_future(
                 " IBKR returned same-month contract dates "
                 f"{', '.join(same_month_dates)}, but they were not an unambiguous single contract."
             )
-        if neg_target_key:
-            _record_negative_conid(key=neg_target_key, reason="no_conid", message=msg)
+        if neg_target_key and not payload_has_invalid:
+            with _RUNTIME_CONID_PERSIST_LOCK:
+                with _RUNTIME_TRSRV_FUTURES_LOCK:
+                    still_current = (
+                        start_gen == _RUNTIME_TRSRV_FUTURES_GENERATION
+                        and _RUNTIME_TRSRV_KEY_EPOCHS.get(trsrv_cache_key, 0) == start_trsrv_epoch
+                    )
+                if still_current:
+                    _record_negative_conid(key=neg_target_key, reason="no_conid", message=msg)
         raise IbkrFuturesConidLookupError(msg)
 
     # Default: earliest valid expiration (front month) – used for smoke tests like MES.
@@ -6907,7 +9257,7 @@ def _lookup_conid_future(
         except Exception:
             return 99999999
 
-    chosen = min(contracts, key=_exp_key)
+    chosen = min(valid_contracts, key=_exp_key)
     return int(chosen["conid"])
 
 
@@ -6975,6 +9325,12 @@ def _cache_file_for(
     # Quote-only and index caches carry no traded volume and remain reusable.
     if asset_folder != "index" and source_component in {"TRADES", "TRADES_DERIVED_DAILY"}:
         suffix += "_VOL_V1"
+    # Pre-v4.6.154 releases could resolve non-USD futures requests onto USD contracts and write
+    # USD bars into the non-USD futures cache filename. Version non-USD futures caches so upgrades
+    # rebuild non-USD history cleanly across local files, remote hydration, and legacy aliases
+    # while leaving existing USD futures caches intact and reusable.
+    if asset_folder == "future" and quote_symbol != "USD":
+        suffix += "_CCY_V2"
     if asset_folder == "stock" and equity_basis:
         if not re.fullmatch(r"SPLIT_V1_[a-f0-9]{64}", equity_basis):
             raise ValueError("Invalid equity split basis identity")
@@ -7399,6 +9755,8 @@ def _legacy_cache_file(cache_file: Path, timestep: str) -> Optional[Path]:
     "60 minutes" used to be cached under ``60minute`` and "1 hour" under
     ``hour``. Both now share the hour name; older files keep their old name.
     """
+    if "_CCY_V2" in cache_file.name:
+        return None
     try:
         bar, _, component = _timestep_to_ibkr_bar(timestep)
     except Exception:
@@ -7541,7 +9899,9 @@ def _attach_futures_contract_attrs(df: Optional[pd.DataFrame], mult: Any, tick: 
         df.attrs["ibkr_contract_min_tick"] = tick
 
 
-def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[str]) -> tuple[Any, Any]:
+def _maybe_apply_future_contract_metadata(
+    *, asset: Asset, exchange: Optional[str], quote: Optional[Asset] = None
+) -> tuple[Any, Any]:
     """Best-effort: populate futures multiplier + min_tick for accurate PnL and tick rounding.
 
     Returns ``(resolved_multiplier, resolved_min_tick)`` from authoritative contract info
@@ -7552,7 +9912,7 @@ def _maybe_apply_future_contract_metadata(*, asset: Asset, exchange: Optional[st
         return None, None
 
     try:
-        conid = _resolve_conid(asset=asset, quote=None, exchange=exchange)
+        conid = _resolve_conid(asset=asset, quote=quote, exchange=exchange)
     except Exception:
         return None, None
 

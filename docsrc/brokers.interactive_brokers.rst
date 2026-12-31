@@ -9,7 +9,7 @@ Interactive Brokers is a brokerage firm that operates in most countries around t
 .. admonition:: Connect AI or Claude to Interactive Brokers (BotSpot Guides)
    :class: tip
 
-   Want to connect Interactive Brokers to Claude, ChatGPT, or hosted AI trading workflows? Follow the matching step-by-step BotSpot guides:
+   BotSpot does not host Interactive Brokers connections on its cloud servers: connecting IBKR requires running a locally maintained Client Portal Gateway or TWS instance alongside LumiBot, while BotSpot's hosted cloud path uses another supported broker. Follow these guides for the exact local IBKR setup and hosted alternatives:
 
    * `Connect AI to Interactive Brokers Guide <https://botspot.trade/guides/connect-ai-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr&utm_campaign=lumibot&utm_content=ibkr_ai_guide>`_
    * `Connect Claude to Interactive Brokers Guide <https://botspot.trade/guides/connect-claude-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr&utm_campaign=lumibot&utm_content=ibkr_claude_guide>`_

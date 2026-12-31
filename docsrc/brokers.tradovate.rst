@@ -11,7 +11,7 @@ Tradovate
 .. admonition:: Connect AI to Tradovate (BotSpot Guides)
    :class: tip
 
-   Want to connect Tradovate futures accounts to Claude, ChatGPT, or hosted 24/7 LumiBot strategies with built-in futures market data and risk controls? Follow the matching BotSpot guides:
+   Want to connect Tradovate futures accounts to Claude, ChatGPT, or hosted 24/7 LumiBot strategies with managed execution and risk controls? Follow the matching BotSpot guides:
 
    * `Connect AI to Tradovate Guide <https://botspot.trade/guides/connect-ai-to-tradovate?utm_source=documentation&utm_medium=tradovate&utm_campaign=lumibot&utm_content=tradovate_ai_guide>`_
    * `Tradovate on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/tradovate?utm_source=documentation&utm_medium=tradovate&utm_campaign=lumibot&utm_content=tradovate_broker_page>`_

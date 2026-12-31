@@ -136,7 +136,7 @@ Yes. Tracking public SEC insider transaction filings is completely legal because
 Does this insider trading backtest avoid look-ahead bias?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Yes. During backtesting, LumiBot clamps SEC filing reads to the simulated strategy date (``self.get_datetime()``), so the research agent only sees reports that were already publicly filed on or before that day.
+LumiBot adds an important safeguard on SEC filing reads by clamping them to the simulated strategy date (``self.get_datetime()``), so the tool only returns reports filed on or before that day. However, this is a filing-read safeguard rather than a full guarantee against look-ahead bias, because the underlying AI model's pretrained knowledge is not restricted by the simulated date and can still leak future information into decisions.
 
 Why does the bot skip stock awards, gifts, and option exercises?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

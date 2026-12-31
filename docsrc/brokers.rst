@@ -55,17 +55,17 @@ An optional :doc:`MetaMask Agent Wallet beta <brokers.metamask>` adds dedicated 
 .. admonition:: Connect AI Assistants to Your Broker (BotSpot Setup Guides)
    :class: tip
 
-   Connecting Claude, ChatGPT, Codex, or hosted 24/7 LumiBot strategies to your brokerage account? Open the matching step-by-step BotSpot broker guide:
+   Connecting Claude, ChatGPT, Codex, or LumiBot strategies to your brokerage account? Open the matching step-by-step BotSpot broker guide (Interactive Brokers and Polymarket run self-hosted locally; the other brokers below support hosted BotSpot cloud connections):
    `Alpaca <https://botspot.trade/guides/connect-ai-to-alpaca?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_alpaca>`_,
    `Charles Schwab <https://botspot.trade/guides/connect-ai-to-charles-schwab?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_schwab>`_,
-   `Interactive Brokers <https://botspot.trade/guides/connect-ai-to-interactive-brokers?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_ibkr>`_,
+   `Interactive Brokers (self-hosted) <https://botspot.trade/guides/connect-ai-to-interactive-brokers?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_ibkr>`_,
    `tastytrade <https://botspot.trade/guides/connect-ai-to-tastytrade?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_tastytrade>`_,
    `Tradier <https://botspot.trade/guides/connect-ai-to-tradier?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_tradier>`_,
    `Tradovate <https://botspot.trade/guides/connect-ai-to-tradovate?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_tradovate>`_,
    `TopstepX <https://botspot.trade/guides/connect-ai-to-topstepx?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_topstepx>`_,
    `Webull <https://botspot.trade/guides/connect-ai-to-webull?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_webull>`_,
    `Kalshi <https://botspot.trade/guides/connect-ai-to-kalshi?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_kalshi>`_,
-   `Polymarket <https://botspot.trade/guides/connect-ai-to-polymarket?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_polymarket>`_,
+   `Polymarket (self-hosted) <https://botspot.trade/guides/connect-ai-to-polymarket?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_polymarket>`_,
    `Public.com <https://botspot.trade/guides/connect-ai-to-public?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_public>`_,
    `Coinbase & Kraken <https://botspot.trade/guides/connect-ai-to-coinbase-and-kraken?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_coinbase_kraken>`_,
    `Binance & Bybit <https://botspot.trade/guides/connect-ai-to-binance-and-bybit?utm_source=documentation&utm_medium=brokers_hub&utm_campaign=lumibot&utm_content=hub_binance_bybit>`_,

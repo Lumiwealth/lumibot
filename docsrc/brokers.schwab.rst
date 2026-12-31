@@ -103,8 +103,8 @@ First-time login
 
 Schwab uses OAuth 2.0 for authentication. By default, LumiBot reads and writes ``schwab_token.json`` in your current working directory (or at ``SCHWAB_TOKEN_PATH`` if set).
 
-* **Desktop / local laptop:** Run ``schwab.auth.client_from_manual_flow`` (or a local HTTPS callback listener matching ``SCHWAB_BACKEND_CALLBACK_URL``), open the Schwab authorization URL in your browser, sign in, click **Allow**, and paste the final redirected URL back into the prompt. That writes ``schwab_token.json`` directly so your bot can start and refresh tokens automatically.
-* **Headless / cloud (Render, Replit, Docker):** Generate ``schwab_token.json`` locally first via the manual flow above (or supply a one-time base64url bootstrap payload in ``SCHWAB_TOKEN`` for the first boot, then remove ``SCHWAB_TOKEN`` once ``schwab_token.json`` is written so an old payload never overwrites refreshed tokens).
+* **Desktop / local laptop:** Run ``schwab.auth.client_from_manual_flow(api_key=..., app_secret=..., callback_url=..., token_path="schwab_token.json")`` (using the ``schwab-py`` helper with your app key, app secret, registered ``SCHWAB_BACKEND_CALLBACK_URL``, and target token path), open the printed Schwab authorization URL in your browser, sign in, click **Allow**, and paste the final redirected URL back into the prompt. That writes ``schwab_token.json`` directly so your bot can start and refresh tokens automatically.
+* **Headless / cloud (Render, Replit, Docker):** Generate ``schwab_token.json`` locally first via the manual flow above, then upload or mount that file onto your cloud host at ``./schwab_token.json`` (or set ``SCHWAB_TOKEN_PATH`` to its mounted path). Alternatively, supply a one-time base64url bootstrap payload in ``SCHWAB_TOKEN`` for the first boot, then remove ``SCHWAB_TOKEN`` once ``schwab_token.json`` is written so an old payload never overwrites refreshed tokens.
 * Optional callback route override: ``SCHWAB_REDIRECT_URI=https://YOUR_DOMAIN/schwab-login``.
 * Keep ``schwab_token.json`` private (mode ``600``) and never commit it to Git.
 

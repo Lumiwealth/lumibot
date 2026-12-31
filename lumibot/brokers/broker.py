@@ -1489,67 +1489,298 @@ class Broker(ABC):
         # A package price is a signed net debit/credit, not a leg execution.
         return price.is_finite() and (price > 0 or order.order_class == Order.OrderClass.MULTILEG)
 
-    def _reconcile_cumulative_execution(self, order, cumulative_quantity, average_price, *, terminal=False, raw=None):
+    def _get_broker_lock(self) -> RLock:
+        """Return the broker tracker RLock, initializing lazily for partial Broker.__new__ stubs."""
+        return self.__dict__.setdefault("_lock", RLock())
+
+    def _get_order_reconcile_lock(self, order) -> RLock:
+        """Return a per-order RLock stored directly on ``order`` so concurrent observations serialize cleanly.
+
+        Storing the lock on the order instance rather than a WeakKeyDictionary preserves lock identity
+        across mutable ``order.identifier`` updates (which change ``Order.__hash__``).
+        """
+        lock = getattr(order, "_reconcile_lock", None)
+        if lock is not None:
+            return lock
+        with self._get_broker_lock():
+            lock = getattr(order, "_reconcile_lock", None)
+            if lock is None:
+                lock = RLock()
+                order._reconcile_lock = lock
+            return lock
+
+    @staticmethod
+    def _processed_fill_quantity(order) -> Decimal:
+        """Authoritative cumulative fill quantity already reconciled for ``order``.
+
+        Uses the exact Decimal broker receipt when no external transactions were appended
+        since the last broker reconciliation so IEEE-754 float rounding on high-precision
+        crypto partial fills cannot drift above or below the exchange's cumulative total.
+        """
+        synced = getattr(order, "_broker_synced_filled_quantity", None)
+        if synced is not None and len(order.transactions) == getattr(order, "_broker_synced_tx_count", -1):
+            return synced
+        tx_sum = sum((Decimal(str(t.quantity)) for t in order.transactions), Decimal(0))
+        return max(tx_sum, synced if synced is not None else Decimal(0))
+
+    def _reconcile_cumulative_execution(
+        self,
+        order,
+        cumulative_quantity,
+        average_price,
+        *,
+        terminal=False,
+        raw=None,
+        _include_default_multiplier=True,
+    ):
         """Process only unrecorded quantity from a confirmed cumulative fill.
 
         Account synchronization and submit responses can copy a terminal status
         before the fill lifecycle runs. Transactions are the processed receipt;
         a matching status string alone is not proof of callback delivery.
         """
-        with self._lock:
+        with self._get_order_reconcile_lock(order):
+            with self._get_broker_lock():
+                try:
+                    total_quantity = Decimal(str(cumulative_quantity))
+                    price = Decimal(str(average_price))
+                    prior_quantity = self._processed_fill_quantity(order)
+                    prior_value = sum(
+                        (Decimal(str(transaction.quantity)) * Decimal(str(transaction.price))
+                         for transaction in order.transactions), Decimal(0)
+                    )
+                    remaining_quantity = total_quantity - prior_quantity
+                    if not terminal and total_quantity.is_finite() and 0 <= total_quantity <= prior_quantity:
+                        order.filled_quantity = prior_quantity
+                        return True
+                    if (terminal and total_quantity.is_finite()
+                            and 0 < total_quantity <= Decimal(str(order.quantity))
+                            and total_quantity == prior_quantity
+                            and (price.is_finite() and self._valid_fill_price(order, price))):
+                        if order.is_filled() and order._filled_event.is_set():
+                            order.filled_quantity = prior_quantity
+                            return True
+                        finalize_without_delta = True
+                    else:
+                        finalize_without_delta = False
+                    if not finalize_without_delta:
+                        remaining_price = (total_quantity * price - prior_value) / remaining_quantity
+                        valid_fill = (
+                            total_quantity.is_finite() and price.is_finite()
+                            and (0 < total_quantity <= Decimal(str(order.quantity)) if terminal
+                                 else 0 < total_quantity < Decimal(str(order.quantity)))
+                            and self._valid_fill_price(order, price) and remaining_quantity > 0
+                            and prior_quantity.is_finite() and prior_quantity >= 0
+                            and self._valid_fill_price(order, remaining_price)
+                        )
+                    else:
+                        valid_fill = True
+                except Exception:
+                    return False
+                if not valid_fill:
+                    return False
+                if getattr(order, "_confirmed_fill_pending", False):
+                    return True
+                order._confirmed_fill_pending = True
+                if raw is not None:
+                    order.update_raw(raw)
+                order.avg_fill_price = float(price)
+            # Never call a strategy subscriber while holding the broker tracker
+            # lock: the strategy executor can hold its own lock while querying it.
             try:
-                total_quantity = Decimal(str(cumulative_quantity))
-                price = Decimal(str(average_price))
-                prior_quantity = sum(
-                    (Decimal(str(transaction.quantity)) for transaction in order.transactions), Decimal(0)
-                )
-                prior_quantity = max(prior_quantity, getattr(order, "_broker_synced_filled_quantity", Decimal(0)))
-                prior_value = sum(
-                    (Decimal(str(transaction.quantity)) * Decimal(str(transaction.price))
-                     for transaction in order.transactions), Decimal(0)
-                )
-                remaining_quantity = total_quantity - prior_quantity
-                if not terminal and total_quantity.is_finite() and 0 <= total_quantity <= prior_quantity:
-                    order.filled_quantity = prior_quantity
-                    return True
-                if (order.is_filled() and total_quantity.is_finite() and price.is_finite()
-                        and total_quantity == Decimal(str(order.quantity)) == prior_quantity
-                        and self._valid_fill_price(order, price)):
-                    order.filled_quantity = prior_quantity
-                    return True
-                remaining_price = (total_quantity * price - prior_value) / remaining_quantity
-                valid_fill = (
-                    total_quantity.is_finite() and price.is_finite()
-                    and (total_quantity == Decimal(str(order.quantity)) if terminal
-                         else 0 < total_quantity < Decimal(str(order.quantity)))
-                    and self._valid_fill_price(order, price) and remaining_quantity > 0
-                    and prior_quantity.is_finite() and prior_quantity >= 0
-                    and self._valid_fill_price(order, remaining_price)
-                )
-            except Exception:
-                return False
-            if not valid_fill:
-                return False
-            if getattr(order, "_confirmed_fill_pending", False):
+                if finalize_without_delta:
+                    self._finalize_already_filled_order(
+                        order,
+                        total_quantity,
+                        average_price=float(price),
+                        raw=raw,
+                        _allow_pending=True,
+                        _hold_order_lock=False,
+                    )
+                else:
+                    trade_kwargs = {
+                        "price": float(remaining_price),
+                        "filled_quantity": float(remaining_quantity),
+                    }
+                    multiplier = getattr(getattr(order, "asset", None), "multiplier", 1)
+                    if _include_default_multiplier or multiplier not in (None, 1):
+                        trade_kwargs["multiplier"] = multiplier
+                    self._process_trade_event(
+                        order, self.FILLED_ORDER if terminal else self.PARTIALLY_FILLED_ORDER, **trade_kwargs,
+                    )
+                    with self._get_broker_lock():
+                        order.filled_quantity = total_quantity
+                        order._broker_synced_filled_quantity = total_quantity
+                        order._broker_synced_tx_count = len(order.transactions)
                 return True
-            order._confirmed_fill_pending = True
+            finally:
+                with self._get_broker_lock():
+                    order._confirmed_fill_pending = False
+
+    def _finalize_already_filled_order(
+        self, order, total_quantity, *, average_price=None, raw=None, _allow_pending=False, _hold_order_lock=True
+    ):
+        """Transition an order whose executions were already recorded into terminal FILLED state.
+
+        Brokers (such as quote-sized crypto market buys closing below requested quantity after
+        partial fills) can confirm terminal filled/closed status after all executed quantity was
+        already processed via partial-fill events (delta == 0). Enqueue on_filled_order first
+        with incremental delta quantity 0.0 (per on_filled_order contract) and only mark events
+        and trackers terminal once enqueue succeeds; roll back transient order field updates on
+        enqueue failure so retries still deliver the callback.
+        """
+        if _hold_order_lock:
+            with self._get_order_reconcile_lock(order):
+                return self._finalize_already_filled_order(
+                    order,
+                    total_quantity,
+                    average_price=average_price,
+                    raw=raw,
+                    _allow_pending=_allow_pending,
+                    _hold_order_lock=False,
+                )
+
+        total_dec = Decimal(str(total_quantity))
+        valid_avg_price = None
+        if average_price is not None:
+            try:
+                avg_dec = Decimal(str(average_price))
+            except Exception:
+                avg_dec = None
+            if avg_dec is not None and self._valid_fill_price(order, avg_dec):
+                valid_avg_price = float(avg_dec)
+        with self._get_broker_lock():
+            if not _allow_pending and getattr(order, "_confirmed_fill_pending", False):
+                return False
+            # Never re-emit on_filled_order for an order that was already marked filled
+            # (for example, restored from a checkpoint or previously filled by a stream event).
+            already_filled = order.is_filled() or order._filled_event.is_set()
+            if already_filled:
+                was_in_non_filled_bucket = any(
+                    order.identifier == tracked.identifier
+                    for bucket in (
+                        self._unprocessed_orders,
+                        self._new_orders,
+                        self._partially_filled_orders,
+                        self._canceled_orders,
+                        self._error_orders,
+                    )
+                    for tracked in bucket.get_list()
+                )
+                was_event_unset = not order._filled_event.is_set() or not order._closed_event.is_set()
+                for bucket in (
+                    self._unprocessed_orders,
+                    self._new_orders,
+                    self._partially_filled_orders,
+                    self._canceled_orders,
+                    self._error_orders,
+                ):
+                    bucket.remove(order.identifier, key="identifier")
+                order.status = self.FILLED_ORDER
+                order.set_filled()
+                order.filled_quantity = total_dec
+                order._broker_synced_filled_quantity = max(
+                    total_dec,
+                    getattr(order, "_broker_synced_filled_quantity", Decimal(0)),
+                )
+                order._broker_synced_tx_count = len(order.transactions)
+                if valid_avg_price is not None:
+                    order.avg_fill_price = valid_avg_price
+                if raw is not None:
+                    order.update_raw(raw)
+                was_missing_from_filled = order not in self._filled_orders
+                if was_missing_from_filled:
+                    self._filled_orders.append(order)
+                self._invalidate_order_caches()
+                return was_in_non_filled_bucket or was_event_unset or was_missing_from_filled
+
+            # Snapshot fields so a rejected subscriber queue write rolls back cleanly
+            # without closing _filled_event/_closed_event or dropping the order from active trackers.
+            prev_status = order.status
+            prev_filled_qty = getattr(order, "filled_quantity", None)
+            has_prev_synced_qty = hasattr(order, "_broker_synced_filled_quantity")
+            prev_synced_qty = getattr(order, "_broker_synced_filled_quantity", None)
+            has_prev_synced_tx = hasattr(order, "_broker_synced_tx_count")
+            prev_synced_tx = getattr(order, "_broker_synced_tx_count", None)
+            prev_avg_price = getattr(order, "avg_fill_price", None)
+            prev_raw = getattr(order, "_raw", None)
+            prev_transmitted = getattr(order, "_transmitted", False)
+
+            order.status = self.FILLED_ORDER
+            order.filled_quantity = total_dec
+            order._broker_synced_filled_quantity = max(
+                total_dec,
+                getattr(order, "_broker_synced_filled_quantity", Decimal(0)),
+            )
+            order._broker_synced_tx_count = len(order.transactions)
+            if valid_avg_price is not None:
+                order.avg_fill_price = valid_avg_price
             if raw is not None:
                 order.update_raw(raw)
-            order.avg_fill_price = float(price)
-        # Never call a strategy subscriber while holding the broker tracker
-        # lock: the strategy executor can hold its own lock while querying it.
+
         try:
-            self._process_trade_event(
-                order, self.FILLED_ORDER if terminal else self.PARTIALLY_FILLED_ORDER, price=float(remaining_price),
-                filled_quantity=float(remaining_quantity), multiplier=order.asset.multiplier,
-            )
-            with self._lock:
-                order.filled_quantity = total_quantity
-                order._broker_synced_filled_quantity = total_quantity
-            return True
-        finally:
-            with self._lock:
-                order._confirmed_fill_pending = False
+            fill_price = valid_avg_price
+            if fill_price is None:
+                fill_price = order.get_fill_price()
+            if fill_price is None:
+                fill_price = getattr(order, "avg_fill_price", None)
+            if fill_price is None:
+                fill_price = 0.0
+
+            multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
+            if order.order_class == Order.OrderClass.MULTILEG:
+                position = None
+            else:
+                position = self._position_for_order(order)
+                if position is None:
+                    position = order.to_position(total_dec)
+
+            if position or order.order_class == Order.OrderClass.MULTILEG:
+                # Incremental fill delta is 0.0 because all executed quantity was already
+                # applied by prior partial-fill callbacks (no cash or transaction replay).
+                self._on_filled_order(
+                    position,
+                    order,
+                    float(fill_price),
+                    0.0,
+                    multiplier,
+                )
+        except Exception:
+            with self._get_broker_lock():
+                order.status = prev_status
+                order.filled_quantity = prev_filled_qty
+                if has_prev_synced_qty:
+                    order._broker_synced_filled_quantity = prev_synced_qty
+                else:
+                    order.__dict__.pop("_broker_synced_filled_quantity", None)
+                if has_prev_synced_tx:
+                    order._broker_synced_tx_count = prev_synced_tx
+                else:
+                    order.__dict__.pop("_broker_synced_tx_count", None)
+                order.avg_fill_price = prev_avg_price
+                order._raw = prev_raw
+                order._transmitted = prev_transmitted
+                self._invalidate_order_caches()
+            raise
+
+        with self._get_broker_lock():
+            for bucket in (
+                self._unprocessed_orders,
+                self._new_orders,
+                self._partially_filled_orders,
+                self._canceled_orders,
+                self._error_orders,
+            ):
+                bucket.remove(order.identifier, key="identifier")
+            order.status = self.FILLED_ORDER
+            order.set_filled()
+            if order not in self._filled_orders:
+                self._filled_orders.append(order)
+            self._invalidate_order_caches()
+
+        if not getattr(self, "IS_BACKTESTING_BROKER", False):
+            self._order_activity_epoch = getattr(self, "_order_activity_epoch", 0) + 1
+        return True
 
 
     def _process_broker_synced_order(self, order):
@@ -1561,6 +1792,7 @@ class Broker(ABC):
             if tracked is not None and tracked is not incoming:
                 order = tracked
             observed = getattr(incoming, "filled_quantity", None)
+            explicitly_reported_filled = observed is not None
             if observed is None and observed_status == Order.OrderStatus.FILLED:
                 observed = order.quantity
             processed = sum((Decimal(str(t.quantity)) for t in order.transactions), Decimal(0))
@@ -1575,13 +1807,15 @@ class Broker(ABC):
                 # executions. Explicit trade-bust events have a different owner.
                 order.status = Order.OrderStatus.FILLED
                 return
+            effective_avg_price = incoming.avg_fill_price
             if order is not incoming:
                 if incoming.order_class == Order.OrderClass.MULTILEG and incoming.asset.asset_type == "multileg":
                     if order.asset != incoming.asset:
                         order.asset = incoming.asset
                         self._invalidate_order_caches()
                 order.quantity = incoming.quantity
-                order.avg_fill_price = incoming.avg_fill_price
+                if incoming.avg_fill_price is not None:
+                    order.avg_fill_price = incoming.avg_fill_price
                 order.error_message = incoming.error_message
             if cumulative is not None and (
                 not cumulative.is_finite() or cumulative < 0 or cumulative > Decimal(str(order.quantity))
@@ -1589,12 +1823,12 @@ class Broker(ABC):
                 raise ValueError("Broker cumulative fill quantity is invalid")
             # Reconcile executions before a terminal transition. A partially
             # filled canceled/replaced/expired/rejected order keeps its fills.
-            if cumulative is not None and cumulative > processed and order.avg_fill_price is not None:
+            if cumulative is not None and cumulative > processed and effective_avg_price is not None:
                 prior_value = sum(
                     (Decimal(str(t.quantity)) * Decimal(str(t.price)) for t in order.transactions), Decimal(0)
                 )
                 delta = cumulative - processed
-                price = (cumulative * Decimal(str(order.avg_fill_price)) - prior_value) / delta
+                price = (cumulative * Decimal(str(effective_avg_price)) - prior_value) / delta
                 if not self._valid_fill_price(order, price):
                     raise ValueError("Broker cumulative fill price is invalid")
                 self._process_new_order(order)
@@ -1611,11 +1845,30 @@ class Broker(ABC):
                     self._process_partially_filled_order(order, float(price), float(delta))
             if (
                 cumulative is not None and cumulative >= processed
-                and (cumulative == processed or order.avg_fill_price is not None)
+                and (cumulative == processed or effective_avg_price is not None)
             ):
                 order._broker_synced_filled_quantity = cumulative
             if observed_status == Order.OrderStatus.FILLED:
-                # All executions were already recorded, or prices are unknown.
+                has_unpriced_unrecorded_fill = (
+                    cumulative is not None
+                    and cumulative > processed
+                    and effective_avg_price is None
+                    and (explicitly_reported_filled or self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION)
+                )
+                if has_unpriced_unrecorded_fill and order not in self._filled_orders:
+                    # Never close an order with unrecorded executions that lack an execution price.
+                    if processed > 0:
+                        self._new_orders.remove(order.identifier, key="identifier")
+                        self._unprocessed_orders.remove(order.identifier, key="identifier")
+                        order.status = Order.OrderStatus.PARTIALLY_FILLED
+                        order.set_partially_filled()
+                        if order not in self._partially_filled_orders:
+                            self._partially_filled_orders.append(order)
+                    else:
+                        self._process_new_order(order)
+                        order.status = Order.OrderStatus.NEW
+                    return
+                # All executions were already recorded (or order was already in _filled_orders).
                 # Track the terminal state without inventing another fill.
                 for bucket in (self._new_orders, self._unprocessed_orders, self._partially_filled_orders):
                     bucket.remove(order.identifier, key="identifier")
@@ -1752,86 +2005,119 @@ class Broker(ABC):
         cancellation can include the last partial execution. This common owner
         also serves adapters without a venue-specific reducer.
         """
+        with self._get_order_reconcile_lock(order_lumi):
+            cumulative = getattr(matched_order, "filled_quantity", None)
+            explicitly_reported_filled = cumulative is not None
+            if cumulative is None and matched_order.is_filled():
+                cumulative = matched_order.quantity
+            if cumulative is not None:
+                total = Decimal(str(cumulative))
+                if not total.is_finite() or total < 0 or total > Decimal(str(matched_order.quantity)):
+                    raise ValueError("Broker cumulative fill quantity is invalid")
+                processed = self._processed_fill_quantity(order_lumi)
+                if total < processed:
+                    # A snapshot missing a known execution also cannot set current terms.
+                    return False
+                if (self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION
+                        and total > processed and matched_order.avg_fill_price is None):
+                    raise ValueError("Broker reported a new execution without an execution price")
 
-        cumulative = getattr(matched_order, "filled_quantity", None)
-        if cumulative is None and matched_order.is_filled():
-            cumulative = matched_order.quantity
-        if cumulative is not None:
-            total = Decimal(str(cumulative))
-            if not total.is_finite() or total < 0 or total > Decimal(str(matched_order.quantity)):
-                raise ValueError("Broker cumulative fill quantity is invalid")
-            processed = sum((Decimal(str(t.quantity)) for t in order_lumi.transactions), Decimal(0))
-            processed = max(processed, getattr(order_lumi, "_broker_synced_filled_quantity", Decimal(0)))
-            if total < processed:
-                # A snapshot missing a known execution also cannot set current terms.
-                return False
-            if (self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION
-                    and total > processed and matched_order.avg_fill_price is None):
-                raise ValueError("Broker reported a new execution without an execution price")
+            with self._get_broker_lock():
+                if getattr(order_lumi, "_confirmed_fill_pending", False):
+                    return False
 
-        previous_status = order_lumi.status
-        previously_closed = order_lumi._closed_event.is_set()
-        changed = False
-        if (matched_order.order_class == Order.OrderClass.MULTILEG
-                and matched_order.asset.asset_type == "multileg" and order_lumi.asset != matched_order.asset):
-            order_lumi.asset = matched_order.asset
-            self._invalidate_order_caches()
-            changed = True
-        if matched_order.child_orders:
-            order_lumi.child_orders = [
-                self.get_tracked_order(child.identifier) or child for child in matched_order.child_orders
-            ]
-            for child in order_lumi.child_orders:
-                child.parent_identifier = order_lumi.identifier
-        if order_lumi.quantity != matched_order.quantity:
-            order_lumi.quantity = matched_order.quantity
-            changed = True
-
-        for order_attr in ("limit_price", "stop_price"):
-            local_value = getattr(order_lumi, order_attr, None)
-            broker_value = getattr(matched_order, order_attr, None)
-            if local_value != broker_value:
-                setattr(order_lumi, order_attr, broker_value)
+            previous_status = order_lumi.status
+            previously_closed = order_lumi._closed_event.is_set()
+            changed = False
+            if (matched_order.order_class == Order.OrderClass.MULTILEG
+                    and matched_order.asset.asset_type == "multileg" and order_lumi.asset != matched_order.asset):
+                order_lumi.asset = matched_order.asset
+                self._invalidate_order_caches()
+                changed = True
+            if matched_order.child_orders:
+                order_lumi.child_orders = [
+                    self.get_tracked_order(child.identifier) or child for child in matched_order.child_orders
+                ]
+                for child in order_lumi.child_orders:
+                    child.parent_identifier = order_lumi.identifier
+            if order_lumi.quantity != matched_order.quantity:
+                order_lumi.quantity = matched_order.quantity
                 changed = True
 
-        if cumulative is not None:
-            if total > processed and matched_order.avg_fill_price is not None:
-                if not self._reconcile_cumulative_execution(
-                    order_lumi, total, matched_order.avg_fill_price,
-                    terminal=total == Decimal(str(matched_order.quantity)), raw=matched_order._raw,
+            for order_attr in ("limit_price", "stop_price"):
+                local_value = getattr(order_lumi, order_attr, None)
+                broker_value = getattr(matched_order, order_attr, None)
+                if local_value != broker_value:
+                    setattr(order_lumi, order_attr, broker_value)
+                    changed = True
+
+            if cumulative is not None:
+                broker_terminal_fill = matched_order.is_filled() and total > 0
+                if total > processed and matched_order.avg_fill_price is not None:
+                    if not self._reconcile_cumulative_execution(
+                        order_lumi, total, matched_order.avg_fill_price,
+                        terminal=broker_terminal_fill or total == Decimal(str(matched_order.quantity)),
+                        raw=matched_order._raw,
+                    ):
+                        raise ValueError("Broker cumulative fill observation is inconsistent")
+                    changed = True
+                elif (
+                    broker_terminal_fill
+                    and total == processed
+                    and not (order_lumi.is_filled() and order_lumi._filled_event.is_set())
                 ):
-                    raise ValueError("Broker cumulative fill observation is inconsistent")
-                changed = True
-            if getattr(order_lumi, "filled_quantity", None) != total:
-                order_lumi.filled_quantity = total
-                changed = True
+                    if self._finalize_already_filled_order(
+                        order_lumi,
+                        total,
+                        average_price=matched_order.avg_fill_price,
+                        raw=matched_order._raw,
+                        _hold_order_lock=False,
+                    ):
+                        changed = True
+                reconciled_total = self._processed_fill_quantity(order_lumi)
+                if reconciled_total >= total and getattr(order_lumi, "filled_quantity", None) != total:
+                    order_lumi.filled_quantity = total
+                    changed = True
 
-        for attr in ("broker_status", "broker_create_date", "broker_update_date", "replaces", "replaced_by", "parent_identifier"):
-            value = getattr(matched_order, attr, None)
-            if value is not None and getattr(order_lumi, attr, None) != value:
-                setattr(order_lumi, attr, value)
-                changed = True
-        if matched_order._raw is not None:
-            order_lumi.update_raw(matched_order._raw)
-        if order_lumi.is_filled() and order_lumi._filled_event.is_set():
-            if previously_closed:
+            for attr in ("broker_status", "broker_create_date", "broker_update_date", "replaces", "replaced_by", "parent_identifier"):
+                value = getattr(matched_order, attr, None)
+                if value is not None and getattr(order_lumi, attr, None) != value:
+                    setattr(order_lumi, attr, value)
+                    changed = True
+            if matched_order._raw is not None:
+                order_lumi.update_raw(matched_order._raw)
+            if order_lumi.is_filled() and order_lumi._filled_event.is_set():
+                if previously_closed:
+                    self._clean_order_trackers(order_lumi)
+                return changed
+            if previously_closed and matched_order.is_active():
+                # A delayed working snapshot cannot reopen a terminal order. Its
+                # newly reported executions still belong to that closed order;
+                # a complete execution above takes precedence over cancellation.
+                order_lumi.status = previous_status
                 self._clean_order_trackers(order_lumi)
+                return changed
+            if not order_lumi.equivalent_status(matched_order.status):
+                if matched_order.is_filled():
+                    if (
+                        explicitly_reported_filled
+                        or self._REQUIRE_EXECUTION_PRICE_ON_OBSERVATION
+                        or self._processed_fill_quantity(order_lumi) > 0
+                    ):
+                        # Never mark an order filled or close its trackers without reconciled
+                        # execution accounting when explicit fill quantities or priced fills
+                        # are required.
+                        return changed
+                    order_lumi.status = matched_order.status
+                    changed = True
+                    return changed
+                if matched_order.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.EXPIRED, Order.OrderStatus.REPLACED):
+                    self._process_trade_event(order_lumi, self.CANCELED_ORDER)
+                elif matched_order.status == Order.OrderStatus.ERROR:
+                    self._process_trade_event(order_lumi, self.ERROR_ORDER, error=matched_order.error_message)
+                order_lumi.status = matched_order.status
+                changed = True
             return changed
-        if previously_closed and matched_order.is_active():
-            # A delayed working snapshot cannot reopen a terminal order. Its
-            # newly reported executions still belong to that closed order;
-            # a complete execution above takes precedence over cancellation.
-            order_lumi.status = previous_status
-            self._clean_order_trackers(order_lumi)
-            return changed
-        if not order_lumi.equivalent_status(matched_order.status):
-            if matched_order.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.EXPIRED, Order.OrderStatus.REPLACED):
-                self._process_trade_event(order_lumi, self.CANCELED_ORDER)
-            elif matched_order.status == Order.OrderStatus.ERROR:
-                self._process_trade_event(order_lumi, self.ERROR_ORDER, error=matched_order.error_message)
-            order_lumi.status = matched_order.status
-            changed = True
-        return changed
 
     def _orders_for_strategy_sync(self, orders, strategy):
         """Adapter boundary for verified strategy history versus account visibility."""

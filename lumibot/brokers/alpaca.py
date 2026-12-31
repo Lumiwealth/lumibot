@@ -3223,9 +3223,145 @@ class Alpaca(Broker):
                     price = _to_float_if_str(self._response_field(payload, "price"))
                     filled_quantity = _to_float_if_str(self._response_field(payload, "qty"))
 
-                    # Propagate average filled price to stored order if available
+                    is_fill_event = Order.is_equivalent_status(type_event, self.FILLED_ORDER)
+                    is_partial_event = Order.is_equivalent_status(type_event, self.PARTIALLY_FILLED_ORDER)
+                    if is_fill_event or is_partial_event:
+                        with self._get_order_reconcile_lock(stored_order):
+                            cumulative_qty = _to_float_if_str(self._response_field(logged_order, "filled_qty"))
+                            cumulative_avg = self._response_field(logged_order, "filled_avg_price")
+                            if cumulative_avg is None:
+                                cumulative_avg = self._response_field(logged_order, "avg_fill_price")
+                            if cumulative_avg is None:
+                                cumulative_avg = self._response_field(payload, "avg_fill_price")
+                            cumulative_avg = _to_float_if_str(cumulative_avg)
+
+                            processed = self._processed_fill_quantity(stored_order)
+                            if cumulative_qty is not None:
+                                try:
+                                    cum_qty_dec = Decimal(str(cumulative_qty))
+                                    if not cum_qty_dec.is_finite():
+                                        cum_qty_dec = None
+                                except Exception:
+                                    cum_qty_dec = None
+                                if cum_qty_dec is not None and cum_qty_dec < processed:
+                                    # Strictly stale out-of-order WS update: ignore without mutating or double-charging.
+                                    return True
+                                if cumulative_avg is not None:
+                                    if self._reconcile_cumulative_execution(
+                                        stored_order,
+                                        cumulative_qty,
+                                        cumulative_avg,
+                                        terminal=is_fill_event,
+                                        raw=logged_order,
+                                        _include_default_multiplier=False,
+                                    ):
+                                        return True
+                                if cum_qty_dec is not None:
+                                    # Without an authoritative cumulative average price, never pass the
+                                    # individual event execution price into _reconcile_cumulative_execution
+                                    # as if it were a cumulative average. Bound incremental quantity by
+                                    # remaining_delta = cum_qty_dec - processed and record directly at price.
+                                    if stored_order.is_filled() and stored_order._filled_event.is_set():
+                                        return True
+                                    remaining_delta = cum_qty_dec - processed
+                                    if remaining_delta <= 0:
+                                        if is_fill_event:
+                                            self._finalize_already_filled_order(
+                                                stored_order,
+                                                processed,
+                                                average_price=cumulative_avg,
+                                                raw=logged_order,
+                                                _hold_order_lock=False,
+                                            )
+                                        return True
+                                    record_qty_dec = remaining_delta
+                                    if filled_quantity is not None:
+                                        try:
+                                            event_qty_dec = Decimal(str(filled_quantity))
+                                            if event_qty_dec.is_finite():
+                                                record_qty_dec = min(event_qty_dec, remaining_delta)
+                                        except Exception:
+                                            pass
+                                    if record_qty_dec <= 0:
+                                        return True
+                                    filled_quantity = float(record_qty_dec)
+
+                            if stored_order.is_filled() and stored_order._filled_event.is_set():
+                                # Already finalized (including below-requested-quantity terminal fills):
+                                # never emit duplicate terminal callbacks or stale partial fills.
+                                return True
+
+                            if filled_quantity is not None and stored_order.quantity is not None:
+                                try:
+                                    delta_dec = Decimal(str(filled_quantity))
+                                    order_qty_dec = Decimal(str(stored_order.quantity))
+                                except Exception:
+                                    delta_dec = None
+                                    order_qty_dec = None
+                                if delta_dec is not None and order_qty_dec is not None and order_qty_dec > 0:
+                                    if processed >= order_qty_dec:
+                                        if is_fill_event and not (
+                                            stored_order.is_filled() and stored_order._filled_event.is_set()
+                                        ):
+                                            self._finalize_already_filled_order(
+                                                stored_order,
+                                                processed,
+                                                average_price=cumulative_avg,
+                                                raw=logged_order,
+                                                _hold_order_lock=False,
+                                            )
+                                        return True
+                                    if processed + delta_dec > order_qty_dec:
+                                        remaining = order_qty_dec - processed
+                                        if remaining <= 0:
+                                            return True
+                                        filled_quantity = float(remaining)
+
+                            if cumulative_avg is not None:
+                                try:
+                                    stored_order.avg_fill_price = cumulative_avg
+                                except Exception:
+                                    pass
+                            trade_multiplier = getattr(getattr(stored_order, "asset", None), "multiplier", None)
+                            trade_kwargs = {}
+                            if trade_multiplier not in (None, 1):
+                                trade_kwargs["multiplier"] = trade_multiplier
+                            self._process_trade_event(
+                                stored_order,
+                                type_event,
+                                price=price,
+                                filled_quantity=filled_quantity,
+                                **trade_kwargs,
+                            )
+                            with self._get_broker_lock():
+                                new_processed = sum(
+                                    (Decimal(str(t.quantity)) for t in stored_order.transactions), Decimal(0)
+                                )
+                                stored_order._broker_synced_filled_quantity = max(
+                                    new_processed,
+                                    getattr(stored_order, "_broker_synced_filled_quantity", Decimal(0)),
+                                )
+                                stored_order._broker_synced_tx_count = len(stored_order.transactions)
+                                if (
+                                    cumulative_avg is None
+                                    and new_processed > 0
+                                    and all(t.price is not None for t in stored_order.transactions)
+                                ):
+                                    try:
+                                        tx_val_sum = sum(
+                                            (
+                                                Decimal(str(t.quantity)) * Decimal(str(t.price))
+                                                for t in stored_order.transactions
+                                            ),
+                                            Decimal(0),
+                                        )
+                                        stored_order.avg_fill_price = float(tx_val_sum / new_processed)
+                                    except Exception:
+                                        pass
+                            return True
+
+                    # Propagate average filled price to stored order if available on non-fill updates
                     try:
-                        # Prefer any available average fill price fields
                         avg_price = self._response_field(logged_order, "filled_avg_price")
                         if avg_price is None:
                             avg_price = self._response_field(logged_order, "avg_fill_price")

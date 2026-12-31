@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.151",
+  "package_version": "4.6.152",
   "cases": [],
-  "no_cases_reason": "4.6.151 README top_mcp_free restoration release (Dec 30 2026): only setup.py version metadata, README.md, localized README.<lang>.md files, CHANGELOG.md, and docs/README regression tests changed; zero single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across docs, SEO, README compliance, partner/ThetaData, public hygiene, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.152 live broker fill-reconciliation and PEM key normalization release (Dec 30 2026): changes are scoped to setup.py version metadata (4.6.151 -> 4.6.152), CHANGELOG.md, live broker order reconciliation and terminal zero-delta fill finalization (lumibot/brokers/broker.py, alpaca.py, ccxt.py, lumibot/strategies/strategy_executor.py zero-quantity cash guard), and linear-time PEM private-key normalization (lumibot/tools/pem_utils.py, lumibot/credentials.py lazy env helper, ccxt_data.py, ccxt_stream.py, ccxt_exchange_catalog.py, kalshi_client.py). Zero single-option guidance, options ordering, skill text, BacktestingBroker/PandasDataBacktesting fixtures, or approval logic changed. Verified deterministically across live order-sync, PEM normalization, lazy-exports, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

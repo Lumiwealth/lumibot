@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.6.152 - Unreleased
+
+### Fixed
+- **Live Order Fill Reconciliation, Per-Order Locking & Safe Rollback (`lumibot/brokers/broker.py`, `lumibot/brokers/alpaca.py`, `lumibot/brokers/ccxt.py`, `lumibot/strategies/strategy_executor.py`):** Serialized concurrent REST and WebSocket fill reconciliation per order using an instance-bound `RLock` (stable across mutable `order.identifier` replacements), finalized zero-delta and below-requested-quantity terminal fills cleanly with incremental `0.0` callback delta and atomic rollback (including cache invalidation on failure), prevented Alpaca WebSocket updates without a cumulative average price from distorting fill prices or double-recording late partial fills, and hardened CCXT closed-order fill inference without premature finalization.
+- **Escaped & JSON-Quoted PEM Credential Normalization (`lumibot/tools/pem_utils.py`, `lumibot/credentials.py`, `lumibot/tools/ccxt_exchange_catalog.py`, `lumibot/data_sources/ccxt_data.py`, `lumibot/trading_builtins/ccxt_stream.py`, `lumibot/tools/kalshi_client.py`):** Added strict linear-time RFC 7468 PEM normalization (with strict Base64 padding validation and deferred startup imports) for single/multi-escaped `\n` and JSON-quoted `COINBASE_PRIVATE_KEY` and `KALSHI_PRIVATE_KEY` credentials while leaving malformed or non-PEM secrets untouched and preserving Kalshi's legacy preamble `\n` fallback.
+
 ## 4.6.151 - 2026-12-30
 
 ### Docs

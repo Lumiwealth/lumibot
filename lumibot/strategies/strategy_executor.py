@@ -869,7 +869,7 @@ class StrategyExecutor(Thread):
                     Asset.AssetType.CONT_FUTURE,
                     Asset.AssetType.PREDICTION_CONTRACT,
                 )
-                and quantity is not None
+                and quantity
                 and price is not None
             ):
                 self.strategy._update_cash(order, quantity, price, multiplier)

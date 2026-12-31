@@ -503,6 +503,10 @@ def test_snapshot_bare_credentials_are_redacted_in_formatter_and_poll(broker, ca
     "raw_msg,secret",
     [
         ('Rejected apiKey=["MockOnlyValue"]', "MockOnlyValue"),
+        ('Rejected api_key=["abc]SECRET2", "x"]', "SECRET2"),
+        ('Rejected {\\"secret\\":\\"MockOnlyValue\\"}', "MockOnlyValue"),
+        ('Rejected secret="hunter2pass\\', "hunter2pass"),
+        ("Rejected password='hunter2pass\\", "hunter2pass"),
         ('Rejected password="abc\\"MockOnlyValue"', "MockOnlyValue"),
         ("Rejected secret='abc\\'MockOnlyValue'", "MockOnlyValue"),
         ('Rejected apiKey=["UnclosedSecretValue', "UnclosedSecretValue"),
@@ -512,6 +516,15 @@ def test_snapshot_bracketed_and_escaped_quoted_credentials_are_redacted(broker, 
     response = {"code": 10007, "msg": raw_msg}
     formatted = _format_bitunix_snapshot_error(response)
     assert secret not in formatted
+    assert "[redacted]" in formatted
+
+
+def test_snapshot_redaction_stays_linear_on_long_backslash_run():
+    import time
+
+    t0 = time.monotonic()
+    formatted = _format_bitunix_snapshot_error({"code": 10007, "msg": "secret=" + ("\\" * 500_000)})
+    assert (time.monotonic() - t0) < 2.0
     assert "[redacted]" in formatted
 
 

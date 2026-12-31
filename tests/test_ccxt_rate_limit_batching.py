@@ -200,12 +200,11 @@ def test_ccxt_data_get_last_price_retries_rate_limit_on_rest_fallback(make_broke
 
 
 def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
-    unwatched = []
+    watched_symbols = []
 
     class FakeWsClient:
         def __init__(self):
             self.closed = False
-            self.has = {"unWatchTicker": True}
 
         def set_sandbox_mode(self, enabled):
             self.sandbox = enabled
@@ -218,48 +217,56 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
 
         async def watch_ticker(self, **kwargs):
             sym = kwargs["symbol"]
+            watched_symbols.append(sym)
             await asyncio.sleep(0.005)
             return {"symbol": sym, "last": 1.0}
-
-        async def un_watch_ticker(self, **kwargs):
-            unwatched.append(kwargs["symbol"])
 
         async def close(self):
             self.closed = True
 
     client = FakeWsClient()
     stream = CcxtStream(
-        SimpleNamespace(id="coinbase", markets={}, currencies={}, has={"unWatchTicker": True}),
+        SimpleNamespace(id="coinbase", markets={}, currencies={}),
         {"sandbox": False},
         client_factory=lambda: client,
         max_market_subscriptions=5,
     )
     try:
         orders_key = stream.subscribe("watch_orders")
-        for i in range(15):
+        # First 5 distinct market symbols are admitted on WS
+        for i in range(5):
             snap = stream.snapshot("watch_ticker", symbol=f"COIN{i}/USD", timeout=2)
             assert snap["last"] == 1.0
-        # Immediately resubscribe a previously evicted symbol to verify atomic resubscribe
-        snap_resub = stream.snapshot("watch_ticker", symbol="COIN0/USD", timeout=2)
-        assert snap_resub["last"] == 1.0
-        time.sleep(0.05)
+        # Already-admitted symbols continue to reuse their WS subscription
+        assert stream.snapshot("watch_ticker", symbol="COIN0/USD", timeout=2)["last"] == 1.0
+        # Additional market symbols past cap fail fast with TimeoutError for immediate REST fallback
+        for i in range(5, 15):
+            with pytest.raises(TimeoutError, match="subscription capacity reached"):
+                stream.snapshot("watch_ticker", symbol=f"COIN{i}/USD", timeout=2)
+            assert f"COIN{i}/USD" not in watched_symbols
+        # Private account channels are NEVER blocked by the market-data cap
+        balance_key = stream.subscribe("watch_balance")
         with stream._condition:
             market_keys = [k for k in stream._states if k[0] == "watch_ticker"]
             assert orders_key in stream._states
-            assert len(market_keys) <= 5
-            assert len(stream._tasks) <= 6  # <= 5 market + 1 watch_orders
-        assert len(unwatched) >= 10
+            assert balance_key in stream._states
+            assert len(market_keys) == 5
+            assert len(stream._tasks) <= 7  # 5 market + watch_orders + watch_balance
     finally:
         stream.stop()
 
 
-def test_ccxt_stream_enforces_bounded_admission_when_unwatch_unsupported():
-    watched_symbols = []
+def test_ccxt_data_falls_back_immediately_to_rest_past_ws_cap(make_broker):
+    broker = make_broker("coinbase")
+    template = broker.api.markets["BTC/USDT"]
+    coins = [f"SYM{i}" for i in range(6)]
+    broker.api.set_markets([_spot_market(template, c, "USD") for c in coins])
+    from lumibot.data_sources.ccxt_data import CcxtData
 
-    class NoUnwatchClient:
-        def __init__(self):
-            self.has = {"unWatchTicker": False}
+    broker.data_source.get_last_price = CcxtData.get_last_price.__get__(broker.data_source, CcxtData)
+    broker.api.fetch_ticker = Mock(side_effect=lambda sym: {"symbol": sym, "last": 99.0})
 
+    class FakeWsClient:
         def set_sandbox_mode(self, enabled):
             pass
 
@@ -267,26 +274,27 @@ def test_ccxt_stream_enforces_bounded_admission_when_unwatch_unsupported():
             pass
 
         async def watch_ticker(self, **kwargs):
-            sym = kwargs["symbol"]
-            watched_symbols.append(sym)
             await asyncio.sleep(0.005)
-            return {"symbol": sym, "last": 2.0}
+            return {"symbol": kwargs["symbol"], "last": 10.0}
 
         async def close(self):
             pass
 
     stream = CcxtStream(
-        SimpleNamespace(id="phemex", markets={}, currencies={}, has={"unWatchTicker": False}),
+        broker.api,
         {"sandbox": False},
-        client_factory=lambda: NoUnwatchClient(),
+        client_factory=lambda: FakeWsClient(),
         max_market_subscriptions=3,
     )
+    broker.data_source._stream = stream
     try:
         for i in range(3):
-            assert stream.snapshot("watch_ticker", symbol=f"SYM{i}/USD", timeout=2)["last"] == 2.0
-        with pytest.raises(TimeoutError, match="subscription capacity reached"):
-            stream.snapshot("watch_ticker", symbol="SYM3/USD", timeout=2)
-        assert "SYM3/USD" not in watched_symbols
+            assert broker.data_source.get_last_price(Asset(f"SYM{i}", "crypto"), quote=Asset("USD", "forex")) == 10.0
+        # 4th symbol hits bounded admission and falls back to REST immediately (< 0.5s, NOT 10s!)
+        t0 = time.monotonic()
+        assert broker.data_source.get_last_price(Asset("SYM3", "crypto"), quote=Asset("USD", "forex")) == 99.0
+        assert (time.monotonic() - t0) < 1.0
+        broker.api.fetch_ticker.assert_called_once_with("SYM3/USD")
     finally:
         stream.stop()
 

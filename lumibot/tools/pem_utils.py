@@ -123,6 +123,13 @@ def is_valid_pem_document(candidate: str) -> bool:
         if not found_footer or not body_lines:
             return False
         joined_body = "".join(body_lines)
+        if len(joined_body) % 4 != 0:
+            return False
+        pad_idx = joined_body.find("=")
+        if pad_idx != -1:
+            pad_len = len(joined_body) - pad_idx
+            if pad_len > 2 or pad_idx == 0 or joined_body[pad_idx:] != ("=" * pad_len):
+                return False
         try:
             decoded = base64.b64decode(joined_body.encode("ascii"), validate=True)
         except (ValueError, UnicodeEncodeError):

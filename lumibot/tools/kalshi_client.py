@@ -13,9 +13,8 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
-from lumibot.tools.pem_utils import normalize_pem_key
-
 from lumibot.brokers.broker import LumibotBrokerAPIError
+from lumibot.tools.pem_utils import normalize_pem_key
 
 
 class KalshiAPIError(LumibotBrokerAPIError):
@@ -115,7 +114,13 @@ class KalshiClient:
         if key or key_path:
             try:
                 if key:
-                    pem = key if isinstance(key, bytes) else normalize_pem_key(key).encode()
+                    if isinstance(key, bytes):
+                        pem = key
+                    else:
+                        normalized = normalize_pem_key(key)
+                        if isinstance(normalized, str) and normalized == key and "\\n" in normalized:
+                            normalized = normalized.replace("\\n", "\n")
+                        pem = normalized.encode()
                 else:
                     pem = Path(key_path).read_bytes()
                 self._private_key = serialization.load_pem_private_key(pem, password=None)

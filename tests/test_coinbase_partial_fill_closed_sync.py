@@ -832,7 +832,7 @@ def test_alpaca_rest_and_websocket_reconcile_without_double_charge_or_duplicate_
     assert len(filled_calls) == 1
     assert filled_calls[0]["quantity"] == pytest.approx(2.0)
 
-    # Case 2: REST sees 8 partial, then WS delivers fill with qty=10 (cumulative in qty, missing filled_qty) -> clamped to 2!
+    # Case 2: REST sees 8 partial, then WS delivers fill with qty=10 (missing filled_qty) -> clamped to 2!
     queued.clear()
     cash_calls.clear()
     filled_calls.clear()
@@ -862,7 +862,7 @@ def test_alpaca_rest_and_websocket_reconcile_without_double_charge_or_duplicate_
     assert len(filled_calls) == 1
     assert filled_calls[0]["quantity"] == pytest.approx(2.0)
 
-    # Case 3: Concurrent REST partial(8) overlapping WS fill(10) in real threads -> exact 10, never 18, 1 terminal callback
+    # Case 3: Concurrent REST partial(8) + WS fill(10) in real threads -> exact 10, never 18, 1 terminal callback
     queued.clear()
     cash_calls.clear()
     filled_calls.clear()
@@ -914,7 +914,9 @@ def test_alpaca_rest_and_websocket_reconcile_without_double_charge_or_duplicate_
                 event="partial_fill",
                 price="99.0",
                 qty="8",
-                order=SimpleNamespace(id="alp-rw-3", status="partially_filled", filled_qty="8", filled_avg_price="99.0"),
+                order=SimpleNamespace(
+                    id="alp-rw-3", status="partially_filled", filled_qty="8", filled_avg_price="99.0"
+                ),
             )
         )
     )
@@ -937,7 +939,7 @@ def test_alpaca_rest_and_websocket_reconcile_without_double_charge_or_duplicate_
     assert filled_calls[0]["quantity"] == pytest.approx(2.0)
     assert float(order3.avg_fill_price) == pytest.approx(100.0)
 
-    # Case 4: Below-requested-quantity terminal fill on Alpaca + stale WS partial_fill with omitted filled_qty -> ignored
+    # Case 4: Below-requested-qty terminal fill on Alpaca + stale WS partial_fill (no filled_qty) -> ignored
     queued.clear()
     cash_calls.clear()
     filled_calls.clear()
@@ -966,7 +968,7 @@ def test_alpaca_rest_and_websocket_reconcile_without_double_charge_or_duplicate_
 
 
 def test_ccxt_rest_and_websocket_overlap_reconciles_without_double_charge_or_duplicate_terminal_callback():
-    """Regression for Codex P0: CCXT REST + WebSocket overlap must charge exact 10 units and emit 1 terminal callback."""
+    """Regression for Codex P0: CCXT REST + WS overlap must charge exact 10 units and emit 1 terminal callback."""
     broker, subscriber = _make_coinbase_broker()
     order = _make_algo_order(quantity=Decimal("10"), identifier="cb-rw-1")
     broker._process_new_order(order)
@@ -1022,7 +1024,7 @@ def test_ccxt_rest_and_websocket_overlap_reconciles_without_double_charge_or_dup
 
 
 def test_ccxt_infer_closed_filled_never_fabricates_full_amount_when_cost_or_remaining_shows_partial():
-    """Regression for Codex P1 (ccxt.py:846): must infer 15 from cost/price, trades, or remaining, never fabricate 31."""
+    """Regression for Codex P1 (ccxt.py:846): infer 15 from cost/price, trades, or remaining; never fabricate 31."""
     # cost=150, average=10 -> 15 executed even if amount=31 and remaining=0 or remaining=None
     assert Ccxt._infer_closed_filled(
         {"status": "closed", "amount": 31, "filled": None, "remaining": 0, "cost": 150, "average": 10}
@@ -1150,12 +1152,17 @@ def test_already_filled_order_with_unset_event_never_emits_duplicate_callback_on
     )
     alpaca._subscribers.append(alpaca_sub)
 
-    restored_alpaca = Order("alp-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-ord-1", avg_fill_price=150.0)
+    restored_alpaca = Order(
+        "alp-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-ord-1", avg_fill_price=150.0
+    )
     restored_alpaca.add_transaction(150.0, 10.0)
-    restored_alpaca.status = Order.OrderStatus.FILLED  # Already filled, but _filled_event unset (e.g. checkpoint restore)
+    # Already filled, but _filled_event unset (e.g. checkpoint restore)
+    restored_alpaca.status = Order.OrderStatus.FILLED
     alpaca._partially_filled_orders.append(restored_alpaca)
 
-    observed_alpaca = Order("alp-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-ord-1", avg_fill_price=150.0)
+    observed_alpaca = Order(
+        "alp-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-ord-1", avg_fill_price=150.0
+    )
     observed_alpaca.status = Order.OrderStatus.FILLED
     observed_alpaca.filled_quantity = Decimal("10")
 
@@ -1406,3 +1413,244 @@ def test_finalize_already_filled_order_fallbacks_and_multileg():
     pending_order.status = Order.OrderStatus.PARTIALLY_FILLED
     assert broker._finalize_already_filled_order(pending_order, Decimal("5"), average_price=0.25) is False
     assert not pending_order.is_filled()
+
+
+def test_alpaca_ws_missing_cumulative_avg_records_exact_event_price_and_blocks_late_partial_duplicates():
+    """Regression for CodeRabbit Finding 1 (alpaca.py:3237):
+    (a) Missing filled_avg_price on WS fill at 110 after 4 shares at 100 records 6 shares at exact 110.0 (not 116.67).
+    (b) Late WS partial_fill (no filled_avg_price) after REST recorded its quantity does NOT double-record.
+    (c) Terminal WS fill with missing filled_avg_price and remaining_delta == 0 still finalizes cleanly.
+    """
+    import asyncio
+
+    alpaca = Alpaca.__new__(Alpaca)
+    alpaca.data_source = SimpleNamespace(
+        _data_store={},
+        get_datetime=lambda: datetime(2026, 12, 30, 21, 15, tzinfo=timezone.utc),
+    )
+    Broker.__init__(alpaca, name="alpaca", connect_stream=False, data_source=alpaca.data_source)
+    alpaca._first_iteration = False
+    alpaca._use_polling = False
+    executor, queued, cash_calls, filled_calls, partial_calls = _make_equity_executor(alpaca)
+
+    captured_cb = {}
+
+    class FakeWsStream:
+        def subscribe_trade_updates(self, cb):
+            captured_cb["cb"] = cb
+
+        async def run(self):
+            raise KeyboardInterrupt()
+
+        async def close(self, _renew):
+            return None
+
+    alpaca.stream = FakeWsStream()
+    alpaca._stream_established = Mock()
+    alpaca._run_stream()
+    trade_update_cb = captured_cb["cb"]
+
+    # (a) 4 shares already filled at 100.0; WS fill arrives at execution price 110.0 with filled_avg_price=None
+    order_a = Order("eq-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-noavg-1")
+    alpaca._process_new_order(order_a)
+    rest_4 = Order("eq-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-noavg-1", avg_fill_price=100.0)
+    rest_4.status = Order.OrderStatus.PARTIALLY_FILLED
+    rest_4.filled_quantity = Decimal("4")
+    alpaca._apply_direct_order_observation(order_a, rest_4)
+
+    asyncio.run(
+        trade_update_cb(
+            SimpleNamespace(
+                event="fill",
+                price="110.0",
+                qty="6",
+                order=SimpleNamespace(id="alp-noavg-1", status="filled", filled_qty="10", filled_avg_price=None),
+            )
+        )
+    )
+    for ev, payload in queued:
+        executor.process_event(ev, payload, skip_first_iteration_events=False)
+
+    assert [(float(t.quantity), float(t.price)) for t in order_a.transactions] == [
+        (pytest.approx(4.0), pytest.approx(100.0)),
+        (pytest.approx(6.0), pytest.approx(110.0)),
+    ]
+    assert len(filled_calls) == 1
+    assert filled_calls[0]["quantity"] == pytest.approx(6.0)
+    assert filled_calls[0]["price"] == pytest.approx(110.0)
+    assert float(order_a.avg_fill_price) == pytest.approx(106.0)
+    assert cash_calls == [(4.0, 100.0, 1), (6.0, 110.0, 1)]
+
+    # (b) Late WS partial_fill after REST poll already recorded its cumulative quantity must NOT double-record
+    queued.clear()
+    cash_calls.clear()
+    filled_calls.clear()
+    partial_calls.clear()
+
+    order_b = Order("eq-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-noavg-2")
+    alpaca._process_new_order(order_b)
+    rest_6 = Order("eq-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="alp-noavg-2", avg_fill_price=100.0)
+    rest_6.status = Order.OrderStatus.PARTIALLY_FILLED
+    rest_6.filled_quantity = Decimal("6")
+    alpaca._apply_direct_order_observation(order_b, rest_6)
+
+    # Late WS partial_fill for the SAME cumulative 6 shares (remaining_delta == 0) with filled_avg_price=None
+    asyncio.run(
+        trade_update_cb(
+            SimpleNamespace(
+                event="partial_fill",
+                price="100.0",
+                qty="6",
+                order=SimpleNamespace(
+                    id="alp-noavg-2", status="partially_filled", filled_qty="6", filled_avg_price=None
+                ),
+            )
+        )
+    )
+    # Also test a WS partial_fill advancing 6 -> 8 where qty reports cumulative 8 instead of delta 2 -> clamped to 2!
+    asyncio.run(
+        trade_update_cb(
+            SimpleNamespace(
+                event="partial_fill",
+                price="105.0",
+                qty="8",
+                order=SimpleNamespace(
+                    id="alp-noavg-2", status="partially_filled", filled_qty="8", filled_avg_price=None
+                ),
+            )
+        )
+    )
+    # (c) Terminal WS fill with remaining_delta == 0 and filled_avg_price=None still finalizes cleanly
+    asyncio.run(
+        trade_update_cb(
+            SimpleNamespace(
+                event="fill",
+                price="105.0",
+                qty="8",
+                order=SimpleNamespace(id="alp-noavg-2", status="filled", filled_qty="8", filled_avg_price=None),
+            )
+        )
+    )
+    for ev, payload in queued:
+        executor.process_event(ev, payload, skip_first_iteration_events=False)
+
+    assert [(float(t.quantity), float(t.price)) for t in order_b.transactions] == [
+        (pytest.approx(6.0), pytest.approx(100.0)),
+        (pytest.approx(2.0), pytest.approx(105.0)),
+    ]
+    assert order_b.is_filled()
+    assert order_b._filled_event.is_set()
+    assert len(partial_calls) == 2
+    assert [c["quantity"] for c in partial_calls] == [pytest.approx(6.0), pytest.approx(2.0)]
+    assert len(filled_calls) == 1
+    assert filled_calls[0]["quantity"] == pytest.approx(0.0)
+    assert sum(qty for qty, _p, _m in cash_calls) == pytest.approx(8.0)
+
+
+def test_order_reconcile_lock_identity_stays_stable_across_identifier_replacement():
+    """Regression for CodeRabbit Finding 2 (broker.py:1504): mutating order.identifier mid-reconciliation
+    must return the exact same RLock instance (not allocate a new lock via mutable Order.__hash__)."""
+    broker = _BaseSyncBroker()
+    order = Order("base-strat", Asset("AAPL"), Decimal("10"), "buy", identifier="orig-id-1")
+
+    lock_before = broker._get_order_reconcile_lock(order)
+    with lock_before:
+        # Simulate Alpaca _modify_order replacing order.identifier while reconciliation holds the lock
+        order.identifier = "replaced-id-2"
+        lock_during = broker._get_order_reconcile_lock(order)
+        assert lock_during is lock_before
+
+    lock_after = broker._get_order_reconcile_lock(order)
+    assert lock_after is lock_before
+
+
+def test_finalize_already_filled_order_rolls_back_on_position_error_and_invalidates_active_cache():
+    """Regression for CodeRabbit Finding 3 (broker.py:1731 & 1748):
+    - ValueError from _position_for_order rolls back all snapshotted order fields cleanly.
+    - Rollback invalidates order caches so get_active_tracked_orders() never serves a stale empty list.
+    """
+    from lumibot.entities import Position
+
+    broker = _BaseSyncBroker()
+    subscriber = SimpleNamespace(
+        name="base-strat",
+        add_event=Mock(),
+        NEW_ORDER=broker.NEW_ORDER,
+        CANCELED_ORDER=broker.CANCELED_ORDER,
+        PARTIALLY_FILLED_ORDER=broker.PARTIALLY_FILLED_ORDER,
+        FILLED_ORDER=broker.FILLED_ORDER,
+        ERROR_ORDER=broker.ERROR_ORDER,
+    )
+    broker._subscribers.append(subscriber)
+
+    # Case 1: Ambiguous hedge positions cause _position_for_order(order) to raise ValueError -> full rollback
+    asset = Asset("AAPL")
+    pos_long = Position("base-strat", asset, Decimal("5"))
+    pos_long.position_side = "long"
+    pos_short = Position("base-strat", asset, Decimal("-5"))
+    pos_short.position_side = "short"
+    broker._filled_positions.append(pos_long)
+    broker._filled_positions.append(pos_short)
+
+    order1 = Order("base-strat", asset, Decimal("10"), "buy", identifier="pos-err-1", avg_fill_price=100.0)
+    order1.add_transaction(100.0, 8.0)
+    order1.status = Order.OrderStatus.PARTIALLY_FILLED
+    order1.filled_quantity = Decimal("8")
+    order1._raw = {"seq": 1}
+    order1._transmitted = True
+    broker._partially_filled_orders.append(order1)
+
+    with pytest.raises(ValueError, match="Multiple positions"):
+        broker._finalize_already_filled_order(
+            order1,
+            Decimal("8"),
+            average_price=102.5,
+            raw={"seq": 2},
+        )
+
+    assert order1.status == Order.OrderStatus.PARTIALLY_FILLED
+    assert order1.filled_quantity == Decimal("8")
+    assert float(order1.avg_fill_price) == pytest.approx(100.0)
+    assert order1._raw == {"seq": 1}
+    assert order1._transmitted is True
+    assert not hasattr(order1, "_broker_synced_filled_quantity")
+    assert not hasattr(order1, "_broker_synced_tx_count")
+    assert not order1.is_filled()
+    assert not order1._filled_event.is_set()
+    assert order1 in broker._partially_filled_orders.get_list()
+    assert order1 not in broker._filled_orders.get_list()
+
+    # Case 2: Cold active-order cache populated during transient FILLED window, then fail -> cache MUST be invalidated!
+    broker2 = _BaseSyncBroker()
+    order2 = Order("base-strat", Asset("MSFT"), Decimal("10"), "buy", identifier="cache-rb-1", avg_fill_price=200.0)
+    order2.add_transaction(200.0, 8.0)
+    order2.status = Order.OrderStatus.PARTIALLY_FILLED
+    order2.filled_quantity = Decimal("8")
+    broker2._partially_filled_orders.append(order2)
+
+    observed_during_window = {}
+
+    def failing_subscriber_enqueue(ev, payload):
+        # Populate _active_tracked_orders_filter_cache while order2.status is transiently FILLED
+        observed_during_window["active"] = broker2.get_active_tracked_orders("base-strat")
+        raise RuntimeError("transient subscriber failure")
+
+    sub2 = SimpleNamespace(
+        name="base-strat",
+        add_event=Mock(side_effect=failing_subscriber_enqueue),
+        NEW_ORDER=broker2.NEW_ORDER,
+        CANCELED_ORDER=broker2.CANCELED_ORDER,
+        PARTIALLY_FILLED_ORDER=broker2.PARTIALLY_FILLED_ORDER,
+        FILLED_ORDER=broker2.FILLED_ORDER,
+        ERROR_ORDER=broker2.ERROR_ORDER,
+    )
+    broker2._subscribers.append(sub2)
+
+    with pytest.raises(RuntimeError, match="transient subscriber failure"):
+        broker2._finalize_already_filled_order(order2, Decimal("8"), average_price=200.0)
+
+    # Confirm the transient cache entry had observed [] while status was FILLED
+    assert observed_during_window["active"] == []
+    # After rollback, cache MUST be invalidated so order2 is immediately visible as active again!
+    assert order2.status == Order.OrderStatus.PARTIALLY_FILLED
+    assert broker2.get_active_tracked_orders("base-strat") == [order2]

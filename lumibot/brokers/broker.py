@@ -4,7 +4,6 @@ import math
 import os
 import time
 import threading
-import weakref
 from collections import deque
 from abc import ABC, abstractmethod
 from queue import Queue
@@ -1495,16 +1494,19 @@ class Broker(ABC):
         return self.__dict__.setdefault("_lock", RLock())
 
     def _get_order_reconcile_lock(self, order) -> RLock:
-        """Return a per-order RLock stored on the broker so concurrent observations serialize cleanly."""
+        """Return a per-order RLock stored directly on ``order`` so concurrent observations serialize cleanly.
+
+        Storing the lock on the order instance rather than a WeakKeyDictionary preserves lock identity
+        across mutable ``order.identifier`` updates (which change ``Order.__hash__``).
+        """
+        lock = getattr(order, "_reconcile_lock", None)
+        if lock is not None:
+            return lock
         with self._get_broker_lock():
-            locks = self.__dict__.get("_order_reconcile_locks")
-            if locks is None:
-                locks = weakref.WeakKeyDictionary()
-                self._order_reconcile_locks = locks
-            lock = locks.get(order)
+            lock = getattr(order, "_reconcile_lock", None)
             if lock is None:
                 lock = RLock()
-                locks[order] = lock
+                order._reconcile_lock = lock
             return lock
 
     @staticmethod
@@ -1716,23 +1718,23 @@ class Broker(ABC):
             if raw is not None:
                 order.update_raw(raw)
 
-        fill_price = valid_avg_price
-        if fill_price is None:
-            fill_price = order.get_fill_price()
-        if fill_price is None:
-            fill_price = getattr(order, "avg_fill_price", None)
-        if fill_price is None:
-            fill_price = 0.0
-
-        multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
-        if order.order_class == Order.OrderClass.MULTILEG:
-            position = None
-        else:
-            position = self._position_for_order(order)
-            if position is None:
-                position = order.to_position(total_dec)
-
         try:
+            fill_price = valid_avg_price
+            if fill_price is None:
+                fill_price = order.get_fill_price()
+            if fill_price is None:
+                fill_price = getattr(order, "avg_fill_price", None)
+            if fill_price is None:
+                fill_price = 0.0
+
+            multiplier = getattr(getattr(order, "asset", None), "multiplier", 1) or 1
+            if order.order_class == Order.OrderClass.MULTILEG:
+                position = None
+            else:
+                position = self._position_for_order(order)
+                if position is None:
+                    position = order.to_position(total_dec)
+
             if position or order.order_class == Order.OrderClass.MULTILEG:
                 # Incremental fill delta is 0.0 because all executed quantity was already
                 # applied by prior partial-fill callbacks (no cash or transaction replay).
@@ -1758,6 +1760,7 @@ class Broker(ABC):
                 order.avg_fill_price = prev_avg_price
                 order._raw = prev_raw
                 order._transmitted = prev_transmitted
+                self._invalidate_order_caches()
             raise
 
         with self._get_broker_lock():

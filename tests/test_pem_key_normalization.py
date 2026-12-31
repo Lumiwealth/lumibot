@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 
@@ -122,6 +123,12 @@ def test_kalshi_client_accepts_single_and_double_escaped_pems(factory):
         "plain\\nsecret",
         f"{EC_PEM_BEGIN}\\nnot-base64!!!\\n{EC_PEM_END}",
         f"{EC_PEM_BEGIN}\\nA=\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\n====\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\nQUJD====\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\nA===\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\nQUJ===\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\nQU=D\\n{EC_PEM_END}",
+        f"{EC_PEM_BEGIN}\\nQU==QUJD\\n{EC_PEM_END}",
         f"{EC_PEM_BEGIN}\\nQUJD\\n\\nREVG\\n{EC_PEM_END}",
         f"{EC_PEM_BEGIN}\\nQUJD REVG\\n{EC_PEM_END}",
         f"{EC_PEM_BEGIN}\\nQUJD\\u0000\\n{EC_PEM_END}",
@@ -152,7 +159,7 @@ def test_normalize_pem_key_linear_time_under_20ms_on_large_adversarial_inputs(pa
 
 
 def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_signs_ws_jwt(monkeypatch):
-    """Regression for Codex P1 (ccxt_stream.py:183): direct and env double-escaped Coinbase secrets sign WS JWT cleanly."""
+    """Regression for Codex P1 (ccxt_stream.py:183): direct/env double-escaped Coinbase secrets sign WS JWT cleanly."""
     import base64
     import importlib
     from types import SimpleNamespace
@@ -177,6 +184,25 @@ def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_s
         assert header.get("alg") == "ES256"
         assert header.get("kid") == api_key
 
+    def _call_coinbase_ws_auth(ws_client):
+        params = list(inspect.signature(ws_client.create_ws_auth).parameters.values())
+        if len(params) >= 2:
+            second = params[1]
+            ann = second.annotation
+            ann_str = "" if ann is inspect.Parameter.empty else str(ann).lower()
+            is_list_param = "list" in ann_str or "sequence" in ann_str or "strings" in ann_str
+            is_str_param = not is_list_param and (
+                ann is str or "str" in ann_str or second.name in ("productId", "product_id", "symbol")
+            )
+            arg2 = "BTC-USD" if is_str_param else ["BTC-USD"]
+            try:
+                return ws_client.create_ws_auth("user", arg2)
+            except TypeError:
+                return ws_client.create_ws_auth("user", ["BTC-USD"] if isinstance(arg2, str) else "BTC-USD")
+        if len(params) == 1:
+            return ws_client.create_ws_auth("user")
+        return ws_client.create_ws_auth()
+
     # 1. Direct CcxtStream constructor with double-escaped Coinbase PEM
     api = SimpleNamespace(id="coinbase", markets={}, currencies={})
     stream = CcxtStream(
@@ -191,7 +217,7 @@ def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_s
     assert stream.config["secret"] == ec_pem
     client = stream._get_client()
     assert client.secret == ec_pem
-    _assert_valid_coinbase_ws_jwt(client.create_ws_auth("user", ["BTC-USD"]))
+    _assert_valid_coinbase_ws_jwt(_call_coinbase_ws_auth(client))
 
     # 2. Direct Ccxt broker constructor -> _get_stream_object() -> _get_client() -> create_ws_auth()
     broker = Ccxt(
@@ -208,7 +234,7 @@ def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_s
     broker_stream = broker._get_stream_object()
     broker_ws_client = broker_stream._get_client()
     assert broker_ws_client.secret == ec_pem
-    _assert_valid_coinbase_ws_jwt(broker_ws_client.create_ws_auth("user", ["BTC-USD"]))
+    _assert_valid_coinbase_ws_jwt(_call_coinbase_ws_auth(broker_ws_client))
 
     # 3. Env-derived Coinbase credentials -> CcxtStream -> create_ws_auth()
     env_cfg = build_ccxt_config_from_env(
@@ -221,7 +247,7 @@ def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_s
     env_stream = CcxtStream(api, {**env_cfg, "sandbox": False})
     env_client = env_stream._get_client()
     assert env_client.secret == ec_pem
-    _assert_valid_coinbase_ws_jwt(env_client.create_ws_auth("user", ["BTC-USD"]))
+    _assert_valid_coinbase_ws_jwt(_call_coinbase_ws_auth(env_client))
 
     # 4. lumibot.credentials module COINBASE_CONFIG & KALSHI_CONFIG normalize double-escaped env PEMs
     monkeypatch.setenv("COINBASE_API_KEY_NAME", api_key)
@@ -234,3 +260,20 @@ def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_s
     finally:
         monkeypatch.undo()
         importlib.reload(credentials_mod)
+
+
+@pytest.mark.parametrize("factory", [_rsa_pem, _ed25519_pem])
+def test_kalshi_client_preserves_literal_newline_fallback_for_legacy_preamble_pem(factory):
+    """Regression for CodeRabbit Finding 4 (kalshi_client.py:118): legacy PEM with Bag Attributes preamble
+    escaped with literal \\n still loads when normalize_pem_key leaves it unchanged."""
+    canonical = factory()
+    legacy_with_preamble = f"Bag Attributes\n    friendlyName: kalshi\n{canonical}"
+    escaped_legacy = legacy_with_preamble.replace("\n", "\\n")
+
+    assert normalize_pem_key(escaped_legacy) == escaped_legacy
+
+    client = KalshiClient({"API_KEY_ID": "test-kid", "PRIVATE_KEY": escaped_legacy, "IS_DEMO": True})
+    assert client._private_key is not None
+    headers = client.auth_headers("GET", "/trade-api/v2/portfolio/balance")
+    assert headers["KALSHI-ACCESS-KEY"] == "test-kid"
+    assert headers["KALSHI-ACCESS-SIGNATURE"]

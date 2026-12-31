@@ -200,11 +200,12 @@ def test_ccxt_data_get_last_price_retries_rate_limit_on_rest_fallback(make_broke
 
 
 def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
-    cancelled = []
+    unwatched = []
 
     class FakeWsClient:
         def __init__(self):
             self.closed = False
+            self.has = {"unWatchTicker": True}
 
         def set_sandbox_mode(self, enabled):
             self.sandbox = enabled
@@ -217,19 +218,18 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
 
         async def watch_ticker(self, **kwargs):
             sym = kwargs["symbol"]
-            try:
-                await asyncio.sleep(0.005)
-                return {"symbol": sym, "last": 1.0}
-            except asyncio.CancelledError:
-                cancelled.append(sym)
-                raise
+            await asyncio.sleep(0.005)
+            return {"symbol": sym, "last": 1.0}
+
+        async def un_watch_ticker(self, **kwargs):
+            unwatched.append(kwargs["symbol"])
 
         async def close(self):
             self.closed = True
 
     client = FakeWsClient()
     stream = CcxtStream(
-        SimpleNamespace(id="coinbase", markets={}, currencies={}),
+        SimpleNamespace(id="coinbase", markets={}, currencies={}, has={"unWatchTicker": True}),
         {"sandbox": False},
         client_factory=lambda: client,
         max_market_subscriptions=5,
@@ -239,13 +239,54 @@ def test_ccxt_stream_bounds_market_subscriptions_and_preserves_private_orders():
         for i in range(15):
             snap = stream.snapshot("watch_ticker", symbol=f"COIN{i}/USD", timeout=2)
             assert snap["last"] == 1.0
-        # Give event loop a brief tick to process scheduled cancellations
+        # Immediately resubscribe a previously evicted symbol to verify atomic resubscribe
+        snap_resub = stream.snapshot("watch_ticker", symbol="COIN0/USD", timeout=2)
+        assert snap_resub["last"] == 1.0
         time.sleep(0.05)
         with stream._condition:
             market_keys = [k for k in stream._states if k[0] == "watch_ticker"]
             assert orders_key in stream._states
             assert len(market_keys) <= 5
             assert len(stream._tasks) <= 6  # <= 5 market + 1 watch_orders
+        assert len(unwatched) >= 10
+    finally:
+        stream.stop()
+
+
+def test_ccxt_stream_enforces_bounded_admission_when_unwatch_unsupported():
+    watched_symbols = []
+
+    class NoUnwatchClient:
+        def __init__(self):
+            self.has = {"unWatchTicker": False}
+
+        def set_sandbox_mode(self, enabled):
+            pass
+
+        def set_markets(self, markets, currencies):
+            pass
+
+        async def watch_ticker(self, **kwargs):
+            sym = kwargs["symbol"]
+            watched_symbols.append(sym)
+            await asyncio.sleep(0.005)
+            return {"symbol": sym, "last": 2.0}
+
+        async def close(self):
+            pass
+
+    stream = CcxtStream(
+        SimpleNamespace(id="phemex", markets={}, currencies={}, has={"unWatchTicker": False}),
+        {"sandbox": False},
+        client_factory=lambda: NoUnwatchClient(),
+        max_market_subscriptions=3,
+    )
+    try:
+        for i in range(3):
+            assert stream.snapshot("watch_ticker", symbol=f"SYM{i}/USD", timeout=2)["last"] == 2.0
+        with pytest.raises(TimeoutError, match="subscription capacity reached"):
+            stream.snapshot("watch_ticker", symbol="SYM3/USD", timeout=2)
+        assert "SYM3/USD" not in watched_symbols
     finally:
         stream.stop()
 
@@ -356,7 +397,8 @@ def test_rate_limit_retry_helper_does_not_retry_non_rate_limit_and_reraises_on_e
 
     def auth_fail():
         auth_calls["n"] += 1
-        raise ccxt.AuthenticationError("invalid key")
+        # Even if the URL contains "429" (e.g. COIN429), AuthenticationError must never retry
+        raise ccxt.AuthenticationError("GET https://api.coinbase.com/products/COIN429-USD/ticker 401")
 
     with pytest.raises(ccxt.AuthenticationError):
         call_with_ccxt_rate_limit_retry(auth_fail, max_attempts=3)
@@ -383,5 +425,9 @@ def test_extract_usable_ticker_price_rejects_invalid_values():
     assert Ccxt._extract_usable_ticker_price({"last": 0}) is None
     assert Ccxt._extract_usable_ticker_price({"last": -5}) is None
     assert Ccxt._extract_usable_ticker_price({"last": "not-a-number"}) is None
+    assert Ccxt._extract_usable_ticker_price({"last": float("nan")}) is None
+    assert Ccxt._extract_usable_ticker_price({"last": "NaN"}) is None
+    assert Ccxt._extract_usable_ticker_price({"last": float("inf")}) is None
+    assert Ccxt._extract_usable_ticker_price({"last": "-Infinity"}) is None
     assert Ccxt._extract_usable_ticker_price({"last": "12.34"}) == Decimal("12.34")
 

@@ -555,7 +555,7 @@ class Ccxt(Broker):
             price = Decimal(str(raw))
         except Exception:
             return None
-        return price if price > 0 else None
+        return price if price.is_finite() and price > 0 else None
 
     def _prefetch_valuation_prices(self, symbols):
         """Batch-fetch valuation prices via fetch_tickers for multi-asset accounts.

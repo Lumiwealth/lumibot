@@ -9,15 +9,25 @@ import time
 import weakref
 
 from lumibot._lazy_imports import LazyLogger
-from lumibot.data_sources.ccxt_data import configure_ccxt_sandbox_mode, slim_ccxt_markets
+from lumibot.data_sources.ccxt_data import (
+    _is_ccxt_rate_limit_error,
+    configure_ccxt_sandbox_mode,
+    slim_ccxt_markets,
+)
 from lumibot.tools.pem_utils import normalize_pem_key
 
 logger = LazyLogger(__name__)
 
-# Market-data channels are bounded with LRU eviction so strategies scanning
-# hundreds of symbols cannot exhaust exchange WebSocket subscription limits
-# and starve private account channels (watch_orders / watch_balance).
+# Market-data channels are bounded so strategies scanning hundreds of symbols
+# cannot exhaust exchange WebSocket subscription limits and starve private
+# account channels (watch_orders / watch_balance).
 _MARKET_DATA_METHODS = frozenset({"watch_ticker", "watch_order_book", "watch_trades", "watch_ohlcv"})
+_UNWATCH_METHOD_MAP = {
+    "watch_ticker": ("unWatchTicker", "un_watch_ticker"),
+    "watch_order_book": ("unWatchOrderBook", "un_watch_order_book"),
+    "watch_trades": ("unWatchTrades", "un_watch_trades"),
+    "watch_ohlcv": ("unWatchOHLCV", "un_watch_ohlcv"),
+}
 DEFAULT_MAX_MARKET_SUBSCRIPTIONS = 25
 
 
@@ -53,8 +63,13 @@ class CcxtStream:
         self._loop = None
         self._client = None
         self._tasks = {}
+        self._task_generations = {}
+        self._key_generations = {}
+        self._key_locks = {}
+        self._market_specs = {}
         self._states = {}
         self._market_lru = OrderedDict()
+        self._generation = 0
         self._stopping = False
 
     def start(self):
@@ -122,23 +137,82 @@ class CcxtStream:
     def _key(method, kwargs):
         return method, json.dumps(kwargs, sort_keys=True)
 
-    def _touch_market_lru_locked(self, key):
-        method = key[0]
-        if method not in _MARKET_DATA_METHODS or self._max_market_subscriptions is None:
-            return []
-        self._market_lru[key] = None
-        self._market_lru.move_to_end(key)
+    def _can_unwatch_method(self, method):
+        spec = _UNWATCH_METHOD_MAP.get(method)
+        if spec is None:
+            return False
+        has_flag, unwatch_name = spec
+        client = self._client
+        if client is not None:
+            unwatch = getattr(client, unwatch_name, None)
+            if not callable(unwatch):
+                return False
+            has_map = getattr(client, "has", None)
+            if isinstance(has_map, dict):
+                return bool(has_map.get(has_flag))
+            return True
+        # Before the WS client is initialized, inspect exchange metadata if available.
+        has_map = getattr(self.api, "has", None)
+        if isinstance(has_map, dict) and has_flag in has_map:
+            return bool(has_map.get(has_flag))
+        try:
+            import ccxt.pro
+
+            exchange_class = getattr(ccxt.pro, getattr(self.api, "id", ""), None)
+            if exchange_class is not None:
+                desc = exchange_class.describe() if callable(getattr(exchange_class, "describe", None)) else {}
+                desc_has = (desc or {}).get("has") or {}
+                if has_flag in desc_has:
+                    return bool(desc_has.get(has_flag))
+        except Exception:
+            pass
+        return False
+
+    def _evict_lru_market_locked(self, incoming_key):
         evicted = []
-        while len(self._market_lru) > self._max_market_subscriptions:
+        while len(self._market_lru) >= self._max_market_subscriptions:
             old_key, _ = self._market_lru.popitem(last=False)
+            if old_key == incoming_key:
+                continue
             self._states.pop(old_key, None)
-            evicted.append(old_key)
+            old_spec = self._market_specs.pop(old_key, None)
+            old_gen = self._key_generations.get(old_key)
+            if old_spec is not None and old_gen is not None:
+                evicted.append((old_key, old_spec[0], old_spec[1], old_gen))
         return evicted
 
-    def _cancel_task(self, key):
-        task = self._tasks.pop(key, None)
-        if task is not None and not task.done():
-            task.cancel()
+    def _get_key_lock(self, key):
+        lock = self._key_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._key_locks[key] = lock
+        return lock
+
+    async def _evict_and_unwatch(self, key, method, kwargs, expected_gen):
+        async with self._get_key_lock(key):
+            with self._condition:
+                # If the key was resubscribed before this cleanup ran, leave the replacement alone.
+                if self._key_generations.get(key) != expected_gen:
+                    return
+            task = self._tasks.get(key)
+            if task is not None and self._task_generations.get(key) == expected_gen:
+                self._tasks.pop(key, None)
+                self._task_generations.pop(key, None)
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            spec = _UNWATCH_METHOD_MAP.get(method)
+            client = self._client
+            if spec is not None and client is not None:
+                unwatch = getattr(client, spec[1], None)
+                if callable(unwatch):
+                    try:
+                        await unwatch(**kwargs)
+                    except Exception as exc:
+                        logger.debug("CCXT %s failed for %s: %s", spec[1], kwargs.get("symbol"), exc)
+
+    def _schedule_eviction(self, key, method, kwargs, expected_gen):
+        asyncio.create_task(self._evict_and_unwatch(key, method, kwargs, expected_gen))
 
     def subscribe(self, method, **kwargs):
         params = {**self.watch_params(method, kwargs.get("symbol")), **(kwargs.pop("params", None) or {})}
@@ -148,20 +222,47 @@ class CcxtStream:
         self.start()
         evicted = []
         with self._condition:
+            is_market = method in _MARKET_DATA_METHODS
+            if is_market and self._max_market_subscriptions is not None:
+                if key in self._market_lru:
+                    self._market_lru.move_to_end(key)
+                else:
+                    if len(self._market_lru) >= self._max_market_subscriptions:
+                        oldest_key = next(iter(self._market_lru))
+                        if not self._can_unwatch_method(oldest_key[0]):
+                            # Adapter cannot unsubscribe on the exchange: enforce bounded
+                            # admission and let callers fall back immediately to REST.
+                            return None
+                        evicted = self._evict_lru_market_locked(key)
+                    self._market_lru[key] = None
+                    self._market_specs[key] = (method, deepcopy(kwargs))
             state = self._states.setdefault(key, {})
-            evicted = self._touch_market_lru_locked(key)
-            if key not in self._tasks and not state.get("pending"):
+            active_task = self._tasks.get(key)
+            active_gen = self._task_generations.get(key)
+            cur_gen = self._key_generations.get(key)
+            needs_spawn = (
+                not state.get("pending")
+                and (active_task is None or active_task.done() or active_gen != cur_gen)
+            )
+            if needs_spawn:
+                self._generation += 1
+                gen = self._generation
+                self._key_generations[key] = gen
                 state["pending"] = True
-                self._loop.call_soon_threadsafe(self._spawn, key, method, kwargs)
+                self._loop.call_soon_threadsafe(self._schedule_spawn, key, method, deepcopy(kwargs), gen)
             if evicted:
                 self._condition.notify_all()
         if evicted and self._loop is not None and not self._loop.is_closed():
-            for old_key in evicted:
-                self._loop.call_soon_threadsafe(self._cancel_task, old_key)
+            for old_key, old_method, old_kwargs, old_gen in evicted:
+                self._loop.call_soon_threadsafe(self._schedule_eviction, old_key, old_method, old_kwargs, old_gen)
         return key
 
     def snapshot(self, method, *, timeout=10, max_age=5, require_snapshot=False, **kwargs):
         key = self.subscribe(method, **kwargs)
+        if key is None:
+            raise TimeoutError(
+                f"CCXT {method} subscription capacity reached for {kwargs.get('symbol', 'account')}; falling back to REST"
+            )
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._condition:
             while not self._stopping:
@@ -207,14 +308,25 @@ class CcxtStream:
                 self._condition.wait(remaining)
         raise RuntimeError("CCXT stream closed while subscribing")
 
-    def _spawn(self, key, method, kwargs):
-        with self._condition:
-            state = self._states.get(key)
-            if state is None:
-                return
-            state.pop("pending", None)
-        if key not in self._tasks or self._tasks[key].done():
-            self._tasks[key] = asyncio.create_task(self._watch(key, method, kwargs))
+    def _schedule_spawn(self, key, method, kwargs, gen):
+        asyncio.create_task(self._spawn_serialized(key, method, kwargs, gen))
+
+    async def _spawn_serialized(self, key, method, kwargs, gen):
+        async with self._get_key_lock(key):
+            with self._condition:
+                state = self._states.get(key)
+                if state is None or self._key_generations.get(key) != gen:
+                    return
+                state.pop("pending", None)
+            old_task = self._tasks.get(key)
+            if old_task is not None and not old_task.done():
+                old_task.cancel()
+                await asyncio.gather(old_task, return_exceptions=True)
+            with self._condition:
+                if key not in self._states or self._key_generations.get(key) != gen:
+                    return
+            self._tasks[key] = asyncio.create_task(self._watch(key, method, kwargs, gen))
+            self._task_generations[key] = gen
 
     def _get_client(self):
         if self._client is not None:
@@ -255,9 +367,13 @@ class CcxtStream:
         self._client = client
         return client
 
-    async def _watch(self, key, method, kwargs):
+    async def _watch(self, key, method, kwargs, gen=None):
         delay = 0.2
         while not self._stopping:
+            if gen is not None:
+                with self._condition:
+                    if self._key_generations.get(key) != gen or key not in self._states:
+                        return
             try:
                 client = self._get_client()
                 watch = getattr(client, method, None)
@@ -308,14 +424,7 @@ class CcxtStream:
                 logger.warning("CCXT %s subscription failed: %s", method, type(exc).__name__)
                 if state["terminal_error"]:
                     return
-                msg = str(exc).lower()
-                is_rate_limit = (
-                    isinstance(exc, ccxt.RateLimitExceeded)
-                    or "rate limit" in msg
-                    or "429" in msg
-                    or "too many requests" in msg
-                )
-                if is_rate_limit:
+                if _is_ccxt_rate_limit_error(exc):
                     sleep_for = max(delay, 2.0)
                     stagger = (sum(ord(ch) for ch in f"{method}:{key[1]}") % 100) / 400.0 * sleep_for
                     await asyncio.sleep(sleep_for + stagger)

@@ -41,7 +41,7 @@ _BITUNIX_KV_SECRET_RE = re.compile(
     r")\b['\"]?(?:\s*[:=]\s*|\s+(?:is|was)\s+(?!(?:invalid|expired|missing|required)(?=[\s.,!]|$)))"
     r"|\b(?:bearer|basic)\s+)"
     r"(?:(?:bearer|basic|token)\s+)?"
-    r"""(?:"[^"]*"|'[^']*'|[^\s,;"'}\]()&]+(?:\s*;\s*[^\s,;"'}\]()&]+)*)"""
+    r"""(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\[[^\]]*(?:\]|$)|[^\s,;"'}\]()&]+(?:\s*;\s*[^\s,;"'}\]()&]+)*)"""
 )
 _BITUNIX_LONG_TOKEN_RE = re.compile(
     r"eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|[A-Za-z0-9_+/=-]{20,}"

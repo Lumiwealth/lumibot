@@ -26,6 +26,22 @@ def _is_ccxt_rate_limit_error(exc: Exception) -> bool:
 
         if isinstance(exc, _ccxt.RateLimitExceeded):
             return True
+        if isinstance(
+            exc,
+            (
+                _ccxt.AuthenticationError,
+                _ccxt.PermissionDenied,
+                _ccxt.AccountNotEnabled,
+                _ccxt.BadSymbol,
+                _ccxt.BadRequest,
+                _ccxt.InvalidOrder,
+                _ccxt.OrderNotFound,
+                _ccxt.InsufficientFunds,
+                _ccxt.NotSupported,
+                _ccxt.ArgumentsRequired,
+            ),
+        ):
+            return False
     except Exception:
         pass
     msg = str(exc).lower()

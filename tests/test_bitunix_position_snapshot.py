@@ -499,6 +499,22 @@ def test_snapshot_bare_credentials_are_redacted_in_formatter_and_poll(broker, ca
     _assert_snapshot_redaction(broker, caplog, "", token)
 
 
+@pytest.mark.parametrize(
+    "raw_msg,secret",
+    [
+        ('Rejected apiKey=["MockOnlyValue"]', "MockOnlyValue"),
+        ('Rejected password="abc\\"MockOnlyValue"', "MockOnlyValue"),
+        ("Rejected secret='abc\\'MockOnlyValue'", "MockOnlyValue"),
+        ('Rejected apiKey=["UnclosedSecretValue', "UnclosedSecretValue"),
+    ],
+)
+def test_snapshot_bracketed_and_escaped_quoted_credentials_are_redacted(broker, caplog, raw_msg, secret):
+    response = {"code": 10007, "msg": raw_msg}
+    formatted = _format_bitunix_snapshot_error(response)
+    assert secret not in formatted
+    assert "[redacted]" in formatted
+
+
 def _assert_snapshot_redaction(broker, caplog, prefix, token):
     response = {"code": 10007, "msg": f"Rejected {prefix}{token}"}
     broker.api._request.return_value = response

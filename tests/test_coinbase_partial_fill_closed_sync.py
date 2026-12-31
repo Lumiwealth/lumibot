@@ -1654,3 +1654,77 @@ def test_finalize_already_filled_order_rolls_back_on_position_error_and_invalida
     # After rollback, cache MUST be invalidated so order2 is immediately visible as active again!
     assert order2.status == Order.OrderStatus.PARTIALLY_FILLED
     assert broker2.get_active_tracked_orders("base-strat") == [order2]
+
+
+def test_alpaca_ws_option_fill_without_cumulative_avg_preserves_contract_multiplier():
+    """Regression: Alpaca option (multiplier=100) WS fill with filled_avg_price=None must pass multiplier=100
+    and debit cash by qty * price * 100."""
+    import asyncio
+    from datetime import date
+
+    alpaca = Alpaca.__new__(Alpaca)
+    alpaca.data_source = SimpleNamespace(
+        _data_store={},
+        get_datetime=lambda: datetime(2026, 12, 30, 21, 15, tzinfo=timezone.utc),
+    )
+    Broker.__init__(alpaca, name="alpaca", connect_stream=False, data_source=alpaca.data_source)
+    alpaca._first_iteration = False
+    alpaca._use_polling = False
+    executor, queued, cash_calls, filled_calls, _partial_calls = _make_equity_executor(alpaca)
+
+    cash_balance = [10_000.0]
+
+    def _apply_cash(order, qty, price, mult):
+        cash_calls.append((qty, price, mult))
+        cash_balance[0] -= float(qty) * float(price) * float(mult)
+
+    executor.strategy._update_cash = Mock(side_effect=_apply_cash)
+
+    captured_cb = {}
+
+    class FakeWsStream:
+        def subscribe_trade_updates(self, cb):
+            captured_cb["cb"] = cb
+
+        async def run(self):
+            raise KeyboardInterrupt()
+
+        async def close(self, _renew):
+            return None
+
+    alpaca.stream = FakeWsStream()
+    alpaca._stream_established = Mock()
+    alpaca._run_stream()
+    trade_update_cb = captured_cb["cb"]
+
+    opt_asset = Asset(
+        "AAPL",
+        asset_type=Asset.AssetType.OPTION,
+        expiration=date(2027, 1, 15),
+        strike=200.0,
+        right=Asset.OptionRight.CALL,
+    )
+    assert opt_asset.multiplier == 100
+
+    opt_order = Order("eq-strat", opt_asset, Decimal("2"), "buy", identifier="alp-opt-1")
+    alpaca._process_new_order(opt_order)
+
+    asyncio.run(
+        trade_update_cb(
+            SimpleNamespace(
+                event="fill",
+                price="3.50",
+                qty="2",
+                order=SimpleNamespace(id="alp-opt-1", status="filled", filled_qty="2", filled_avg_price=None),
+            )
+        )
+    )
+    for ev, payload in queued:
+        executor.process_event(ev, payload, skip_first_iteration_events=False)
+
+    assert len(filled_calls) == 1
+    assert filled_calls[0]["quantity"] == pytest.approx(2.0)
+    assert filled_calls[0]["price"] == pytest.approx(3.50)
+    assert filled_calls[0]["multiplier"] == 100
+    assert cash_calls == [(2.0, 3.50, 100)]
+    assert cash_balance[0] == pytest.approx(10_000.0 - (2.0 * 3.50 * 100.0))

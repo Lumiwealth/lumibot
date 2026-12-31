@@ -735,7 +735,9 @@ Kalshi connection and trading
 - ``KALSHI_API_KEY_ID`` identifies the separately configured demo or production key.
 - ``KALSHI_PRIVATE_KEY`` supplies PEM text (Ed25519 or RSA). It accepts multiline
   PEM text as well as literal ``\n``-escaped or JSON-quoted PEM values, leaving
-  malformed or non-PEM values unchanged. Alternatively use ``KALSHI_PRIVATE_KEY_PATH``
+  malformed or non-PEM values unchanged. Automatic PEM normalization applies only to
+  standard RFC 7468 PEM blocks (``-----BEGIN ...-----`` through ``-----END ...-----``
+  with no preamble or trailing text). Alternatively use ``KALSHI_PRIVATE_KEY_PATH``
   for your own protected PEM file. Inline text wins.
 - ``KALSHI_IS_DEMO`` defaults to ``true``; use ``false`` for a production connection.
 - ``KALSHI_SUBACCOUNT`` is optional; absence preserves the key's provider binding.
@@ -1058,7 +1060,10 @@ COINBASE_API_KEY_NAME / COINBASE_PRIVATE_KEY
 - Purpose: Coinbase Advanced Trade API credentials.
 - Values: Obtain from Coinbase (**do not hardcode**). ``COINBASE_PRIVATE_KEY``
   accepts multiline PEM text as well as literal ``\n``-escaped or JSON-quoted PEM
-  values; malformed or non-PEM values are left unchanged.
+  values; malformed or non-PEM values are left unchanged. Automatic PEM
+  normalization applies only to standard RFC 7468 PEM blocks
+  (``-----BEGIN ...-----`` through ``-----END ...-----`` with no preamble or
+  trailing text).
 
 COINBASE_API_PASSPHRASE
 ^^^^^^^^^^^^^^^^^^^^^^^

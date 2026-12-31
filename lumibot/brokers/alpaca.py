@@ -3322,11 +3322,16 @@ class Alpaca(Broker):
                                     stored_order.avg_fill_price = cumulative_avg
                                 except Exception:
                                     pass
+                            trade_multiplier = getattr(getattr(stored_order, "asset", None), "multiplier", None)
+                            trade_kwargs = {}
+                            if trade_multiplier not in (None, 1):
+                                trade_kwargs["multiplier"] = trade_multiplier
                             self._process_trade_event(
                                 stored_order,
                                 type_event,
                                 price=price,
                                 filled_quantity=filled_quantity,
+                                **trade_kwargs,
                             )
                             with self._get_broker_lock():
                                 new_processed = sum(

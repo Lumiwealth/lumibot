@@ -229,10 +229,15 @@ class _RoutingAdapter:
     def __init__(self, router: "RoutedBacktestingPandas"):
         self._router = router
 
-    def _sync_futures_contract_metadata(self, asset: Any, source_asset: Any = None) -> None:
+    def _sync_futures_contract_metadata(
+        self, asset: Any, source_asset: Any = None, *, quote: Any = None, exchange: Any = None
+    ) -> None:
         sync_fn = getattr(self._router, "_sync_futures_contract_metadata", None)
         if callable(sync_fn):
-            sync_fn(asset, source_asset)
+            try:
+                sync_fn(asset, source_asset, quote=quote, exchange=exchange)
+            except TypeError:
+                sync_fn(asset, source_asset)
 
     def _has_explicit_futures_multiplier(self, asset: Any) -> bool:
         check_fn = getattr(self._router, "_has_explicit_futures_multiplier", None)
@@ -254,16 +259,29 @@ class _RoutingAdapter:
         frame: pd.DataFrame | None = None,
         caller_had_explicit_mult: bool = False,
         caller_had_explicit_tick: bool = False,
+        quote: Any = None,
+        exchange: Any = None,
     ) -> Any:
         resolve_fn = getattr(self._router, "_resolve_authoritative_futures_storage_asset", None)
         if callable(resolve_fn):
-            return resolve_fn(
-                asset,
-                existing_asset=existing_asset,
-                frame=frame,
-                caller_had_explicit_mult=caller_had_explicit_mult,
-                caller_had_explicit_tick=caller_had_explicit_tick,
-            )
+            try:
+                return resolve_fn(
+                    asset,
+                    existing_asset=existing_asset,
+                    frame=frame,
+                    caller_had_explicit_mult=caller_had_explicit_mult,
+                    caller_had_explicit_tick=caller_had_explicit_tick,
+                    quote=quote,
+                    exchange=exchange,
+                )
+            except TypeError:
+                return resolve_fn(
+                    asset,
+                    existing_asset=existing_asset,
+                    frame=frame,
+                    caller_had_explicit_mult=caller_had_explicit_mult,
+                    caller_had_explicit_tick=caller_had_explicit_tick,
+                )
         return asset
 
     def update_pandas_data(
@@ -418,7 +436,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
 
         canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, ts_unit)
         if canonical_key in self._empty_prefetch_series:
-            self._sync_futures_contract_metadata(original_asset)
+            self._sync_futures_contract_metadata(original_asset, quote=original_quote_asset)
             return None
 
         existing = self._router._data_store.get(canonical_key)
@@ -435,7 +453,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
                         self._sync_futures_contract_metadata(
-                            original_asset, getattr(existing, "asset", None)
+                            original_asset, getattr(existing, "asset", None), quote=original_quote_asset
                         )
                         return None
             except Exception:
@@ -479,6 +497,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
             frame=df,
             caller_had_explicit_mult=caller_had_explicit_mult,
             caller_had_explicit_tick=caller_had_explicit_tick,
+            quote=original_quote_asset,
         )
         data = Data(storage_asset, merged, timestep=ts_unit, quote=original_quote_asset)
         data.strict_end_check = ts_unit != "day"
@@ -749,6 +768,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         require_ohlc_data: bool,
         snapshot_only: bool,
         provider_spec: ProviderSpec,
+        exchange: str | None = None,
     ):
         """IBKR routing adapter with native multi-minute support.
 
@@ -765,6 +785,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
 
         original_asset = asset
         original_quote_asset = quote_asset
+        eff_exchange = str(exchange).strip().upper() if exchange else None
         fetch_asset, fetch_quote_asset, proxy_label = _resolve_crypto_future_spot_proxy(asset, quote_asset)
         if proxy_label:
             logger.info(proxy_label)
@@ -773,7 +794,19 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         ts = timestep or self._router.get_timestep()
 
         dataset_key = self._normalize_timestep_key(ts)
-        canonical_key, legacy_key = self._router._build_dataset_keys(original_asset, original_quote_asset, dataset_key)
+        if eff_exchange is not None:
+            try:
+                canonical_key, legacy_key = self._router._build_dataset_keys(
+                    original_asset, original_quote_asset, dataset_key, exchange=eff_exchange
+                )
+            except TypeError:
+                canonical_key, legacy_key = self._router._build_dataset_keys(
+                    original_asset, original_quote_asset, dataset_key
+                )
+        else:
+            canonical_key, legacy_key = self._router._build_dataset_keys(
+                original_asset, original_quote_asset, dataset_key
+            )
         # PERF: intraday futures/stock strategies call update_pandas_data() multiple times per bar.
         # Once a series is verified for `(length, verified_start_end, covered_end)`, any subsequent bar
         # with `length <= verified_len` and `verified_start <= end_dt <= covered_end` is mathematically
@@ -786,7 +819,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             ):
                 cached_data = self._router._data_store.get(canonical_key)
                 self._sync_futures_contract_metadata(
-                    original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
+                    original_asset,
+                    getattr(cached_data, "asset", None) if cached_data is not None else None,
+                    quote=original_quote_asset,
+                    exchange=eff_exchange,
                 )
                 return None
 
@@ -847,7 +883,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 if covered_by_prefetch:
                     cached_data = self._router._data_store.get(canonical_key)
                     self._sync_futures_contract_metadata(
-                        original_asset, getattr(cached_data, "asset", None) if cached_data is not None else None
+                        original_asset,
+                        getattr(cached_data, "asset", None) if cached_data is not None else None,
+                        quote=original_quote_asset,
+                        exchange=eff_exchange,
                     )
                     prev = self._verified_fast_cover.get(canonical_key)
                     if prev is None or int(length) > prev[0]:
@@ -860,7 +899,9 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             self._fully_loaded_series.discard(canonical_key)
             self._verified_fast_cover.pop(canonical_key, None)
         if canonical_key in self._empty_prefetch_series:
-            self._sync_futures_contract_metadata(original_asset)
+            self._sync_futures_contract_metadata(
+                original_asset, quote=original_quote_asset, exchange=eff_exchange
+            )
             return None
         existing = self._router._data_store.get(canonical_key)
         existing_df = getattr(existing, "df", None) if existing is not None else None
@@ -876,7 +917,10 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                     end_cmp = _align_timestamp_to_index_tz(end_dt, existing_end)
                     if start_cmp >= existing_start and end_cmp <= existing_end:
                         self._sync_futures_contract_metadata(
-                            original_asset, getattr(existing, "asset", None)
+                            original_asset,
+                            getattr(existing, "asset", None),
+                            quote=original_quote_asset,
+                            exchange=eff_exchange,
                         )
                         # Record fast-cover bounded by existing_end (aligned to end_dt tz) so
                         # subsequent bars within the already-loaded DataFrame skip calendar walks.
@@ -927,7 +971,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=prefetch_start,
                 end_dt=prefetch_end,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
             if df is None or df.empty:
@@ -954,26 +998,54 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             # lookups are the only consumer, and they tolerate a missing frame here (falling back
             # to OHLC-based fills on the already-loaded coarser data).
             if qty == 1 and unit == "minute":
+                def _is_coarser_intraday_cadence_key(raw_ts) -> bool:
+                    if not isinstance(raw_ts, str):
+                        return False
+                    ts_norm = raw_ts.strip().lower()
+                    if not ts_norm or ts_norm in {"day", "minute", "min", "1minute", "1min", "1m", "second", "sec"}:
+                        return False
+                    # Only accept genuine intraday cadence keys (never an exchange name like "EUREX").
+                    looks_like_cadence = bool(
+                        re.fullmatch(
+                            r"(?:hour|hours|hr|hrs|\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs))",
+                            ts_norm,
+                        )
+                    )
+                    if not looks_like_cadence:
+                        return False
+                    try:
+                        c_qty, c_unit = parse_timestep_qty_and_unit(ts_norm)
+                    except Exception:
+                        return False
+                    if c_unit == "hour" and int(c_qty) >= 1:
+                        return True
+                    if c_unit == "minute" and int(c_qty) > 1:
+                        return True
+                    return False
+
+                def _key_matches_venue_coarser(k) -> bool:
+                    if not isinstance(k, tuple) or len(k) < 3:
+                        return False
+                    if k[0] != original_asset or k[1] != original_quote_asset:
+                        return False
+                    if not _is_coarser_intraday_cadence_key(k[2]):
+                        return False
+                    if eff_exchange is not None:
+                        return len(k) >= 4 and str(k[3] or "").strip().upper() == eff_exchange
+                    if len(k) == 3:
+                        return True
+                    return len(k) >= 4 and str(k[3] or "").strip().upper() in {"", "AUTO"}
+
                 has_coarser_loaded = any(
-                    isinstance(key, tuple)
-                    and len(key) >= 3
-                    and key[0] == original_asset
-                    and key[1] == original_quote_asset
-                    and isinstance(key[2], str)
-                    and key[2] not in {"day", "minute"}
-                    for key in self._fully_loaded_series
+                    _key_matches_venue_coarser(key) for key in self._fully_loaded_series
                 ) or any(
-                    isinstance(key, tuple)
-                    and len(key) >= 3
-                    and key[0] == original_asset
-                    and key[1] == original_quote_asset
-                    and isinstance(key[2], str)
-                    and key[2] not in {"day", "minute"}
-                    for key in self._router._data_store
+                    _key_matches_venue_coarser(key) for key in self._router._data_store
                 )
                 if has_coarser_loaded:
                     self._empty_prefetch_series.add(canonical_key)
-                    self._sync_futures_contract_metadata(original_asset)
+                    self._sync_futures_contract_metadata(
+                        original_asset, quote=original_quote_asset, exchange=eff_exchange
+                    )
                     return None
 
             from lumibot.backtesting.interactive_brokers_rest_backtesting import InteractiveBrokersRESTBacktesting
@@ -1036,7 +1108,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=prefetch_start,
                 end_dt=prefetch_end,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
             if df is None or df.empty:
@@ -1099,7 +1171,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=prefetch_start,
                 end_dt=prefetch_end,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
             if df is None or df.empty:
@@ -1126,7 +1198,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=prefetch_start,
                 end_dt=prefetch_end,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
             if df is None or df.empty:
@@ -1153,7 +1225,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=prefetch_start,
                 end_dt=prefetch_end,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
             if df is None or df.empty:
@@ -1174,7 +1246,7 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
                 timestep=dataset_key,
                 start_dt=start_datetime,
                 end_dt=end_dt,
-                exchange=None,
+                exchange=eff_exchange,
                 include_after_hours=include_after_hours,
             )
 
@@ -1200,6 +1272,8 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
             frame=df,
             caller_had_explicit_mult=caller_had_explicit_mult,
             caller_had_explicit_tick=caller_had_explicit_tick,
+            quote=original_quote_asset,
+            exchange=eff_exchange,
         )
         data = Data(storage_asset, merged, timestep=data_timestep, quote=original_quote_asset)
         data.strict_end_check = data_timestep != "day"
@@ -1225,9 +1299,19 @@ class _IbkrRoutingAdapter(_DataFrameRoutingAdapter):
         if earliest_resolvable_start:
             data.df.attrs["ibkr_cont_future_earliest_resolvable_start"] = earliest_resolvable_start
         share_frame_attrs(data.df)
-        store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
-            storage_asset, original_quote_asset, dataset_key
-        )
+        if eff_exchange is not None:
+            try:
+                store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
+                    storage_asset, original_quote_asset, dataset_key, exchange=eff_exchange
+                )
+            except TypeError:
+                store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
+                    storage_asset, original_quote_asset, dataset_key
+                )
+        else:
+            store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
+                storage_asset, original_quote_asset, dataset_key
+            )
         self._router._data_store.pop(store_canonical_key, None)
         self._router._data_store[store_canonical_key] = data
         if store_canonical_key in self._fully_loaded_series:
@@ -2361,6 +2445,87 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         value = os.environ.get("BACKTESTING_INTRADAY_BARS_FROM_MINUTES", "true")
         return str(value).strip().lower() not in ("0", "false", "no", "off")
 
+    def _build_dataset_keys(
+        self,
+        asset: Asset,
+        quote: Optional[Asset],
+        ts_unit: str,
+        exchange: Optional[str] = None,
+    ) -> tuple[tuple, tuple]:
+        eff_exch = exchange if exchange is not None else getattr(self, "_active_request_exchange", None)
+        exch_key = str(eff_exch or "").strip().upper()
+        if exch_key:
+            base_asset = asset[0] if isinstance(asset, tuple) and asset else asset
+            try:
+                if self._provider_spec_for_asset(base_asset).provider == "ibkr":
+                    quote_asset = quote if quote is not None else _DEFAULT_QUOTE_ASSET
+                    return (asset, quote_asset, ts_unit, exch_key), (asset, quote_asset, exch_key)
+            except Exception:
+                pass
+        return super()._build_dataset_keys(asset, quote, ts_unit)
+
+    def find_asset_in_data_store(self, asset, quote=None, timestep=None, exchange=None):
+        eff_exch = exchange if exchange is not None else getattr(self, "_active_request_exchange", None)
+        exch_key = str(eff_exch or "").strip().upper()
+        if exch_key:
+            asset_lookup = asset[0] if isinstance(asset, tuple) and asset else asset
+            quote_lookup = quote
+            if isinstance(asset, tuple) and len(asset) >= 2 and quote_lookup is None:
+                if isinstance(asset[1], Asset):
+                    quote_lookup = asset[1]
+            try:
+                is_ibkr = self._provider_spec_for_asset(asset_lookup).provider == "ibkr"
+            except Exception:
+                is_ibkr = False
+            if is_ibkr:
+                q_obj = quote_lookup if quote_lookup is not None else _DEFAULT_QUOTE_ASSET
+                normalized_key = None
+                requested_unit = None
+                if timestep is not None:
+                    try:
+                        qty, requested_unit = parse_timestep_qty_and_unit(str(timestep))
+                        qty = int(qty)
+                    except Exception:
+                        qty, requested_unit = 1, str(timestep)
+                    requested_unit = (requested_unit or "").strip().lower()
+                    if requested_unit in {"m", "min", "mins", "minutes"}:
+                        requested_unit = "minute"
+                    elif requested_unit in {"h", "hr", "hrs", "hours"}:
+                        requested_unit = "hour"
+                    elif requested_unit in {"d", "days"}:
+                        requested_unit = "day"
+                    normalized_key = (
+                        (requested_unit if qty == 1 else f"{qty}{requested_unit}")
+                        if requested_unit in {"minute", "hour", "day"}
+                        else str(timestep)
+                    )
+                cands = []
+                if timestep is not None:
+                    cands.append((asset_lookup, q_obj, timestep, exch_key))
+                    if normalized_key is not None and str(normalized_key) != str(timestep):
+                        cands.append((asset_lookup, q_obj, normalized_key, exch_key))
+                cands.append((asset_lookup, q_obj, exch_key))
+                for key in cands:
+                    data_obj = self._data_store.get(key)
+                    if data_obj is None:
+                        continue
+                    data_ts = str(getattr(data_obj, "timestep", "") or "").strip().lower()
+                    if requested_unit == "minute" and data_ts != "minute":
+                        continue
+                    if requested_unit == "hour" and data_ts not in {"hour", "minute"}:
+                        continue
+                    if requested_unit == "day" and data_ts not in {"day", "minute"}:
+                        continue
+                    self._sync_futures_contract_metadata(
+                        asset,
+                        getattr(data_obj, "asset", None),
+                        quote=getattr(data_obj, "quote", None) or q_obj,
+                        exchange=exch_key,
+                    )
+                    return key
+                return None
+        return super().find_asset_in_data_store(asset, quote=quote, timestep=timestep)
+
     def get_historical_prices(self, asset, length, timestep="minute", timeshift=None, quote=None,
                               exchange=None, include_after_hours=True, return_polars=False):
         if isinstance(timestep, str) and timestep.strip() and timestep != "day":
@@ -2372,7 +2537,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                     timestep = "day"
             except Exception:
                 pass
-        if not return_polars and not timeshift:
+        if not return_polars and not timeshift and not exchange:
             try:
                 rebuilt = self._bars_from_loaded_minutes(asset, length, timestep, quote)
             except Exception:
@@ -2380,10 +2545,15 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 rebuilt = None
             if rebuilt is not None:
                 return rebuilt
-        return super().get_historical_prices(
-            asset, length, timestep=timestep, timeshift=timeshift, quote=quote, exchange=exchange,
-            include_after_hours=include_after_hours, return_polars=return_polars,
-        )
+        prev_exch = getattr(self, "_active_request_exchange", None)
+        self._active_request_exchange = exchange
+        try:
+            return super().get_historical_prices(
+                asset, length, timestep=timestep, timeshift=timeshift, quote=quote, exchange=exchange,
+                include_after_hours=include_after_hours, return_polars=return_polars,
+            )
+        finally:
+            self._active_request_exchange = prev_exch
 
     def _bars_from_loaded_minutes(self, asset, length, timestep, quote):
         """Answer a 5, 10, 15 or 30-minute stock request from the loaded 1-minute series.
@@ -2639,7 +2809,9 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
 
     def resolve_order_asset(self, order, positions):
         order_asset = getattr(order, "asset", None)
-        self._sync_futures_contract_metadata(order_asset)
+        order_quote = getattr(order, "quote", None)
+        order_exchange = getattr(order, "exchange", None)
+        self._sync_futures_contract_metadata(order_asset, quote=order_quote, exchange=order_exchange)
         spec = self._provider_spec_for_asset(order.asset)
         if spec.provider != "ibkr":
             return order.asset
@@ -2658,10 +2830,19 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 pass
         from lumibot.tools.ibkr_order_contract import resolve_order_contract
 
+        order_q_key = self._normalize_futures_quote_key(order_quote)
+        order_e_key = self._normalize_futures_exchange_key(order_exchange, getattr(self, "exchange", None))
+        scoped_positions = [
+            pos
+            for pos in (positions or [])
+            if self._normalize_futures_quote_key(getattr(pos, "quote", None)) == order_q_key
+            and self._normalize_futures_exchange_key(getattr(pos, "exchange", None), getattr(self, "exchange", None))
+            == order_e_key
+        ]
         resolved = resolve_order_contract(
-            asset=order.asset, side=order.side, quantity=order.quantity, positions=positions, when=self.get_datetime()
+            asset=order.asset, side=order.side, quantity=order.quantity, positions=scoped_positions, when=self.get_datetime()
         )
-        self._sync_futures_contract_metadata(resolved)
+        self._sync_futures_contract_metadata(resolved, quote=order_quote, exchange=order_exchange)
         return resolved
 
     def _perpetual_adapter(self, asset):
@@ -2997,11 +3178,14 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         require_quote_data: bool = False,
         require_ohlc_data: bool = True,
         snapshot_only: bool = False,
+        exchange: Optional[str] = None,
     ):
         asset_separated = asset
         quote_asset = quote if quote is not None else _DEFAULT_QUOTE_ASSET
         if isinstance(asset_separated, tuple):
             asset_separated, quote_asset = asset_separated
+
+        eff_exch = exchange if exchange is not None else getattr(self, "_active_request_exchange", None)
 
         if self._is_strategy_supplied(asset_separated, quote_asset):
             # The strategy supplied this series itself: never ask a provider for it.
@@ -3017,6 +3201,19 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             feed_type="quote" if require_quote_data and not require_ohlc_data else "ohlc",
             quote_asset=quote_asset,
         )
+        if isinstance(adapter, _IbkrRoutingAdapter):
+            return adapter.update_pandas_data(
+                asset=asset_separated,
+                quote_asset=quote_asset,
+                length=length,
+                timestep=timestep,
+                start_dt=start_dt,
+                require_quote_data=require_quote_data,
+                require_ohlc_data=require_ohlc_data,
+                snapshot_only=snapshot_only,
+                provider_spec=provider_spec,
+                exchange=eff_exch,
+            )
         return adapter.update_pandas_data(
             asset=asset_separated,
             quote_asset=quote_asset,
@@ -3029,22 +3226,29 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
             provider_spec=provider_spec,
         )
 
-    def _ibkr_futures_valuation_price(self, asset, quote=None):
+    def _ibkr_futures_valuation_price(self, asset, quote=None, exchange=None):
         base = asset[0] if isinstance(asset, tuple) else asset
         quote_asset = asset[1] if isinstance(asset, tuple) else (quote or _DEFAULT_QUOTE_ASSET)
+        eff_exch = exchange if exchange is not None else getattr(self, "_active_request_exchange", None)
         now = self.get_datetime()
         when = min(now, self.datetime_end) if self.datetime_end is not None else now
         # A daily candle describes the prior completed session, not the current
         # futures opening price. Reuse one native minute prefetch for exact marks.
-        self._update_pandas_data(base, quote_asset, 2, "minute", start_dt=when)
+        self._update_pandas_data(base, quote_asset, 2, "minute", start_dt=when, exchange=eff_exch)
         if self.datetime_end is not None:
             when = min(when, self.datetime_end)
-        key, _ = self._build_dataset_keys(base, quote_asset, "minute")
+        if eff_exch is not None:
+            try:
+                key, _ = self._build_dataset_keys(base, quote_asset, "minute", exchange=eff_exch)
+            except TypeError:
+                key, _ = self._build_dataset_keys(base, quote_asset, "minute")
+        else:
+            key, _ = self._build_dataset_keys(base, quote_asset, "minute")
         data = self._data_store.get(key)
         if data is None:
-            self._sync_futures_contract_metadata(base)
+            self._sync_futures_contract_metadata(base, quote=quote_asset, exchange=eff_exch)
             return None
-        self._sync_futures_contract_metadata(base, getattr(data, "asset", None))
+        self._sync_futures_contract_metadata(base, getattr(data, "asset", None), quote=quote_asset, exchange=eff_exch)
         lookup_when = when
         if not data.df.empty:
             max_ts = pd.Timestamp(data.df.index.max())
@@ -3083,9 +3287,10 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
 
     def get_price_snapshot(self, asset, quote=None, timestep="minute", **kwargs):
         base = asset[0] if isinstance(asset, tuple) else asset
+        req_exch = kwargs.get("exchange")
         if (self._provider_spec_for_asset(base).provider == "ibkr"
                 and _normalize_asset_type(getattr(base, "asset_type", "")) in {"future", "cont_future"}):
-            price = self._ibkr_futures_valuation_price(asset, quote=quote)
+            price = self._ibkr_futures_valuation_price(asset, quote=quote, exchange=req_exch)
             return None if price is None else {"price": price, "last_trade_price": price}
         if (self._provider_spec_for_asset(base).provider == "ibkr"
                 and _normalize_asset_type(getattr(base, "asset_type", "")) in {"stock", "equity", "index"}
@@ -3093,9 +3298,14 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 and self._has_loaded_intraday_series(base, quote)):
             # IBKR Trades snapshots carry a forming candle's final OHLC. The
             # point-in-time last-price reader uses its open until it completes.
-            price = self.get_last_price(asset, timestep=timestep, quote=quote)
+            price = self.get_last_price(asset, timestep=timestep, quote=quote, exchange=req_exch)
             return None if price is None else {"close": price, "price": price, "last_trade_price": price}
-        return super().get_price_snapshot(asset, timestep=timestep, quote=quote, **kwargs)
+        prev_exch = getattr(self, "_active_request_exchange", None)
+        self._active_request_exchange = req_exch
+        try:
+            return super().get_price_snapshot(asset, timestep=timestep, quote=quote, **kwargs)
+        finally:
+            self._active_request_exchange = prev_exch
 
     def get_last_price(self, asset, timestep="minute", quote=None, exchange=None, **kwargs):
         """Align routed daily backtests away from minute bars for performance.
@@ -3118,7 +3328,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         base = asset[0] if isinstance(asset, tuple) else asset
         if (spec.provider == "ibkr"
                 and _normalize_asset_type(getattr(base, "asset_type", "")) in {"future", "cont_future"}):
-            return self._ibkr_futures_valuation_price(asset, quote=quote)
+            return self._ibkr_futures_valuation_price(asset, quote=quote, exchange=exchange)
 
         if spec.provider != "thetadata" and timestep == "minute":
             asset_obj = asset if not isinstance(asset, tuple) else asset[0]
@@ -3223,9 +3433,14 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
         if spec.provider != "thetadata" and not _is_day_like_timestep(str(timestep or "")):
             kwargs.pop("snapshot_only", None)
 
-        self._sync_futures_contract_metadata(asset)
-        result = super().get_quote(asset, quote=quote, exchange=exchange, timestep=timestep, **kwargs)
-        self._sync_futures_contract_metadata(asset)
+        self._sync_futures_contract_metadata(asset, quote=quote, exchange=exchange)
+        prev_exch = getattr(self, "_active_request_exchange", None)
+        self._active_request_exchange = exchange
+        try:
+            result = super().get_quote(asset, quote=quote, exchange=exchange, timestep=timestep, **kwargs)
+        finally:
+            self._active_request_exchange = prev_exch
+        self._sync_futures_contract_metadata(asset, quote=quote, exchange=exchange)
         base_asset = asset[0] if isinstance(asset, tuple) and asset else asset
         result_asset = getattr(result, "asset", None)
         if result is not None and result_asset is not None and result_asset is not base_asset:
@@ -3239,7 +3454,7 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                 cloned.asset = base_asset
                 return cloned
             except Exception:
-                self._sync_futures_contract_metadata(result_asset)
+                self._sync_futures_contract_metadata(result_asset, quote=quote, exchange=exchange)
         return result
 
     def _option_provider_spec(self) -> ProviderSpec:

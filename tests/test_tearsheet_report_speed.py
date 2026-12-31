@@ -197,13 +197,12 @@ def test_cache_setup_failure_runs_the_report_without_the_cache(monkeypatch):
     assert qs_stats.drawdown_details is original
 
 
-def test_report_prewarm_starts_at_backtest_start(monkeypatch):
-    """Regression (4.6.99): the report import thread was started at the first simulation
-    step. A short backtest then reached its report while that thread was still importing
-    matplotlib, and the report saw a half-imported module ("module 'matplotlib' has no
-    attribute 'get_data_path'"): the tearsheet became a placeholder with no tearsheet CSV,
-    intermittently. Started at backtest start (as in 4.6.98), the import finishes during
-    data setup, long before any report code runs. Taking a step must not start it again."""
+def test_report_prewarm_defers_until_initialize_and_synchronizes_before_reports(monkeypatch):
+    """Deferred report prewarm eliminates startup/initialize() GIL contention while
+    remaining 100% safe against half-imported matplotlib/quantstats on short runs:
+    request_report_prewarm() records intent, start_requested_report_prewarm() (called
+    right after initialize() or idempotently on first clock advance) launches the daemon
+    thread once, and wait_for_report_imports() joins before any report/plot code runs."""
     from lumibot.data_sources.data_source_backtesting import DataSourceBacktesting
 
     started = []
@@ -211,7 +210,12 @@ def test_report_prewarm_starts_at_backtest_start(monkeypatch):
     monkeypatch.setattr(report_speedups, "_prewarm_requested", False, raising=False)
     monkeypatch.setattr(report_speedups, "prewarm_report_imports", lambda: started.append(1))
 
+    # Requesting prewarm before initialize() does not immediately contend for the GIL.
     report_speedups.request_report_prewarm()
+    assert started == []
+
+    # Starting prewarm (post-initialize or first clock advance) triggers once and clears request.
+    report_speedups.start_requested_report_prewarm()
     assert started == [1]
 
     import types
@@ -225,6 +229,34 @@ def test_report_prewarm_starts_at_backtest_start(monkeypatch):
     DataSourceBacktesting._update_datetime(source, datetime(2026, 1, 5, 9, 31))
     DataSourceBacktesting._update_datetime(source, datetime(2026, 1, 5, 9, 32))
     assert started == [1]
+
+
+def test_wait_for_report_imports_blocks_until_in_flight_prewarm_completes(monkeypatch):
+    """Short backtests reaching create_tearsheet/plot_returns/is_color_like while the
+    deferred prewarm thread is still importing matplotlib must wait cleanly."""
+    gate = threading.Event()
+    finished = []
+
+    def slow_prewarm():
+        gate.wait(timeout=2.0)
+        finished.append("done")
+
+    worker = threading.Thread(target=slow_prewarm, daemon=True)
+    worker.start()
+    monkeypatch.setattr(report_speedups, "_prewarm_thread", worker)
+    monkeypatch.setattr(report_speedups, "_prewarm_requested", True)
+
+    release_thread = threading.Timer(0.05, gate.set)
+    release_thread.start()
+    try:
+        report_speedups.wait_for_report_imports()
+    finally:
+        release_thread.cancel()
+        gate.set()
+
+    assert finished == ["done"]
+    assert not worker.is_alive()
+    assert report_speedups._prewarm_requested is False
 
 
 def test_backtest_without_a_tearsheet_drops_an_earlier_unused_prewarm_request(monkeypatch):
@@ -256,3 +288,44 @@ def test_backtest_without_a_tearsheet_drops_an_earlier_unused_prewarm_request(mo
         )
 
     assert report_speedups._prewarm_requested is False
+
+
+def test_codex_r2_p1_9_concurrent_uncached_gain_to_pain_ratio_preserves_rf():
+    """Round 2 P1 #9: While one thread holds report_computation_cache() active, another concurrent
+    thread outside the context calling gain_to_pain_ratio(returns, rf=...) must still match the
+    unpatched QuantStats result (never changing 0.5 -> -1 because of wrapper frame[1] drift)."""
+    import quantstats_lumi.stats as qs_stats
+
+    idx = pd.date_range("2025-01-01", periods=6, freq="D")
+    returns = pd.Series([0.0, 0.03, -0.02, 0.03, -0.02, 0.0], index=idx)
+    baseline_val = float(qs_stats.gain_to_pain_ratio(returns, rf=0.5))
+
+    cache_entered = threading.Event()
+    uncached_done = threading.Event()
+    results: dict[str, object] = {}
+
+    def cache_holder():
+        with report_speedups.report_computation_cache():
+            cache_entered.set()
+            assert uncached_done.wait(timeout=5.0)
+
+    def uncached_caller():
+        try:
+            assert cache_entered.wait(timeout=5.0)
+            results["val"] = float(qs_stats.gain_to_pain_ratio(returns, rf=0.5))
+        except BaseException as exc:
+            results["err"] = exc
+        finally:
+            uncached_done.set()
+
+    t1 = threading.Thread(target=cache_holder)
+    t2 = threading.Thread(target=uncached_caller)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+
+    assert "err" not in results, f"Uncached caller raised: {results['err']}"
+    assert abs(results["val"] - baseline_val) < 1e-12, (
+        f"Concurrent uncached gain_to_pain_ratio drifted from {baseline_val} to {results['val']}"
+    )

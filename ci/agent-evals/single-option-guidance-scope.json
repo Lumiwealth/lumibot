@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.153",
+  "package_version": "4.6.154",
   "cases": [],
-  "no_cases_reason": "4.6.153 live CCXT rate-limit batching, bounded WS market subscriptions, and Bitunix diagnostic redaction release (Dec 31 2026): changes are scoped to setup.py version metadata (4.6.152 -> 4.6.153), CHANGELOG.md, live CCXT balance valuation batching and HTTP 429 retry (lumibot/brokers/ccxt.py, lumibot/data_sources/ccxt_data.py), bounded CcxtStream market-data admission with REST fallback and rate-limit reconnect backoff (lumibot/trading_builtins/ccxt_stream.py), and Bitunix position snapshot diagnostic redaction (lumibot/brokers/bitunix.py). Zero single-option guidance, options ordering, skill text, BacktestingBroker/PandasDataBacktesting fixtures, or approval logic changed. Verified deterministically across CCXT batching/rate-limit, broker conformance, Bitunix, lazy-exports, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.154 backtesting simulation, evidence, indicator, broker, cold-startup, tearsheet speed, causal fill/resampling, and IBKR/queue history-health & conid-registry release (Dec 31 2026): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across speed/parity, evidence, indicator, futures, IBKR, queue, ThetaData, broker, tearsheet, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

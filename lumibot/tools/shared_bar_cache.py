@@ -879,6 +879,8 @@ _UPLOADER = _Uploader()
 
 def flush_shared_bar_writes(timeout: float | None = 60.0) -> dict:
     """Wait for background uploads. Returns ``{"flushed", "pending", "ms", "errors"}``."""
+    if not _UPLOADER._pending:
+        return {"flushed": True, "pending": 0, "ms": 0.0, "errors": list(_UPLOADER.errors)}
     started = time.perf_counter()
     flushed = _UPLOADER.flush(timeout)
     return {
@@ -890,18 +892,22 @@ def flush_shared_bar_writes(timeout: float | None = 60.0) -> dict:
 
 
 def pending_shared_bar_writes() -> int:
+    if not _UPLOADER._pending:
+        return 0
     return _UPLOADER.pending()
 
 
 def _flush_at_exit() -> None:
+    if not _UPLOADER._pending:
+        return
     had_pending = _UPLOADER.pending() > 0
+    if not had_pending:
+        return
     _UPLOADER.flush(120)
-    if had_pending:
-        # The end-of-backtest summary ran before these uploads finished; report the final counts.
-        try:
-            log_run_summary()
-        except Exception:
-            pass
+    try:
+        log_run_summary()
+    except Exception:
+        pass
 
 
 atexit.register(_flush_at_exit)

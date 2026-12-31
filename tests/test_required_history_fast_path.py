@@ -125,3 +125,88 @@ def test_fast_path_answer_matches_notna_for_object_and_nullable_columns():
     for candidate, enough in ((frame, 38), (frame, 39), (nullable, 39), (nullable, 40)):
         got = health._enough_bars_and_no_known_hole("MNQ", "future", "minute", enough, candidate)
         assert got == (enough <= 38 if candidate is frame else enough <= 39)
+
+
+def test_fast_path_stays_zero_copy_and_exact_with_expired_prefix_roll_contract(monkeypatch):
+    """Confirmed leading expired_prefix_roll_contract entries strictly before frame.index.min()
+    must keep post-warmup calls on the zero-copy fast path AND match the full path identically."""
+    from datetime import datetime, timezone
+
+    asset = Asset("MNQ", asset_type=Asset.AssetType.CONT_FUTURE)
+
+    def _seed_expired_prefix():
+        health.record_history_health(
+            symbol="MNQ",
+            asset_type="cont_future",
+            timestep="minute",
+            requested_start=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+            requested_end=datetime(2024, 9, 10, 0, 0, tzinfo=timezone.utc),
+            outcome=health.HistoryOutcome.CONFIRMED_NO_DATA,
+            reason="expired_prefix_roll_contract",
+            series_id="CME:MNQU24",
+        )
+
+    _seed_expired_prefix()
+    copies = {"n": 0}
+    orig_dropna = pd.DataFrame.dropna
+
+    def counting_dropna(self, *args, **kwargs):
+        copies["n"] += 1
+        return orig_dropna(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "dropna", counting_dropna)
+    post_frame = _frame(60, start="2024-09-12 09:30")
+    health.record_required_history(
+        asset=asset,
+        timestep="minute",
+        requested_bars=50,
+        frame=post_frame,
+        when=pd.Timestamp("2024-09-12 12:00", tz="America/New_York"),
+    )
+    assert copies["n"] == 0, "Post-warmup calls after expired_prefix_roll_contract should stay on fast path"
+    assert ("MNQ", "cont_future") in health._SERIES_WITH_DATA
+    assert not health._REQUIRED_FAILURES
+
+    # Exact equivalence between fast path and full path across combinations of expired prefix,
+    # interior unresolved roll contract, transient failure, and requested bar counts.
+    monkeypatch.setattr(pd.DataFrame, "dropna", orig_dropna)
+    for mode in ("prefix_only", "prefix_plus_interior", "prefix_plus_transient", "overlapping_prefix"):
+        for req in (20, 60, 100):
+            states = []
+            for fast in (True, False):
+                health.reset_ibkr_history_health_for_testing()
+                _seed_expired_prefix()
+                if mode == "prefix_plus_interior":
+                    health.record_history_health(
+                        symbol="MNQ",
+                        asset_type="cont_future",
+                        timestep="minute",
+                        requested_start=datetime(2024, 9, 12, 0, 0, tzinfo=timezone.utc),
+                        requested_end=datetime(2024, 12, 10, 0, 0, tzinfo=timezone.utc),
+                        outcome=health.HistoryOutcome.PARTIAL,
+                        reason="unresolved_roll_contract",
+                        series_id="CME:MNQZ24",
+                    )
+                elif mode == "prefix_plus_transient":
+                    health.record_history_health(
+                        symbol="MNQ",
+                        asset_type="cont_future",
+                        timestep="minute",
+                        requested_start=datetime(2024, 3, 10, 0, 0, tzinfo=timezone.utc),
+                        requested_end=datetime(2024, 6, 10, 0, 0, tzinfo=timezone.utc),
+                        outcome=health.HistoryOutcome.TRANSIENT_FAILURE,
+                        reason="unresolved_roll_contract",
+                        series_id="CME:MNQM24",
+                    )
+                start_str = "2024-09-09 10:00" if mode == "overlapping_prefix" else "2024-09-12 09:30"
+                f = _frame(60, start=start_str)
+                monkeypatch.setattr(health, "_RECORD_FAST_PATH", fast)
+                health.record_required_history(
+                    asset=asset,
+                    timestep="minute",
+                    requested_bars=req,
+                    frame=f,
+                    when=f.index[-1].to_pydatetime(),
+                )
+                states.append(_state())
+            assert states[0] == states[1], (mode, req)

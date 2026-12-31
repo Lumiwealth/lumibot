@@ -242,13 +242,13 @@ class Asset:
                 raise ValueError(message)
         self._explicit_multiplier = multiplier is not None
         self.multiplier = multiplier if multiplier is not None else (
-            100 if asset_type == self.AssetType.OPTION else 1
+            100 if (asset_type is self.AssetType.OPTION or (type(asset_type) is not self.AssetType and asset_type == self.AssetType.OPTION)) else 1
         )
         # Onchain identity is explicit; a ticker alone cannot identify a token.
-        if any(v is not None for v in (chain_id, token_address, decimals)):
+        if chain_id is not None or token_address is not None or decimals is not None:
             import re
 
-            if asset_type != self.AssetType.CRYPTO:
+            if not (asset_type is self.AssetType.CRYPTO or (type(asset_type) is not self.AssetType and asset_type == self.AssetType.CRYPTO)):
                 raise ValueError("Chain identity is supported only for crypto assets")
             if type(chain_id) is not int or chain_id <= 0:
                 raise ValueError("chain_id must be a positive integer")
@@ -474,51 +474,49 @@ class Asset:
         if self is other:
             return True
 
-        # Check if other is None
-        if other is None:
-            return False
-
-        # Check if other is an Asset object
-        if not isinstance(other, Asset):
+        if type(other) is not Asset and not isinstance(other, Asset):
             return False
 
         if self._cached_hash != other._cached_hash:
             return False
 
-        chain_id = getattr(self, "chain_id", None)
-        other_chain_id = getattr(other, "chain_id", None)
+        sd = self.__dict__
+        od = other.__dict__
+        chain_id = sd.get("chain_id")
+        other_chain_id = od.get("chain_id")
         if chain_id is not None or other_chain_id is not None:
             return (
                 chain_id == other_chain_id
-                and self.asset_type == other.asset_type
-                and getattr(self, "token_address", None) == getattr(other, "token_address", None)
-                and getattr(self, "outcome", None) == getattr(other, "outcome", None)
+                and (self.asset_type is other.asset_type or self.asset_type == other.asset_type)
+                and sd.get("token_address") == od.get("token_address")
+                and sd.get("outcome") == od.get("outcome")
             )
 
         # Optimize: Check symbol first as it's most likely to differ
-        # This avoids expensive enum comparisons when symbols don't match
         if self.symbol != other.symbol:
             return False
 
-        # Only check other attributes if symbols match
+        self_at = self.asset_type
+        other_at = other.asset_type
+        at_cls = self.AssetType
         if not (
-            self.asset_type == other.asset_type
+            (self_at is other_at or (not (type(self_at) is at_cls and type(other_at) is at_cls) and self_at == other_at))
             and self.expiration == other.expiration
             and self.strike == other.strike
-            and self.right == other.right
-            and getattr(self, "outcome", None) == getattr(other, "outcome", None)
-            and getattr(self, "_futures_underlier_key", None) == getattr(other, "_futures_underlier_key", None)
+            and (self.right is other.right or self.right == other.right)
+            and sd.get("outcome") == od.get("outcome")
+            and sd.get("_futures_underlier_key") == od.get("_futures_underlier_key")
         ):
             return False
 
         # Auto-expiry futures are roll wrappers; they must not collide with each other.
-        if (
-            self.asset_type == self.AssetType.FUTURE
-            and other.asset_type == self.AssetType.FUTURE
-            and self.expiration is None
-            and other.expiration is None
-        ):
-            return self.auto_expiry == other.auto_expiry
+        if self.expiration is None and other.expiration is None:
+            fut_at = at_cls.FUTURE
+            if (
+                (self_at is fut_at or (type(self_at) is not at_cls and self_at == fut_at))
+                and (other_at is fut_at or (type(other_at) is not at_cls and other_at == fut_at))
+            ):
+                return self.auto_expiry == other.auto_expiry
 
         return True
 

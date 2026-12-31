@@ -22,7 +22,7 @@ This bot invests the way Bill Ackman describes his style at Pershing Square: own
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/54a497fe-1a96-4604-871e-29d2eb8b8e61?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -37,7 +37,7 @@ Change ``universe`` to pick from different companies.
 Run it on BotSpot
 -----------------
 
-Run this bot on `BotSpot <https://botspot.trade/marketplace/strategy/54a497fe-1a96-4604-871e-29d2eb8b8e61?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
+Run this bot on `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
 
 Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_bill_ackman_portfolio_ai_trading_bot_challenge>`_.
 

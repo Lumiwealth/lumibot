@@ -22,7 +22,7 @@ Full multi-turn agent loops are ideal for deep research, but fast intraday crypt
    .. raw:: html
 
       <div class="course-cta-row">
-        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace/strategy/6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_fast_decision_crypto_futures_bot_top">View / Run on BotSpot Marketplace</a>
+        <a class="course-button course-button-primary" href="https://botspot.trade/marketplace?utm_source=documentation&amp;utm_medium=docs&amp;utm_campaign=lumibot_ai_examples&amp;utm_content=agents_example_fast_decision_crypto_futures_bot_top">View / Run on BotSpot Marketplace</a>
       </div>
 
 How it works
@@ -40,7 +40,7 @@ Switch between 24/7 Bitcoin and TopstepX Micro Nasdaq futures by changing ``symb
 Run it on BotSpot
 -----------------
 
-Explore ready-to-run bots and deploy 24/7 strategies in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace/strategy/6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_crypto_futures_bot>`_. BotSpot hosts LumiBot strategies continuously, runs historical backtests, and connects directly to Alpaca, TopstepX, and other supported brokers.
+Explore ready-to-run bots and deploy 24/7 strategies in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_crypto_futures_bot>`_. BotSpot hosts LumiBot strategies continuously, runs historical backtests, and connects directly to Alpaca, TopstepX, and other supported brokers.
 
 Building custom fast-decision strategies with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want guided training on low-latency AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_crypto_futures_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_crypto_futures_bot_challenge>`_.
 

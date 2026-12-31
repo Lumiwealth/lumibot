@@ -40,8 +40,6 @@ Run it on BotSpot
 
 Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_ai_trading_bot_challenge>`_.
 
-See a related live SPY options strategy running on BotSpot Marketplace: `SPY AI-Driven Iron Condor Strategy <https://botspot.trade/marketplace/strategy/1171b518-3a02-424f-abec-dc21f850a9f0?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_iron_condor_related_live>`_.
-
 Audited local backtest
 ----------------------
 

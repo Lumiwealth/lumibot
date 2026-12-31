@@ -13,7 +13,7 @@ LumiBot integrates directly with Charles Schwab's *Trader* API for US equities, 
 
    * **Supported markets:** US stocks, ETFs, and single-leg options (market, limit, stop, stop-limit; experimental OTO/OCO/bracket orders). Multi-leg option spreads, futures orders, and spot crypto are not supported.
    * **Authentication:** Schwab Developer Portal OAuth 2.0 app (access tokens refresh automatically every ~25 minutes; refresh tokens require a quick browser re-login every 7 days).
-   * **Backtesting vs. live:** Schwab's Trader API has no native paper mode in LumiBot; test strategies with :doc:`LumiBot backtesting <backtesting>` first, or connect Schwab through BotSpot for cloud hosting and paper testing.
+   * **Backtesting vs. live:** Schwab's Trader API is live-only (no native paper mode); test strategies with :doc:`LumiBot backtesting <backtesting>` or BotSpot's separate free simulated paper account before deploying live on Schwab.
    * **Quick jumps:** :ref:`Prerequisites <schwab-prerequisites>`, :ref:`Environment variables <schwab-environment>`, :ref:`First-time OAuth login <schwab-first-login>`, :ref:`Token life-cycle <schwab-token-lifecycle>`, :ref:`Example Strategy <schwab-example-strategy>`.
 
 .. admonition:: Connect AI, Claude, or ChatGPT to Charles Schwab (BotSpot Guides)

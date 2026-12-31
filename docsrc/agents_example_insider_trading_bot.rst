@@ -16,7 +16,7 @@ This bot follows the people who know a company best: its own CEOs, CFOs, and dir
    * **Data source:** Official SEC insider trade filings over the past 30 days, read directly through LumiBot with point-in-time cutoff dates in backtests.
    * **Default watchlist:** 10 liquid US stocks (``AAPL``, ``MSFT``, ``JPM``, ``BAC``, ``XOM``, ``CVX``, ``PFE``, ``INTC``, ``F``, ``KO``), configurable via ``parameters["watchlist"]``.
    * **Trading rules:** Long-only daily rebalance (never shorts) that overweights open-market executive buys and underweights open-market executive sells.
-   * **Supported brokers:** Paper or live execution on :doc:`Alpaca <brokers.alpaca>`, :doc:`Charles Schwab <brokers.schwab>`, :doc:`Interactive Brokers <brokers.interactive_brokers>`, :doc:`Tradier <brokers.tradier>`, and any other LumiBot stock broker.
+   * **Supported brokers:** Live execution on :doc:`Charles Schwab <brokers.schwab>`, and paper or live execution on :doc:`Alpaca <brokers.alpaca>`, :doc:`Interactive Brokers <brokers.interactive_brokers>`, :doc:`Tradier <brokers.tradier>`, and other LumiBot stock brokers.
 
 .. raw:: html
 
@@ -67,12 +67,6 @@ Run it on BotSpot
 -----------------
 
 Run and monitor AI strategies in the cloud on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot>`_ without installing anything. BotSpot hosts LumiBot 24/7, tracks cloud backtests, and connects directly to your broker.
-
-See related live public-filing and research AI bots running on BotSpot Marketplace right now:
-
-* `AI Pelosi Stocks & Options on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/d4dd6438-6d86-471b-8a96-7c41b3c42da9?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_related_pelosi_options>`_ (tracks public US House stock and options filings)
-* `AI Pelosi Stock Portfolio on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/d40a88b7-ea51-4075-b3a0-a08ecc9c682f?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_related_pelosi_stocks>`_ (rebuilds a stock-only portfolio from official House filings)
-* `Diamonds in the Rough on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/8963c154-7c6e-40d3-b2d6-eebef0bd05a8?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_related_diamonds>`_ (scans US equities for turnaround catalysts using SEC filings and news)
 
 New to building AI bots? Read the step-by-step `How to Build an AI Trading Bot guide <https://botspot.trade/guides/how-to-build-an-ai-trading-bot?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_guide>`_. Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_insider_trading_bot_challenge>`_.
 

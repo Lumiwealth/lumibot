@@ -37,11 +37,6 @@ Run it on BotSpot
 
 Run this bot on `BotSpot <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_tqqq_strategy_ai_trading_bot>`_ without installing anything. BotSpot runs LumiBot in the cloud, backtests it, and connects it to your broker.
 
-See a related live TQQQ strategy running on BotSpot Marketplace and the TQQQ drawdown playbook:
-
-* `TQQQ 200-Day MA on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/5265e631-432c-4e4a-a758-7ef54a5a3e75?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_tqqq_related_200ma>`_
-* `200-SMA TQQQ Backtest & Drawdown Rules Guide <https://botspot.trade/guides/200-sma-tqqq-backtest-and-drawdown-rules?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_tqqq_guide>`_
-
 Want guided training to customize or build your own AI trading bots? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_tqqq_strategy_ai_trading_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_tqqq_strategy_ai_trading_bot_challenge>`_.
 
 Backtest tear sheet

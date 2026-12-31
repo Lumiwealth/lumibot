@@ -41,11 +41,6 @@ Run it on BotSpot
 
 Discover community prediction-market bots and run 24/7 cloud strategies on `BotSpot Marketplace <https://botspot.trade/marketplace?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot>`_. BotSpot hosts LumiBot strategies around the clock and connects directly to supported brokers and exchanges.
 
-See a live Kalshi AI strategy running on BotSpot Marketplace and the Kalshi setup guide:
-
-* `AI Kalshi Prediction Bot on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/69db4565-7b71-460b-bc99-80849cd3df31?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_kalshi_live_bot>`_
-* `Connect AI to Kalshi Guide <https://botspot.trade/guides/connect-ai-to-kalshi?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_kalshi_guide>`_
-
 Building custom Kalshi fast-decision bots with Claude, Codex, Antigravity, or Cursor? Connect the free :doc:`BotSpot MCP <botspot_mcp>` for LumiBot skills, cloud backtesting, and logs. Want hands-on training in AI trading bots across stocks, options, crypto, and prediction markets? Explore `BotSpot Courses <https://botspot.trade/courses?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_courses>`_ or join the `free AI Trading Challenge <https://botspot.trade/challenges?utm_source=documentation&utm_medium=docs&utm_campaign=lumibot_ai_examples&utm_content=agents_example_fast_decision_kalshi_prediction_market_bot_challenge>`_.
 
 The code

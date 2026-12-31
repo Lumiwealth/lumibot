@@ -381,9 +381,10 @@ _ZERO_SUBJECT_VERB_PREFIX_RE = re.compile(
     r"(?:(?:recent|new|active|total|all|client|upstream|provider|api)\s+){0,2}"
     r"(?:requests?|calls?|responses?|queries|attempts?|batches?|jobs?|tasks?)\s+"
     r"(?:returned|received|hit|saw|produced|yielded|triggered|experienced|encountered|reported|logged|recorded|failed(?:\s+with)?|errored(?:\s+with)?|ended\s+with)"
-    r"(?:\s+(?:an?|any|recent|new|active|current|open|pending|prior|previous|past|known|upstream|provider|gateway|"
-    r"transient|observed|reported|recorded|detected|logged|http(?:/\d(?:\.\d)?)?|[45]\d\d|"
-    r"(?:http(?:/\d(?:\.\d)?)?\s+)?[45]\d\d\s+(?:or|nor)))*\s*$",
+    r"(?:\s+(?:any|an|a|recent|new|active|current|open|pending|prior|previous|past|known|upstream|provider|gateway|"
+    r"transient|observed|reported|recorded|detected|logged))*"
+    r"(?:\s+(?:http(?:/\d(?:\.\d)?)?\s+)?[45]\d\d\s+(?:or|nor))*"
+    r"(?:\s+http(?:/\d(?:\.\d)?)?)?\s*$",
     re.IGNORECASE,
 )
 _NEGATION_FILLER_PART = (

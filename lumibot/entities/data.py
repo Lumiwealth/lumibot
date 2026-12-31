@@ -1,3 +1,4 @@
+import copy
 import datetime
 from decimal import Decimal
 from typing import Optional, Union
@@ -154,6 +155,16 @@ def _causal_bar_length_ns_at(cache_owner, index_ns, dt_ns: int, *, timestep: str
                 pass
     if native_ns > 0:
         return max(nominal_ns, native_ns)
+
+    asset_obj = getattr(cache_owner, "asset", None)
+    raw_asset_type = str(getattr(asset_obj, "asset_type", "") or "").strip().lower()
+    if "." in raw_asset_type:
+        raw_asset_type = raw_asset_type.split(".")[-1]
+    if raw_asset_type == "option":
+        # Illiquid options have sparse minute trade prints (often a single print or prints
+        # separated by long gaps without trades). Unless a multi-minute native cadence is
+        # explicitly declared, each minute bar has its nominal 1-minute duration.
+        return nominal_ns
 
     # Strictly causal startup sentinel when no provider duration is declared and at most one
     # observation exists at or before dt_ns (`k <= 1`): bar closure is not yet causally knowable
@@ -3062,7 +3073,9 @@ class Data:
                     return None
             new_axes = [pd.Index(bars_cols, name=df.columns.name), df.index]
             new_mgr = type(mgr)(new_blocks, new_axes, verify_integrity=False)
-            return pd.DataFrame._from_mgr(new_mgr, axes=new_mgr.axes)
+            view = pd.DataFrame._from_mgr(new_mgr, axes=new_mgr.axes)
+            view._attrs = df._attrs
+            return view
         except Exception:
             return None
 
@@ -3089,6 +3102,8 @@ class Data:
                 and len(blocks) == len(cached_bvals)
                 and all(blocks[i].values is cached_bvals[i] for i in range(len(blocks)))
             ):
+                if df_source is not df and getattr(df_source, "_attrs", None) is not getattr(df, "_attrs", None):
+                    df_source._attrs = df._attrs
                 return df_source
 
         try:
@@ -3159,6 +3174,9 @@ class Data:
                     col_data[pos_i] = pd.Series(np.empty(0, dtype=ser.dtype), index=new_idx, dtype=ser.dtype)
             empty_df = pd.DataFrame(col_data, index=new_idx)
             empty_df.columns = new_cols
+            src_attrs = getattr(df, "_attrs", None)
+            if src_attrs:
+                empty_df._attrs = copy.deepcopy(src_attrs)
             return empty_df
 
         detached = df.copy(deep=True)
@@ -3230,7 +3248,11 @@ class Data:
                     else:
                         new_cols = pd.Index(orig_cols.to_numpy(copy=True), name=orig_cols.name)
                     new_mgr = type(mgr)(new_blocks, [new_cols, new_idx], verify_integrity=False)
-                    return pd.DataFrame._from_mgr(new_mgr, axes=new_mgr.axes)
+                    out = pd.DataFrame._from_mgr(new_mgr, axes=new_mgr.axes)
+                    src_attrs = getattr(df_source, "_attrs", None)
+                    if src_attrs:
+                        out._attrs = copy.deepcopy(src_attrs)
+                    return out
             except Exception:
                 pass
         return cls._detach_bars_slice(df_source._slice(slice(start_row, end_row)))

@@ -3306,11 +3306,24 @@ class BacktestingBroker(Broker):
             cur_pos = self._position_for_order(order)
             cur_qty = Decimal(str(cur_pos._quantity)) if cur_pos is not None else Decimal("0")
             req_qty = Decimal(str(filled_quantity))
-            reduces_position = (
-                (cur_qty > 0 and order.is_sell_order())
-                or (cur_qty < 0 and order.is_buy_order())
-            )
-            if not reduces_position or abs(cur_qty) <= 0:
+            opposite = self._prediction_opposite(order.asset)
+            if opposite is not None:
+                opp_pos = self.get_tracked_position(order.strategy, opposite)
+                opp_qty = Decimal(str(opp_pos._quantity)) if opp_pos is not None else Decimal("0")
+                if order.is_buy_order():
+                    max_reduce = (abs(cur_qty) if cur_qty < 0 else Decimal("0")) + (
+                        opp_qty if opp_qty > 0 else Decimal("0")
+                    )
+                else:
+                    max_reduce = cur_qty if cur_qty > 0 else Decimal("0")
+                reduces_position = max_reduce > 0
+            else:
+                reduces_position = (
+                    (cur_qty > 0 and order.is_sell_order())
+                    or (cur_qty < 0 and order.is_buy_order())
+                )
+                max_reduce = abs(cur_qty) if reduces_position else Decimal("0")
+            if not reduces_position or max_reduce <= 0:
                 logger.info(
                     "[FILL][REDUCE_ONLY] Canceling reduce_only order %s for %s: no opposite open position (qty=%s).",
                     getattr(order, "identifier", "<unknown>"),
@@ -3319,8 +3332,8 @@ class BacktestingBroker(Broker):
                 )
                 self.cancel_order(order)
                 return
-            if req_qty > abs(cur_qty):
-                filled_quantity = abs(cur_qty)
+            if req_qty > max_reduce:
+                filled_quantity = max_reduce
                 capped_reduce_only = True
         parent_identifier = getattr(order, "parent_identifier", None)
 
@@ -6295,8 +6308,6 @@ class BacktestingBroker(Broker):
 
     def _quote_matches_current_execution_bar(self, quote, order: Order, timestep: Optional[str] = None) -> bool:
         raw = getattr(quote, "raw_data", None)
-        if isinstance(raw, dict) and raw.get("bar_is_observed") is False:
-            return False
         source_timestep = getattr(getattr(self, "data_source", None), "_timestep", None)
         execution_timestep = self._resolve_order_fill_timestep(order, source_timestep)
         # A daily quote must not bypass the current intraday execution contract
@@ -6308,6 +6319,8 @@ class BacktestingBroker(Broker):
         timestep = timestep or getattr(getattr(self, "data_source", None), "_timestep", None) or "minute"
         if not self._requires_current_execution_bar(order, timestep):
             return True
+        if isinstance(raw, dict) and raw.get("bar_is_observed") is False:
+            return False
 
         source_timestamp = self._quote_source_timestamp(quote)
         if source_timestamp is None:
@@ -7695,6 +7708,11 @@ class BacktestingBroker(Broker):
         if target is None or getattr(target, "timestep", None) == "day":
             return False
         if bar_ns is not None and getattr(self, "datetime", None) is not None:
+            ds_end = getattr(getattr(self, "data_source", None), "datetime_end", None)
+            if ds_end is not None and not getattr(target, "_has_calendar_padding", False):
+                end_cmp, sim_cmp = self._coerce_timestamps_for_execution_check(ds_end, self.datetime)
+                if sim_cmp is not None and end_cmp is not None and sim_cmp >= end_cmp:
+                    return False
             return True
         return False
 
@@ -7746,7 +7764,26 @@ class BacktestingBroker(Broker):
         try:
             pos = target.get_iter_count(bar_dt)
             if pos is not None and pos >= 0:
-                return target._intraday_state_at(pos, self.datetime) == "forming"
+                if target._intraday_state_at(pos, self.datetime) != "forming":
+                    return False
+                ds_end = getattr(getattr(self, "data_source", None), "datetime_end", None)
+                asset_type = self._normalize_asset_type(getattr(asset, "asset_type", ""))
+                if (
+                    ds_end is not None
+                    and asset_type not in {"future", "cont_future", "crypto"}
+                    and not getattr(target, "_has_calendar_padding", False)
+                ):
+                    end_cmp, sim_cmp = self._coerce_timestamps_for_execution_check(ds_end, self.datetime)
+                    causal_fn = getattr(target, "_causal_bar_length_ns_at", None)
+                    if (
+                        sim_cmp is not None
+                        and end_cmp is not None
+                        and sim_cmp >= end_cmp
+                        and callable(causal_fn)
+                        and int(causal_fn(self.datetime) or 0) < 0
+                    ):
+                        return False
+                return True
         except Exception:
             pass
         return False
@@ -8280,9 +8317,10 @@ class BacktestingBroker(Broker):
                 continue
             if before_now:
                 frame = frame[~self._bars_match_now(frame.index)]
+            resolver = getattr(self, "_resolve_backing_data_obj", None)
             backing_dobj = (
-                self._resolve_backing_data_obj(asset, quote, timestep=timestep)
-                if before_now and timestep != "day"
+                resolver(asset, quote, timestep=timestep)
+                if before_now and timestep != "day" and callable(resolver)
                 else None
             )
             for ts, close in zip(reversed(frame.index), reversed(frame["close"].tolist())):
@@ -8442,7 +8480,12 @@ class BacktestingBroker(Broker):
         )
         frame = self._recent_real_bars(underlying, quote, lookback)
         ts_val = pd.Timestamp(ts)
-        und_dobj = None if timestep == "day" else self._resolve_backing_data_obj(underlying, quote, timestep=timestep)
+        resolver = getattr(self, "_resolve_backing_data_obj", None)
+        und_dobj = (
+            None
+            if timestep == "day" or not callable(resolver)
+            else resolver(underlying, quote, timestep=timestep)
+        )
 
         def _extract_prior(bars_frame):
             if bars_frame is None or bars_frame.empty:
@@ -8621,7 +8664,8 @@ class BacktestingBroker(Broker):
             underlying_frame = self._recent_real_bars(underlying, order.quote, self.OPTION_CHAIN_SESSION_MINUTES + 2)
             if underlying_frame is None:
                 return None
-            und_dobj = self._resolve_backing_data_obj(underlying, order.quote)
+            resolver = getattr(self, "_resolve_backing_data_obj", None)
+            und_dobj = resolver(underlying, order.quote) if callable(resolver) else None
             if und_dobj is not None and getattr(und_dobj, "timestep", None) != "day":
                 keep_u = [
                     not self._bar_is_forming_at_now(underlying, order.quote, t, dobj=und_dobj)
@@ -9503,7 +9547,8 @@ class BacktestingBroker(Broker):
             try:
                 if getattr(asset, "strike", None) is None or getattr(asset, "right", None) is None:
                     continue
-                opt_dobj = None if daily else self._resolve_backing_data_obj(asset, quote)
+                resolver = getattr(self, "_resolve_backing_data_obj", None)
+                opt_dobj = None if daily or not callable(resolver) else resolver(asset, quote)
                 # A short look first: most rows only need to know when the contract last traded.
                 # Minute bars: read the data source's stored arrays when it offers them (the
                 # same rows, no Bars object per leg per bar); otherwise the frame path below.
@@ -9599,7 +9644,8 @@ class BacktestingBroker(Broker):
                 if cached is not None and cached[0] == (reference_ts, reference_price) and len(cached) == 8:
                     c_vol, c_und, c_ref_spot_ts, c_ref_spot, c_und_dobj, c_und_df, c_und_idx = cached[1:]
                     if c_und == underlying and c_ref_spot_ts == reference_ts and c_und_dobj is not None:
-                        cur_und_dobj = self._resolve_backing_data_obj(underlying, quote)
+                        resolver = getattr(self, "_resolve_backing_data_obj", None)
+                        cur_und_dobj = resolver(underlying, quote) if callable(resolver) else None
                         cur_und_df = getattr(cur_und_dobj, "df", None) if cur_und_dobj is not None else None
                         if (
                             cur_und_dobj is c_und_dobj
@@ -9634,7 +9680,8 @@ class BacktestingBroker(Broker):
                     years_then = self._option_years_to_expiry(asset, reference_time)
                     if underlying_frame is None or years_then is None:
                         continue
-                    und_dobj = self._resolve_backing_data_obj(underlying, quote)
+                    resolver = getattr(self, "_resolve_backing_data_obj", None)
+                    und_dobj = resolver(underlying, quote) if callable(resolver) else None
                     if daily:
                         prior = underlying_frame[
                             [pd.Timestamp(ts).date() <= reference_ts.date() for ts in underlying_frame.index]

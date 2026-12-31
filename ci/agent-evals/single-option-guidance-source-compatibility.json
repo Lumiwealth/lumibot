@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "ce6a27823aeb1d726b6ad808ae474632a7e73bdf40f930636a0a395fde032999",
+    "candidate_runtime_fingerprint": "e4c2443fabe4c824b5059a2a801ab65b44637f0549b23a66985a985b7863ddd6",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.154 backtesting simulation, evidence, indicator, broker, cold-startup, tearsheet speed, causal fill/resampling/timeshift, per-expiry/quote/venue futures isolation, and IBKR/queue history-health & conid-registry release (Dec 31 2026): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across speed/parity, causal visibility/offset-grid, per-expiry/quote/venue isolation, non-USD cache upgrade, evidence, indicator, futures, IBKR, queue, ThetaData, broker, tearsheet, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.154 backtesting simulation, evidence, indicator, broker, cold-startup, tearsheet speed, causal fill/resampling/timeshift, per-expiry/quote/venue futures isolation, IBKR/queue history-health & conid-registry, and PR #1449 CI/CodeQL fix release (Dec 31 2026): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across speed/parity, causal visibility/offset-grid, per-expiry/quote/venue isolation, non-USD cache upgrade, evidence, indicator, futures, IBKR, queue, ThetaData, broker, tearsheet, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

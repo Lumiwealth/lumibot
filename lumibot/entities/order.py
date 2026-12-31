@@ -1594,21 +1594,9 @@ class Order:
         if self.is_sell_order():
             position_qty = -position_qty
 
-        pos_asset = self.asset
-        raw_type = str(getattr(pos_asset, "asset_type", "") or "").strip().lower()
-        if "." in raw_type:
-            raw_type = raw_type.split(".")[-1]
-        if raw_type in {"future", "cont_future"}:
-            try:
-                import copy as _copy
-
-                pos_asset = _copy.copy(pos_asset)
-            except Exception:
-                pass
-
         position = entities.Position(
             self.strategy,
-            pos_asset,
+            self.asset,
             position_qty,
             orders=[self],
             avg_fill_price=self.avg_fill_price,

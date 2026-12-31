@@ -927,7 +927,7 @@ class BacktestingBroker(Broker):
                     pass
                 live_index_ns = dti.asi8
                 live_lines = {}
-                for col_name in ("open", "high", "low", "bar_is_observed"):
+                for col_name in ("open", "high", "low", "bar_is_observed", "bid", "ask"):
                     if col_name in df.columns:
                         col_arr = df[col_name].to_numpy()
                         live_lines[col_name] = type("_LiveLine", (), {"dataline": col_arr})()
@@ -2752,9 +2752,9 @@ class BacktestingBroker(Broker):
                         obs_mask = df["bar_is_observed"].where(df["bar_is_observed"].notna(), True).astype(bool)
                         obs_df = df.loc[obs_mask]
                     idx = pd.DatetimeIndex(obs_df.index)
-                    bound_cmp = cutoff
+                    bound_cmp = pd.Timestamp(cutoff)
                     if idx.tz is not None and bound_cmp.tzinfo is None:
-                        bound_cmp = bound_cmp.tz_localize(idx.tz)
+                        bound_cmp = safe_tz_localize(bound_cmp, idx.tz)
                     elif idx.tz is not None and bound_cmp.tzinfo is not None:
                         bound_cmp = bound_cmp.tz_convert(idx.tz)
                     elif idx.tz is None and bound_cmp.tzinfo is not None:

@@ -3544,27 +3544,64 @@ class Broker(ABC):
             pos_id = selectors.get("position_id")
             default_exch = getattr(getattr(self, "data_source", None), "exchange", None)
 
-            def _norm_q(q_val) -> str:
+            def _raw_q(q_val):
+                if q_val is None:
+                    return None
                 if isinstance(q_val, str):
-                    return q_val.strip().upper() or "USD"
-                return str(getattr(q_val, "symbol", "") or "").strip().upper() or "USD"
+                    return q_val.strip().upper() or None
+                return str(getattr(q_val, "symbol", "") or "").strip().upper() or None
+
+            def _raw_e(e_val):
+                if e_val is None:
+                    return None
+                return str(e_val or "").strip().upper() or None
+
+            def _norm_q(q_val) -> str:
+                return _raw_q(q_val) or "USD"
 
             def _norm_e(e_val) -> str:
                 raw_e = e_val if e_val is not None else default_exch
                 return str(raw_e or "").strip().upper() or "AUTO"
 
-            order_q = _norm_q(getattr(order, "quote", None))
-            order_e = _norm_e(getattr(order, "exchange", None))
-            matches = [
+            base_matches = [
                 position
                 for position in filled_positions
                 if position.asset == asset
                 and (strategy_name is None or position.strategy == strategy_name)
                 and (pos_side is None or getattr(position, "position_side", None) == pos_side)
                 and (pos_id is None or getattr(position, "position_id", None) == pos_id)
-                and _norm_q(getattr(position, "quote", None)) == order_q
+            ]
+            order_q = _norm_q(getattr(order, "quote", None))
+            order_e = _norm_e(getattr(order, "exchange", None))
+            matches = [
+                position
+                for position in base_matches
+                if _norm_q(getattr(position, "quote", None)) == order_q
                 and _norm_e(getattr(position, "exchange", None)) == order_e
             ]
+            if not matches and not getattr(self, "IS_BACKTESTING_BROKER", False):
+                # Live brokers (e.g. InteractiveBrokers._parse_broker_position) often track
+                # futures positions without quote/exchange metadata. Fall back to matching when
+                # either side omits quote or exchange so closing orders update the tracked
+                # position instead of splitting into a phantom opposite leg.
+                ord_rq = _raw_q(getattr(order, "quote", None))
+                ord_re = _raw_e(getattr(order, "exchange", None))
+                compat = [
+                    position
+                    for position in base_matches
+                    if (
+                        (pos_rq := _raw_q(getattr(position, "quote", None))) is None
+                        or ord_rq is None
+                        or pos_rq == ord_rq
+                    )
+                    and (
+                        (pos_re := _raw_e(getattr(position, "exchange", None))) is None
+                        or ord_re is None
+                        or pos_re == ord_re
+                    )
+                ]
+                if compat:
+                    matches = compat
             if len(matches) > 1:
                 raise ValueError(f"Multiple positions for {asset}; select position_side or position_id, or use get_positions()")
             return matches[0] if matches else None

@@ -5805,3 +5805,161 @@ def test_r21_interior_timestamp_mutation_advancing_cursor_no_numpy_truthiness_er
         now = (ix[180] + pd.Timedelta(seconds=5)).to_pydatetime()
         out = d.get_bars(now, 3, timestep="minute")
         assert list(out.index) == list(ix[177:180]) and d.get_iter_count(now) == 179
+
+
+def test_pr1449_live_ibkr_position_matching_cadence_cache_bid_ask_and_expiry_cutoff():
+    """Verify the 4 surgical PR #1449 safety + performance fixes:
+    1. Live brokers match unscoped IBKR futures positions when orders carry quote/exchange,
+       while BacktestingBroker retains strict (quote, exchange) isolation.
+    2. _causal_bar_length_ns_at hits _causal_bar_obs_cache 100% on repeated reads for bool
+       and nullable boolean bar_is_observed, while invalidating on cell and column edits.
+    3. _between_run_series preserves bid/ask when rebuilding live_lines after df replacement.
+    4. Futures expiration settlement converts Python datetime cutoff to pd.Timestamp so
+       multi-minute bars still forming at cutoff are not leaked as closed.
+    """
+    from datetime import date
+    from types import SimpleNamespace
+
+    from lumibot.backtesting.backtesting_broker import BacktestingBroker
+    from lumibot.brokers.interactive_brokers import InteractiveBrokers
+    from lumibot.entities import Order, Position
+
+    exp = date(2025, 3, 21)
+    mes = Asset("MES", asset_type=Asset.AssetType.FUTURE, expiration=exp, multiplier=5)
+    usd = Asset("USD", asset_type=Asset.AssetType.FOREX)
+    eur = Asset("EUR", asset_type=Asset.AssetType.FOREX)
+
+    # 1a. Live IBKR broker (IS_BACKTESTING_BROKER=False): tracked position omits quote/exchange.
+    live_broker = InteractiveBrokers.__new__(InteractiveBrokers)
+    assert not getattr(live_broker, "IS_BACKTESTING_BROKER", False)
+    live_broker.data_source = SimpleNamespace(exchange=None)
+    tracked_long = Position("strat", mes, 2)  # quote=None, exchange=None (live IBKR parser output)
+    live_broker._filled_positions = [tracked_long]
+
+    sell_cme = Order("strat", mes, 1, Order.OrderSide.SELL, quote=usd, exchange="CME")
+    assert live_broker._position_for_order(sell_cme) is tracked_long
+
+    # Live broker with explicit CME position still isolates distinct explicit EUREX order.
+    tracked_cme = Position("strat", mes, 2)
+    tracked_cme.quote = usd
+    tracked_cme.exchange = "CME"
+    live_broker._filled_positions = [tracked_cme]
+    assert live_broker._position_for_order(Order("strat", mes, 1, Order.OrderSide.SELL, quote=usd, exchange="EUREX")) is None
+    assert live_broker._position_for_order(Order("strat", mes, 1, Order.OrderSide.SELL, quote=eur, exchange="CME")) is None
+    assert live_broker._position_for_order(Order("strat", mes, 1, Order.OrderSide.SELL)) is tracked_cme
+
+    # 1b. BacktestingBroker (IS_BACKTESTING_BROKER=True): strict (quote, exchange) isolation preserved.
+    bt_broker = BacktestingBroker.__new__(BacktestingBroker)
+    bt_broker.IS_BACKTESTING_BROKER = True
+    bt_broker.data_source = SimpleNamespace(exchange=None)
+    bt_broker._filled_positions = [tracked_long]
+    assert bt_broker._position_for_order(sell_cme) is None
+    assert bt_broker._position_for_order(Order("strat", mes, 1, Order.OrderSide.SELL, quote=usd)) is tracked_long
+
+    # 2. _causal_bar_length_ns_at cadence cache hits 19/19 and invalidates on cell/column edits.
+    ny = "America/New_York"
+    ix5 = pd.date_range("2025-01-02 09:30", periods=50, freq="5min", tz=ny)
+    for dtype_name in ("bool", "boolean"):
+        df5 = pd.DataFrame(
+            {
+                "open": np.arange(50, dtype=float) + 100.0,
+                "high": np.arange(50, dtype=float) + 101.0,
+                "low": np.arange(50, dtype=float) + 99.0,
+                "close": np.arange(50, dtype=float) + 100.5,
+                "volume": np.ones(50),
+                "bar_is_observed": (
+                    pd.array([True] * 50, dtype="boolean") if dtype_name == "boolean" else np.ones(50, dtype=bool)
+                ),
+                "bar_timestamp": ix5,
+            },
+            index=ix5,
+        )
+        d5 = Data(mes, df5, timestep="minute", quote=usd)
+        d5._has_calendar_padding = True
+        prev_cache = None
+        hits = 0
+        for i in range(20):
+            assert d5._causal_bar_length_ns_at(ix5[10 + i]) == 5 * 60 * 1_000_000_000
+            cur_cache = d5._causal_bar_obs_cache
+            if prev_cache is not None and cur_cache is prev_cache:
+                hits += 1
+            prev_cache = cur_cache
+        assert hits == 19, (dtype_name, hits)
+
+        before_cell = d5._causal_bar_obs_cache
+        d5.df.at[ix5[5], "bar_is_observed"] = False
+        d5._causal_bar_length_ns_at(ix5[25])
+        assert d5._causal_bar_obs_cache is not before_cell, dtype_name
+
+        before_col = d5._causal_bar_obs_cache
+        d5.df["bar_is_observed"] = np.ones(50, dtype=bool)
+        d5._causal_bar_length_ns_at(ix5[25])
+        assert d5._causal_bar_obs_cache is not before_col, dtype_name
+
+    # 3. _between_run_series preserves bid/ask when rebuilding live_lines after DataFrame replacement.
+    ix_q = pd.date_range("2025-01-02 09:30", periods=5, freq="1min", tz=ny)
+    df_init = pd.DataFrame(
+        {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+        index=ix_q,
+    )
+    stock = Asset("SPY")
+    d_q = Data(stock, df_init, timestep="minute", quote=usd)
+    d_q.repair_times_and_fill(ix_q)
+    # Replace d_q.df with a frame carrying bid/ask so datalines are stale against df.
+    d_q.df = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10.0,
+            "bid": [99.8, 99.9, 100.0, 100.1, 100.2],
+            "ask": [100.0, 100.1, 100.2, 100.3, 100.4],
+        },
+        index=ix_q,
+    )
+    ds_q = SimpleNamespace(
+        _data_store={(stock, usd): d_q},
+        _data_store_revision=1,
+        _timestep="minute",
+        find_asset_in_data_store=lambda asset, quote, timestep=None: (stock, usd),
+    )
+    bt_q = BacktestingBroker.__new__(BacktestingBroker)
+    bt_q.data_source = ds_q
+    bt_q._between_run_series_keys = {}
+    ord_q = Order("strat", stock, 1, Order.OrderSide.BUY, order_type=Order.OrderType.LIMIT, limit_price=99.85, quote=usd)
+    series_out = bt_q._between_run_bar_arrays(ord_q)
+    assert series_out is not None
+    _, _, live_lines = series_out
+    assert "bid" in live_lines and "ask" in live_lines
+    assert float(live_lines["bid"].dataline[0]) == 99.8
+    assert float(live_lines["ask"].dataline[0]) == 100.0
+
+    # 4. Expiry settlement converts Python datetime cutoff to pd.Timestamp on undeclared 5m history.
+    ix_exp = pd.date_range("2025-03-21 09:30", periods=4, freq="5min", tz=ny)
+    df_exp = pd.DataFrame(
+        {
+            "open": [5000.0, 5010.0, 5020.0, 5030.0],
+            "high": [5005.0, 5015.0, 5025.0, 5035.0],
+            "low": [4995.0, 5005.0, 5015.0, 5025.0],
+            "close": [5002.0, 5012.0, 5022.0, 5999.0],  # 09:45 5m bar closes at 09:50 (still forming at 09:47!)
+            "volume": [10.0] * 4,
+        },
+        index=ix_exp,
+    )
+    ds_exp = SimpleNamespace(
+        _data_store={},
+        exchange="CME",
+        get_historical_prices=lambda asset, length, timestep="minute", **kw: SimpleNamespace(df=df_exp),
+    )
+    bt_exp = BacktestingBroker.__new__(BacktestingBroker)
+    bt_exp.data_source = ds_exp
+    # Cutoff = 2025-03-21 09:47 ET as plain Python datetime (09:45 5m bar closes at 09:50, so 09:40 -> 5022.0 must win, NOT 5999.0!).
+    cutoff_py_dt = (ix_exp[3] + pd.Timedelta(minutes=2)).to_pydatetime()
+    ds_exp.get_datetime = lambda: cutoff_py_dt
+    bt_exp.get_last_price = lambda *a, **kw: None
+    pos_exp = Position("strat", mes, 1)
+    pos_exp.quote = usd
+    pos_exp.exchange = "CME"
+    settle_px = bt_exp._get_futures_settlement_price(mes, pos_exp, SimpleNamespace(name="strat"))
+    assert settle_px == 5022.0, f"Expected closed 09:40 bar 5022.0 (5m delta), got {settle_px}"

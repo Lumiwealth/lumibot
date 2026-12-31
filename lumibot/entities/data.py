@@ -186,10 +186,61 @@ def _causal_bar_length_ns_at(cache_owner, index_ns, dt_ns: int, *, timestep: str
     has_obs_col = df_is_frame and "bar_is_observed" in df.columns
     has_bt_col = df_is_frame and "bar_timestamp" in df.columns
 
+    def _col_backing_info(col):
+        vals = getattr(col, "_values", None)
+        if isinstance(vals, np.ndarray):
+            return (int(vals.__array_interface__["data"][0]), 0, vals.shape, str(vals.dtype)), vals, None
+        nd = getattr(vals, "_ndarray", None)
+        if isinstance(nd, np.ndarray):
+            return (int(nd.__array_interface__["data"][0]), 0, nd.shape, str(vals.dtype)), nd, None
+        data_buf = getattr(vals, "_data", None)
+        mask_buf = getattr(vals, "_mask", None)
+        if isinstance(data_buf, np.ndarray):
+            m_arr = mask_buf if isinstance(mask_buf, np.ndarray) else None
+            m_ptr = int(m_arr.__array_interface__["data"][0]) if m_arr is not None else 0
+            return (int(data_buf.__array_interface__["data"][0]), m_ptr, data_buf.shape, str(vals.dtype)), data_buf, m_arr
+        return (id(vals), 0, (len(col),), str(col.dtype)), vals, None
+
+    def _snapshot_buf(buf):
+        if buf is None:
+            return None
+        if isinstance(buf, np.ndarray):
+            return buf.copy()
+        try:
+            return np.asarray(buf).copy()
+        except Exception:
+            return None
+
+    def _buf_matches_snap(buf, snap) -> bool:
+        if buf is None:
+            return snap is None
+        if snap is None:
+            return False
+        arr = buf if isinstance(buf, np.ndarray) else np.asarray(buf)
+        if arr.shape != snap.shape or arr.dtype != snap.dtype:
+            return False
+        kind = arr.dtype.kind
+        if kind in ("M", "m"):
+            return bool(np.array_equal(arr.view("int64"), snap.view("int64")))
+        if kind == "f":
+            return bool(np.array_equal(arr, snap, equal_nan=True))
+        if kind == "O":
+            try:
+                return bool(pd.Series(arr).equals(pd.Series(snap)))
+            except Exception:
+                return False
+        return bool(np.array_equal(arr, snap))
+
     first_ns = int(index_ns[0])
     last_ns = int(index_ns[-1])
-    obs_col_ref = df["bar_is_observed"].array if has_obs_col else None
-    bt_col_ref = df["bar_timestamp"].array if has_bt_col else None
+    if has_obs_col:
+        obs_buf_key, obs_buf_ref, obs_mask_ref = _col_backing_info(df["bar_is_observed"])
+    else:
+        obs_buf_key, obs_buf_ref, obs_mask_ref = None, None, None
+    if has_bt_col:
+        bt_buf_key, bt_buf_ref, bt_mask_ref = _col_backing_info(df["bar_timestamp"])
+    else:
+        bt_buf_key, bt_buf_ref, bt_mask_ref = None, None, None
     tz_key = str(index_tz) if index_tz is not None else None
     obs_key = (
         id(df) if df_is_frame else 0,
@@ -199,12 +250,24 @@ def _causal_bar_length_ns_at(cache_owner, index_ns, dt_ns: int, *, timestep: str
         first_ns,
         last_ns,
         has_padding,
-        id(obs_col_ref) if obs_col_ref is not None else 0,
-        id(bt_col_ref) if bt_col_ref is not None else 0,
+        obs_buf_key,
+        bt_buf_key,
         tz_key,
     )
     obs_cache = getattr(cache_owner, "_causal_bar_obs_cache", None)
-    if obs_cache is not None and obs_cache[0] == obs_key:
+    if (
+        obs_cache is not None
+        and len(obs_cache) == 11
+        and obs_cache[0] == obs_key
+        and obs_cache[3] is obs_buf_ref
+        and obs_cache[4] is obs_mask_ref
+        and obs_cache[5] is bt_buf_ref
+        and obs_cache[6] is bt_mask_ref
+        and _buf_matches_snap(obs_buf_ref, obs_cache[7])
+        and _buf_matches_snap(obs_mask_ref, obs_cache[8])
+        and _buf_matches_snap(bt_buf_ref, obs_cache[9])
+        and _buf_matches_snap(bt_mask_ref, obs_cache[10])
+    ):
         obs_ns = obs_cache[1]
         obs_s_dates = obs_cache[2]
     else:
@@ -250,7 +313,19 @@ def _causal_bar_length_ns_at(cache_owner, index_ns, dt_ns: int, *, timestep: str
         else:
             obs_s_dates = np.empty(0, dtype="int64")
         try:
-            cache_owner._causal_bar_obs_cache = (obs_key, obs_ns, obs_s_dates)
+            cache_owner._causal_bar_obs_cache = (
+                obs_key,
+                obs_ns,
+                obs_s_dates,
+                obs_buf_ref,
+                obs_mask_ref,
+                bt_buf_ref,
+                bt_mask_ref,
+                _snapshot_buf(obs_buf_ref),
+                _snapshot_buf(obs_mask_ref),
+                _snapshot_buf(bt_buf_ref),
+                _snapshot_buf(bt_mask_ref),
+            )
             cache_owner._causal_bar_cursor = None
         except Exception:
             pass

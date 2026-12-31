@@ -12,11 +12,7 @@ completely untouched.
 from __future__ import annotations
 
 import base64
-import json
 import re
-from typing import TypeVar
-
-_T = TypeVar("_T")
 
 _PEM_BEGIN_PREFIX = "-----BEGIN "
 _PEM_END_PREFIX = "-----END "
@@ -137,7 +133,7 @@ def is_valid_pem_document(candidate: str) -> bool:
     return blocks > 0
 
 
-def normalize_pem_key(value: _T) -> _T:
+def normalize_pem_key(value):
     """Normalize an escaped PEM key string to canonical LF-delimited PEM, or return ``value`` untouched."""
     if not isinstance(value, str):
         return value
@@ -151,6 +147,8 @@ def normalize_pem_key(value: _T) -> _T:
         previous = candidate
         stripped = candidate.strip()
         if len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"'):
+            import json
+
             try:
                 decoded = json.loads(stripped)
             except ValueError:
@@ -170,4 +168,4 @@ def normalize_pem_key(value: _T) -> _T:
 
     if not is_valid_pem_document(candidate):
         return value
-    return f"{candidate}\n"  # type: ignore[return-value]
+    return f"{candidate}\n"

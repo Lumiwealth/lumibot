@@ -10,13 +10,21 @@ import os
 import sys
 
 from lumibot._lazy_imports import LazyLogger
-from lumibot.tools.pem_utils import normalize_pem_key
 
 _LOAD_DOTENV = None
 _DATEUTIL_PARSER = None
 
 
 logger = LazyLogger(__name__)
+
+
+def _normalize_pem_env(name: str):
+    value = os.environ.get(name)
+    if not value:
+        return None
+    from lumibot.tools.pem_utils import normalize_pem_key
+
+    return normalize_pem_key(value)
 
 
 def _colored(*args, **kwargs):
@@ -463,11 +471,7 @@ ALPACA_TEST_CONFIG = {  # Paper trading!
 # Kalshi event-market account configuration (demo is the standalone default).
 KALSHI_CONFIG = {
     "API_KEY_ID": os.environ.get("KALSHI_API_KEY_ID"),
-    "PRIVATE_KEY": (
-        normalize_pem_key(os.environ.get("KALSHI_PRIVATE_KEY"))
-        if os.environ.get("KALSHI_PRIVATE_KEY")
-        else None
-    ),
+    "PRIVATE_KEY": _normalize_pem_env("KALSHI_PRIVATE_KEY"),
     "PRIVATE_KEY_PATH": os.environ.get("KALSHI_PRIVATE_KEY_PATH"),
     "IS_DEMO": os.environ.get("KALSHI_IS_DEMO", "true"),
     "SUBACCOUNT": os.environ.get("KALSHI_SUBACCOUNT"),
@@ -530,11 +534,7 @@ COINBASE_CONFIG = {
     # Add COINBASE_API_KEY and COINBASE_API_SECRET to your .env file or set them as secrets
     "exchange_id": "coinbase",
     "apiKey": os.environ.get("COINBASE_API_KEY_NAME"),   # API key name/identifier
-    "secret": (
-        normalize_pem_key(os.environ.get("COINBASE_PRIVATE_KEY"))
-        if os.environ.get("COINBASE_PRIVATE_KEY")
-        else None
-    ),      # Your private key goes here
+    "secret": _normalize_pem_env("COINBASE_PRIVATE_KEY"),      # Your private key goes here
     "password": os.environ.get("COINBASE_API_PASSPHRASE"),   # Passphrase if required
     "margin": False,
     "sandbox": os.environ.get("COINBASE_SANDBOX", "false").lower() == "true",

@@ -8,14 +8,34 @@ import time
 import weakref
 
 from lumibot._lazy_imports import LazyLogger
-from lumibot.data_sources.ccxt_data import configure_ccxt_sandbox_mode, slim_ccxt_markets
+from lumibot.data_sources.ccxt_data import (
+    _is_ccxt_rate_limit_error,
+    configure_ccxt_sandbox_mode,
+    slim_ccxt_markets,
+)
 from lumibot.tools.pem_utils import normalize_pem_key
 
 logger = LazyLogger(__name__)
 
+# Market-data channels use bounded admission so strategies scanning hundreds of
+# symbols cannot exhaust exchange WebSocket subscription limits or starve
+# private account channels (watch_orders / watch_balance). Callers past the cap
+# fall back immediately to REST instead of churning exchange-side unsubscribes.
+_MARKET_DATA_METHODS = frozenset({"watch_ticker", "watch_order_book", "watch_trades", "watch_ohlcv"})
+DEFAULT_MAX_MARKET_SUBSCRIPTIONS = 25
+
 
 class CcxtStream:
-    def __init__(self, api, config, on_orders=None, on_balance=None, client_factory=None, on_disconnect=None):
+    def __init__(
+        self,
+        api,
+        config,
+        on_orders=None,
+        on_balance=None,
+        client_factory=None,
+        on_disconnect=None,
+        max_market_subscriptions=DEFAULT_MAX_MARKET_SUBSCRIPTIONS,
+    ):
         self.api = api
         normalized_config = dict(config)
         for key_field in ("secret", "privateKey"):
@@ -26,6 +46,9 @@ class CcxtStream:
         self.on_balance = on_balance
         self.client_factory = client_factory
         self.on_disconnect = on_disconnect
+        self._max_market_subscriptions = (
+            max(1, int(max_market_subscriptions)) if max_market_subscriptions is not None else None
+        )
         self._private_request_scopes = {}
         self._private_acks = {}
         self._condition = threading.Condition()
@@ -35,6 +58,7 @@ class CcxtStream:
         self._client = None
         self._tasks = {}
         self._states = {}
+        self._market_keys = set()
         self._stopping = False
 
     def start(self):
@@ -109,6 +133,11 @@ class CcxtStream:
         key = self._key(method, kwargs)
         self.start()
         with self._condition:
+            if method in _MARKET_DATA_METHODS and self._max_market_subscriptions is not None:
+                if key not in self._market_keys:
+                    if len(self._market_keys) >= self._max_market_subscriptions:
+                        return None
+                    self._market_keys.add(key)
             state = self._states.setdefault(key, {})
             if key not in self._tasks and not state.get("pending"):
                 state["pending"] = True
@@ -117,6 +146,10 @@ class CcxtStream:
 
     def snapshot(self, method, *, timeout=10, max_age=5, require_snapshot=False, **kwargs):
         key = self.subscribe(method, **kwargs)
+        if key is None:
+            raise TimeoutError(
+                f"CCXT {method} subscription capacity reached for {kwargs.get('symbol', 'account')}; falling back to REST"
+            )
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._condition:
             state = self._states[key]
@@ -159,7 +192,12 @@ class CcxtStream:
         raise RuntimeError("CCXT stream closed while subscribing")
 
     def _spawn(self, key, method, kwargs):
-        self._tasks[key] = asyncio.create_task(self._watch(key, method, kwargs))
+        with self._condition:
+            state = self._states.get(key)
+            if state is not None:
+                state.pop("pending", None)
+        if key not in self._tasks or self._tasks[key].done():
+            self._tasks[key] = asyncio.create_task(self._watch(key, method, kwargs))
 
     def _get_client(self):
         if self._client is not None:
@@ -237,11 +275,15 @@ class CcxtStream:
                 import ccxt
 
                 with self._condition:
-                    state = self._states[key]
+                    state = self._states.get(key)
+                    if state is None:
+                        return
                     state["error"] = exc
                     state["snapshot_seen"] = False
                     state["terminal_error"] = isinstance(exc, (ccxt.NotSupported, ccxt.AuthenticationError,
                                                                 ccxt.ArgumentsRequired, ccxt.BadSymbol))
+                    if state["terminal_error"]:
+                        self._market_keys.discard(key)
                     self._condition.notify_all()
                     disconnected = isinstance(exc, (ccxt.NetworkError, ConnectionError))
                     if disconnected:
@@ -251,8 +293,14 @@ class CcxtStream:
                 logger.warning("CCXT %s subscription failed: %s", method, type(exc).__name__)
                 if state["terminal_error"]:
                     return
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 10)
+                if _is_ccxt_rate_limit_error(exc):
+                    sleep_for = max(delay, 2.0)
+                    stagger = (sum(ord(ch) for ch in f"{method}:{key[1]}") % 100) / 400.0 * sleep_for
+                    await asyncio.sleep(sleep_for + stagger)
+                    delay = min(max(delay * 2, 4.0), 30.0)
+                else:
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 10)
 
     def _publish(self, key, value, snapshot=False, scope=None):
         method, encoded = key
@@ -261,6 +309,8 @@ class CcxtStream:
         elif method == "watch_balance" and self.on_balance:
             self.on_balance(value)
         with self._condition:
+            if method in _MARKET_DATA_METHODS and key not in self._states:
+                return
             state = self._states.setdefault(key, {})
             state.update(value=deepcopy(value), at=time.monotonic(), error=None)
             state["snapshot_seen"] = state.get("snapshot_seen", False) or snapshot

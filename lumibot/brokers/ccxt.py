@@ -68,6 +68,11 @@ _CCXT_ORDER_INFO_KEEP_KEYS = frozenset({
 # lists no market conversion path (e.g. USDC-collateral perpetual venues).
 _USD_STABLECOINS = frozenset({"USDC", "USDT", "DAI", "FDUSD", "USDP", "TUSD", "PYUSD"})
 
+# Max symbols per batch fetch_tickers call when valuing multi-asset balances.
+_VALUATION_BATCH_CHUNK_SIZE = 200
+# Short TTL for batch-fetched valuation prices so concurrent balance refreshes coalesce.
+_VALUATION_CACHE_TTL_SECONDS = 15.0
+
 # Raw algo/stop status values returned inside ``response["info"]`` (e.g. Mode Trade / Orderly).
 _ALGO_STATUS_TO_UNIFIED = {
     "NEW": "open",
@@ -539,10 +544,93 @@ class Ccxt(Broker):
                     pending.append((target, next_path))
         return None
 
-    def _currency_value(self, currency, units, quote_asset):
+    @staticmethod
+    def _extract_usable_ticker_price(ticker):
+        if not isinstance(ticker, dict):
+            return None
+        raw = ticker.get("last")
+        if raw is None:
+            return None
+        try:
+            price = Decimal(str(raw))
+        except Exception:
+            return None
+        return price if price.is_finite() and price > 0 else None
+
+    def _prefetch_valuation_prices(self, symbols):
+        """Batch-fetch valuation prices via fetch_tickers for multi-asset accounts.
+
+        Groups symbols by market type (spot/swap/future) and only uses batch
+        ``fetch_tickers`` when a group has 2+ symbols and the exchange supports it.
+        Concurrent multi-asset balance refreshes share a short TTL cache so rapid
+        calls coalesce into a single batch request instead of hammering public
+        per-symbol ticker endpoints.
+        """
+        from lumibot.data_sources.ccxt_data import call_with_ccxt_rate_limit_retry
+
+        prices = {}
+        if len(symbols) < 2:
+            return prices
+
+        fetch_tickers = getattr(self.api, "fetch_tickers", None)
+        has_map = getattr(self.api, "has", None) or {}
+        if not callable(fetch_tickers) or not has_map.get("fetchTickers"):
+            return prices
+
+        markets = getattr(self.api, "markets", None) or {}
+        groups = {}
+        for symbol in symbols:
+            market_type = (markets.get(symbol) or {}).get("type") or "spot"
+            groups.setdefault(market_type, []).append(symbol)
+
+        batch_groups = [group for group in groups.values() if len(group) >= 2]
+        if not batch_groups:
+            return prices
+
+        lock = self.__dict__.setdefault("_valuation_lock", Lock())
+        cache = self.__dict__.setdefault("_valuation_ticker_cache", {})
+        with lock:
+            now = time.monotonic()
+            for group in batch_groups:
+                missing = []
+                for sym in group:
+                    entry = cache.get(sym)
+                    if entry is not None and (now - entry[0]) <= _VALUATION_CACHE_TTL_SECONDS:
+                        prices[sym] = entry[1]
+                    else:
+                        missing.append(sym)
+                if not missing:
+                    continue
+                for start in range(0, len(missing), _VALUATION_BATCH_CHUNK_SIZE):
+                    chunk = missing[start : start + _VALUATION_BATCH_CHUNK_SIZE]
+                    try:
+                        batch = call_with_ccxt_rate_limit_retry(
+                            lambda batch_syms=chunk: fetch_tickers(batch_syms)
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "CCXT batch fetch_tickers failed for %d symbols on %s; falling back to per-symbol reads: %s",
+                            len(chunk),
+                            getattr(self.api, "id", "ccxt"),
+                            exc,
+                        )
+                        continue
+                    if not isinstance(batch, dict):
+                        continue
+                    fetched_at = time.monotonic()
+                    for sym in chunk:
+                        price = self._extract_usable_ticker_price(batch.get(sym))
+                        if price is not None:
+                            prices[sym] = price
+                            cache[sym] = (fetched_at, price)
+        return prices
+
+    def _currency_value(self, currency, units, quote_asset, *, _prefetched_prices=None, _path=None):
+        from lumibot.data_sources.ccxt_data import call_with_ccxt_rate_limit_retry
+
         if currency == quote_asset.symbol:
             return units
-        path = self._currency_conversion_path(currency, quote_asset.symbol)
+        path = _path if _path is not None else self._currency_conversion_path(currency, quote_asset.symbol)
         if path is None:
             curr_upper = str(currency or "").upper()
             quote_upper = str(getattr(quote_asset, "symbol", quote_asset) or "").upper()
@@ -555,10 +643,14 @@ class Ccxt(Broker):
             return Decimal("0")
         value = units
         for symbol, inverted in path:
-            price = self.api.fetch_ticker(symbol).get("last")
-            if price is None or Decimal(str(price)) <= 0:
-                raise ValueError(f"No usable CCXT valuation price for {symbol}")
-            price = Decimal(str(price))
+            price = _prefetched_prices.get(symbol) if _prefetched_prices is not None else None
+            if price is None:
+                ticker = call_with_ccxt_rate_limit_retry(lambda sym=symbol: self.api.fetch_ticker(sym))
+                price = self._extract_usable_ticker_price(ticker)
+                if price is None:
+                    raise ValueError(f"No usable CCXT valuation price for {symbol}")
+                if _prefetched_prices is not None:
+                    _prefetched_prices[symbol] = price
             value = value / price if inverted else value * price
         return value
 
@@ -572,12 +664,16 @@ class Ccxt(Broker):
         if self.api.id == "phemex" and any(m.get("contract") for m in self.api.markets.values()):
             contracts = self._phemex_contract_accounts()
             rows.extend({"currency": currency, **balance} for currency, balance in contracts["balances"].items())
+
+        non_quote_items = []
         for row in rows:
             currency, units = row["currency"], Decimal(str(row["total"]))
             if currency == quote_asset.symbol:
                 cash += units
             elif units:
-                positions_value += self._currency_value(currency, units, quote_asset)
+                non_quote_items.append((currency, units))
+
+        contract_pnl_items = []
         if contracts:
             for position in contracts["positions"]:
                 pnl = position.get("unrealizedPnl")
@@ -585,7 +681,40 @@ class Ccxt(Broker):
                     raise ValueError(f"Phemex omitted unrealized PnL for {position['symbol']}")
                 if pnl:
                     settlement = self.get_market(position["symbol"])["settle"]
-                    positions_value += self._currency_value(settlement, Decimal(str(pnl)), quote_asset)
+                    contract_pnl_items.append((settlement, Decimal(str(pnl))))
+
+        paths = {}
+        unique_symbols = []
+        seen_symbols = set()
+        for currency, _ in (*non_quote_items, *contract_pnl_items):
+            if currency == quote_asset.symbol or currency in paths:
+                continue
+            path = self._currency_conversion_path(currency, quote_asset.symbol)
+            paths[currency] = path
+            if path:
+                for symbol, _inverted in path:
+                    if symbol not in seen_symbols:
+                        seen_symbols.add(symbol)
+                        unique_symbols.append(symbol)
+
+        prefetched = self._prefetch_valuation_prices(unique_symbols)
+
+        for currency, units in non_quote_items:
+            positions_value += self._currency_value(
+                currency,
+                units,
+                quote_asset,
+                _prefetched_prices=prefetched,
+                _path=paths.get(currency),
+            )
+        for settlement, pnl_dec in contract_pnl_items:
+            positions_value += self._currency_value(
+                settlement,
+                pnl_dec,
+                quote_asset,
+                _prefetched_prices=prefetched,
+                _path=paths.get(settlement),
+            )
         return float(cash), float(positions_value), float(cash + positions_value)
 
     def _parse_broker_position(self, position, strategy, orders=None):

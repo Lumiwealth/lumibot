@@ -18,6 +18,55 @@ Asset = lazy_class("lumibot.entities", "Asset")
 
 _BINANCE_DEMO_EXCHANGES = frozenset({"binance", "binanceusdm", "binancecoinm"})
 
+
+def _is_ccxt_rate_limit_error(exc: Exception) -> bool:
+    """Return True when a CCXT exception indicates an HTTP 429 / rate-limit rejection."""
+    try:
+        import ccxt as _ccxt
+
+        if isinstance(exc, _ccxt.RateLimitExceeded):
+            return True
+        if isinstance(
+            exc,
+            (
+                _ccxt.AuthenticationError,
+                _ccxt.PermissionDenied,
+                _ccxt.AccountNotEnabled,
+                _ccxt.BadSymbol,
+                _ccxt.BadRequest,
+                _ccxt.InvalidOrder,
+                _ccxt.OrderNotFound,
+                _ccxt.InsufficientFunds,
+                _ccxt.NotSupported,
+                _ccxt.ArgumentsRequired,
+            ),
+        ):
+            return False
+    except Exception:
+        pass
+    msg = str(exc).lower()
+    return "429" in msg or "rate limit" in msg or "too many requests" in msg
+
+
+def call_with_ccxt_rate_limit_retry(fn, *, max_attempts: int = 3, base_delay: float = 0.5):
+    """Execute a CCXT REST call with bounded exponential backoff on HTTP 429 / rate limits."""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt + 1 >= attempts or not _is_ccxt_rate_limit_error(exc):
+                raise
+            delay = min(base_delay * (2 ** attempt), 4.0)
+            logger.warning(
+                "CCXT rate limit hit (%s); retrying attempt %d/%d in %.2fs",
+                type(exc).__name__,
+                attempt + 2,
+                attempts,
+                delay,
+            )
+            time.sleep(delay)
+
 # Keys inside CCXT market["info"] that LumiBot or CCXT adapters inspect at runtime.
 _CCXT_MARKET_INFO_KEEP_KEYS = frozenset({
     "type",
@@ -483,7 +532,11 @@ class CcxtData(DataSource):
 
     def get_last_price(self, asset, quote=None, exchange=None, **kwargs) -> Union[float, Decimal, None]:
         symbol = self.get_market(asset, quote)["symbol"]
-        ticker = self._live_read("watch_ticker", symbol, lambda: self.api.fetch_ticker(symbol))
+        ticker = self._live_read(
+            "watch_ticker",
+            symbol,
+            lambda: call_with_ccxt_rate_limit_retry(lambda: self.api.fetch_ticker(symbol)),
+        )
         price = ticker["last"]
 
         return price
@@ -519,7 +572,11 @@ class CcxtData(DataSource):
         from lumibot.entities import Quote
 
         symbol = self.get_market(asset, quote)["symbol"]
-        ticker = self._live_read("watch_ticker", symbol, lambda: self.api.fetch_ticker(symbol))
+        ticker = self._live_read(
+            "watch_ticker",
+            symbol,
+            lambda: call_with_ccxt_rate_limit_retry(lambda: self.api.fetch_ticker(symbol)),
+        )
         book = self.get_order_book(asset, quote)
         bids, asks = book.get("bids") or [], book.get("asks") or []
         timestamp = ticker.get("timestamp")

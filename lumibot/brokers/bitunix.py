@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import os
+import re
 import time
+import unicodedata
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
+from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 from .broker import Broker, LumibotBrokerAPIError
-from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 
 logger = LazyLogger(__name__)
 TYPE_CHECKING = False
@@ -27,6 +29,96 @@ def _position_class():
     from lumibot.entities import Position
 
     return Position
+
+
+_MAX_BITUNIX_ERROR_DETAIL_CHARS = 160
+_MAX_BITUNIX_ERROR_CODE_CHARS = 32
+_BITUNIX_KV_SECRET_RE = re.compile(
+    r"(?i)(['\"]?\b(?:"
+    r"api[\s_-]?(?:key|secret)|(?:secret|private)[\s_-]?key|client[\s_-]?secret|"
+    r"(?:access|refresh|session|auth)[\s_-]?token|"
+    r"secret|token|signature|sign|passphrase|password|authorization|bearer|basic|cookie"
+    r")\b\\*['\"]?(?:\s*[:=]\s*|\s+(?:is|was)\s+(?!(?:invalid|expired|missing|required)(?=[\s.,!]|$)))"
+    r"|\b(?:bearer|basic)\s+)"
+    r"(?:(?:bearer|basic|token)\s+)?"
+    r"""\\*(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|\[(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|[^\]"'])*(?:\]|$)|[^\s,;"'}\]()&]+(?:\s*;\s*[^\s,;"'}\]()&]+)*)"""
+)
+_BITUNIX_LONG_TOKEN_RE = re.compile(
+    r"eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|[A-Za-z0-9_+/=-]{20,}"
+)
+_BITUNIX_HEX_RE = re.compile(r"(?:0[xX])?[0-9a-fA-F]{24,}")
+
+
+def _looks_like_secret_token(token: str) -> bool:
+    """Identify credential-like runs while retaining ordinary exchange error names."""
+    if "." in token:  # Only the JWT alternative includes dots.
+        return True
+    if _BITUNIX_HEX_RE.fullmatch(token):
+        return len(set(token.lower())) > 1
+    if len(set(token)) < 6:
+        return False
+    if "+" in token or "/" in token or token.endswith("="):
+        return True
+    if any(ch.isdigit() for ch in token) and any(ch.isalpha() for ch in token):
+        return True
+    # Random mixed-case strings usually change case more often and have
+    # more capitals than PascalCase error identifiers.
+    transitions = sum(a.isupper() != b.isupper() for a, b in zip(token, token[1:]))
+    return transitions * 3 >= len(token) and sum(ch.isupper() for ch in token) * 4 >= len(token)
+
+
+def _scrub_bitunix_error_secrets(text: str) -> str:
+    """Redact labelled credentials before looking for unlabelled tokens."""
+    scrubbed = _BITUNIX_KV_SECRET_RE.sub(r"\1[redacted]", text)
+    return _BITUNIX_LONG_TOKEN_RE.sub(
+        lambda match: "[redacted]" if _looks_like_secret_token(match.group()) else match.group(),
+        scrubbed,
+    )
+
+
+def _strip_unsafe_unicode_controls(text: str) -> str:
+    """Strip Unicode format/bidi/surrogate chars (Cf/Cs) and collapse control/line separators."""
+    chars: list[str] = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category in {"Cf", "Cs"}:
+            continue
+        if category in {"Cc", "Zl", "Zp"}:
+            chars.append(" ")
+        else:
+            chars.append(ch)
+    return " ".join("".join(chars).split())
+
+
+def _sanitize_bitunix_error_text(value: Any, *, max_chars: int) -> str:
+    """Return a single-line, bounded, secret-safe representation of a scalar error field."""
+    if value is None or isinstance(value, (bool, dict, list, tuple, set)):
+        return ""
+    cleaned = _strip_unsafe_unicode_controls(str(value))
+    if not cleaned:
+        return ""
+    cleaned = _scrub_bitunix_error_secrets(cleaned)
+    if len(cleaned) > max_chars:
+        return cleaned[: max_chars - 3].rstrip() + "..."
+    return cleaned
+
+
+def _format_bitunix_snapshot_error(resp: Any) -> str:
+    """Format a compact, secret-safe error message for a failed Bitunix position snapshot."""
+    prefix = "Bitunix position snapshot request failed"
+    if not isinstance(resp, dict):
+        return prefix
+    code_text = _sanitize_bitunix_error_text(resp.get("code"), max_chars=_MAX_BITUNIX_ERROR_CODE_CHARS)
+    msg_text = _sanitize_bitunix_error_text(resp.get("msg"), max_chars=_MAX_BITUNIX_ERROR_DETAIL_CHARS)
+    if not msg_text:
+        msg_text = _sanitize_bitunix_error_text(resp.get("message"), max_chars=_MAX_BITUNIX_ERROR_DETAIL_CHARS)
+    if code_text and msg_text:
+        return f"{prefix} (code {code_text}: {msg_text})"
+    if code_text:
+        return f"{prefix} (code {code_text})"
+    if msg_text:
+        return f"{prefix} ({msg_text})"
+    return prefix
 
 
 def _format_exc():
@@ -314,7 +406,7 @@ class Bitunix(Broker):
         try:
             resp = self.api.get_positions()
             if not isinstance(resp, dict) or resp.get("code") != 0:
-                raise LumibotBrokerAPIError("Bitunix position snapshot request failed")
+                raise LumibotBrokerAPIError(_format_bitunix_snapshot_error(resp))
             rows = resp.get("data")
             if not isinstance(rows, list):
                 raise LumibotBrokerAPIError("Bitunix position snapshot must contain a list")
@@ -395,8 +487,16 @@ class Bitunix(Broker):
                 "with secondary_limit_price / secondary_stop_price instead."
             )
 
-        tp = order.secondary_limit_price if order.secondary_limit_price is not None else getattr(order, "take_profit_price", None)
-        sl = order.secondary_stop_price if order.secondary_stop_price is not None else getattr(order, "stop_loss_price", None)
+        tp = (
+            order.secondary_limit_price
+            if order.secondary_limit_price is not None
+            else getattr(order, "take_profit_price", None)
+        )
+        sl = (
+            order.secondary_stop_price
+            if order.secondary_stop_price is not None
+            else getattr(order, "stop_loss_price", None)
+        )
         sl_limit = order.secondary_stop_limit_price
         if sl_limit is None:
             sl_limit = getattr(order, "stop_loss_limit_price", None)
@@ -622,7 +722,7 @@ class Bitunix(Broker):
                 order.reduce_only = True
             try:
                 mode = self._read_position_mode()
-            except LumibotBrokerAPIError:
+            except LumibotBrokerAPIError as mode_error:
                 if not reduce_only:
                     raise
                 # A position snapshot can still authoritatively select the
@@ -631,7 +731,7 @@ class Bitunix(Broker):
                 close_position = self._get_close_position(symbol, position_side, order.position_id)
                 mode = close_position.get("positionMode")
                 if mode not in ("HEDGE", "ONE_WAY"):
-                    raise LumibotBrokerAPIError("Cannot confirm Bitunix position mode for closing")
+                    raise LumibotBrokerAPIError("Cannot confirm Bitunix position mode for closing") from mode_error
             if reduce_only:
                 position_side = "LONG" if self._map_side_to_bitunix(order.side) == "SELL" else "SHORT"
                 if close_position is None:
@@ -793,7 +893,9 @@ class Bitunix(Broker):
         selectors = {key: value for key, value in (("position_side", position_side), ("position_id", position_id))
                      if value is not None}
         if not selectors:
-            legs = [leg for leg in self.get_tracked_positions(strategy_name) if leg.asset == asset and leg.quantity != 0]
+            legs = [
+                leg for leg in self.get_tracked_positions(strategy_name) if leg.asset == asset and leg.quantity != 0
+            ]
             if len(legs) > 1:
                 # Both hedge legs: close each one by its own exchange position.
                 return [self.close_position(strategy_name, asset, fraction, position_side=leg.position_side,
@@ -889,7 +991,9 @@ class Bitunix(Broker):
             if fut_open_resp and fut_open_resp.get("code") == 0:
 
                 data = fut_open_resp.get("data") or {}
-                fut_orders = data.get("orderList", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                fut_orders = (
+                    data.get("orderList", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                )
                 if len(fut_orders) > 0:
                     all_orders.extend(fut_orders)
         except Exception:
@@ -1120,7 +1224,9 @@ class Bitunix(Broker):
             if order.status in (Order.OrderStatus.CANCELED, Order.OrderStatus.ERROR, Order.OrderStatus.EXPIRED):
                 tracked = stored_orders.get(order.identifier)
                 if tracked is not None and order.filled_quantity:
-                    self._reconcile_cumulative_execution(tracked, order.filled_quantity, order.avg_fill_price, raw=order_row)
+                    self._reconcile_cumulative_execution(
+                        tracked, order.filled_quantity, order.avg_fill_price, raw=order_row
+                    )
             tracked = stored_orders.get(order.identifier)
             if tracked is None:
                 self._process_broker_synced_order(order)

@@ -9,6 +9,7 @@ import weakref
 
 from lumibot._lazy_imports import LazyLogger
 from lumibot.data_sources.ccxt_data import configure_ccxt_sandbox_mode, slim_ccxt_markets
+from lumibot.tools.pem_utils import normalize_pem_key
 
 logger = LazyLogger(__name__)
 
@@ -16,7 +17,11 @@ logger = LazyLogger(__name__)
 class CcxtStream:
     def __init__(self, api, config, on_orders=None, on_balance=None, client_factory=None, on_disconnect=None):
         self.api = api
-        self.config = dict(config)
+        normalized_config = dict(config)
+        for key_field in ("secret", "privateKey"):
+            if isinstance(normalized_config.get(key_field), str):
+                normalized_config[key_field] = normalize_pem_key(normalized_config[key_field])
+        self.config = normalized_config
         self.on_orders = on_orders
         self.on_balance = on_balance
         self.client_factory = client_factory
@@ -181,6 +186,9 @@ class CcxtStream:
 
                 exchange_class = PhemexClient
             client_config = {**self.config, "newUpdates": True}
+            for key_field in ("secret", "privateKey"):
+                if isinstance(client_config.get(key_field), str):
+                    client_config[key_field] = normalize_pem_key(client_config[key_field])
             if client_config.get("sandbox", True) and str(self.api.id or "").lower() in ("binance", "binanceusdm", "binancecoinm"):
                 client_config["sandbox"] = False
             client = exchange_class(client_config)

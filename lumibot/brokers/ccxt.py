@@ -160,7 +160,15 @@ class Ccxt(Broker):
         self._order_read_markets = None
         self._closed_order_read_days = None
         self._applied_leverage = {}
-        super().__init__(name="ccxt", config=config, data_source=data_source, max_workers=max_workers, **kwargs)
+        broker_config = config
+        if isinstance(config, dict):
+            from lumibot.tools.pem_utils import normalize_pem_key
+
+            broker_config = dict(config)
+            for key_field in ("secret", "privateKey"):
+                if isinstance(broker_config.get(key_field), str):
+                    broker_config[key_field] = normalize_pem_key(broker_config[key_field])
+        super().__init__(name="ccxt", config=broker_config, data_source=data_source, max_workers=max_workers, **kwargs)
 
         # Override default market setting for crypto to be 24/7, but still respect config/env if set
         self.market = (config.get("MARKET") if config else None) or os.environ.get("MARKET") or "24/7"
@@ -824,27 +832,82 @@ class Ccxt(Broker):
     @staticmethod
     def _infer_closed_filled(response):
         """Return executed quantity as Decimal when directly reported or provably filled on a closed order."""
-        reported = response.get("filled")
+        def _parse_dec(val):
+            if val is None or val == "":
+                return None
+            try:
+                dec = Decimal(str(val))
+            except Exception:
+                return None
+            return dec if dec.is_finite() else None
+
+        reported = _parse_dec(response.get("filled"))
         if reported is not None:
-            return Decimal(str(reported))
+            return reported
         if response.get("status") != "closed":
             return None
-        remaining = response.get("remaining")
-        amount = response.get("amount")
-        if remaining is not None and amount is not None:
-            remaining_dec = Decimal(str(remaining))
-            amount_dec = Decimal(str(amount))
-            if remaining_dec == 0 and amount_dec > 0:
-                return amount_dec
-        cost = response.get("cost")
-        fill_price = response.get("average") or response.get("price")
-        if cost is not None and fill_price is not None:
-            cost_dec = Decimal(str(cost))
-            price_dec = Decimal(str(fill_price))
-            if cost_dec > 0 and price_dec > 0:
-                if amount is not None and Decimal(str(amount)) > 0:
-                    return Decimal(str(amount))
-                return cost_dec / price_dec
+
+        amount_dec = _parse_dec(response.get("amount"))
+        remaining_dec = _parse_dec(response.get("remaining"))
+        cost_dec = _parse_dec(response.get("cost"))
+        raw_price = response.get("average") if response.get("average") is not None else response.get("price")
+        price_dec = _parse_dec(raw_price)
+
+        # 1. Explicit embedded execution trades (highest fidelity when `filled` is omitted)
+        trades_implied = None
+        trades = response.get("trades")
+        if isinstance(trades, list) and trades:
+            trade_amounts = []
+            valid_trades = True
+            for trade in trades:
+                if not isinstance(trade, dict):
+                    valid_trades = False
+                    break
+                trade_amt = _parse_dec(trade.get("amount"))
+                if trade_amt is None or trade_amt < 0:
+                    valid_trades = False
+                    break
+                trade_amounts.append(trade_amt)
+            if valid_trades and trade_amounts:
+                trades_implied = sum(trade_amounts, Decimal("0"))
+
+        # 2. Executed cost / fill price evidence
+        cost_implied = None
+        if cost_dec is not None and cost_dec > 0 and price_dec is not None and price_dec > 0:
+            cost_implied = cost_dec / price_dec
+            if (
+                amount_dec is not None
+                and amount_dec > 0
+                and remaining_dec == 0
+                and abs(cost_implied - amount_dec) <= amount_dec * Decimal("1e-9")
+            ):
+                cost_implied = amount_dec
+
+        # 3. Remaining-based evidence: strictly requires remaining < amount so an
+        # unpopulated closed order with filled=None and remaining==amount remains unknown ("closed").
+        remaining_implied = None
+        if (
+            amount_dec is not None
+            and amount_dec > 0
+            and remaining_dec is not None
+            and 0 <= remaining_dec < amount_dec
+        ):
+            remaining_implied = amount_dec - remaining_dec
+
+        # Prefer trades and executed cost/price evidence over assuming full requested amount
+        # when remaining==0 or remaining is omitted (e.g. quote-sized market buy closed at 15 of 31).
+        if trades_implied is not None:
+            return trades_implied
+        if cost_implied is not None:
+            if remaining_implied is not None and remaining_dec > 0 and remaining_implied < cost_implied:
+                return remaining_implied
+            return cost_implied
+        if cost_dec is not None and cost_dec == 0:
+            if remaining_implied is not None and remaining_dec > 0:
+                return remaining_implied
+            return Decimal("0")
+        if remaining_implied is not None:
+            return remaining_implied
         return None
 
     @classmethod
@@ -1724,6 +1787,7 @@ class Ccxt(Broker):
                     filled,
                     average_price=avg_or_price,
                     raw=response,
+                    _hold_order_lock=False,
                 ):
                     changed = True
             elif filled == 0 and not order.is_canceled() and not order.is_filled():

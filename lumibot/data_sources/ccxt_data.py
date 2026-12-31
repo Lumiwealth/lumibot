@@ -128,13 +128,14 @@ class CcxtData(DataSource):
                 )
             )
 
-        self.config = config
-        is_sandbox = True if "sandbox" not in config else config["sandbox"]
-        init_config = dict(config)
+        normalized_config = dict(config)
         for key_field in ("secret", "privateKey"):
-            if isinstance(init_config.get(key_field), str):
-                init_config[key_field] = normalize_pem_key(init_config[key_field])
-        if is_sandbox and str(config.get("exchange_id") or "").lower() in _BINANCE_DEMO_EXCHANGES:
+            if isinstance(normalized_config.get(key_field), str):
+                normalized_config[key_field] = normalize_pem_key(normalized_config[key_field])
+        self.config = normalized_config
+        is_sandbox = True if "sandbox" not in normalized_config else normalized_config["sandbox"]
+        init_config = dict(normalized_config)
+        if is_sandbox and str(normalized_config.get("exchange_id") or "").lower() in _BINANCE_DEMO_EXCHANGES:
             # CCXT's Exchange.__init__ flips isSandboxModeEnabled when config["sandbox"] is True,
             # which causes enable_demo_trading(True) to raise NotSupported on Binance.
             init_config["sandbox"] = False

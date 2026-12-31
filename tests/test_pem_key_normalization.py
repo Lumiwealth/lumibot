@@ -149,3 +149,88 @@ def test_normalize_pem_key_linear_time_under_20ms_on_large_adversarial_inputs(pa
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     assert result == adversarial
     assert elapsed_ms < 20.0, f"normalize_pem_key took {elapsed_ms:.2f}ms on {len(adversarial)}B input"
+
+
+def test_ccxt_stream_normalizes_direct_and_env_double_escaped_coinbase_pem_and_signs_ws_jwt(monkeypatch):
+    """Regression for Codex P1 (ccxt_stream.py:183): direct and env double-escaped Coinbase secrets sign WS JWT cleanly."""
+    import base64
+    import importlib
+    from types import SimpleNamespace
+
+    import lumibot.credentials as credentials_mod
+    from lumibot.brokers.ccxt import Ccxt
+    from lumibot.trading_builtins.ccxt_stream import CcxtStream
+
+    ec_pem = _ec_pem()
+    rsa_pem = _rsa_pem()
+    double_escaped_ec = ec_pem.replace("\n", "\\\\n")
+    double_escaped_rsa = rsa_pem.replace("\n", "\\\\n")
+    api_key = "organizations/test-org/apiKeys/test-key"
+
+    def _assert_valid_coinbase_ws_jwt(ws_auth):
+        assert isinstance(ws_auth, dict)
+        jwt_token = ws_auth.get("jwt")
+        assert isinstance(jwt_token, str) and jwt_token.count(".") == 2
+        header_b64 = jwt_token.split(".")[0]
+        padded = header_b64 + "=" * (-len(header_b64) % 4)
+        header = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        assert header.get("alg") == "ES256"
+        assert header.get("kid") == api_key
+
+    # 1. Direct CcxtStream constructor with double-escaped Coinbase PEM
+    api = SimpleNamespace(id="coinbase", markets={}, currencies={})
+    stream = CcxtStream(
+        api,
+        {
+            "exchange_id": "coinbase",
+            "apiKey": api_key,
+            "secret": double_escaped_ec,
+            "sandbox": False,
+        },
+    )
+    assert stream.config["secret"] == ec_pem
+    client = stream._get_client()
+    assert client.secret == ec_pem
+    _assert_valid_coinbase_ws_jwt(client.create_ws_auth("user", ["BTC-USD"]))
+
+    # 2. Direct Ccxt broker constructor -> _get_stream_object() -> _get_client() -> create_ws_auth()
+    broker = Ccxt(
+        {
+            "exchange_id": "coinbase",
+            "apiKey": api_key,
+            "secret": double_escaped_ec,
+            "sandbox": False,
+        },
+        connect_stream=False,
+        start_orders_thread=False,
+    )
+    assert broker._config["secret"] == ec_pem
+    broker_stream = broker._get_stream_object()
+    broker_ws_client = broker_stream._get_client()
+    assert broker_ws_client.secret == ec_pem
+    _assert_valid_coinbase_ws_jwt(broker_ws_client.create_ws_auth("user", ["BTC-USD"]))
+
+    # 3. Env-derived Coinbase credentials -> CcxtStream -> create_ws_auth()
+    env_cfg = build_ccxt_config_from_env(
+        "coinbase",
+        environ={
+            "COINBASE_API_KEY_NAME": api_key,
+            "COINBASE_PRIVATE_KEY": double_escaped_ec,
+        },
+    )
+    env_stream = CcxtStream(api, {**env_cfg, "sandbox": False})
+    env_client = env_stream._get_client()
+    assert env_client.secret == ec_pem
+    _assert_valid_coinbase_ws_jwt(env_client.create_ws_auth("user", ["BTC-USD"]))
+
+    # 4. lumibot.credentials module COINBASE_CONFIG & KALSHI_CONFIG normalize double-escaped env PEMs
+    monkeypatch.setenv("COINBASE_API_KEY_NAME", api_key)
+    monkeypatch.setenv("COINBASE_PRIVATE_KEY", double_escaped_ec)
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", double_escaped_rsa)
+    try:
+        reloaded = importlib.reload(credentials_mod)
+        assert reloaded.COINBASE_CONFIG["secret"] == ec_pem
+        assert reloaded.KALSHI_CONFIG["PRIVATE_KEY"] == rsa_pem
+    finally:
+        monkeypatch.undo()
+        importlib.reload(credentials_mod)

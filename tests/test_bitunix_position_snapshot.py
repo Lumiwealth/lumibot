@@ -1,5 +1,6 @@
 """Position refresh must not turn an unreadable broker snapshot into flat state."""
 
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Event, current_thread
@@ -8,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lumibot.brokers.bitunix import Bitunix
+from lumibot.brokers.bitunix import Bitunix, _format_bitunix_snapshot_error
 from lumibot.brokers.broker import LumibotBrokerAPIError
 from lumibot.entities import Asset, Position
 from lumibot.strategies import Strategy
@@ -216,3 +217,314 @@ def test_older_refresh_preserves_newer_success_but_survives_newer_failure(
         assert remaining.quantity == Decimal(expected_quantity)
     if newer_response["code"] == 0:
         assert broker._filled_positions.revision == revision_after_newer
+
+
+@pytest.mark.parametrize(
+    "response, expected_message",
+    [
+        (
+            {"code": 10002, "msg": "IP address not whitelisted"},
+            "Bitunix position snapshot request failed (code 10002: IP address not whitelisted)",
+        ),
+        (
+            {"code": "10001", "message": "Invalid API signature"},
+            "Bitunix position snapshot request failed (code 10001: Invalid API signature)",
+        ),
+        (
+            {"code": 10001, "msg": "  \t\r\n ", "message": "API key expired"},
+            "Bitunix position snapshot request failed (code 10001: API key expired)",
+        ),
+        (
+            {"code": 10001, "msg": "Primary message", "message": "Secondary message"},
+            "Bitunix position snapshot request failed (code 10001: Primary message)",
+        ),
+        (
+            {"code": 10001, "data": []},
+            "Bitunix position snapshot request failed (code 10001)",
+        ),
+        (
+            {"msg": "Unauthorized request"},
+            "Bitunix position snapshot request failed (Unauthorized request)",
+        ),
+        (
+            {"message": "Rate limit exceeded"},
+            "Bitunix position snapshot request failed (Rate limit exceeded)",
+        ),
+        (
+            {},
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            {"code": None, "msg": "   \n\t  "},
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            {"code": True, "msg": {"nested": "secret"}},
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            {"code": ["bad"], "message": ["also", "bad"]},
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            None,
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            "unexpected string response",
+            "Bitunix position snapshot request failed",
+        ),
+        (
+            ["unexpected", "list"],
+            "Bitunix position snapshot request failed",
+        ),
+    ],
+    ids=[
+        "code-and-msg",
+        "code-and-message-fallback",
+        "blank-msg-falls-back-to-message",
+        "prefers-msg-over-message",
+        "code-only",
+        "msg-only",
+        "message-only",
+        "empty-dict",
+        "none-and-whitespace",
+        "non-scalar-bool-and-dict",
+        "non-scalar-lists",
+        "none-response",
+        "string-response",
+        "list-response",
+    ],
+)
+def test_failed_snapshot_error_includes_compact_code_and_message_details(broker, response, expected_message):
+    broker.api._request.return_value = response
+    with pytest.raises(LumibotBrokerAPIError) as caught:
+        broker._pull_positions("test_strategy")
+    assert str(caught.value) == expected_message
+
+
+def test_failed_snapshot_error_strips_control_chars_truncates_and_never_leaks_extra_keys(broker):
+    long_msg = "Auth failed:\r\n\t\x00\x1f\x7f\x85" + ("A" * 240)
+    broker.api._request.return_value = {
+        "code": "ERR_" + ("9" * 60),
+        "msg": long_msg,
+        "apiKey": "SENSITIVE_API_KEY_VALUE",
+        "secret": "SENSITIVE_SECRET_VALUE",
+        "token": "SENSITIVE_BEARER_TOKEN",
+        "data": {"private_field": "SENSITIVE_DATA_PAYLOAD"},
+    }
+    with pytest.raises(LumibotBrokerAPIError) as caught:
+        broker._pull_positions("test_strategy")
+    error_text = str(caught.value)
+    assert error_text.startswith("Bitunix position snapshot request failed (code ")
+    assert error_text.endswith("...)")
+    assert "\r" not in error_text
+    assert "\n" not in error_text
+    assert "\t" not in error_text
+    assert "\x00" not in error_text
+    assert "\x1f" not in error_text
+    assert "\x7f" not in error_text
+    assert "\x85" not in error_text
+    # Ensure msg detail portion is bounded to <= 160 chars and code portion to <= 32 chars.
+    inner = error_text.removeprefix("Bitunix position snapshot request failed (code ").removesuffix(")")
+    code_part, msg_part = inner.split(": ", 1)
+    assert len(code_part) <= 32
+    assert code_part.endswith("...")
+    assert len(msg_part) <= 160
+    assert msg_part.endswith("...")
+    assert "Auth failed:" in msg_part
+    for secret in (
+        "SENSITIVE_API_KEY_VALUE",
+        "SENSITIVE_SECRET_VALUE",
+        "SENSITIVE_BEARER_TOKEN",
+        "SENSITIVE_DATA_PAYLOAD",
+        "apiKey",
+        "private_field",
+    ):
+        assert secret not in error_text
+
+
+def test_polling_cycle_logs_formatted_code_and_message_detail(broker, caplog):
+    broker.stream = broker._get_stream_object()
+    broker._register_stream_events()
+    broker.api._request.return_value = {"code": 10002, "msg": "IP address not whitelisted"}
+    broker.stream._poll()
+    assert "Bitunix position snapshot request failed (code 10002: IP address not whitelisted)" in caplog.text
+
+
+def test_failed_snapshot_error_strips_unicode_bidi_and_format_controls_in_error_and_logs(broker, caplog):
+    bidi_controls = (
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+        "\u200e",
+        "\u200f",
+        "\u200b",
+        "\ufeff",
+    )
+    hidden_secret = "synth" + "_hidden_" + "9f8e7d6c"
+    spoofed_msg = (
+        "\ufeff\u202eInvalid\u200f API\u2066 key\u2069 "
+        f"api\u200bKey={hidden_secret} \u202a\u202b\u202c\u202d\u2067\u2068\u200e"
+    )
+    spoofed_code = "\ufeff100\u202e07\u200f"
+    broker.api._request.return_value = {"code": spoofed_code, "msg": spoofed_msg}
+
+    with pytest.raises(LumibotBrokerAPIError) as caught:
+        broker._pull_positions("test_strategy")
+    error_text = str(caught.value)
+    assert "code 10007:" in error_text
+    assert "Invalid API key" in error_text
+    assert "[redacted]" in error_text
+    assert hidden_secret not in error_text
+    for ch in bidi_controls:
+        assert ch not in error_text
+
+    # Also verify the polling loop log output never retains bidi controls or secrets.
+    caplog.clear()
+    broker.stream = broker._get_stream_object()
+    broker._register_stream_events()
+    broker.stream._poll()
+    assert "Bitunix position snapshot request failed (code 10007:" in caplog.text
+    assert hidden_secret not in caplog.text
+    for ch in bidi_controls:
+        assert ch not in caplog.text
+
+
+def test_failed_snapshot_error_scrubs_inline_secrets_in_msg_message_and_polling_logs(broker, caplog):
+    synth_api_key = "synth" + "_ak_" + "482910"
+    synth_secret = "synth" + "_sec_" + "771299"
+    synth_sig = "synth" + "_sig_" + "aa11bb22"
+    synth_sign = "synth" + "_sgn_" + "cc33dd44"
+    synth_bearer = "synth" + "_brr_" + "ee55ff66"
+    synth_basic = "synth" + "_bsc_" + "99887766"
+    synth_pass = "synth" + "_pwd_" + "55443322"
+    synth_phrase = "synth" + "_phr_" + "11223344"
+    synth_cookie = "synth" + "_ck_" + "66778899"
+    synth_hex = "a1b2c3d4" * 4  # 32-char synthetic hex token
+    synth_b64 = "Ab12Cd34Ef56Gh78Ij90Kl12Mn34=="  # 30-char synthetic base64-like token
+    synth_jwt = "eyJ" + "hbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0In0." + "SflKxwRJSMeKKF2QT4fwpMeJf36"
+
+    cases = [
+        (
+            {"code": 10007, "msg": f"Rejected apiKey={synth_api_key} secret={synth_secret}"},
+            [synth_api_key, synth_secret],
+        ),
+        ({"code": 10007, "msg": f"Bad signature={synth_sig} sign: {synth_sign}"}, [synth_sig, synth_sign]),
+        ({"code": 10007, "msg": f"Authorization: Bearer {synth_bearer}"}, [synth_bearer]),
+        ({"code": 10007, "msg": f"Bearer {synth_bearer} expired"}, [synth_bearer]),
+        ({"code": 10007, "msg": f"Authorization: Basic {synth_basic}"}, [synth_basic]),
+        ({"code": 10007, "msg": f"password={synth_pass} passphrase: {synth_phrase}"}, [synth_pass, synth_phrase]),
+        ({"code": 10007, "msg": f"Cookie: sid={synth_cookie}; mode=strict"}, [synth_cookie]),
+        ({"code": 10007, "message": f"Invalid key {synth_hex} on request"}, [synth_hex]),
+        ({"code": 10007, "message": f"Token {synth_b64} rejected"}, [synth_b64]),
+        ({"code": 10007, "message": f"JWT {synth_jwt} failed"}, [synth_jwt]),
+        ({"code": f"api_key={synth_api_key}", "msg": "Unauthorized"}, [synth_api_key]),
+    ]
+
+    broker.stream = broker._get_stream_object()
+    broker._register_stream_events()
+
+    for payload, forbidden_secrets in cases:
+        broker.api._request.return_value = payload
+        with pytest.raises(LumibotBrokerAPIError) as caught:
+            broker._pull_positions("test_strategy")
+        error_text = str(caught.value)
+        assert "[redacted]" in error_text, (payload, error_text)
+        for secret in forbidden_secrets:
+            assert secret not in error_text, (secret, error_text)
+
+        caplog.clear()
+        broker.stream._poll()
+        assert "[redacted]" in caplog.text, (payload, caplog.text)
+        for secret in forbidden_secrets:
+            assert secret not in caplog.text, (secret, caplog.text)
+
+
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        (
+            {"code": 10007, "msg": "Invalid API key"},
+            "Bitunix position snapshot request failed (code 10007: Invalid API key)",
+        ),
+        (
+            {"code": 10002, "msg": "IP not in whitelist"},
+            "Bitunix position snapshot request failed (code 10002: IP not in whitelist)",
+        ),
+        (
+            {"code": 10001, "message": "Invalid API signature"},
+            "Bitunix position snapshot request failed (code 10001: Invalid API signature)",
+        ),
+    ],
+)
+def test_normal_bitunix_error_codes_and_safe_messages_remain_crisp_and_readable(broker, payload, expected):
+    broker.api._request.return_value = payload
+    with pytest.raises(LumibotBrokerAPIError) as caught:
+        broker._pull_positions("test_strategy")
+    assert str(caught.value) == expected
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "apiKey=", "api_key: ", "API key: ", "access token: ", "secret=", "Bearer ",
+        "Basic ", "token=", "signature=", "API-SECRET: ", "secret key: ", "apiKey is ",
+        "auth-token was ", "refreshToken = ", "client_secret: ", "passphrase is ",
+        "Authorization: Bearer ", "secretKey was ", "api secret : ", "accessToken is ",
+        "Basic: ", "auth token: ", "client secret was ", "refresh token: ",
+    ],
+)
+def test_snapshot_credential_labels_are_redacted_in_formatter_and_poll(broker, caplog, prefix):
+    _assert_snapshot_redaction(broker, caplog, prefix, "MockOnlyValue")
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "cWFHqsTBmwYXLvaJKPPzdRARzCpf",
+        "xK3pqrsTuvwxYzabCdef",
+        "T0hqd2Z/QUJlYys+WDQ=",
+        "a1b2c3d4" * 4,
+        "deadbeef" * 4,
+    ],
+)
+def test_snapshot_bare_credentials_are_redacted_in_formatter_and_poll(broker, caplog, token):
+    _assert_snapshot_redaction(broker, caplog, "", token)
+
+
+def _assert_snapshot_redaction(broker, caplog, prefix, token):
+    response = {"code": 10007, "msg": f"Rejected {prefix}{token}"}
+    broker.api._request.return_value = response
+    broker.stream = broker._get_stream_object()
+    broker._register_stream_events()
+    broker.stream._poll()
+    formatted = _format_bitunix_snapshot_error(response)
+    assert "code 10007: Rejected " in formatted
+    assert formatted in caplog.text
+    assert token not in caplog.text
+    assert "[redacted]" in formatted
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "InvalidParameter",
+        "Insufficient balance",
+        "managed_account_scope_denied",
+        "InsufficientMarginBalance",
+        "API key is invalid",
+        "Invalid API key, IP not in whitelist",
+    ],
+)
+def test_snapshot_keeps_readable_exchange_diagnostics(message):
+    response = {"code": "10\u202e00\ud8007", "msg": f"\u2066{message}\u2069\r\n\t"}
+    text = _format_bitunix_snapshot_error(response)
+    assert not any(unicodedata.category(ch) in ("Cf", "Cs", "Cc") for ch in text)
+    assert text == f"Bitunix position snapshot request failed (code 10007: {message})"

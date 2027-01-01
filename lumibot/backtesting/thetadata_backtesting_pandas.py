@@ -3015,13 +3015,15 @@ class ThetaDataBacktestingPandas(PandasData):
                         )
                         return None
                     if normalized_dt is not None and normalized_end is not None and normalized_dt > normalized_end:
-                        logger.info(
-                            "[THETA][DEBUG][LAST_PRICE] strict end check rejected stale frame for %s at dt=%s frame_end=%s",
-                            key,
-                            normalized_dt,
-                            normalized_end,
-                        )
-                        return None
+                        covers_fn = getattr(data_obj, "_verified_prefetch_covers", None)
+                        if not (callable(covers_fn) and covers_fn(dt)):
+                            logger.info(
+                                "[THETA][DEBUG][LAST_PRICE] strict end check rejected stale frame for %s at dt=%s frame_end=%s",
+                                key,
+                                normalized_dt,
+                                normalized_end,
+                            )
+                            return None
                 except Exception:
                     logger.debug("[THETA][DEBUG][LAST_PRICE] strict end check failed", exc_info=True)
                     return None
@@ -3406,6 +3408,9 @@ class ThetaDataBacktestingPandas(PandasData):
                 return None
             raise
 
+    def _fast_path_start_buffer(self, asset, timestep):
+        return START_BUFFER
+
     def get_historical_prices(
         self,
         asset: Asset | str,
@@ -3433,7 +3438,7 @@ class ThetaDataBacktestingPandas(PandasData):
             length,
             timestep,
             current_dt,
-            start_buffer=START_BUFFER,
+            start_buffer=self._fast_path_start_buffer(asset_obj, timestep),
         )
 
         # PERFORMANCE: Avoid calling `_update_pandas_data()` for every `get_historical_prices()` call
@@ -3476,6 +3481,28 @@ class ThetaDataBacktestingPandas(PandasData):
                         normalized_now = None
                         normalized_start = None
                         normalized_required_start = None
+                    if normalized_end is not None and normalized_now is not None:
+                        verified_window = getattr(data_obj, "_verified_prefetch_window", None)
+                        if isinstance(verified_window, tuple) and len(verified_window) == 2 and not isinstance(verified_window[0], tuple):
+                            verified_intervals = (verified_window,)
+                        elif isinstance(verified_window, tuple):
+                            verified_intervals = tuple(
+                                iv for iv in verified_window if isinstance(iv, tuple) and len(iv) == 2
+                            )
+                        else:
+                            verified_intervals = ()
+                        req_start = normalized_required_start if normalized_required_start is not None else normalized_now
+                        for iv_start, iv_end in verified_intervals:
+                            try:
+                                pf_start = self._normalize_default_timezone(iv_start)
+                                pf_end = self._normalize_default_timezone(iv_end)
+                                if pf_start is not None and pf_end is not None and pf_start <= req_start and normalized_now <= pf_end:
+                                    if normalized_start is not None:
+                                        normalized_start = min(normalized_start, pf_start)
+                                    normalized_end = max(normalized_end, pf_end)
+                                    break
+                            except Exception:
+                                pass
                     if normalized_end is not None and normalized_now is not None and normalized_now <= normalized_end:
                         # Only apply the fast-path when the cached frame already covers the
                         # requested lookback window. This preserves existing behavior where we

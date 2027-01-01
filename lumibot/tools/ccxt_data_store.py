@@ -26,6 +26,25 @@ _TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 _OHLCV_CACHE_COLUMNS = ["datetime", "open", "high", "low", "close", "volume", "missing"]
+# Exchanges whose CCXT fetch_ohlcv binds a fixed [since, since + limit * timeframe] time window
+# (returning all real candles in that window rather than scanning forward past quiet gaps).
+_BOUNDED_OHLCV_WINDOW_EXCHANGES = frozenset(
+    {
+        "coinbase",
+        "coinbaseexchange",
+        "coinbaseadvanced",
+        "coinbaseinternational",
+        "phemex",
+    }
+)
+_COINBASE_OHLCV_EXCHANGES = frozenset(
+    {
+        "coinbase",
+        "coinbaseexchange",
+        "coinbaseadvanced",
+        "coinbaseinternational",
+    }
+)
 
 
 class CcxtCacheDB:
@@ -642,6 +661,32 @@ class CcxtCacheDB:
             # is remembered as empty, so a coin's pre-listing years are asked for once
             # instead of on every later request that starts earlier (see shared_bar_cache).
             listed = self._market_listed(symbol)
+            markets_loaded = bool(getattr(self.api, "markets", None))
+            unlisted_memo = self.__dict__.setdefault("_unlisted_empty_series", set())
+            unlisted_key = (symbol, timeframe, price)
+            if not listed and markets_loaded:
+                # Never split an unlisted market into multi-chunk 1-year loops or repeat per bar.
+                # Keep the negative memo strictly instance-local so shared S3/disk cache is never poisoned.
+                if unlisted_key in unlisted_memo:
+                    return None
+                probe_span = timedelta(seconds=_TIMEFRAME_SECONDS[timeframe] * max(int(limit or 1), 1))
+                probe_end = min(last, first + probe_span - tiny)
+                probe_rows = ask(first, probe_end)
+                if probe_rows.empty:
+                    unlisted_memo.add(unlisted_key)
+                    return None
+                frames = [probe_rows]
+                if probe_end < last:
+                    for chunk_start, chunk_end in self._split_download_range(probe_end + tiny, last, timeframe, limit):
+                        rows = ask(chunk_start, chunk_end)
+                        if not rows.empty:
+                            frames.append(rows)
+                rows = pd.concat(frames).drop_duplicates(subset=["datetime"]).sort_values("datetime")
+                rows = rows.set_index("datetime")
+                rows.index = pd.DatetimeIndex(rows.index).tz_localize("UTC")
+                rows = rows[["open", "high", "low", "close", "volume"]].astype(float)
+                rows.attrs["confirmedEmpty"] = []
+                return rows
             confirmed = []
             frames = []
             for chunk_start, chunk_end in self._split_download_range(first, last, timeframe, limit):
@@ -1075,6 +1120,7 @@ class CcxtCacheDB:
 
         cnt = 0
 
+        api_exchange_id = str(getattr(self.api, "id", None) or "").strip().lower()
         loop_limit = 300
         try:
             features = getattr(self.api, "features", None) or {}
@@ -1088,6 +1134,9 @@ class CcxtCacheDB:
                 loop_limit = min(int(advertised_limit), 1000)
         except (TypeError, ValueError, AttributeError):
             pass
+        if api_exchange_id in _COINBASE_OHLCV_EXCHANGES:
+            # Coinbase's candles API enforces a 300-bar span; keep page_span_ms aligned with it.
+            loop_limit = min(loop_limit, 300)
 
         rate_limit = 10  # Requests per second in burst.
         page_span_ms = loop_limit * timeframe_ms
@@ -1117,7 +1166,12 @@ class CcxtCacheDB:
 
             if len(df) > 0:
                 last_curr_end = self.api.parse8601(df.index[-1].strftime("%Y-%m-%d %H:%M:%S"))
-                next_start = max(last_curr_end + timeframe_ms, curr_start + timeframe_ms)
+                if api_exchange_id in _BOUNDED_OHLCV_WINDOW_EXCHANGES and len(df) < loop_limit:
+                    # Bounded-window exchanges already returned every candle in [curr_start, curr_start + page_span_ms).
+                    # Advance past the empty tail so thinly traded pairs do not re-query quiet minutes or exhaust max_pages.
+                    next_start = max(last_curr_end + timeframe_ms, curr_start + page_span_ms)
+                else:
+                    next_start = max(last_curr_end + timeframe_ms, curr_start + timeframe_ms)
                 frames.append(df)
                 total_rows += len(df)
             else:

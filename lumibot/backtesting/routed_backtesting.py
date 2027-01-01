@@ -341,11 +341,65 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
     def __init__(self, router: "RoutedBacktestingPandas"):
         super().__init__(router)
         self._fully_loaded_series: set[Any] = set()
+        # Verified disjoint [start, end] intervals already prefetched per canonical series key
+        # so sparse series (whose first/last trade sits inside a prefetched window) do not
+        # re-trigger full-window provider/cache downloads on quiet gaps, while disjoint
+        # intervals never merge across an unrequested intervening gap.
+        self._prefetch_window_by_series: dict[Any, tuple[tuple[pd.Timestamp, pd.Timestamp], ...]] = {}
         # Canonical keys whose full-window prefetch returned empty. Without this, strategies that
         # request a timestep the cache has no data for (e.g., TQQQ minute when only daily is
         # available) re-call get_price_data on every iteration — burning tens of thousands of
         # redundant parquet reads. See `update_pandas_data` early-exit below.
         self._empty_prefetch_series: set[Any] = set()
+
+    def _record_prefetch_window(
+        self, canonical_key: Any, start_dt: datetime, end_dt: datetime
+    ) -> tuple[tuple[pd.Timestamp, pd.Timestamp], ...] | None:
+        try:
+            start_ts = pd.Timestamp(start_dt)
+            end_ts = pd.Timestamp(end_dt)
+            if pd.isna(start_ts) or pd.isna(end_ts):
+                return None
+            if start_ts.tzinfo is None:
+                start_ts = LUMIBOT_DEFAULT_PYTZ.localize(start_ts.to_pydatetime())
+                start_ts = pd.Timestamp(start_ts)
+            else:
+                start_ts = start_ts.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+            if end_ts.tzinfo is None:
+                end_ts = LUMIBOT_DEFAULT_PYTZ.localize(end_ts.to_pydatetime())
+                end_ts = pd.Timestamp(end_ts)
+            else:
+                end_ts = end_ts.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+            if start_ts > end_ts:
+                return None
+            existing = list(self._prefetch_window_by_series.get(canonical_key) or ())
+            existing.append((start_ts, end_ts))
+            existing.sort(key=lambda iv: (iv[0], iv[1]))
+            merged: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+            for iv_start, iv_end in existing:
+                if merged and iv_start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], iv_end))
+                else:
+                    merged.append((iv_start, iv_end))
+            windows = tuple(merged)
+            self._prefetch_window_by_series[canonical_key] = windows
+            return windows
+        except Exception:
+            return None
+
+    def _prefetch_window_covers(self, canonical_key: Any, start_dt: datetime, end_dt: datetime) -> bool:
+        windows = self._prefetch_window_by_series.get(canonical_key)
+        if not windows:
+            return False
+        for pf_start, pf_end in windows:
+            try:
+                start_cmp = _align_timestamp_to_index_tz(start_dt, pf_start)
+                end_cmp = _align_timestamp_to_index_tz(end_dt, pf_end)
+                if start_cmp >= pf_start and end_cmp <= pf_end:
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _start_buffer(self, asset: Asset, provider_spec: ProviderSpec) -> timedelta:
         return self._default_start_buffer
@@ -458,6 +512,13 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                         return None
             except Exception:
                 pass
+            if canonical_key in self._fully_loaded_series and self._prefetch_window_covers(
+                canonical_key, start_datetime, end_dt
+            ):
+                self._sync_futures_contract_metadata(
+                    original_asset, getattr(existing, "asset", None), quote=original_quote_asset
+                )
+                return None
 
         if canonical_key in self._fully_loaded_series and canonical_key in self._router._data_store:
             logger.debug(
@@ -501,9 +562,17 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
         )
         data = Data(storage_asset, merged, timestep=ts_unit, quote=original_quote_asset)
         data.strict_end_check = ts_unit != "day"
+        if isinstance(self, _CcxtRoutingAdapter):
+            data._native_timestep_quantity = 1  # type: ignore[attr-defined]
+            data._native_timestep_unit = ts_unit  # type: ignore[attr-defined]
+            pf_window = self._prefetch_window_by_series.get(canonical_key)
+            if canonical_key in self._fully_loaded_series and pf_window is not None:
+                data._verified_prefetch_window = pf_window  # type: ignore[attr-defined]
         store_canonical_key, store_legacy_key = self._router._build_dataset_keys(
             storage_asset, original_quote_asset, ts_unit
         )
+        if store_canonical_key != canonical_key and canonical_key in self._prefetch_window_by_series:
+            self._prefetch_window_by_series[store_canonical_key] = self._prefetch_window_by_series[canonical_key]
         self._router._data_store.pop(store_canonical_key, None)
         self._router._data_store[store_canonical_key] = data
         legacy_data = self._router._data_store.get(store_legacy_key)
@@ -1750,25 +1819,57 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
         # the reporting wallet is not necessarily the instrument's price quote.
         symbol = cache_db.get_market(asset, quote_asset)["symbol"]
         if ts_unit in {"minute", "hour"}:
+            if canonical_key in self._fully_loaded_series and self._prefetch_window_covers(
+                canonical_key, start_datetime, end_dt
+            ):
+                return None
             try:
-                prefetch_start = min(start_datetime, self._router.datetime_start)
+                router_start = self._router.datetime_start
+                if router_start is not None:
+                    start_cmp = _align_timestamp_to_index_tz(start_datetime, pd.Timestamp(router_start))
+                    router_start_ts = pd.Timestamp(router_start)
+                    prefetch_start = start_datetime if start_cmp <= router_start_ts else router_start
+                else:
+                    prefetch_start = start_datetime
             except Exception:
                 prefetch_start = start_datetime
-            prefetch_end = self._router.datetime_end or end_dt
+            try:
+                router_end = self._router.datetime_end
+                if router_end is not None:
+                    end_cmp = _align_timestamp_to_index_tz(end_dt, pd.Timestamp(router_end))
+                    router_end_ts = pd.Timestamp(router_end)
+                    prefetch_end = end_dt if end_cmp >= router_end_ts else router_end
+                else:
+                    prefetch_end = end_dt
+            except Exception:
+                prefetch_end = self._router.datetime_end or end_dt
+            prior_window = self._prefetch_window_by_series.get(canonical_key)
             df = cache_db.download_ohlcv(symbol, timeframe, prefetch_start, prefetch_end)
-            if df is None or df.empty:
-                self._empty_prefetch_series.add(canonical_key)
-                return None
-            # The data store may contain the full run window; Data.get_bars(dt) still slices by
-            # simulation time, so future rows are not visible to strategy logic at earlier steps.
-            self._fully_loaded_series.add(canonical_key)
+            if canonical_key in self._fully_loaded_series and prior_window is not None:
+                self._record_prefetch_window(canonical_key, prefetch_start, prefetch_end)
+                if df is None or df.empty:
+                    existing_data = self._router._data_store.get(canonical_key)
+                    if existing_data is not None and canonical_key in self._prefetch_window_by_series:
+                        existing_data._verified_prefetch_window = self._prefetch_window_by_series[canonical_key]  # type: ignore[attr-defined]
+                    return None
+            else:
+                if df is None or df.empty:
+                    self._empty_prefetch_series.add(canonical_key)
+                    return None
+                # The data store may contain the full run window; Data.get_bars(dt) still slices by
+                # simulation time, so future rows are not visible to strategy logic at earlier steps.
+                self._fully_loaded_series.add(canonical_key)
+                self._record_prefetch_window(canonical_key, prefetch_start, prefetch_end)
         elif ts_unit == "day" and canonical_key not in self._fully_loaded_series:
             try:
                 lookback_days = max(7, int(length) + 5)
             except Exception:
                 lookback_days = 7
             try:
-                prefetch_start = min(start_datetime, self._router.datetime_start - timedelta(days=lookback_days))
+                router_start = self._router.datetime_start
+                candidate_start = router_start - timedelta(days=lookback_days) if router_start is not None else start_datetime
+                start_cmp = _align_timestamp_to_index_tz(start_datetime, pd.Timestamp(candidate_start))
+                prefetch_start = start_datetime if start_cmp <= pd.Timestamp(candidate_start) else candidate_start
             except Exception:
                 prefetch_start = start_datetime
             prefetch_end = self._router.datetime_end or end_dt
@@ -1777,8 +1878,21 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
                 self._empty_prefetch_series.add(canonical_key)
                 return None
             self._fully_loaded_series.add(canonical_key)
+            self._record_prefetch_window(canonical_key, prefetch_start, prefetch_end)
         else:
+            if canonical_key in self._fully_loaded_series and self._prefetch_window_covers(
+                canonical_key, start_datetime, end_dt
+            ):
+                return None
+            prior_window = self._prefetch_window_by_series.get(canonical_key)
             df = cache_db.download_ohlcv(symbol, timeframe, start_datetime, end_dt)
+            if canonical_key in self._fully_loaded_series and prior_window is not None:
+                self._record_prefetch_window(canonical_key, start_datetime, end_dt)
+                if df is None or df.empty:
+                    existing_data = self._router._data_store.get(canonical_key)
+                    if existing_data is not None and canonical_key in self._prefetch_window_by_series:
+                        existing_data._verified_prefetch_window = self._prefetch_window_by_series[canonical_key]  # type: ignore[attr-defined]
+                    return None
         if df is None or df.empty:
             return None
 
@@ -2525,6 +2639,16 @@ class RoutedBacktestingPandas(ThetaDataBacktestingPandas):
                     return key
                 return None
         return super().find_asset_in_data_store(asset, quote=quote, timestep=timestep)
+
+    def _fast_path_start_buffer(self, asset, timestep):
+        try:
+            provider_spec = self._provider_spec_for_asset(asset)
+            adapter = self._registry.adapter_for_spec(provider_spec)
+            if isinstance(adapter, _CcxtRoutingAdapter):
+                return adapter._start_buffer(asset, provider_spec)
+        except Exception:
+            pass
+        return super()._fast_path_start_buffer(asset, timestep)
 
     def get_historical_prices(self, asset, length, timestep="minute", timeshift=None, quote=None,
                               exchange=None, include_after_hours=True, return_polars=False):

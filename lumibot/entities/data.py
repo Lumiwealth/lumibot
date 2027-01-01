@@ -2297,6 +2297,50 @@ class Data:
             return None
         return timestamp
 
+    def _verified_prefetch_covers(self, dt_key) -> bool:
+        """True when a provider adapter explicitly prefetched a complete window covering ``dt_key``.
+
+        Allows genuine exchange quiet gaps on thinly traded symbols (e.g., sparse 1m crypto)
+        without relaxing stale-cache rejection on partial or unverified frames.
+        """
+        window = getattr(self, "_verified_prefetch_window", None)
+        if not isinstance(window, tuple) or not window:
+            return False
+        if len(window) == 2 and not isinstance(window[0], tuple):
+            intervals = (window,)
+        else:
+            intervals = tuple(iv for iv in window if isinstance(iv, tuple) and len(iv) == 2)
+        if not intervals:
+            return False
+        try:
+            dt_ts_base = pd.Timestamp(dt_key)
+            if pd.isna(dt_ts_base):
+                return False
+        except Exception:
+            return False
+        for pf_start, pf_end in intervals:
+            if pf_start is None or pf_end is None:
+                continue
+            try:
+                dt_ts = dt_ts_base
+                start_ts = pd.Timestamp(pf_start)
+                end_ts = pd.Timestamp(pf_end)
+                if pd.isna(start_ts) or pd.isna(end_ts):
+                    continue
+                if dt_ts.tzinfo is not None:
+                    start_ts = safe_tz_localize(start_ts, dt_ts.tzinfo) if start_ts.tzinfo is None else start_ts.tz_convert(dt_ts.tzinfo)
+                    end_ts = safe_tz_localize(end_ts, dt_ts.tzinfo) if end_ts.tzinfo is None else end_ts.tz_convert(dt_ts.tzinfo)
+                elif start_ts.tzinfo is not None or end_ts.tzinfo is not None:
+                    tz = start_ts.tzinfo or end_ts.tzinfo
+                    dt_ts = safe_tz_localize(dt_ts, tz)
+                    start_ts = safe_tz_localize(start_ts, tz) if start_ts.tzinfo is None else start_ts.tz_convert(tz)
+                    end_ts = safe_tz_localize(end_ts, tz) if end_ts.tzinfo is None else end_ts.tz_convert(tz)
+                if start_ts <= dt_ts <= end_ts:
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _strict_intraday_stale_bar_error(
         self,
         *,
@@ -2306,6 +2350,8 @@ class Data:
         timeshift,
         request_timestep=None,
     ) -> Optional[str]:
+        if self._verified_prefetch_covers(dt_key):
+            return None
         tolerance = self._strict_intraday_bar_age_tolerance(request_timestep=request_timestep)
         if tolerance is None:
             return None
@@ -2398,7 +2444,7 @@ class Data:
             else:
                 dt_exceeds_end = dt_key > self.datetime_end
 
-            if dt_exceeds_end:
+            if dt_exceeds_end and not self._verified_prefetch_covers(dt_key):
                 strict_end_check = getattr(self, "strict_end_check", False)
                 if strict_end_check:
                     strict_lag_tolerance = self._strict_end_lag_tolerance(

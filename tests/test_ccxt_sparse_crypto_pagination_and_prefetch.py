@@ -440,4 +440,11 @@ def test_disjoint_prefetch_windows_never_bridge_unrequested_gap():
     assert data._verified_prefetch_covers(tz.localize(datetime(2026, 9, 15))) is True
     assert data._verified_prefetch_covers(tz.localize(datetime(2026, 10, 15))) is False
 
+    # Mixed naive start + tz-aware end must normalize before ordering check (no TypeError).
+    mixed_key = ("MINA", "USD", "minute")
+    windows = adapter._record_prefetch_window(mixed_key, datetime(2026, 12, 1), tz.localize(datetime(2026, 12, 31)))
+    assert windows is not None
+    assert adapter._prefetch_window_covers(mixed_key, datetime(2026, 12, 5), tz.localize(datetime(2026, 12, 20))) is True
+    assert adapter._record_prefetch_window(("REV", "USD", "minute"), datetime(2026, 12, 31), tz.localize(datetime(2026, 12, 1))) is None
+
 

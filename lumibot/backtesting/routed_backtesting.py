@@ -358,7 +358,7 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
         try:
             start_ts = pd.Timestamp(start_dt)
             end_ts = pd.Timestamp(end_dt)
-            if pd.isna(start_ts) or pd.isna(end_ts) or start_ts > end_ts:
+            if pd.isna(start_ts) or pd.isna(end_ts):
                 return None
             if start_ts.tzinfo is None:
                 start_ts = LUMIBOT_DEFAULT_PYTZ.localize(start_ts.to_pydatetime())
@@ -370,6 +370,8 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                 end_ts = pd.Timestamp(end_ts)
             else:
                 end_ts = end_ts.tz_convert(LUMIBOT_DEFAULT_PYTZ)
+            if start_ts > end_ts:
+                return None
             existing = list(self._prefetch_window_by_series.get(canonical_key) or ())
             existing.append((start_ts, end_ts))
             existing.sort(key=lambda iv: (iv[0], iv[1]))

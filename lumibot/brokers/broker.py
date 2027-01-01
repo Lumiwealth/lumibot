@@ -4894,7 +4894,20 @@ class Broker(ABC):
             orders_result = self.wait_orders_clear(strategy_name)
             if not orders_result:
                 self.logger.info("From sell_all, orders were still outstanding before the sell all event")
-
+                
+            # Fills that arrived after the last account scan are not in the saved
+            # positions yet, so we must ask the broker what we hold before closing it.
+            owner = strategy if strategy is not None else strategy_name
+            for attempt in range(1, 4):
+                try:
+                    self.refresh_positions(owner)
+                    break
+                except Exception as e:
+                    self.logger.error(f"sell_all could not read positions (attempt {attempt} of 3): {e}")
+                    if attempt < 3:
+                        time.sleep(1)
+            else:
+                self.logger.error("sell_all is closing the last known positions, which may be out of date")
         orders = []
         positions = self.get_tracked_positions(strategy_name)
         for position in positions:

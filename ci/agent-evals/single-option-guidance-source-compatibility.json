@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "9e3858952d8a4fb147b16f39bf2d04458cc1009c698c2211b48783ee6ee3a0cc",
+    "candidate_runtime_fingerprint": "5614a102fbc8dfe3c54c6173d2f5f7b426a90a6d1ab95f39aa26073176826ab5",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.154 backtesting simulation, evidence, indicator, broker, cold-startup, tearsheet speed, causal fill/resampling/timeshift, per-expiry/quote/venue futures isolation, IBKR/queue history-health & conid-registry, and PR #1449 CI/CodeQL fix release (Dec 31 2026): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across speed/parity, causal visibility/offset-grid, per-expiry/quote/venue isolation, non-USD cache upgrade, evidence, indicator, futures, IBKR, queue, ThetaData, broker, tearsheet, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.155 sparse and unlisted CCXT crypto backtesting speed and prefetch release (Jan 1 2027): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across CCXT sparse/unlisted, shared bar cache, routed prefetch, speed/parity, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

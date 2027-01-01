@@ -661,6 +661,32 @@ class CcxtCacheDB:
             # is remembered as empty, so a coin's pre-listing years are asked for once
             # instead of on every later request that starts earlier (see shared_bar_cache).
             listed = self._market_listed(symbol)
+            markets_loaded = bool(getattr(self.api, "markets", None))
+            unlisted_memo = self.__dict__.setdefault("_unlisted_empty_series", set())
+            unlisted_key = (symbol, timeframe, price)
+            if not listed and markets_loaded:
+                # Never split an unlisted market into multi-chunk 1-year loops or repeat per bar.
+                # Keep the negative memo strictly instance-local so shared S3/disk cache is never poisoned.
+                if unlisted_key in unlisted_memo:
+                    return None
+                probe_span = timedelta(seconds=_TIMEFRAME_SECONDS[timeframe] * max(int(limit or 1), 1))
+                probe_end = min(last, first + probe_span - tiny)
+                probe_rows = ask(first, probe_end)
+                if probe_rows.empty:
+                    unlisted_memo.add(unlisted_key)
+                    return None
+                frames = [probe_rows]
+                if probe_end < last:
+                    for chunk_start, chunk_end in self._split_download_range(probe_end + tiny, last, timeframe, limit):
+                        rows = ask(chunk_start, chunk_end)
+                        if not rows.empty:
+                            frames.append(rows)
+                rows = pd.concat(frames).drop_duplicates(subset=["datetime"]).sort_values("datetime")
+                rows = rows.set_index("datetime")
+                rows.index = pd.DatetimeIndex(rows.index).tz_localize("UTC")
+                rows = rows[["open", "high", "low", "close", "volume"]].astype(float)
+                rows.attrs["confirmedEmpty"] = []
+                return rows
             confirmed = []
             frames = []
             for chunk_start, chunk_end in self._split_download_range(first, last, timeframe, limit):

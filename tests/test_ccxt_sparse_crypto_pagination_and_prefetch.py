@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -291,3 +292,75 @@ def test_unverified_strict_data_still_rejects_stale_intraday_and_tail_gaps():
         data.get_last_price(t0 + timedelta(minutes=30))
     with pytest.raises(ValueError, match="after the available data's end"):
         data.get_last_price(t1 + timedelta(minutes=30))
+
+
+def test_unlisted_ccxt_symbol_does_not_repeat_multichunk_downloads_or_poison_shared_cache(monkeypatch, tmp_path):
+    """An unlisted symbol over a 1-year 1m window must not split into 11 chunks or loop per bar, and must never poison shared_bar_cache."""
+    from lumibot import constants
+    from lumibot.tools import backtest_cache
+
+    monkeypatch.setattr(constants, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
+    monkeypatch.setattr(backtest_cache, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
+    monkeypatch.setenv("LUMIBOT_CACHE_BACKEND", "local")
+
+    api_calls: list[tuple[datetime, datetime]] = []
+
+    class FakeApi:
+        id = "coinbase"
+        markets = {"BTC/USD": {"symbol": "BTC/USD", "type": "spot"}}
+        has = {"fetchOHLCV": True}
+
+    store = CcxtCacheDB.__new__(CcxtCacheDB)
+    store.exchange_id = "coinbase"
+    store.api = FakeApi()
+    store.max_download_limit = 50000
+    store.logger = logging.getLogger("test_unlisted_ccxt")
+
+    def fake_get_barset(symbol, timeframe, limit=None, start=None, end=None, *, price=None):
+        api_calls.append((start, end))
+        return store._empty_ohlcv_frame()
+
+    monkeypatch.setattr(store, "_get_barset_from_api", fake_get_barset)
+    monkeypatch.setattr(store, "_current_utc_naive", lambda: datetime(2027, 1, 2, 0, 0))
+
+    start = datetime(2025, 12, 30, 0, 0)
+    end = datetime(2026, 12, 31, 0, 0)
+
+    first_df = store._download_ohlcv_shared("MINA/USD", "1m", start, end, start, end, 50000)
+    second_df = store._download_ohlcv_shared("MINA/USD", "1m", start, end, start, end, 50000)
+    third_df = store._download_ohlcv_shared("MINA/USD", "1m", start + timedelta(minutes=1), end, start + timedelta(minutes=1), end, 50000)
+
+    assert first_df.empty
+    assert second_df.empty
+    assert third_df.empty
+    # Must NOT split into 11 chunks or repeat across consecutive bars!
+    assert len(api_calls) <= 1
+
+    # Fresh store where the pair IS now listed must NOT see a poisoned shared cache!
+    store2 = CcxtCacheDB.__new__(CcxtCacheDB)
+    store2.exchange_id = "coinbase"
+    store2.api = SimpleNamespace(id="coinbase", markets={"MINA/USD": {"symbol": "MINA/USD", "type": "spot"}}, has={"fetchOHLCV": True})
+    store2.max_download_limit = 50000
+    store2.logger = logging.getLogger("test_unlisted_ccxt_fresh")
+    fresh_calls = 0
+
+    def fake_listed_barset(symbol, timeframe, limit=None, start=None, end=None, *, price=None):
+        nonlocal fresh_calls
+        fresh_calls += 1
+        return pd.DataFrame(
+            {
+                "datetime": [start],
+                "open": [0.5],
+                "high": [0.6],
+                "low": [0.4],
+                "close": [0.55],
+                "volume": [10.0],
+            }
+        )
+
+    monkeypatch.setattr(store2, "_get_barset_from_api", fake_listed_barset)
+    monkeypatch.setattr(store2, "_current_utc_naive", lambda: datetime(2027, 1, 2, 0, 0))
+    recovered = store2._download_ohlcv_shared("MINA/USD", "1m", start, start + timedelta(minutes=5), start, start + timedelta(minutes=5), 50000)
+    assert fresh_calls >= 1
+    assert len(recovered) == 1
+

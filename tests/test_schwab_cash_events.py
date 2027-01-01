@@ -681,7 +681,7 @@ def test_audited_windows_allow_boundary_overlap_without_exceeding_provider_maxim
 
 def test_sdk_wire_overlap_includes_start_and_excludes_requested_end():
     from schwab.client import Client
-    start = dt.datetime(2026, 1, 1, 0, 0, 0, 123456, tzinfo=dt.timezone.utc)
+    start = dt.datetime.now(dt.timezone.utc).replace(microsecond=123456) - dt.timedelta(days=30)
     def respond(_path, query):
         return SimpleNamespace(status_code=200, json=lambda: [
             transaction(identifier="at-start", time=start.isoformat()),

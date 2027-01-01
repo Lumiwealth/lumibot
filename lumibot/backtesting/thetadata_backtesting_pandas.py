@@ -3483,14 +3483,24 @@ class ThetaDataBacktestingPandas(PandasData):
                         normalized_required_start = None
                     if normalized_end is not None and normalized_now is not None:
                         verified_window = getattr(data_obj, "_verified_prefetch_window", None)
-                        if isinstance(verified_window, tuple) and len(verified_window) == 2:
+                        if isinstance(verified_window, tuple) and len(verified_window) == 2 and not isinstance(verified_window[0], tuple):
+                            verified_intervals = (verified_window,)
+                        elif isinstance(verified_window, tuple):
+                            verified_intervals = tuple(
+                                iv for iv in verified_window if isinstance(iv, tuple) and len(iv) == 2
+                            )
+                        else:
+                            verified_intervals = ()
+                        req_start = normalized_required_start if normalized_required_start is not None else normalized_now
+                        for iv_start, iv_end in verified_intervals:
                             try:
-                                pf_start = self._normalize_default_timezone(verified_window[0])
-                                pf_end = self._normalize_default_timezone(verified_window[1])
-                                if pf_start is not None and normalized_start is not None:
-                                    normalized_start = min(normalized_start, pf_start)
-                                if pf_end is not None:
+                                pf_start = self._normalize_default_timezone(iv_start)
+                                pf_end = self._normalize_default_timezone(iv_end)
+                                if pf_start is not None and pf_end is not None and pf_start <= req_start and normalized_now <= pf_end:
+                                    if normalized_start is not None:
+                                        normalized_start = min(normalized_start, pf_start)
                                     normalized_end = max(normalized_end, pf_end)
+                                    break
                             except Exception:
                                 pass
                     if normalized_end is not None and normalized_now is not None and normalized_now <= normalized_end:

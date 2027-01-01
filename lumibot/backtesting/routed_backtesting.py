@@ -341,21 +341,24 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
     def __init__(self, router: "RoutedBacktestingPandas"):
         super().__init__(router)
         self._fully_loaded_series: set[Any] = set()
-        # Verified [start, end] windows already prefetched per canonical series key so sparse
-        # series (whose first/last trade sits inside the requested window) do not re-trigger
-        # full-window provider/cache downloads on leading, interior, or trailing quiet gaps.
-        self._prefetch_window_by_series: dict[Any, tuple[pd.Timestamp, pd.Timestamp]] = {}
+        # Verified disjoint [start, end] intervals already prefetched per canonical series key
+        # so sparse series (whose first/last trade sits inside a prefetched window) do not
+        # re-trigger full-window provider/cache downloads on quiet gaps, while disjoint
+        # intervals never merge across an unrequested intervening gap.
+        self._prefetch_window_by_series: dict[Any, tuple[tuple[pd.Timestamp, pd.Timestamp], ...]] = {}
         # Canonical keys whose full-window prefetch returned empty. Without this, strategies that
         # request a timestep the cache has no data for (e.g., TQQQ minute when only daily is
         # available) re-call get_price_data on every iteration — burning tens of thousands of
         # redundant parquet reads. See `update_pandas_data` early-exit below.
         self._empty_prefetch_series: set[Any] = set()
 
-    def _record_prefetch_window(self, canonical_key: Any, start_dt: datetime, end_dt: datetime) -> tuple[pd.Timestamp, pd.Timestamp] | None:
+    def _record_prefetch_window(
+        self, canonical_key: Any, start_dt: datetime, end_dt: datetime
+    ) -> tuple[tuple[pd.Timestamp, pd.Timestamp], ...] | None:
         try:
             start_ts = pd.Timestamp(start_dt)
             end_ts = pd.Timestamp(end_dt)
-            if pd.isna(start_ts) or pd.isna(end_ts):
+            if pd.isna(start_ts) or pd.isna(end_ts) or start_ts > end_ts:
                 return None
             if start_ts.tzinfo is None:
                 start_ts = LUMIBOT_DEFAULT_PYTZ.localize(start_ts.to_pydatetime())
@@ -367,27 +370,34 @@ class _DataFrameRoutingAdapter(_RoutingAdapter):
                 end_ts = pd.Timestamp(end_ts)
             else:
                 end_ts = end_ts.tz_convert(LUMIBOT_DEFAULT_PYTZ)
-            prior = self._prefetch_window_by_series.get(canonical_key)
-            if prior is not None:
-                start_ts = min(prior[0], start_ts)
-                end_ts = max(prior[1], end_ts)
-            window = (start_ts, end_ts)
-            self._prefetch_window_by_series[canonical_key] = window
-            return window
+            existing = list(self._prefetch_window_by_series.get(canonical_key) or ())
+            existing.append((start_ts, end_ts))
+            existing.sort(key=lambda iv: (iv[0], iv[1]))
+            merged: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+            for iv_start, iv_end in existing:
+                if merged and iv_start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], iv_end))
+                else:
+                    merged.append((iv_start, iv_end))
+            windows = tuple(merged)
+            self._prefetch_window_by_series[canonical_key] = windows
+            return windows
         except Exception:
             return None
 
     def _prefetch_window_covers(self, canonical_key: Any, start_dt: datetime, end_dt: datetime) -> bool:
-        window = self._prefetch_window_by_series.get(canonical_key)
-        if window is None:
+        windows = self._prefetch_window_by_series.get(canonical_key)
+        if not windows:
             return False
-        pf_start, pf_end = window
-        try:
-            start_cmp = _align_timestamp_to_index_tz(start_dt, pf_start)
-            end_cmp = _align_timestamp_to_index_tz(end_dt, pf_end)
-            return bool(start_cmp >= pf_start and end_cmp <= pf_end)
-        except Exception:
-            return False
+        for pf_start, pf_end in windows:
+            try:
+                start_cmp = _align_timestamp_to_index_tz(start_dt, pf_start)
+                end_cmp = _align_timestamp_to_index_tz(end_dt, pf_end)
+                if start_cmp >= pf_start and end_cmp <= pf_end:
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _start_buffer(self, asset: Asset, provider_spec: ProviderSpec) -> timedelta:
         return self._default_start_buffer

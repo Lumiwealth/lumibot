@@ -302,6 +302,7 @@ def test_unlisted_ccxt_symbol_does_not_repeat_multichunk_downloads_or_poison_sha
     monkeypatch.setattr(constants, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
     monkeypatch.setattr(backtest_cache, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
     monkeypatch.setenv("LUMIBOT_CACHE_BACKEND", "local")
+    monkeypatch.setenv("LUMIBOT_SHARED_BARS", "1")
 
     api_calls: list[tuple[datetime, datetime]] = []
 
@@ -347,20 +348,94 @@ def test_unlisted_ccxt_symbol_does_not_repeat_multichunk_downloads_or_poison_sha
     def fake_listed_barset(symbol, timeframe, limit=None, start=None, end=None, *, price=None):
         nonlocal fresh_calls
         fresh_calls += 1
-        return pd.DataFrame(
-            {
-                "datetime": [start],
-                "open": [0.5],
-                "high": [0.6],
-                "low": [0.4],
-                "close": [0.55],
-                "volume": [10.0],
-            }
-        )
+        req_bar = datetime(2025, 12, 30, 0, 0)
+        if start <= req_bar <= end:
+            return pd.DataFrame(
+                {
+                    "datetime": [req_bar],
+                    "open": [0.5],
+                    "high": [0.6],
+                    "low": [0.4],
+                    "close": [0.55],
+                    "volume": [10.0],
+                }
+            )
+        return store2._empty_ohlcv_frame()
 
     monkeypatch.setattr(store2, "_get_barset_from_api", fake_listed_barset)
     monkeypatch.setattr(store2, "_current_utc_naive", lambda: datetime(2027, 1, 2, 0, 0))
     recovered = store2._download_ohlcv_shared("MINA/USD", "1m", start, start + timedelta(minutes=5), start, start + timedelta(minutes=5), 50000)
     assert fresh_calls >= 1
     assert len(recovered) == 1
+
+
+def test_real_ccxt_resolver_rejects_unlisted_symbol_before_fetching_candles(monkeypatch, tmp_path):
+    """Through the real _get_barset_from_api resolver, an unlisted pair fails before any transport fetch and leaves the memo untouched."""
+    from lumibot import constants
+    from lumibot.tools import backtest_cache
+
+    monkeypatch.setattr(constants, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
+    monkeypatch.setattr(backtest_cache, "LUMIBOT_CACHE_FOLDER", str(tmp_path / "shared_cache"))
+    monkeypatch.setenv("LUMIBOT_CACHE_BACKEND", "local")
+    monkeypatch.setenv("LUMIBOT_SHARED_BARS", "1")
+
+    transport_calls = 0
+
+    class TransportMockApi:
+        id = "coinbase"
+        markets = {"BTC/USD": {"symbol": "BTC/USD", "type": "spot"}}
+        has = {"fetchOHLCV": True}
+
+        def fetch_ohlcv(self, *_args, **_kwargs):
+            nonlocal transport_calls
+            transport_calls += 1
+            return []
+
+    store = CcxtCacheDB.__new__(CcxtCacheDB)
+    store.exchange_id = "coinbase"
+    store.api = TransportMockApi()
+    store.max_download_limit = 50000
+    store.logger = logging.getLogger("test_real_resolver_unlisted")
+    monkeypatch.setattr(store, "_current_utc_naive", lambda: datetime(2027, 1, 2, 0, 0))
+
+    start = datetime(2025, 12, 30, 0, 0)
+    end = datetime(2026, 12, 31, 0, 0)
+    with pytest.raises(ValueError, match="CCXT market not found"):
+        store._download_ohlcv_shared("MINA/USD", "1m", start, end, start, end, 50000)
+
+    assert transport_calls == 0
+    assert not store.__dict__.get("_unlisted_empty_series")
+
+
+def test_disjoint_prefetch_windows_never_bridge_unrequested_gap():
+    """Recording disjoint prefetched windows (e.g. Dec then Sept) must NOT treat an intervening Oct gap as covered."""
+    tz = pytz.timezone("America/New_York")
+    router = SimpleNamespace(
+        datetime_start=tz.localize(datetime(2026, 12, 1)),
+        datetime_end=tz.localize(datetime(2026, 12, 31)),
+        _data_store={},
+    )
+    adapter = _CcxtRoutingAdapter(router)
+    key = ("MINA", "USD", "day")
+
+    adapter._record_prefetch_window(key, tz.localize(datetime(2026, 12, 1)), tz.localize(datetime(2026, 12, 31)))
+    adapter._record_prefetch_window(key, tz.localize(datetime(2026, 9, 1)), tz.localize(datetime(2026, 9, 30)))
+
+    assert adapter._prefetch_window_covers(key, tz.localize(datetime(2026, 12, 5)), tz.localize(datetime(2026, 12, 20))) is True
+    assert adapter._prefetch_window_covers(key, tz.localize(datetime(2026, 9, 5)), tz.localize(datetime(2026, 9, 20))) is True
+    # Intervening October gap was NEVER prefetched and must NOT be falsely covered!
+    assert adapter._prefetch_window_covers(key, tz.localize(datetime(2026, 10, 5)), tz.localize(datetime(2026, 10, 20))) is False
+    assert adapter._prefetch_window_covers(key, tz.localize(datetime(2026, 9, 25)), tz.localize(datetime(2026, 12, 5))) is False
+
+    # Data._verified_prefetch_covers must also respect disjoint intervals without bridging October.
+    dec_df = pd.DataFrame(
+        {"open": [1.0], "high": [1.1], "low": [0.9], "close": [1.05], "volume": [10.0]},
+        index=pd.DatetimeIndex([tz.localize(datetime(2026, 12, 15))]),
+    )
+    data = Data(Asset("MINA", asset_type=Asset.AssetType.CRYPTO), dec_df, timestep="day", quote=Asset("USD", asset_type=Asset.AssetType.FOREX))
+    data._verified_prefetch_window = adapter._prefetch_window_by_series[key]
+    assert data._verified_prefetch_covers(tz.localize(datetime(2026, 12, 20))) is True
+    assert data._verified_prefetch_covers(tz.localize(datetime(2026, 9, 15))) is True
+    assert data._verified_prefetch_covers(tz.localize(datetime(2026, 10, 15))) is False
+
 

@@ -1,6 +1,9 @@
 # Changelog
 
-## 4.6.155 - Unreleased
+## 4.6.155 - 2027-01-01
+
+### Fixed
+- **Sparse & Unlisted CCXT Crypto Pagination and Prefetch Speed (`lumibot/tools/ccxt_data_store.py`, `lumibot/backtesting/routed_backtesting.py`, `lumibot/backtesting/thetadata_backtesting_pandas.py`, `lumibot/backtesting/backtesting_broker.py`, `lumibot/entities/data.py`):** Advanced `next_start` by `page_span_ms` on bounded-window exchanges (`coinbase`, `coinbaseexchange`, `coinbaseadvanced`, `coinbaseinternational`, `phemex`) when `len(df) < loop_limit` so thinly traded pairs (such as `MINA/USD`) no longer exhaust `max_pages` and repeat full-window downloads per minute; tracked disjoint verified prefetch intervals per CCXT series so quiet leading/interior/trailing gaps reuse prefetched data without bridging unrequested gaps or relaxing unverified stale-cache checks; short-circuited unlisted CCXT pairs in `_download_ohlcv_shared` with an instance-local negative memo (never poisoning shared cache); and replaced the hardcoded `2026-01-01` date in `tests/test_schwab_cash_events.py` with a relative 30-day window.
 
 ## 4.6.154 - 2026-12-31
 

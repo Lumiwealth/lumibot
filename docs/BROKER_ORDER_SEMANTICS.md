@@ -76,6 +76,9 @@ exposure. The broker owns the closing semantics:
   for a nonzero crypto-futures position: sell a long and buy a short.
 - Partial closes scale the absolute position quantity by a fraction in `(0, 1]`.
 - `sell_all()` must never pass `None` into bulk submission.
+- Live `sell_all()` reads positions from the broker after open orders clear, so a
+  fill newer than the last account read is closed. If three reads fail, it logs
+  an error and closes the last known positions.
 - No broker, including `BacktestingBroker`, may submit a null order.
 - Backtesting applies the close fill to the tracked position and removes it when
   the quantity reaches zero.

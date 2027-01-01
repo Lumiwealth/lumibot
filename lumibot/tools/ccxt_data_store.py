@@ -26,6 +26,25 @@ _TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 _OHLCV_CACHE_COLUMNS = ["datetime", "open", "high", "low", "close", "volume", "missing"]
+# Exchanges whose CCXT fetch_ohlcv binds a fixed [since, since + limit * timeframe] time window
+# (returning all real candles in that window rather than scanning forward past quiet gaps).
+_BOUNDED_OHLCV_WINDOW_EXCHANGES = frozenset(
+    {
+        "coinbase",
+        "coinbaseexchange",
+        "coinbaseadvanced",
+        "coinbaseinternational",
+        "phemex",
+    }
+)
+_COINBASE_OHLCV_EXCHANGES = frozenset(
+    {
+        "coinbase",
+        "coinbaseexchange",
+        "coinbaseadvanced",
+        "coinbaseinternational",
+    }
+)
 
 
 class CcxtCacheDB:
@@ -1075,6 +1094,7 @@ class CcxtCacheDB:
 
         cnt = 0
 
+        api_exchange_id = str(getattr(self.api, "id", None) or "").strip().lower()
         loop_limit = 300
         try:
             features = getattr(self.api, "features", None) or {}
@@ -1088,6 +1108,9 @@ class CcxtCacheDB:
                 loop_limit = min(int(advertised_limit), 1000)
         except (TypeError, ValueError, AttributeError):
             pass
+        if api_exchange_id in _COINBASE_OHLCV_EXCHANGES:
+            # Coinbase's candles API enforces a 300-bar span; keep page_span_ms aligned with it.
+            loop_limit = min(loop_limit, 300)
 
         rate_limit = 10  # Requests per second in burst.
         page_span_ms = loop_limit * timeframe_ms
@@ -1117,7 +1140,12 @@ class CcxtCacheDB:
 
             if len(df) > 0:
                 last_curr_end = self.api.parse8601(df.index[-1].strftime("%Y-%m-%d %H:%M:%S"))
-                next_start = max(last_curr_end + timeframe_ms, curr_start + timeframe_ms)
+                if api_exchange_id in _BOUNDED_OHLCV_WINDOW_EXCHANGES and len(df) < loop_limit:
+                    # Bounded-window exchanges already returned every candle in [curr_start, curr_start + page_span_ms).
+                    # Advance past the empty tail so thinly traded pairs do not re-query quiet minutes or exhaust max_pages.
+                    next_start = max(last_curr_end + timeframe_ms, curr_start + page_span_ms)
+                else:
+                    next_start = max(last_curr_end + timeframe_ms, curr_start + timeframe_ms)
                 frames.append(df)
                 total_rows += len(df)
             else:

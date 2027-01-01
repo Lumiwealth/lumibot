@@ -9007,6 +9007,7 @@ class BacktestingBroker(Broker):
                 getattr(dobj, "datetime_start", None),
                 getattr(dobj, "datetime_end", None),
                 bool(getattr(dobj, "strict_end_check", False)),
+                getattr(dobj, "_verified_prefetch_window", None),
             )
             live_prices = None
             if now_dt is not None:

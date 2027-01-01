@@ -1882,9 +1882,15 @@ class _CcxtRoutingAdapter(_DataFrameRoutingAdapter):
                 canonical_key, start_datetime, end_dt
             ):
                 return None
+            prior_window = self._prefetch_window_by_series.get(canonical_key)
             df = cache_db.download_ohlcv(symbol, timeframe, start_datetime, end_dt)
-            if canonical_key in self._fully_loaded_series:
+            if canonical_key in self._fully_loaded_series and prior_window is not None:
                 self._record_prefetch_window(canonical_key, start_datetime, end_dt)
+                if df is None or df.empty:
+                    existing_data = self._router._data_store.get(canonical_key)
+                    if existing_data is not None and canonical_key in self._prefetch_window_by_series:
+                        existing_data._verified_prefetch_window = self._prefetch_window_by_series[canonical_key]  # type: ignore[attr-defined]
+                    return None
         if df is None or df.empty:
             return None
 

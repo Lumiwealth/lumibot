@@ -254,6 +254,8 @@ def test_sparse_crypto_market_order_during_quiet_gap_fills_at_next_bar_open_not_
         def on_filled_order(self, position, order, price, quantity, multiplier):
             fills.append((self.get_datetime(), float(price)))
 
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCE", raising=False)
+    monkeypatch.delenv("BACKTESTING_DATA_SOURCES", raising=False)
     QuietGapBuyer.backtest(
         RoutedBacktestingPandas,
         start_dt,

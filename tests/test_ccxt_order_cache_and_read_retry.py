@@ -989,3 +989,194 @@ def test_non_opted_in_broker_keeps_zero_default_order_cache_ttl(clock):
     strategy.get_orders()
     assert broker.order_pull_count == 2
 
+
+def test_ws_on_ccxt_orders_invalidates_after_stream_orders_update_under_lock(clock):
+    """_on_ccxt_orders must update _stream_orders BEFORE bumping _live_order_cache_epoch
+    under self._lock, and must still invalidate on partial-frame exceptions."""
+    strategy, broker, _state = _make_live_ccxt_strategy(clock=clock)
+
+    seen_in_stream_at_invalidation = []
+    orig_invalidate = broker._invalidate_live_order_cache
+
+    def spy_invalidate():
+        seen_in_stream_at_invalidation.append("ws-ordered-1" in broker._stream_orders)
+        orig_invalidate()
+
+    broker._invalidate_live_order_cache = spy_invalidate
+
+    broker._on_ccxt_orders(
+        [_open_order_row("ws-ordered-1", "BTC/USD", 95_000.0)],
+        {"type": "spot"},
+        snapshot=False,
+    )
+    assert seen_in_stream_at_invalidation == [True]
+
+    # Even if an exception aborts mid-frame, finally: must still invalidate both caches.
+    tracked = Order(
+        strategy.name,
+        Asset("BTC", asset_type="crypto"),
+        Decimal("0.1"),
+        Order.OrderSide.BUY,
+        order_type=Order.OrderType.LIMIT,
+        limit_price=Decimal("95000.00"),
+        quote=Asset("USD", asset_type="crypto"),
+        identifier="ws-boom-1",
+    )
+    tracked.pair = "BTC/USD"
+    tracked.status = Order.OrderStatus.OPEN
+    broker._new_orders.append(tracked)
+    broker._apply_ccxt_order_observation = Mock(side_effect=RuntimeError("bad observation"))
+
+    order_epoch_before = getattr(broker, "_live_order_cache_epoch", 0)
+    pos_epoch_before = getattr(broker, "_live_position_cache_epoch", 0)
+    with pytest.raises(RuntimeError, match="bad observation"):
+        broker._on_ccxt_orders(
+            [_open_order_row("ws-boom-1", "BTC/USD", 95_000.0)],
+            {"type": "spot"},
+            snapshot=False,
+        )
+    assert getattr(broker, "_live_order_cache_epoch", 0) == order_epoch_before + 1
+    assert getattr(broker, "_live_position_cache_epoch", 0) == pos_epoch_before + 1
+
+
+def test_incomplete_trigger_open_order_scan_is_not_cached(clock, recorded_sleeps):
+    """When an optional conditional/trigger open-order query fails transiently and is caught,
+    the partial scan must NOT be cached so the next get_orders() retries fresh."""
+    strategy, broker, _state = _make_live_ccxt_strategy(exchange_id="okx", clock=clock)
+    calls = {"primary": 0, "trigger": 0}
+
+    def flaky_okx_open_orders(symbol=None, since=None, limit=None, params=None):
+        if (params or {}).get("trigger"):
+            calls["trigger"] += 1
+            if calls["trigger"] <= 3:
+                raise ccxt.RequestTimeout("trigger endpoint timeout")
+            return [_open_order_row("ord-trigger-recovered", "BTC/USD", 91_000.0)]
+        calls["primary"] += 1
+        return [_open_order_row("ord-primary-1", "BTC/USD", 95_000.0)]
+
+    broker.api.fetch_open_orders = Mock(side_effect=flaky_okx_open_orders)
+
+    # First call: primary succeeds, trigger exhausts retries and is caught -> must NOT cache.
+    orders1 = strategy.get_orders()
+    assert [o.identifier for o in orders1] == ["ord-primary-1"]
+    assert calls == {"primary": 1, "trigger": 3}
+
+    # Immediate second call inside 5s TTL MUST re-query and recover the trigger order.
+    clock.now += 0.1
+    orders2 = strategy.get_orders()
+    assert {o.identifier for o in orders2} == {"ord-primary-1", "ord-trigger-recovered"}
+    assert calls == {"primary": 2, "trigger": 4}
+
+    # Third call (after complete scan succeeded) reuses the clean cache.
+    clock.now += 0.1
+    orders3 = strategy.get_orders()
+    assert {o.identifier for o in orders3} == {"ord-primary-1", "ord-trigger-recovered"}
+    assert calls == {"primary": 2, "trigger": 4}
+
+
+def test_incomplete_derivative_open_order_scan_is_not_cached_while_not_supported_still_caches(
+    clock, recorded_sleeps
+):
+    """A transient failure on an extra derivative open-order query must prevent caching the
+    partial scan, while permanent NotSupported/PermissionDenied must not disable burst caching."""
+    strategy, broker, _state = _make_live_ccxt_strategy(
+        include_derivatives=True,
+        open_orders=[
+            _open_order_row("spot-1", "BTC/USD", 95_000.0),
+            _open_order_row("swap-1", "BTC/USD:USD", 96_000.0),
+        ],
+        clock=clock,
+    )
+    swap_calls = {"n": 0}
+
+    def flaky_deriv_open_orders(symbol=None, since=None, limit=None, params=None):
+        req_type = (params or {}).get("type")
+        if req_type == "swap":
+            swap_calls["n"] += 1
+            if swap_calls["n"] <= 3:
+                raise ccxt.NetworkError("transient swap timeout")
+            return [_open_order_row("swap-1", "BTC/USD:USD", 96_000.0)]
+        if req_type == "future":
+            raise ccxt.NotSupported("future open orders unsupported on this account")
+        return [_open_order_row("spot-1", "BTC/USD", 95_000.0)]
+
+    broker.api.fetch_open_orders = Mock(side_effect=flaky_deriv_open_orders)
+
+    # First call: swap fails transiently -> partial scan must NOT be cached.
+    orders1 = strategy.get_orders()
+    assert [o.identifier for o in orders1] == ["spot-1"]
+    assert swap_calls["n"] == 3
+
+    # Immediate second call inside 5s TTL MUST re-query and recover swap-1.
+    clock.now += 0.1
+    orders2 = strategy.get_orders()
+    assert {o.identifier for o in orders2} == {"spot-1", "swap-1"}
+    assert swap_calls["n"] == 4
+
+    # Third call: future raises permanent NotSupported only, so the clean burst cache IS reused.
+    clock.now += 0.1
+    orders3 = strategy.get_orders()
+    assert {o.identifier for o in orders3} == {"spot-1", "swap-1"}
+    assert swap_calls["n"] == 4
+
+
+def test_incomplete_missing_order_direct_reconciliation_is_not_cached(clock):
+    """When sync_orders() catches a failed direct lookup for an active order missing from
+    the broad open-order list, neither refresh_orders() nor sync_broker() may stamp the
+    incomplete reconciliation into the order burst cache."""
+    strategy, broker, _state = _make_live_ccxt_strategy(open_orders=[], clock=clock)
+    broker.api.has["fetchOrder"] = True
+
+    missing_order = Order(
+        strategy.name,
+        Asset("BTC", asset_type="crypto"),
+        Decimal("0.1"),
+        Order.OrderSide.BUY,
+        order_type=Order.OrderType.LIMIT,
+        limit_price=Decimal("95000.00"),
+        quote=Asset("USD", asset_type="crypto"),
+        identifier="ord-missing-1",
+    )
+    missing_order.pair = "BTC/USD"
+    missing_order.status = Order.OrderStatus.OPEN
+    missing_order.created_at = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    broker._new_orders.append(missing_order)
+
+    fetch_order_calls = {"n": 0}
+
+    def flaky_fetch_order(identifier, pair, params=None):
+        fetch_order_calls["n"] += 1
+        if fetch_order_calls["n"] == 1:
+            raise ccxt.RequestTimeout("direct fetch_order timeout")
+        return {
+            "id": identifier,
+            "symbol": pair,
+            "type": "limit",
+            "side": "buy",
+            "amount": 0.1,
+            "filled": 0.1,
+            "remaining": 0.0,
+            "average": 95_000.0,
+            "cost": 9_500.0,
+            "status": "closed",
+            "info": {},
+        }
+
+    broker.api.fetch_order = Mock(side_effect=flaky_fetch_order)
+
+    # First get_orders(): broad list misses ord-missing-1, direct lookup fails transiently ->
+    # order stays active and cache MUST NOT be stamped.
+    orders1 = strategy.get_orders(statuses=Order.ACTIVE_STATUSES)
+    assert [o.identifier for o in orders1] == ["ord-missing-1"]
+    assert fetch_order_calls["n"] == 1
+    assert broker.api.fetch_open_orders.call_count == 1
+
+    # Immediate next get_orders() inside 5s TTL MUST re-read fresh and reconcile the fill.
+    clock.now += 0.1
+    orders2 = strategy.get_orders(statuses=Order.ACTIVE_STATUSES)
+    assert orders2 == []
+    assert missing_order.is_filled()
+    assert fetch_order_calls["n"] == 2
+    assert broker.api.fetch_open_orders.call_count == 2
+
+

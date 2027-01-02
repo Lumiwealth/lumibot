@@ -614,6 +614,12 @@ class Ccxt(Broker):
             ),
         )
 
+    @staticmethod
+    def _is_permanent_unsupported_ccxt_read_error(exc: Exception) -> bool:
+        import ccxt
+
+        return isinstance(exc, (ccxt.NotSupported, ccxt.AccountNotEnabled, ccxt.PermissionDenied))
+
     def _call_ccxt_read_with_retry(self, kind: str, operation: str, fn):
         """Execute a read-only CCXT REST call with bounded retry on transient network errors.
 
@@ -1642,6 +1648,8 @@ class Ccxt(Broker):
                 )
                 rows.extend(trigger_rows or [])
             except Exception as exc:
+                if not self._is_permanent_unsupported_ccxt_read_error(exc):
+                    self._invalidate_live_order_cache()
                 logger.debug(
                     "%s conditional/trigger open-order read failed for %s: %s",
                     getattr(self.api, "id", "ccxt"),
@@ -1688,6 +1696,8 @@ class Ccxt(Broker):
                 try:
                     rows.extend(self._fetch_open_orders_with_optional_trigger(None, type_params))
                 except Exception as exc:
+                    if not self._is_permanent_unsupported_ccxt_read_error(exc):
+                        self._invalidate_live_order_cache()
                     logger.debug(
                         "%s %s open-order read skipped: %s",
                         getattr(self.api, "id", "ccxt"),
@@ -2095,46 +2105,48 @@ class Ccxt(Broker):
         self._stream_established()
 
     def _on_ccxt_orders(self, orders, scope, snapshot=False):
-        if orders or snapshot:
-            self._invalidate_live_order_cache()
-        if not snapshot and orders:
-            self._invalidate_live_position_cache()
         scope_key = tuple(sorted(scope.items()))
         with self._lock:
-            if self._rest_order_buffer is not None:
-                self._rest_order_buffer.append((deepcopy(orders), dict(scope), snapshot))
-            if snapshot:
-                for identifier in list(self._stream_orders):
-                    if self._stream_order_scopes.get(identifier) == scope_key:
-                        del self._stream_orders[identifier]
-                        self._stream_order_scopes.pop(identifier, None)
-            for response in orders:
-                response = self._normalize_ccxt_order_response(response)
-                if response.get("id") is None:
-                    continue
-                identifier = str(response["id"])
-                local = self.get_tracked_order(identifier) or self._submitted_orders.get(identifier)
-                if local is None and response.get("clientOrderId"):
-                    local = self._pending_client_orders.get(str(response["clientOrderId"]))
-                    if local is not None:
-                        local.set_identifier(response["id"])
-                        self._invalidate_order_caches()
-                if local is not None and local._closed_event.is_set() and response.get("status") in ("open", "new", "pending"):
-                    continue
-                previous = self._stream_orders.get(identifier) or {}
-                if response.get("filled") is not None and previous.get("filled") is not None:
-                    if Decimal(str(response["filled"])) < Decimal(str(previous["filled"])):
+            try:
+                if self._rest_order_buffer is not None:
+                    self._rest_order_buffer.append((deepcopy(orders), dict(scope), snapshot))
+                if snapshot:
+                    for identifier in list(self._stream_orders):
+                        if self._stream_order_scopes.get(identifier) == scope_key:
+                            del self._stream_orders[identifier]
+                            self._stream_order_scopes.pop(identifier, None)
+                for response in orders:
+                    response = self._normalize_ccxt_order_response(response)
+                    if response.get("id") is None:
                         continue
-                self._stream_orders[identifier] = _slim_ccxt_order_row(response)
-                self._stream_order_scopes[identifier] = scope_key
-                if local is not None:
-                    self._apply_ccxt_order_observation(local, response)
-            # Retain all open orders, with a bounded terminal replay cache.
-            terminal = [key for key, value in self._stream_orders.items()
-                        if value.get("status") not in ("open", "new", "pending")]
-            for identifier in terminal[:-1000]:
-                del self._stream_orders[identifier]
-                self._stream_order_scopes.pop(identifier, None)
+                    identifier = str(response["id"])
+                    local = self.get_tracked_order(identifier) or self._submitted_orders.get(identifier)
+                    if local is None and response.get("clientOrderId"):
+                        local = self._pending_client_orders.get(str(response["clientOrderId"]))
+                        if local is not None:
+                            local.set_identifier(response["id"])
+                            self._invalidate_order_caches()
+                    if local is not None and local._closed_event.is_set() and response.get("status") in ("open", "new", "pending"):
+                        continue
+                    previous = self._stream_orders.get(identifier) or {}
+                    if response.get("filled") is not None and previous.get("filled") is not None:
+                        if Decimal(str(response["filled"])) < Decimal(str(previous["filled"])):
+                            continue
+                    self._stream_orders[identifier] = _slim_ccxt_order_row(response)
+                    self._stream_order_scopes[identifier] = scope_key
+                    if local is not None:
+                        self._apply_ccxt_order_observation(local, response)
+                # Retain all open orders, with a bounded terminal replay cache.
+                terminal = [key for key, value in self._stream_orders.items()
+                            if value.get("status") not in ("open", "new", "pending")]
+                for identifier in terminal[:-1000]:
+                    del self._stream_orders[identifier]
+                    self._stream_order_scopes.pop(identifier, None)
+            finally:
+                if orders or snapshot:
+                    self._invalidate_live_order_cache()
+                if not snapshot and orders:
+                    self._invalidate_live_position_cache()
         self._stream_established()
 
     def _apply_ccxt_order_observation(self, order, response):

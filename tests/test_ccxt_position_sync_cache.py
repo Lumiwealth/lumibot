@@ -551,6 +551,7 @@ def test_failed_fetch_balance_does_not_poison_position_cache(clock):
 
     pos = strategy.get_position(Asset("BTC", asset_type="crypto"))
     assert float(pos.quantity) == pytest.approx(0.5)
+    # 3 failed attempts exhausting the default 2-retry policy + 1 succeeding read on the next call.
     assert broker.api.fetch_balance.call_count == 4
 
 

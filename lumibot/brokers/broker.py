@@ -2113,6 +2113,8 @@ class Broker(ABC):
         try:
             response = self._pull_broker_order(order_lumi.identifier)
         except Exception as exc:
+            if not getattr(self, "IS_BACKTESTING_BROKER", False):
+                Broker._invalidate_live_order_cache(self)
             log.warning(
                 f"Active order {order_lumi} (id={order_lumi.identifier}) was missing from the broad broker "
                 f"order list (bkr cnt={broker_order_count}), and direct lookup failed: {exc}. "
@@ -2128,6 +2130,8 @@ class Broker(ABC):
                     logger_obj=log,
                     reason="direct lookup returned no order",
                 )
+            if not getattr(self, "IS_BACKTESTING_BROKER", False):
+                Broker._invalidate_live_order_cache(self)
             log.warning(
                 f"Active order {order_lumi} (id={order_lumi.identifier}) was missing from the broad broker "
                 f"order list (bkr cnt={broker_order_count}), and direct lookup returned no order. "
@@ -2138,6 +2142,8 @@ class Broker(ABC):
         try:
             broker_order = self._parse_broker_order(response, strategy_name, strategy_object=strategy_object)
         except Exception as exc:
+            if not getattr(self, "IS_BACKTESTING_BROKER", False):
+                Broker._invalidate_live_order_cache(self)
             log.warning(
                 f"Active order {order_lumi} (id={order_lumi.identifier}) was missing from the broad broker "
                 f"order list (bkr cnt={broker_order_count}), and direct lookup parsing failed: {exc}. "
@@ -2146,6 +2152,8 @@ class Broker(ABC):
             return False
 
         if broker_order is None:
+            if not getattr(self, "IS_BACKTESTING_BROKER", False):
+                Broker._invalidate_live_order_cache(self)
             log.warning(
                 f"Active order {order_lumi} (id={order_lumi.identifier}) was missing from the broad broker "
                 f"order list (bkr cnt={broker_order_count}), and direct lookup could not be parsed. "

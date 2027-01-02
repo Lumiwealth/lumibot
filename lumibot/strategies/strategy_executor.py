@@ -757,7 +757,21 @@ class StrategyExecutor(Thread):
             # Use the broker's normalization/reconciliation owner. The former
             # duplicate executor path restored an order's requested quantity as its
             # executed quantity and charged cash already included in the snapshot.
+            ord_started_at = time.monotonic()
+            ord_epoch_before = getattr(self.broker, "_order_activity_epoch", 0)
+            ord_iteration_before = getattr(self.broker, "_live_iteration_id", 0)
+            ord_cache_epoch_before = getattr(self.broker, "_live_order_cache_epoch", 0)
             self.broker.sync_orders(self.strategy)
+            if self._in_trading_iteration:
+                record_order_refresh = getattr(self.broker, "_record_live_orders_refresh", None)
+                if callable(record_order_refresh):
+                    record_order_refresh(
+                        self.strategy,
+                        epoch_before=ord_epoch_before,
+                        iteration_before=ord_iteration_before,
+                        cache_epoch_before=ord_cache_epoch_before,
+                        refreshed_at=ord_started_at,
+                    )
         finally:
             self.broker._invalidate_order_caches()
             self.broker._hold_trade_events = False

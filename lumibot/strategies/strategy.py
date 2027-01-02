@@ -1894,7 +1894,7 @@ class Strategy(_Strategy):
         except Exception as exc:
             self.logger.warning(f"Account read before an order action failed: {exc}")
 
-    def _refresh_live_orders(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0):
+    def _refresh_live_orders(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float | None = 0.0):
         if not broker_refresh or self.broker.IS_BACKTESTING_BROKER:
             return
         refresh_orders = getattr(self.broker, "refresh_orders", None)
@@ -2028,11 +2028,11 @@ class Strategy(_Strategy):
         >>> # Show the status of the order
         >>> self.log_message(order.status)
         """
-        forced = max_age is not None and float(max_age) <= 0
-        if max_age is not None and not forced:
-            # A positive max_age is the oldest read the caller accepts; it replaces
-            # broker_refresh_ttl_seconds, as in get_positions/get_position.
-            broker_refresh_ttl_seconds = float(max_age)
+        forced = max_age is not None and (not math.isfinite(float(max_age)) or float(max_age) <= 0)
+        if max_age is not None:
+            # max_age=0 forces a fresh broker read even when broker_refresh_ttl_seconds > 0;
+            # a positive max_age replaces broker_refresh_ttl_seconds, as in get_positions/get_position.
+            broker_refresh_ttl_seconds = max(0.0, float(max_age)) if math.isfinite(float(max_age)) else 0.0
         if broker_refresh and not forced and not self.broker.IS_BACKTESTING_BROKER:
             local = self.broker.get_tracked_order(identifier)
             if local is not None and local.strategy == self.name and _order_is_final(local):
@@ -2054,7 +2054,7 @@ class Strategy(_Strategy):
         identifiers: list[str] = None,
         statuses=None,
         broker_refresh: bool = True,
-        broker_refresh_ttl_seconds: float = 0.0,
+        broker_refresh_ttl_seconds: float | None = None,
         *,
         max_age: float | None = None,
     ):
@@ -2081,11 +2081,15 @@ class Strategy(_Strategy):
             Optional status filter. Use Order.ACTIVE_STATUSES or "open" for currently active orders.
         max_age : float, optional
             ``0`` always reads the broker (no shortcut). A positive value accepts a broker
-            read up to that many seconds old. With ``None`` (default) a live broker that
-            supports it (Schwab) may answer from its last good order-list read when this
-            strategy has no open, unknown or recently ended order and no order activity
-            since that read; that read is never older than ``LUMIBOT_IDLE_SYNC_MAX_AGE``
-            seconds (default 30). A small ``max_age`` means more broker reads.
+            read up to that many seconds old. With ``None`` (default) and no ``identifiers``,
+            a live broker that supports it (Schwab) may answer from its last good order-list
+            read when this strategy has no open, unknown or recently ended order and no order
+            activity since that read (``LUMIBOT_IDLE_SYNC_MAX_AGE``, default 30 s); opted-in
+            brokers (such as CCXT) may also reuse an in-iteration activity-guarded order-list
+            sync up to their configured default live order cache TTL (overridable via
+            ``LUMIBOT_LIVE_ORDER_CACHE_TTL``, ``0`` disables). Targeted ``identifiers`` reads
+            always query fresh unless every requested order is already completely filled.
+            A small ``max_age`` means more broker reads.
 
         Returns
         -------
@@ -2107,11 +2111,22 @@ class Strategy(_Strategy):
 
         """
         normalized_statuses = self._normalize_order_statuses(statuses)
-        forced = max_age is not None and float(max_age) <= 0
-        if max_age is not None and not forced:
-            # A positive max_age is the oldest read the caller accepts; it replaces
-            # broker_refresh_ttl_seconds, as in get_positions/get_position.
-            broker_refresh_ttl_seconds = float(max_age)
+        forced = max_age is not None and (not math.isfinite(float(max_age)) or float(max_age) <= 0)
+        if max_age is not None:
+            # max_age=0 forces a fresh broker read even when broker_refresh_ttl_seconds > 0;
+            # a positive max_age replaces broker_refresh_ttl_seconds, as in get_positions/get_position.
+            resolved_ttl = max(0.0, float(max_age)) if math.isfinite(float(max_age)) else 0.0
+        elif broker_refresh_ttl_seconds is not None:
+            resolved_ttl = (
+                max(0.0, float(broker_refresh_ttl_seconds))
+                if math.isfinite(float(broker_refresh_ttl_seconds))
+                else 0.0
+            )
+        elif not identifiers and not self.broker.IS_BACKTESTING_BROKER:
+            default_ttl = getattr(self.broker, "_default_live_order_cache_ttl", None)
+            resolved_ttl = max(0.0, float(default_ttl())) if callable(default_ttl) else 0.0
+        else:
+            resolved_ttl = 0.0
         skip_refresh = False
         if broker_refresh and not identifiers and not forced and not self.broker.IS_BACKTESTING_BROKER:
             # Nothing can have changed at the broker since the last good read (no open,
@@ -2127,7 +2142,7 @@ class Strategy(_Strategy):
             ]
             skip_refresh = len(known) >= len(identifiers) and all(_order_is_final(order) for order in known)
         if not skip_refresh:
-            self._refresh_live_orders(broker_refresh=broker_refresh, broker_refresh_ttl_seconds=broker_refresh_ttl_seconds)
+            self._refresh_live_orders(broker_refresh=broker_refresh, broker_refresh_ttl_seconds=resolved_ttl)
         all_orders = self.broker.get_tracked_orders(self.name)
         if identifiers:
             all_orders = [

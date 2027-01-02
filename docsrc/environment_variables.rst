@@ -252,6 +252,11 @@ Live speed summary
 
 - ``LUMIBOT_SPEED_SUMMARY_SECONDS``: how often a live strategy logs one ``[SpeedSummary]`` line (default ``60``; ``0`` turns it off). The line is JSON with iterations (count and seconds per iteration: median, 95th percentile, max), broker requests per minute by kind with seconds spent waiting for the request budget (Schwab), and order timings in milliseconds: submit to broker answer, submit to fill seen, fill seen to the fill callback, callback running time, and fill seen to the next order submitted. Backtests never log it. See :doc:`brokers.schwab`.
 
+Live broker order-list burst cache
+----------------------------------
+
+- ``LUMIBOT_LIVE_ORDER_CACHE_TTL``: short burst-reuse TTL (seconds) for live broad ``Strategy.get_orders()`` calls when neither ``identifiers``, ``max_age``, nor ``broker_refresh_ttl_seconds`` is supplied. Default is ``5.0`` on CCXT and ``0.0`` on other brokers; setting ``0`` (or any non-positive value) disables default order-list caching across all brokers. Explicit ``max_age=0``, ``broker_refresh_ttl_seconds=0``, targeted ``identifiers`` lookups, ``get_order()``, order mutations, WebSocket updates, and new iterations always refresh fresh.
+
 Schwab live request savings
 ---------------------------
 
@@ -1104,6 +1109,20 @@ LUMIBOT_CCXT_REFERRAL_CODES
 - Purpose: Referral code to register when a wallet first connects (Hyperliquid).
 - Values: JSON object, for example ``{"hyperliquid": "<code>"}``.
 - Default: empty. CCXT's own referrer registration is skipped.
+
+LUMIBOT_CCXT_READ_MAX_RETRIES
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Number of retries for read-only CCXT account and open-order REST fetches on transient network or exchange-availability errors (``RequestTimeout``, ``NetworkError``, ``DDoSProtection``, ``ExchangeNotAvailable``). Mutating order calls (create, cancel, edit) and non-transient errors (such as authentication or invalid-order errors) are never retried.
+- Values: Non-negative integer. Setting ``0`` disables read retries.
+- Default: ``2`` (3 total attempts).
+
+LUMIBOT_CCXT_READ_RETRY_BACKOFF_SECONDS
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Purpose: Backoff delays (seconds) between retry attempts for read-only CCXT REST fetches.
+- Values: Comma-separated non-negative numbers, for example ``0.5,1.5``.
+- Default: ``0.5,1.5``.
 
 PARADEX_L2_PRIVATE_KEY / PARADEX_L2_ADDRESS / PARADEX_L2_PUBLIC_KEY
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

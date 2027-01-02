@@ -534,12 +534,13 @@ def test_activity_during_in_flight_position_sync_is_not_cached(clock):
 
 def test_failed_fetch_balance_does_not_poison_position_cache(clock):
     strategy, broker, _state = _make_live_ccxt_strategy()
+    broker.READ_RETRY_BACKOFF_SECONDS = (0.0, 0.0)
     original_fetch = broker.api.fetch_balance.side_effect
     attempts = {"n": 0}
 
     def flaky(params=None):
         attempts["n"] += 1
-        if attempts["n"] == 1:
+        if attempts["n"] <= 3:
             raise ccxt.RateLimitExceeded("429 Too Many Requests")
         return original_fetch(params)
 
@@ -550,7 +551,8 @@ def test_failed_fetch_balance_does_not_poison_position_cache(clock):
 
     pos = strategy.get_position(Asset("BTC", asset_type="crypto"))
     assert float(pos.quantity) == pytest.approx(0.5)
-    assert broker.api.fetch_balance.call_count == 2
+    # 3 failed attempts exhausting the default 2-retry policy + 1 succeeding read on the next call.
+    assert broker.api.fetch_balance.call_count == 4
 
 
 def test_get_cash_and_get_portfolio_value_always_read_fresh_after_get_position(clock):

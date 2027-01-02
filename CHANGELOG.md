@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.6.156 - 2027-01-01
+
+### Fixed
+- **Live CCXT Position-Sync Burst Caching, Mid-Flight Invalidation & Request Telemetry (`lumibot/brokers/broker.py`, `lumibot/brokers/ccxt.py`, `lumibot/strategies/strategy.py`, `lumibot/strategies/strategy_executor.py`):** Added opt-in activity-epoch-, iteration-, and cache-invalidation-epoch-guarded live position refresh reuse on `Broker` (`DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS`, `LUMIBOT_LIVE_POSITION_CACHE_TTL` env override, `_begin_live_trading_iteration`, `_record_live_positions_refresh`, `_invalidate_live_position_cache`, and `_live_position_cache_epoch`) while keeping default `ttl=0.0` on non-opted-in brokers; opted `Ccxt` into a `5.0s` burst-reuse TTL and a deep-copied `1.0s` activity-guarded `_balance_snapshot` (`CCXT_BALANCE_SNAPSHOT_SECONDS`) shared across `sync_broker()` balance and position reads so multi-pair live scans calling `get_position()` / `get_positions()` across hundreds of assets no longer trigger hundreds of redundant `fetch_balance()` REST calls and continuous HTTP 429 rate-limit throttling; immediately invalidated cached positions and snapshots on every `submit_order`, `cancel_order`, `modify_order`, fill/trade event, `sync_orders` state change, WebSocket balance/order push, idle skip, or new trading iteration (preventing stale in-flight reads from poisoning the cache); always bypassed caches on explicit `max_age=0`, `broker_refresh_ttl_seconds=0`, `get_cash()`, `get_portfolio_value()`, or `LUMIBOT_LIVE_POSITION_CACHE_TTL=0`; and recorded real CCXT REST requests in live `SpeedSummary` telemetry so `requests.total` and `requests.per_minute` reflect actual exchange traffic.
+
 ## 4.6.155 - 2027-01-01
 
 ### Fixed

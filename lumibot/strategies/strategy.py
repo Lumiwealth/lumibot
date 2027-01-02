@@ -1445,7 +1445,7 @@ class Strategy(_Strategy):
         self,
         asset: Union[str, Asset],
         broker_refresh: bool = True,
-        broker_refresh_ttl_seconds: float = 0.0,
+        broker_refresh_ttl_seconds: float | None = None,
         position_side: str = None,
         position_id: str = None,
         *,
@@ -1463,9 +1463,10 @@ class Strategy(_Strategy):
         asset : Asset or str
             Asset object who's traded positions is sought.
         max_age : float, optional
-            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``;
-            a positive value accepts a read that many seconds old. The default
-            (``broker_refresh_ttl_seconds=0``) is already a fresh read.
+            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``
+            or a broker's activity-guarded burst cache; a positive value accepts a read
+            that many seconds old. When omitted (along with ``broker_refresh_ttl_seconds``),
+            brokers use their configured default live position cache TTL (0 unless opted in).
 
         Returns
         -------
@@ -1628,6 +1629,10 @@ class Strategy(_Strategy):
              positions. For crypto assets, this is the total value of your account in the quote asset (eg. USDT if
             that is your quote asset). Returns None if the live broker refresh fails.
         """
+        if not self.is_backtesting:
+            drop = getattr(getattr(self, "broker", None), "_drop_account_snapshot", None)
+            if callable(drop):
+                drop()
         if not self.update_broker_balances(force_update=True):
             return None
         return self._portfolio_value
@@ -1647,6 +1652,10 @@ class Strategy(_Strategy):
         float or None
             The current cash value. This is the amount of cash you have in your account, which is the amount of money you can use to buy assets. For crypto assets, this is the amount of the quote asset you have in your account (eg. USDT if that is your quote asset). Returns None if the live broker refresh fails.
         """
+        if not self.is_backtesting:
+            drop = getattr(getattr(self, "broker", None), "_drop_account_snapshot", None)
+            if callable(drop):
+                drop()
         if not self.update_broker_balances(force_update=True):
             return None
 
@@ -1746,7 +1755,7 @@ class Strategy(_Strategy):
         self,
         include_cash_positions: bool = False,
         broker_refresh: bool = True,
-        broker_refresh_ttl_seconds: float = 0.0,
+        broker_refresh_ttl_seconds: float | None = None,
         *,
         max_age: float | None = None,
     ):
@@ -1757,9 +1766,10 @@ class Strategy(_Strategy):
         include_cash_positions : bool
             If True, include cash positions in the returned list. If False, exclude cash positions.
         max_age : float, optional
-            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``;
-            a positive value accepts a read that many seconds old. The default
-            (``broker_refresh_ttl_seconds=0``) is already a fresh read.
+            Live: ``0`` always reads the broker, even inside ``broker_refresh_ttl_seconds``
+            or a broker's activity-guarded burst cache; a positive value accepts a read
+            that many seconds old. When omitted (along with ``broker_refresh_ttl_seconds``),
+            brokers use their configured default live position cache TTL (0 unless opted in).
 
         Returns
         -------
@@ -1891,20 +1901,33 @@ class Strategy(_Strategy):
         if refresh_orders is not None:
             refresh_orders(self, ttl_seconds=broker_refresh_ttl_seconds)
 
-    def _refresh_live_positions(self, broker_refresh: bool = True, broker_refresh_ttl_seconds: float = 0.0,
-                                max_age: float | None = None):
+    def _refresh_live_positions(
+        self,
+        broker_refresh: bool = True,
+        broker_refresh_ttl_seconds: float | None = None,
+        max_age: float | None = None,
+    ):
         if not broker_refresh or self.broker.IS_BACKTESTING_BROKER:
             return
         if max_age is not None:
             # max_age=0: always read the broker; a positive value accepts a read that old.
-            broker_refresh_ttl_seconds = max(0.0, float(max_age))
-            if broker_refresh_ttl_seconds <= 0:
+            resolved_ttl = max(0.0, float(max_age))
+            if resolved_ttl <= 0:
                 drop = getattr(self.broker, "_drop_account_snapshot", None)
                 if callable(drop):
                     drop()  # never answer max_age=0 from a reused account read
+        elif broker_refresh_ttl_seconds is not None:
+            resolved_ttl = max(0.0, float(broker_refresh_ttl_seconds))
+            if resolved_ttl <= 0:
+                drop = getattr(self.broker, "_drop_account_snapshot", None)
+                if callable(drop):
+                    drop()
+        else:
+            default_ttl = getattr(self.broker, "_default_live_position_cache_ttl", None)
+            resolved_ttl = max(0.0, float(default_ttl())) if callable(default_ttl) else 0.0
         refresh_positions = getattr(self.broker, "refresh_positions", None)
         if refresh_positions is not None:
-            refresh_positions(self, ttl_seconds=broker_refresh_ttl_seconds)
+            refresh_positions(self, ttl_seconds=resolved_ttl)
             if hasattr(self, "_positions_cache"):
                 self._positions_cache.clear()
 
@@ -2943,7 +2966,21 @@ class Strategy(_Strategy):
         previous = order.status
         order.status = Order.OrderStatus.CANCELLING
         try:
-            return self._perform_journaled_order_action(reference, lambda: self.broker.cancel_order(order))
+            def _execute_cancel():
+                note_activity = (
+                    getattr(self.broker, "_note_order_activity", None)
+                    if not getattr(self.broker, "IS_BACKTESTING_BROKER", False)
+                    else None
+                )
+                if callable(note_activity):
+                    note_activity()
+                try:
+                    return self.broker.cancel_order(order)
+                finally:
+                    if callable(note_activity):
+                        note_activity()
+
+            return self._perform_journaled_order_action(reference, _execute_cancel)
         except Exception as exc:
             # A synchronous refusal must not strand a working order. Preserve a
             # concurrent execution or a provider's still-uncertain cancellation.

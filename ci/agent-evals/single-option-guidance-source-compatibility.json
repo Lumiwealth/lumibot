@@ -5,10 +5,10 @@
   "receipt_path": "ci/agent-evals/single-option-guidance-qualification.json",
   "receipt_sha256": "d54b6c1369ff421dd2e88289bd07d924d48f699e6b560cf5a6d83575b45f252d",
   "author_review": {
-    "candidate_runtime_fingerprint": "377c4eb866a5214ac9b964c87caba90fb14c81c326be3c3977ec0ef5476e2ea6",
+    "candidate_runtime_fingerprint": "13f7fac0115481e869eae78ff129ebe6802b8c30dc1a9e9819df417e7ac377d3",
     "case_ids": [
       "options_unequal_call_ratio_atomic_open"
     ],
-    "reason": "4.6.155 sparse and unlisted CCXT crypto backtesting speed and prefetch release (Jan 1 2027): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across CCXT sparse/unlisted, shared bar cache, routed prefetch, speed/parity, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.156 live CCXT position-sync burst caching, mid-flight invalidation, and request telemetry release (Jan 1 2027): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across CCXT position-sync cache, live idle/reattach, Schwab snapshot, Bitunix, Coinbase, broker conformance, lazy-export, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

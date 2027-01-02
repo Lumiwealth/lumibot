@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -128,6 +129,12 @@ class Ccxt(Broker):
     Crypto broker using CCXT.
     """
 
+    # Activity-epoch- and iteration-guarded short burst cache for live get_position/get_positions.
+    # Prevents multi-pair scanners from firing hundreds of redundant fetch_balance() calls inside
+    # a single iteration while immediately invalidating on every submit, modify, cancel, fill, or
+    # stream update and always refreshing on max_age=0 or each new iteration.
+    DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS = 5.0
+
     # Trailing stops depend on the exchange (see supports_order); compound orders
     # use the exchange's own attached-order parameters through custom_params.
     ORDER_SUPPORT = {
@@ -154,6 +161,9 @@ class Ccxt(Broker):
         self.api = data_source.api
         self._contract_accounts_lock = Lock()
         self._contract_accounts_cache = None
+        self._balance_snapshot_lock = Lock()
+        self._balance_snapshot = None
+        self._balance_snapshot_epoch = 0
         self._stream_orders = OrderedDict()
         self._stream_order_scopes = {}
         self._submitted_orders = {}
@@ -349,8 +359,31 @@ class Ccxt(Broker):
 
         self._ensure_markets_loaded()
         with self._contract_accounts_lock:
-            if self._contract_accounts_cache and time.monotonic() - self._contract_accounts_cache[0] < 1:
-                return self._contract_accounts_cache[1]
+            started_at = time.monotonic()
+            cache_epoch_before = getattr(self, "_live_position_cache_epoch", 0)
+            snap_epoch_before = getattr(self, "_balance_snapshot_epoch", 0)
+            activity_epoch_before = getattr(self, "_order_activity_epoch", 0)
+            iteration_before = getattr(self, "_live_iteration_id", 0)
+            base_cache_ttl = min(1.0, self._balance_snapshot_seconds())
+            requested_max_age = self._requested_account_snapshot_max_age()
+            effective_cache_ttl = (
+                min(base_cache_ttl, requested_max_age)
+                if requested_max_age is not None
+                else base_cache_ttl
+            )
+            cached = self._contract_accounts_cache
+            if effective_cache_ttl > 0.0 and cached is not None:
+                if (
+                    len(cached) == 6
+                    and cached[2] == cache_epoch_before
+                    and cached[3] == snap_epoch_before
+                    and cached[4] == activity_epoch_before
+                    and cached[5] == iteration_before
+                    and 0.0 <= started_at - cached[0] < effective_cache_ttl
+                ):
+                    return cached[1]
+                if len(cached) == 2 and 0.0 <= started_at - cached[0] < effective_cache_ttl:
+                    return cached[1]
             groups = {}
             for market in self.api.markets.values():
                 if market.get("contract"):
@@ -361,6 +394,7 @@ class Ccxt(Broker):
                 request = {"currency": currency["id"]}
                 endpoint = self.api.privateGetGAccountsAccountPositions if real else self.api.privateGetAccountsAccountPositions
                 try:
+                    self._record_ccxt_request("account")
                     response = endpoint(request)
                 except ccxt.ExchangeError as exc:
                     try:
@@ -394,7 +428,21 @@ class Ccxt(Broker):
                                      if item.get("contract") and item["id"] == raw.get("symbol")
                                      and item["settle"] == settle), None)
                     result["positions"].append(self.api.parse_position(raw, contract))
-            self._contract_accounts_cache = (time.monotonic(), result)
+            if (
+                base_cache_ttl > 0.0
+                and getattr(self, "_live_position_cache_epoch", 0) == cache_epoch_before
+                and getattr(self, "_balance_snapshot_epoch", 0) == snap_epoch_before
+                and getattr(self, "_order_activity_epoch", 0) == activity_epoch_before
+                and getattr(self, "_live_iteration_id", 0) == iteration_before
+            ):
+                self._contract_accounts_cache = (
+                    started_at,
+                    result,
+                    cache_epoch_before,
+                    snap_epoch_before,
+                    activity_epoch_before,
+                    iteration_before,
+                )
             return result
 
     def _fetch_derivative_positions(self):
@@ -407,6 +455,7 @@ class Ccxt(Broker):
         positions = []
         for market_type in types:
             try:
+                self._record_ccxt_request("account")
                 positions.extend(self.api.fetch_positions(params={"type": market_type}) or [])
             except Exception as exc:
                 if market_type == types[0]:
@@ -478,13 +527,92 @@ class Ccxt(Broker):
         """Check if the broker is using margin trading"""
         return "margin" in self._config and self._config["margin"]
 
+    def _record_ccxt_request(self, kind: str) -> None:
+        """Record a real CCXT REST request in live SpeedSummary telemetry (best-effort)."""
+        if getattr(self, "IS_BACKTESTING_BROKER", False):
+            return
+        try:
+            self._speed_summary().request(kind)
+        except Exception:
+            pass
+
+    def _balance_snapshot_seconds(self) -> float:
+        env_pos_ttl = os.environ.get("LUMIBOT_LIVE_POSITION_CACHE_TTL")
+        if env_pos_ttl is not None and str(env_pos_ttl).strip():
+            if self._default_live_position_cache_ttl() <= 0.0:
+                return 0.0
+        raw = os.environ.get("CCXT_BALANCE_SNAPSHOT_SECONDS")
+        if raw is not None and str(raw).strip():
+            try:
+                value = float(raw)
+            except ValueError:
+                return 1.0
+            return value if value > 0.0 and math.isfinite(value) else 0.0
+        if env_pos_ttl is not None and str(env_pos_ttl).strip():
+            return min(1.0, self._default_live_position_cache_ttl())
+        return 1.0
+
+    def _drop_account_snapshot(self) -> None:
+        lock = self.__dict__.setdefault("_balance_snapshot_lock", Lock())
+        with lock:
+            self._balance_snapshot_epoch = getattr(self, "_balance_snapshot_epoch", 0) + 1
+            self._balance_snapshot = None
+        self._contract_accounts_cache = None
+
     def _fetch_balance(self):
         params = {"type": "spot"} if self.api.id == "phemex" else {}
 
         if self.is_margin_enabled():
             params["type"] = "margin"
 
-        return self.api.fetch_balance(params)
+        params_key = tuple(sorted(params.items()))
+        base_seconds = self._balance_snapshot_seconds()
+        requested_max_age = self._requested_account_snapshot_max_age()
+        effective_seconds = (
+            min(base_seconds, requested_max_age)
+            if requested_max_age is not None
+            else base_seconds
+        )
+        lock = self.__dict__.setdefault("_balance_snapshot_lock", Lock())
+        now = time.monotonic()
+        cached_payload = None
+        with lock:
+            snap_epoch = getattr(self, "_balance_snapshot_epoch", 0)
+            activity_epoch = getattr(self, "_order_activity_epoch", 0)
+            iteration_id = getattr(self, "_live_iteration_id", 0)
+            cached = getattr(self, "_balance_snapshot", None)
+            if (
+                effective_seconds > 0.0
+                and cached is not None
+                and cached[1] == params_key
+                and cached[2] == snap_epoch
+                and cached[3] == activity_epoch
+                and cached[4] == iteration_id
+                and 0.0 <= now - cached[0] < effective_seconds
+            ):
+                cached_payload = cached[5]
+        if cached_payload is not None:
+            return deepcopy(cached_payload)
+
+        self._record_ccxt_request("account")
+        response = self.api.fetch_balance(params)
+        if base_seconds > 0.0:
+            snapshot_copy = deepcopy(response)
+            with lock:
+                if (
+                    getattr(self, "_balance_snapshot_epoch", 0) == snap_epoch
+                    and getattr(self, "_order_activity_epoch", 0) == activity_epoch
+                    and getattr(self, "_live_iteration_id", 0) == iteration_id
+                ):
+                    self._balance_snapshot = (
+                        now,
+                        params_key,
+                        snap_epoch,
+                        activity_epoch,
+                        iteration_id,
+                        snapshot_copy,
+                    )
+        return response
 
     # =========Positions functions==================
     @staticmethod
@@ -1057,6 +1185,7 @@ class Ccxt(Broker):
             params = self._position_request_params(order)
             if self.api.id == "modetrade" and self._is_trigger_order(order):
                 params["trigger"] = True
+            self._record_ccxt_request("order")
             return self._normalize_ccxt_order_response(
                 self.api.fetch_order(identifier, pair, **({"params": params} if params else {}))
             )
@@ -1150,11 +1279,13 @@ class Ccxt(Broker):
             kwargs["params"] = dict(params)
 
         if has.get("fetchClosedOrders"):
+            self._record_ccxt_request("order")
             if symbol is not None:
                 return self.api.fetch_closed_orders(symbol, **kwargs) or []
             return self.api.fetch_closed_orders(**kwargs) or []
 
         if has.get("fetchOrders") and callable(getattr(self.api, "fetch_orders", None)):
+            self._record_ccxt_request("order")
             rows = (
                 self.api.fetch_orders(symbol, **kwargs)
                 if symbol is not None
@@ -1166,6 +1297,7 @@ class Ccxt(Broker):
             ]
 
         if has.get("fetchMyTrades") and callable(getattr(self.api, "fetch_my_trades", None)):
+            self._record_ccxt_request("order")
             trades = (
                 self.api.fetch_my_trades(symbol, **kwargs)
                 if symbol is not None
@@ -1266,6 +1398,7 @@ class Ccxt(Broker):
         succeeded = 0
         for symbol in symbols:
             try:
+                self._record_ccxt_request("order")
                 rows.extend(self.api.fetch_open_orders(symbol))
                 succeeded += 1
             except Exception as exc:
@@ -1359,6 +1492,7 @@ class Ccxt(Broker):
 
     def _fetch_open_orders_with_optional_trigger(self, symbol, params):
         rows = []
+        self._record_ccxt_request("order")
         if symbol is not None:
             rows.extend(self.api.fetch_open_orders(symbol, params=dict(params)) or [])
         else:
@@ -1366,6 +1500,7 @@ class Ccxt(Broker):
         if self._should_query_trigger_open_orders():
             trigger_params = {**params, "trigger": True}
             try:
+                self._record_ccxt_request("order")
                 if symbol is not None:
                     rows.extend(self.api.fetch_open_orders(symbol, params=trigger_params) or [])
                 else:
@@ -1578,6 +1713,8 @@ class Ccxt(Broker):
             if client_id:
                 self._pending_client_orders[str(client_id)] = order
             args = self.create_order_args(order)
+            self._note_order_activity()
+            self._record_ccxt_request("order")
             submission_started = True
             response = self._normalize_ccxt_order_response(self.api.create_order(*args, params=params))
             accepted_response = response
@@ -1613,6 +1750,9 @@ class Ccxt(Broker):
                     self._pending_client_orders.pop(str(client_id), None)
                 order.set_error(exc)
             logger.error("CCXT order submission for %s: %s", order.pair, type(exc).__name__)
+        finally:
+            if submission_started:
+                self._note_order_activity()
         return order
 
     def _apply_asset_leverage(self, asset, pair, reduce_only=False):
@@ -1659,20 +1799,25 @@ class Ccxt(Broker):
 
     def cancel_order(self, order):
         """Cancel using the unified market identity; only confirm terminal responses."""
+        self._before_order_action(getattr(order, "strategy", None))
         pair = self.get_market(order.pair or order.asset, order.quote)["symbol"]
         params = self._position_request_params(order)
         if self.api.id == "modetrade" and self._is_trigger_order(order):
             params["trigger"] = True
-        response = self._normalize_ccxt_order_response(
-            self._with_position_mode_retry(
-                order, params,
-                lambda attempt: self.api.cancel_order(order.identifier, pair, **({"params": attempt} if attempt else {})),
+        try:
+            def _cancel_attempt(attempt):
+                self._record_ccxt_request("order")
+                return self.api.cancel_order(order.identifier, pair, **({"params": attempt} if attempt else {}))
+
+            response = self._normalize_ccxt_order_response(
+                self._with_position_mode_retry(order, params, _cancel_attempt)
             )
-        )
-        if str(response.get("id")) == str(order.identifier) and response.get("status") in ("canceled", "cancelled", "expired"):
-            with self._lock:
-                self._apply_ccxt_order_observation(order, response)
-        return response
+            if str(response.get("id")) == str(order.identifier) and response.get("status") in ("canceled", "cancelled", "expired"):
+                with self._lock:
+                    self._apply_ccxt_order_observation(order, response)
+            return response
+        finally:
+            self._note_order_activity()
 
     _POSITION_MODE_MISMATCH = re.compile(r'"code"\s*:\s*"?20004\b|TE_ERR_INCONSISTENT_POS_MODE')
 
@@ -1754,13 +1899,19 @@ class Ccxt(Broker):
             order.order_type, order.order_type,
         )
         amount = self.api.amount_to_precision(pair, qty_dec)
-        response = self._normalize_ccxt_order_response(
-            self._with_position_mode_retry(
-                order, params,
-                lambda attempt: self.api.edit_order(order.identifier, pair, order_type, order.side, amount, price,
-                                                    params=attempt),
+        self._note_order_activity()
+        try:
+            def _edit_attempt(attempt):
+                self._record_ccxt_request("order")
+                return self.api.edit_order(
+                    order.identifier, pair, order_type, order.side, amount, price, params=attempt
+                )
+
+            response = self._normalize_ccxt_order_response(
+                self._with_position_mode_retry(order, params, _edit_attempt)
             )
-        )
+        finally:
+            self._note_order_activity()
         if quantity is not None:
             order.quantity = Decimal(str(amount))
         if limit_price is not None:
@@ -1801,10 +1952,12 @@ class Ccxt(Broker):
         self.stream.start()
 
     def _on_ccxt_balance(self, balance):
-        self._contract_accounts_cache = None
+        self._invalidate_live_position_cache()
         self._stream_established()
 
     def _on_ccxt_orders(self, orders, scope, snapshot=False):
+        if not snapshot and orders:
+            self._invalidate_live_position_cache()
         scope_key = tuple(sorted(scope.items()))
         with self._lock:
             if self._rest_order_buffer is not None:

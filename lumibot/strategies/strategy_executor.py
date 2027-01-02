@@ -738,7 +738,21 @@ class StrategyExecutor(Thread):
             # Update Lumibot positions to match broker positions.
             # Any new trade notifications will not affect the sync as they
             # are being held pending the completion of the sync.
+            pos_started_at = time.monotonic()
+            pos_epoch_before = getattr(self.broker, "_order_activity_epoch", 0)
+            pos_iteration_before = getattr(self.broker, "_live_iteration_id", 0)
+            pos_cache_epoch_before = getattr(self.broker, "_live_position_cache_epoch", 0)
             self.broker.sync_positions(self.strategy)
+            if self._in_trading_iteration:
+                record_refresh = getattr(self.broker, "_record_live_positions_refresh", None)
+                if callable(record_refresh):
+                    record_refresh(
+                        self.strategy,
+                        epoch_before=pos_epoch_before,
+                        iteration_before=pos_iteration_before,
+                        cache_epoch_before=pos_cache_epoch_before,
+                        refreshed_at=pos_started_at,
+                    )
 
             # Use the broker's normalization/reconciliation owner. The former
             # duplicate executor path restored an order's requested quantity as its
@@ -1650,6 +1664,11 @@ class StrategyExecutor(Thread):
                 # If the cron count is not equal to the cron count target, return and do not execute the
                 # on_trading_iteration method.
                 return
+
+        if not is_backtest_broker:
+            begin_iter = getattr(self.broker, "_begin_live_trading_iteration", None)
+            if callable(begin_iter):
+                begin_iter()
 
         log_iteration_heartbeat = self._log_iteration_heartbeat
         if is_backtest_broker and is_backtesting and not log_iteration_heartbeat:

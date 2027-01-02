@@ -7,6 +7,7 @@ from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
 
 from ..brokers import Broker
 from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
+from .broker import UnavailablePositions
 
 logger = LazyLogger(__name__)
 TYPE_CHECKING = False
@@ -530,7 +531,7 @@ class InteractiveBrokersREST(Broker):
         # Check that the positions were successfully retrieved
         if positions is None:
             logger.error(colored("Failed to retrieve positions.", "red"))
-            return []
+            return UnavailablePositions()
 
         # Example positions response:
         # [{'acctId': 'DU4299039', 'conid': 265598, 'contractDesc': 'AAPL', 'position': -10.0, 'mktPrice': 225.0299988, 'mktValue': -2250.3, 'currency': 'USD', 'avgCost': 211.96394, 'avgPrice': 211.96394, 'realizedPnl': 0.0, 'unrealizedPnl': -130.66, 'exchs': None, 'expiry': None, 'putOrCall': None, 'multiplier': None, 'strike': 0.0, 'exerciseStyle': None, 'conExchMap': [], 'assetClass': 'STK', 'undConid': 0}]

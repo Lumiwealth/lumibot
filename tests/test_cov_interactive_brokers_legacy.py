@@ -10,7 +10,7 @@ import pytest
 from lumibot.brokers import interactive_brokers as ib
 from lumibot.brokers.broker import Broker
 from lumibot.data_sources import interactive_brokers_data as ib_data
-from lumibot.entities import Asset, Order
+from lumibot.entities import Asset, Order, Position
 
 CONFIG = dict(IP="localhost", SOCKET_PORT=7497, CLIENT_ID=11)
 STOCK = Asset("ABC")
@@ -331,6 +331,16 @@ def test_tws_portfolio_callbacks_and_subaccount_filter(broker, app):
         broker._parse_broker_position({"asset_type": "unknown"}, "algo")
     app.reqPositions.side_effect = app.positionEnd
     assert broker._pull_broker_positions() == []
+
+
+def test_position_timeout_keeps_tracked_positions(broker, app):
+    owner = SimpleNamespace(name="algo")
+    broker._filled_positions.append(Position("algo", Asset("SPY"), 100))
+    broker.sync_positions(owner)
+    assert broker.get_tracked_position("algo", Asset("SPY")).quantity == 100
+    app.reqPositions.side_effect = app.positionEnd
+    broker.sync_positions(owner)
+    assert broker.get_tracked_positions("algo") == []
 
 
 def test_tws_account_ledger_uses_base_currency_and_reconnects(broker, app, monkeypatch):

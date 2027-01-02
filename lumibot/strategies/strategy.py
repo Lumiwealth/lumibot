@@ -6859,8 +6859,8 @@ class Strategy(_Strategy):
         thetadata_password : str
             The password to use for the ThetaDataBacktesting datasource. Only required if you are using ThetaDataBacktesting as the datasource_class.
         use_quote_data : bool
-            Whether to use quote data for the backtest. Defaults to False. If True, the backtest will use quote data for the backtest. (Currently this is specific to ThetaData)
-            When set to true this requests Quote data in addition to OHLC which adds time to backtests.
+            Whether to request quote data in addition to OHLC data for ThetaData backtests. Defaults to True.
+            Requesting quotes can increase backtest time.
         show_progress_bar : bool
             Whether to show the progress bar. Defaults to True.
         quiet_logs : bool

@@ -1367,6 +1367,11 @@ class Broker(ABC):
         ts = time.monotonic() if refreshed_at is None else refreshed_at
         cache[strategy_name] = (ts, epoch_before, iteration_before, expected_cache_epoch)
 
+    def _requested_account_snapshot_max_age(self) -> float | None:
+        """Return the caller-requested freshness limit (seconds) for an active refresh_positions() call on this thread."""
+        tls = self.__dict__.get("_position_refresh_freshness_tls")
+        return getattr(tls, "max_age", None) if tls is not None else None
+
     def refresh_positions(self, strategy, ttl_seconds: float | None = None):
         """Refresh live broker positions with an activity-epoch-guarded short throttle.
 
@@ -1419,7 +1424,13 @@ class Broker(ABC):
                 if 0.0 <= now - last_entry < resolved_ttl:
                     return
 
-        self.sync_positions(strategy)
+        tls = self.__dict__.setdefault("_position_refresh_freshness_tls", threading.local())
+        prev_max_age = getattr(tls, "max_age", None)
+        tls.max_age = resolved_ttl
+        try:
+            self.sync_positions(strategy)
+        finally:
+            tls.max_age = prev_max_age
         self._record_live_positions_refresh(
             strategy,
             epoch_before=epoch,

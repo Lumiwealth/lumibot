@@ -833,3 +833,250 @@ def test_mutating_fetch_balance_dict_cannot_corrupt_balance_snapshot(clock):
     assert bal3["total"]["BTC"] == pytest.approx(0.5)
 
 
+def test_tight_max_age_and_direct_zero_ttl_refresh_bypass_ccxt_balance_snapshot(clock):
+    """Requested freshness limits (max_age=0.1 or direct refresh_positions(ttl_seconds=0))
+    must also cap/bypass Ccxt's 1.0s _balance_snapshot."""
+    strategy, broker, state = _make_live_ccxt_strategy()
+
+    pos1 = strategy.get_position(Asset("BTC", asset_type="crypto"), max_age=0.1)
+    assert float(pos1.quantity) == pytest.approx(0.5)
+    assert broker.api.fetch_balance.call_count == 1
+
+    # 0.2s later: inside 1.0s _balance_snapshot, but past requested max_age=0.1 -> MUST read fresh.
+    clock.now += 0.2
+    state["balances"]["BTC"]["total"] = 1.75
+    state["balances"]["BTC"]["free"] = 1.75
+    pos2 = strategy.get_position(Asset("BTC", asset_type="crypto"), max_age=0.1)
+    assert broker.api.fetch_balance.call_count == 2
+    assert float(pos2.quantity) == pytest.approx(1.75)
+
+    # 0.01s later: direct broker.refresh_positions(..., ttl_seconds=0) MUST bypass _balance_snapshot.
+    clock.now += 0.01
+    state["balances"]["BTC"]["total"] = 2.25
+    state["balances"]["BTC"]["free"] = 2.25
+    broker.refresh_positions(strategy, ttl_seconds=0)
+    assert broker.api.fetch_balance.call_count == 3
+    tracked = broker.get_tracked_position(strategy.name, Asset("BTC", asset_type="crypto"))
+    assert tracked is not None and float(tracked.quantity) == pytest.approx(2.25)
+
+
+def test_global_position_cache_disable_overrides_positive_balance_snapshot_env(clock, monkeypatch):
+    """LUMIBOT_LIVE_POSITION_CACHE_TTL=0 must disable CCXT balance snapshot reuse even if
+    CCXT_BALANCE_SNAPSHOT_SECONDS is set to a positive value; positive position TTL keeps explicit override."""
+    monkeypatch.setenv("CCXT_BALANCE_SNAPSHOT_SECONDS", "30")
+    monkeypatch.setenv("LUMIBOT_LIVE_POSITION_CACHE_TTL", "0")
+    strategy, broker, state = _make_live_ccxt_strategy()
+
+    assert broker._balance_snapshot_seconds() == 0.0
+    strategy.get_position(Asset("BTC", asset_type="crypto"))
+    state["balances"]["BTC"]["total"] = 3.5
+    state["balances"]["BTC"]["free"] = 3.5
+    pos2 = strategy.get_position(Asset("BTC", asset_type="crypto"))
+    assert broker.api.fetch_balance.call_count == 2
+    assert float(pos2.quantity) == pytest.approx(3.5)
+
+    # When caching is enabled, an explicit positive CCXT_BALANCE_SNAPSHOT_SECONDS is honored.
+    monkeypatch.setenv("LUMIBOT_LIVE_POSITION_CACHE_TTL", "5")
+    assert broker._balance_snapshot_seconds() == pytest.approx(30.0)
+
+
+def test_phemex_contract_accounts_midflight_invalidation_does_not_repopulate_stale_cache(clock):
+    """An invalidation arriving while _phemex_contract_accounts() is in flight must prevent
+    the stale response from populating _contract_accounts_cache."""
+    broker = Ccxt(
+        {"exchange_id": "phemex", "sandbox": False},
+        connect_stream=False,
+        start_orders_thread=False,
+    )
+    broker.api.set_markets([
+        {
+            "id": "BTCUSDT",
+            "symbol": "BTC/USDT:USDT",
+            "base": "BTC",
+            "quote": "USDT",
+            "baseId": "BTC",
+            "quoteId": "USDT",
+            "settle": "USDT",
+            "settleId": "USDT",
+            "type": "swap",
+            "spot": False,
+            "swap": True,
+            "future": False,
+            "option": False,
+            "contract": True,
+            "linear": True,
+            "inverse": False,
+            "contractSize": 1,
+            "active": True,
+            "precision": {"amount": 0.001, "price": 0.1},
+            "limits": {"amount": {"min": 0.001, "max": None}, "price": {"min": None, "max": None}, "cost": {"min": None, "max": None}},
+            "info": {"type": "PerpetualV2"},
+        }
+    ])
+    broker.api.currencies = {"USDT": {"id": "USDT", "code": "USDT", "valueScale": 8}}
+    broker.data_source._markets_loaded = True
+
+    calls = {"n": 0}
+
+    def fake_contract_endpoint(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # Simulate a stream balance/order invalidation landing mid-flight.
+            broker._invalidate_live_position_cache()
+            return {
+                "data": {
+                    "account": {"accountBalanceRv": "1000", "totalUsedBalanceRv": "100"},
+                    "positions": [],
+                }
+            }
+        return {
+            "data": {
+                "account": {"accountBalanceRv": "2500", "totalUsedBalanceRv": "250"},
+                "positions": [],
+            }
+        }
+
+    broker.api.privateGetGAccountsAccountPositions = Mock(side_effect=fake_contract_endpoint)
+
+    first = broker._phemex_contract_accounts()
+    assert first["balances"]["USDT"]["total"] == Decimal("1000")
+    assert calls["n"] == 1
+
+    # Because invalidation occurred mid-flight, the second read must fetch fresh instead of returning 1000.
+    second = broker._phemex_contract_accounts()
+    assert calls["n"] == 2
+    assert second["balances"]["USDT"]["total"] == Decimal("2500")
+
+    # Third read (with no invalidation, within 1s) reuses the clean second snapshot.
+    third = broker._phemex_contract_accounts()
+    assert calls["n"] == 2
+    assert third["balances"]["USDT"]["total"] == Decimal("2500")
+
+
+def test_speed_summary_counts_phemex_account_open_closed_and_retry_attempts(clock):
+    """SpeedSummary must count Phemex contract-account calls, Phemex open-order scans,
+    closed-order fallback calls, and every retry attempt inside _with_position_mode_retry()."""
+    from lumibot.tools.speed_summary import SpeedSummary
+
+    broker = Ccxt(
+        {"exchange_id": "phemex", "sandbox": False},
+        connect_stream=False,
+        start_orders_thread=False,
+    )
+    broker._speed_summary_recorder = SpeedSummary(clock=clock)
+    broker.api.set_markets([
+        {
+            "id": "BTCUSDT",
+            "symbol": "BTC/USDT:USDT",
+            "base": "BTC",
+            "quote": "USDT",
+            "baseId": "BTC",
+            "quoteId": "USDT",
+            "settle": "USDT",
+            "settleId": "USDT",
+            "type": "swap",
+            "spot": False,
+            "swap": True,
+            "future": False,
+            "option": False,
+            "contract": True,
+            "linear": True,
+            "inverse": False,
+            "contractSize": 1,
+            "active": True,
+            "precision": {"amount": 0.001, "price": 0.1},
+            "limits": {"amount": {"min": 0.001, "max": None}, "price": {"min": None, "max": None}, "cost": {"min": None, "max": None}},
+            "info": {"type": "PerpetualV2"},
+        }
+    ])
+    broker.api.currencies = {"USDT": {"id": "USDT", "code": "USDT", "valueScale": 8}}
+    broker.data_source._markets_loaded = True
+    broker.api.has["editOrder"] = True
+
+    # 1. Phemex contract accounts -> 1 account request
+    broker.api.privateGetGAccountsAccountPositions = Mock(
+        return_value={"data": {"account": {"accountBalanceRv": "1000", "totalUsedBalanceRv": "0"}, "positions": []}}
+    )
+    broker._phemex_contract_accounts()
+
+    # 2. Phemex open orders scan -> 1 order request
+    broker.api.fetch_open_orders = Mock(return_value=[])
+    broker._fetch_phemex_open_orders(["BTC/USDT:USDT"])
+
+    # 3. Closed-order fallback paths -> 1 order request each (3 total)
+    broker.api.has["fetchClosedOrders"] = True
+    broker.api.fetch_closed_orders = Mock(return_value=[])
+    broker._fetch_closed_orders_with_fallback("BTC/USDT:USDT")
+
+    broker.api.has["fetchClosedOrders"] = False
+    broker.api.has["fetchOrders"] = True
+    broker.api.fetch_orders = Mock(return_value=[])
+    broker._fetch_closed_orders_with_fallback("BTC/USDT:USDT")
+
+    broker.api.has["fetchOrders"] = False
+    broker.api.has["fetchMyTrades"] = True
+    broker.api.fetch_my_trades = Mock(return_value=[])
+    broker._fetch_closed_orders_with_fallback("BTC/USDT:USDT")
+
+    # 4. Cancel with Phemex 20004 retry -> 2 order requests
+    order = Order(
+        "strat",
+        Asset("BTC/USDT:USDT", asset_type="crypto_future"),
+        Decimal("1"),
+        Order.OrderSide.BUY,
+        order_type=Order.OrderType.LIMIT,
+        limit_price=Decimal("50000"),
+        quote=Asset("USDT", asset_type="crypto"),
+        identifier="phemex-ord-1",
+    )
+    order.pair = "BTC/USDT:USDT"
+    order.status = Order.OrderStatus.OPEN
+
+    cancel_calls = {"n": 0}
+
+    def flaky_cancel(*args, **kwargs):
+        cancel_calls["n"] += 1
+        if cancel_calls["n"] == 1:
+            raise ccxt.ExchangeError('{"code":20004,"msg":"TE_ERR_INCONSISTENT_POS_MODE"}')
+        return {"id": "phemex-ord-1", "status": "canceled"}
+
+    broker.api.cancel_order = Mock(side_effect=flaky_cancel)
+    broker.cancel_order(order)
+    assert cancel_calls["n"] == 2
+
+    # 5. Modify with Phemex 20004 retry -> 2 order requests
+    order.status = Order.OrderStatus.OPEN
+    order.position_side = None
+    edit_calls = {"n": 0}
+
+    def flaky_edit(*args, **kwargs):
+        edit_calls["n"] += 1
+        if edit_calls["n"] == 1:
+            raise ccxt.ExchangeError('{"code":20004,"msg":"TE_ERR_INCONSISTENT_POS_MODE"}')
+        return {
+            "id": "phemex-ord-1",
+            "symbol": "BTC/USDT:USDT",
+            "type": "limit",
+            "side": "buy",
+            "amount": 1.0,
+            "filled": 0.0,
+            "remaining": 1.0,
+            "price": 50100.0,
+            "status": "open",
+            "info": {},
+        }
+
+    broker.api.edit_order = Mock(side_effect=flaky_edit)
+    broker._modify_order(order, limit_price=Decimal("50100"))
+    assert edit_calls["n"] == 2
+
+    # Advance clock so per_minute is finite and check exact total:
+    # 1 account + 1 open_orders + 3 closed fallbacks + 2 cancel attempts + 2 edit attempts = 9 total!
+    clock.now += 60.0
+    snap = broker._speed_summary().snapshot()
+    assert snap["requests"]["total"] == 9
+    assert snap["requests"]["per_minute"]["account"] == pytest.approx(1.0)
+    assert snap["requests"]["per_minute"]["order"] == pytest.approx(8.0)
+
+
+

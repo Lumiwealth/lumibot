@@ -5,7 +5,7 @@
   "receipt_path": "ci/agent-evals/qualification.json",
   "receipt_sha256": "ffe93e4124ae85a3b291b8da18d2860b1a10f1d4a5f7759b3f3febb525b9781d",
   "author_review": {
-    "candidate_runtime_fingerprint": "377c4eb866a5214ac9b964c87caba90fb14c81c326be3c3977ec0ef5476e2ea6",
+    "candidate_runtime_fingerprint": "d78f41cceb6fa47603cda42c5074c0308e3bb429b4f640871fc6c078317e763c",
     "case_ids": [
       "crypto_fractional_quantity_sizing",
       "decisions_api_fast_gate_routing",
@@ -17,6 +17,6 @@
       "prediction_kalshi_discover_quote_order",
       "stock_diversification_sector_and_position_cap"
     ],
-    "reason": "4.6.155 sparse and unlisted CCXT crypto backtesting speed and prefetch release (Jan 1 2027): zero files in lumibot/components/agents/, tool schemas, skill text, options guidance, or order approval contracts were modified. Adds bounded-window sparse CCXT pagination advance for Coinbase/Phemex, instance-local negative memo for unlisted CCXT pairs without poisoning shared_bar_cache, verified CCXT prefetch window coverage across quiet gaps while preserving causal next-price fills and unverified strictness, and a calendar-safe relative 30-day window in test_schwab_cash_events.py. Verified deterministically ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+    "reason": "4.6.156 live CCXT position-sync burst caching, mid-flight invalidation, and request telemetry release (Jan 1 2027): zero files in lumibot/components/agents/, tool schemas, skill text, options guidance, or order approval contracts were modified. Adds opt-in activity-epoch-, iteration-, and cache-invalidation-epoch-guarded live position refresh reuse on Broker (default 0.0s on non-opted-in brokers), opts Ccxt into a 5.0s burst TTL and deep-copied 1.0s balance snapshot with immediate invalidation on order mutations, fills, stream pushes, and new iterations (always bypassed by max_age=0, get_cash, get_portfolio_value, and LUMIBOT_LIVE_POSITION_CACHE_TTL=0), and records CCXT REST requests in SpeedSummary. Verified deterministically across CCXT, broker, strategy, Schwab, Bitunix, Coinbase, lazy-export, and broker conformance suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
   }
 }

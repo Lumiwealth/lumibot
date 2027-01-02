@@ -10,6 +10,14 @@ Node, Bun, npm, MetaMask CLI or localhost service is required.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to MetaMask (BotSpot Guides)
+   :class: tip
+
+   Want to connect MetaMask managed agent wallets to Claude, ChatGPT, or hosted AI trading workflows? Follow the matching BotSpot guides:
+
+   * `Connect AI to MetaMask Guide <https://botspot.trade/guides/connect-ai-to-metamask?utm_source=documentation&utm_medium=metamask&utm_campaign=lumibot&utm_content=metamask_ai_guide>`_
+   * `MetaMask on BotSpot (Managed Cloud & Wallet Connection) <https://botspot.trade/brokers/metamask?utm_source=documentation&utm_medium=metamask&utm_campaign=lumibot&utm_content=metamask_broker_page>`_
+
 Install and connect
 -------------------
 

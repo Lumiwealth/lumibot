@@ -12,6 +12,14 @@ side (``"yes"`` or ``"no"``).
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Kalshi & View Live Prediction Bots (BotSpot)
+   :class: tip
+
+   Want to connect Kalshi to Claude, ChatGPT, or hosted 24/7 AI prediction-market bots without local server maintenance?
+
+   * `Connect AI to Kalshi Guide <https://botspot.trade/guides/connect-ai-to-kalshi?utm_source=documentation&utm_medium=kalshi&utm_campaign=lumibot&utm_content=kalshi_ai_guide>`_
+   * `See AI Kalshi Prediction Bot Live on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/69db4565-7b71-460b-bc99-80849cd3df31?utm_source=documentation&utm_medium=kalshi&utm_campaign=lumibot&utm_content=kalshi_live_bot>`_
+
 Quick Start
 -----------
 

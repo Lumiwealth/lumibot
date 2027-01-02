@@ -14,6 +14,14 @@ Python strategy, follow the installation steps below.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Webull (BotSpot Guides)
+   :class: tip
+
+   Want to connect Webull PaperTrade or live accounts to Claude, ChatGPT, or hosted LumiBot strategies without managing local Python environments? Follow the matching BotSpot guides:
+
+   * `Connect AI to Webull Guide <https://botspot.trade/guides/connect-ai-to-webull?utm_source=documentation&utm_medium=webull&utm_campaign=lumibot&utm_content=webull_ai_guide>`_
+   * `Webull on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/webull?utm_source=documentation&utm_medium=webull&utm_campaign=lumibot&utm_content=webull_broker_page>`_
+
 Connect an account
 ------------------
 

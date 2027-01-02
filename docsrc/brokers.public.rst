@@ -19,6 +19,14 @@ no third-party broker SDK dependency required.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Public.com (BotSpot Guides)
+   :class: tip
+
+   Want to connect Public.com to Claude, ChatGPT, or hosted LumiBot strategies with managed cloud monitoring and alerts? Follow the matching BotSpot guides:
+
+   * `Connect AI to Public.com Guide <https://botspot.trade/guides/connect-ai-to-public?utm_source=documentation&utm_medium=public&utm_campaign=lumibot&utm_content=public_ai_guide>`_
+   * `Public.com on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/public?utm_source=documentation&utm_medium=public&utm_campaign=lumibot&utm_content=public_broker_page>`_
+
 Setup & credentials
 -------------------
 

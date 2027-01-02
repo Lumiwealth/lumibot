@@ -8,6 +8,16 @@ Lumibot's ProjectX path is a **futures-only broker integration** currently docum
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to TopstepX & View Live Futures Bots (BotSpot)
+   :class: tip
+
+   Want to connect TopstepX to Claude, ChatGPT, or hosted 24/7 LumiBot futures strategies with real-time execution, risk limits, and live monitoring?
+
+   * `Connect AI to TopstepX Guide <https://botspot.trade/guides/connect-ai-to-topstepx?utm_source=documentation&utm_medium=projectx&utm_campaign=lumibot&utm_content=topstepx_ai_guide>`_
+   * `TopstepX Futures Automation Rules & Risk Limits Guide <https://botspot.trade/guides/topstepx-futures-automation-rules-and-risk-limits?utm_source=documentation&utm_medium=projectx&utm_campaign=lumibot&utm_content=topstepx_risk_guide>`_
+   * `TopstepX / ProjectX on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/projectx-topstepx?utm_source=documentation&utm_medium=projectx&utm_campaign=lumibot&utm_content=topstepx_broker_page>`_
+   * `See AI Fast Decision US Futures Bot (MNQ) Live on BotSpot Marketplace <https://botspot.trade/marketplace/strategy/bcd22107-2916-4184-84a6-735bf1738c29?utm_source=documentation&utm_medium=projectx&utm_campaign=lumibot&utm_content=topstepx_live_bot>`_
+
 Features
 --------
 

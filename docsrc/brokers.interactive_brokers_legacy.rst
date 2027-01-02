@@ -6,6 +6,11 @@ Interactive Brokers Legacy
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Interactive Brokers (BotSpot Guides)
+   :class: tip
+
+   Connecting Interactive Brokers requires maintaining your own local IB Gateway or TWS infrastructure (BotSpot does not host IBKR connections on its cloud; hosted BotSpot workflows use another supported broker). See the `Connect AI to Interactive Brokers Guide <https://botspot.trade/guides/connect-ai-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr_legacy&utm_campaign=lumibot&utm_content=ibkr_legacy_ai_guide>`_ and `Connect Claude to Interactive Brokers Guide <https://botspot.trade/guides/connect-claude-to-interactive-brokers?utm_source=documentation&utm_medium=ibkr_legacy&utm_campaign=lumibot&utm_content=ibkr_legacy_claude_guide>`_ for the local IBKR path and hosted alternatives.
+
 .. note::
     This method has been deprecated. Please use the other Interactive Brokers tutorial.
 

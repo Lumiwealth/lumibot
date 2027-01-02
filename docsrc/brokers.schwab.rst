@@ -4,9 +4,244 @@ Charles Schwab API Trading Bot in Python (LumiBot)
 ==================================================
 
 .. meta::
-   :description: Automate Charles Schwab stocks and options in Python with LumiBot. Step-by-step Trader API OAuth setup, historical backtesting, live execution, and AI trading agents.
+   :description: Automate Charles Schwab stocks and options in Python with LumiBot. Step-by-step Trader API OAuth setup, .env credentials, runnable code, and AI agent guides.
 
-Lumibot integrates directly with Charles Schwab's *Trader* API for equities and options (see the official `Charles Schwab Developer Portal <https://developer.schwab.com/>`__). Everything you need is built-in; no external wrapper is required.
+LumiBot integrates directly with Charles Schwab's *Trader* API for US equities, ETFs, and single-leg options (see the official `Charles Schwab Developer Portal <https://developer.schwab.com/>`__). Everything you need is built in; no external wrapper is required.
+
+.. admonition:: Quick facts
+   :class: note
+
+   * **Supported markets:** US stocks, ETFs, and single-leg options (market, limit, stop, stop-limit; experimental OTO/OCO/bracket orders). Multi-leg option spreads, futures orders, and spot crypto are not supported.
+   * **Authentication:** Schwab Developer Portal OAuth 2.0 app (access tokens refresh automatically every ~25 minutes; refresh tokens require a quick browser re-login every 7 days).
+   * **Backtesting vs. live:** Schwab's Trader API is live-only (no native paper mode); test strategies with :doc:`LumiBot backtesting <backtesting>` or BotSpot's separate free simulated paper account before deploying live on Schwab.
+   * **Quick jumps:** :ref:`Prerequisites <schwab-prerequisites>`, :ref:`Environment variables <schwab-environment>`, :ref:`First-time OAuth login <schwab-first-login>`, :ref:`Token life-cycle <schwab-token-lifecycle>`, :ref:`Example Strategy <schwab-example-strategy>`.
+
+.. admonition:: Connect AI, Claude, or ChatGPT to Charles Schwab (BotSpot Guides)
+   :class: tip
+
+   Want to connect Schwab to AI assistants or run LumiBot strategies 24/7 in the cloud with automatic OAuth token handling, live order tracking, alerts, and an instant kill switch? Follow the matching step-by-step BotSpot guides:
+
+   * `Connect AI to Charles Schwab Guide <https://botspot.trade/guides/connect-ai-to-charles-schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_ai_guide>`_
+   * `Connect Claude to Charles Schwab Guide <https://botspot.trade/guides/connect-claude-to-charles-schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_claude_guide>`_
+   * `Connect ChatGPT to Charles Schwab Guide <https://botspot.trade/guides/connect-chatgpt-to-charles-schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_chatgpt_guide>`_
+   * `Charles Schwab on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_broker_page>`_
+
+.. include:: _snippets/botspot_competition_callout.rst
+
+.. _schwab-prerequisites:
+
+Prerequisites
+-------------
+
+1. A Charles Schwab brokerage account **approved for API access**.
+2. Register on the `Schwab Developer Portal <https://developer.schwab.com/>`__, open **Dashboard -> Apps -> Create App**, request the **Trader API** product, and wait for manual approval (typically 1 to 3 business days).
+3. Copy your **App Key** (Consumer Key), **App Secret** (Consumer Secret), and target **account number**.
+4. Enter an exact HTTPS **Callback URL** in your Developer Portal app. For local runs, ``https://127.0.0.1:8182`` is the default.
+
+.. _schwab-environment:
+
+Environment variables
+---------------------
+
+.. note::
+   **Easy Setup with .env File**
+
+   LumiBot automatically loads your API credentials from a ``.env`` file placed in the same folder as your trading strategy. Add your Schwab credentials and LumiBot detects them automatically.
+
+   .. code-block:: bash
+
+      # .env
+      TRADING_BROKER=schwab
+      SCHWAB_APP_KEY=your_app_key
+      SCHWAB_APP_SECRET=your_app_secret
+      SCHWAB_ACCOUNT_NUMBER=your_account_number
+      # Must match the exact HTTPS callback URL registered in your Schwab Developer Portal app
+      SCHWAB_BACKEND_CALLBACK_URL=https://127.0.0.1:8182
+      # Optional: custom token file path (defaults to ./schwab_token.json)
+      # SCHWAB_TOKEN_PATH=./schwab_token.json
+      # Optional: only for headless first-time bootstrap
+      # SCHWAB_TOKEN=your_base64_token_payload
+
+Set these variables in your ``.env`` file, Docker environment, Render secret, or Replit secret:
+
+.. list-table:: Schwab API Credentials
+   :widths: 30 50 20
+   :header-rows: 1
+
+   * - **Variable**
+     - **Description**
+     - **Example**
+   * - ``SCHWAB_APP_KEY``
+     - Your Schwab Developer Portal App Key (Consumer Key). Legacy ``SCHWAB_API_KEY`` still works for backwards compatibility, but new projects should use ``SCHWAB_APP_KEY``.
+     - ``abc123xyz``
+   * - ``SCHWAB_APP_SECRET``
+     - Your Schwab App Secret (Consumer Secret). Required for automatic background token refresh.
+     - ``supersecret``
+   * - ``SCHWAB_ACCOUNT_NUMBER``
+     - The Schwab brokerage account number you want the bot to trade.
+     - ``12345678``
+   * - ``SCHWAB_BACKEND_CALLBACK_URL``
+     - The **exact** OAuth2 callback URL registered in your Schwab Developer Portal app (must be HTTPS and match every character, including any trailing slash). Pair ``https://127.0.0.1:8182`` with a local HTTPS callback listener or manual redirect paste flow, or point to your own HTTPS callback endpoint.
+     - ``https://127.0.0.1:8182``
+   * - ``TRADING_BROKER`` *(optional)*
+     - Set to ``schwab`` to force LumiBot to select Schwab even when other broker credentials exist in your environment.
+     - ``schwab``
+   * - ``SCHWAB_TOKEN`` *(optional)*
+     - Base64url payload string returned by the **first** OAuth login screen. Use only to bootstrap headless environments (Render, Replit, Docker) without a browser.
+     - ``<big-string>``
+
+.. important::
+   ``SCHWAB_TOKEN`` imports a login payload into the token file when supplied.
+   Remove an old bootstrap payload from subsequent starts so it cannot overwrite
+   a refreshed file. Automatic access-token refresh still requires an unexpired,
+   authorized refresh token and the matching app configuration.
+
+.. _schwab-first-login:
+
+First-time login
+----------------
+
+Schwab uses OAuth 2.0 for authentication. By default, LumiBot reads and writes ``schwab_token.json`` in your current working directory (or at ``SCHWAB_TOKEN_PATH`` if set).
+
+* **Desktop / local laptop:** Run ``schwab.auth.client_from_manual_flow(api_key=..., app_secret=..., callback_url=..., token_path="schwab_token.json")`` (using the ``schwab-py`` helper with your app key, app secret, registered ``SCHWAB_BACKEND_CALLBACK_URL``, and target token path), open the printed Schwab authorization URL in your browser, sign in, click **Allow**, and paste the final redirected URL back into the prompt. That writes ``schwab_token.json`` directly so your bot can start and refresh tokens automatically.
+* **Headless / cloud (Render, Replit, Docker):** Generate ``schwab_token.json`` locally first via the manual flow above, then upload it into a writable directory on your cloud host (in Docker, mount the parent directory rather than the file itself so atomic token-refresh rewrites succeed) and point ``SCHWAB_TOKEN_PATH`` to that file (or leave it at ``./schwab_token.json``). Alternatively, supply a one-time base64url bootstrap payload in ``SCHWAB_TOKEN`` for the first boot, then remove ``SCHWAB_TOKEN`` once ``schwab_token.json`` is written so an old payload never overwrites refreshed tokens.
+* Optional callback route override: ``SCHWAB_REDIRECT_URI=https://YOUR_DOMAIN/schwab-login``.
+* Keep ``schwab_token.json`` private (mode ``600``) and never commit it to Git.
+
+.. _schwab-token-lifecycle:
+
+Token life-cycle
+----------------
+
+* Access tokens expire after ~30 minutes; refresh tokens expire 7 days after creation (or earlier if authorization is revoked).
+* LumiBot configures an ``OAuth2Session`` with ``auto_refresh_url`` so access tokens refresh automatically in the background every ~25 minutes and rewrite ``schwab_token.json`` atomically (mode ``600``).
+* If Schwab rejects an access token mid-run (HTTP 401) while LumiBot manages refresh, LumiBot refreshes the token once and retries that request once. If the refresh fails or the retry is rejected again, HTTP 401 is returned and logged with no infinite retry loop.
+* In managed environments where a trusted parent process owns broker OAuth refresh, set ``LUMIBOT_OAUTH_REFRESH_MODE=external``. LumiBot then strips refresh-token fields from child state, never calls Schwab's refresh endpoint, and reloads the atomically replaced access-token-only file on HTTP 401.
+* Failed input, metadata preparation, SDK startup errors, or HTTP 401 preserve the existing ``schwab_token.json`` file instead of deleting credentials automatically. An unusable account hash cannot mark the broker ready, and failed initialization stops its proactive refresh task.
+* Access-token refresh does not create an indefinitely renewable login: once the 7-day refresh token expires or is revoked, complete the normal browser authorization again.
+
+If you prefer the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ lets you connect Schwab through the website, test on BotSpot's free simulated paper account or deploy live LumiBot strategies on Schwab, and get managed token refreshes, live order tracking, alerts, audit history, and an instant kill switch.
+
+.. include:: _snippets/botspot_mcp_callout.rst
+
+.. _schwab-example-strategy:
+
+Example Strategy
+----------------
+
+Create a ``.env`` file with your Schwab credentials (above), then save and run ``main.py``:
+
+.. code-block:: python
+
+   from lumibot.traders import Trader
+   from lumibot.strategies.strategy import Strategy
+
+
+   class MySchwabStrategy(Strategy):
+       def initialize(self):
+           self.sleeptime = "1D"
+           self.symbol = "SPY"
+
+       def on_trading_iteration(self):
+           last = self.get_last_price(self.symbol)
+           self.log_message(f"Last price for {self.symbol}: {last}")
+           asset = self.create_asset(self.symbol)
+           order = self.create_order(asset, 1, "buy")
+           self.submit_order(order)
+
+
+   if __name__ == "__main__":
+       trader = Trader()
+       strategy = MySchwabStrategy()
+       trader.add_strategy(strategy)
+       trader.run_all()
+
+Option contract snippet
+^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: python
+
+   from lumibot.entities import Asset
+
+   last = self.get_last_price("SPY")
+   chains = self.get_chains(Asset("SPY"))
+
+   first_expiry = chains.expirations("CALL")[0]
+   atm_strike = min(chains.strikes(first_expiry), key=lambda s: abs(s - last))
+
+   contract = Asset(
+       symbol="SPY",
+       asset_type=Asset.AssetType.OPTION,
+       expiration=first_expiry,
+       strike=atm_strike,
+       right=Asset.OptionRight.CALL,
+   )
+   order = self.create_order(contract, 1, side="buy")
+   self.submit_order(order)
+
+.. include:: _snippets/botspot_cloud_hosting_callout.rst
+
+Supported functionality
+-----------------------
+
+* Equities and ETF trading (market, limit, stop, stop-limit).
+* Single-leg options (buy/sell, open/close).
+* OTO / one-triggers-other orders for single stock/ETF and option parent/child orders (experimental; live broker validation recommended before production use).
+* OCO / one-cancels-other and bracket orders for single stock/ETF and option orders (experimental; live broker validation recommended before production use).
+* Streaming quotes for equities/options.
+* Historical bars for equities, ETFs, and option contracts (OCC symbol). Futures candle history is not requested. Crypto is not on this API.
+
+Multi-leg option spreads and futures trades are not yet implemented.
+
+Supported Assets & Order Types
+------------------------------
+
+.. list-table:: Supported Asset Classes and Order Types
+  :widths: 20 15 15 15 15 20
+  :header-rows: 1
+
+  * - **Asset**
+    - **Market**
+    - **Limit**
+    - **Stop**
+    - **Stop-Limit**
+    - **Advanced**
+  * - Stocks/ETFs
+    - Yes
+    - Yes
+    - Yes
+    - Yes
+    - OTO/OCO/bracket (experimental)
+  * - Options
+    - Yes (buy/sell, open/close)
+    - Yes
+    - No
+    - No
+    - OTO/OCO/bracket (experimental)
+  * - Futures
+    - No (quotes only)
+    - No
+    - No
+    - No
+    - No
+  * - Crypto
+    - No
+    - No
+    - No
+    - No
+    - No
+
+- Multi-leg/spread options are not yet implemented in LumiBot.
+- Schwab OTO, OCO, and bracket orders use Schwab's trigger and one-cancels-other support and should be live-tested with the target account and order shape before relying on them in production.
+- **Futures trading is not supported; only streaming quotes are available.**
+
+Live trading vs. testing before going live
+------------------------------------------
+
+LumiBot's Schwab broker connects directly to Schwab's live Trader API and submits real orders when you run a strategy live.
+
+- Test every strategy first with :doc:`LumiBot backtesting <backtesting>` or a separate simulated paper account (such as BotSpot's free simulated paper account or :doc:`Alpaca paper <brokers.alpaca>`).
+- Verify your position sizing and order parameters before scaling live capital on Schwab.
 
 Order lifecycle and rejection details
 -------------------------------------
@@ -36,8 +271,6 @@ therefore sent as DAY, the same default as Schwab's own trading screens. Pass
 ``time_in_force="gtc"`` when a short should rest overnight; an explicit choice
 is always kept. ``order.time_in_force_defaulted`` tells whether the strategy
 chose. See :doc:`common_mistakes`.
-
-.. include:: _snippets/botspot_competition_callout.rst
 
 Open orders after a restart
 ---------------------------
@@ -93,12 +326,6 @@ What is slower: fills and cancels are seen on the next poll instead of the
 moment Schwab sends them (up to the poll interval later). Bots on separate
 Schwab logins are not affected.
 
-Go directly to :ref:`Schwab prerequisites <schwab-prerequisites>`,
-:ref:`credentials <schwab-environment>`, :ref:`first-time OAuth login
-<schwab-first-login>`, or :ref:`token renewal <schwab-token-lifecycle>`.
-
-If you want the managed path, `BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=managed_schwab_text&prompt=I%20want%20to%20connect%20Schwab%20and%20run%20a%20Lumibot%20strategy%20on%20BotSpot.%20Please%20help%20me%20set%20up%20broker%20connections%2C%20monitoring%2C%20and%20paper%20or%20live%20deployment.>`_ lets you connect Schwab through the website, deploy paper or live Lumibot strategies in seconds, and get automatic token refreshes, live order tracking, alerts, audit history, and an instant kill switch.
-
 Cash activity history
 ---------------------
 
@@ -132,103 +359,6 @@ by activity ID. Provider failures, conflicting observations and limits that
 would discard events fail explicitly. Currency must be present in the provider
 cash instruments. A returned list, including an empty list, is event evidence;
 it does not independently certify historical coverage or server persistence.
-
-.. include:: _snippets/botspot_mcp_callout.rst
-
-.. _schwab-prerequisites:
-
-Prerequisites
--------------
-
-1. A Schwab brokerage account that is **approved for API access** (apply once in the Schwab Developer Portal).
-2. A Schwab **App Key** (sometimes called *Consumer Key*) generated inside your Developer Portal application.
-3. The brokerage **account number** you want the bot to trade in.
-4. A **callback URL** (HTTPS) you entered when creating the app.  For local testing just use ``https://127.0.0.1:8182``.
-
-.. _schwab-environment:
-
-Environment variables
----------------------
-
-.. note::
-   **Easy Setup with .env File**
-   
-   LumiBot automatically loads your API credentials from a `.env` file! Simply create a `.env` file in the same folder as your trading strategy and add your Schwab credentials. LumiBot will automatically detect and use these credentials - no additional configuration required.
-   
-   **Example .env file:**
-   
-   .. code-block:: bash
-   
-      # Schwab Configuration
-      SCHWAB_ACCOUNT_NUMBER=your_account_number
-      SCHWAB_TOKEN=your_token_if_needed
-      TRADING_BROKER=schwab
-   
-   That's it! LumiBot handles the rest automatically.
-
-Set the following before running your strategy (``.env`` file, Render secret, Replit secret, Docker env, etc.):
-
-.. list-table::
-   :widths: 30 70
-   :header-rows: 1
-
-   * - **Variable**
-     - **Purpose**
-   * - ``SCHWAB_ACCOUNT_NUMBER``
-     - The brokerage account to trade.
-   * - ``SCHWAB_TOKEN`` *(optional)*
-     - Base-64 payload pasted from the **first** OAuth login screen – only needed for headless deploys.
-   * - ``TRADING_BROKER`` *(optional)*
-     - Force Lumibot to select Schwab (``schwab``) even when other creds are present.
-
-.. _schwab-first-login:
-
-First-time login
-----------------
-
-• **Desktop** – run your bot, a browser pops up, log in, click *Allow*.  A ``token.json`` file is written next to your strategy.  Restart and you're done.
-
-• **Headless / Render / Replit** – the console prints a one-time URL.  Open it on any device, log in, copy the payload string that appears, set it as ``SCHWAB_TOKEN`` and restart.
-
-.. _schwab-token-lifecycle:
-
-Token life-cycle
-----------------
-
-* Access token ≈ 30 min; refresh token ≈ 7 days.
-* Lumibot automatically refreshes the token every ~25 min and rewrites ``token.json``.
-* Refresh tokens expire seven days after creation, or earlier if authorization is
-  revoked. Access-token refresh does not guarantee an indefinitely renewable login.
-* If Schwab rejects the access token mid-run (HTTP 401) while LumiBot manages
-  the refresh itself, LumiBot refreshes the token once and repeats that request
-  once. If the refresh fails, or the repeated request is rejected again, the 401
-  is returned to the caller as before and an error is logged. There is no loop.
-  When refresh is managed outside LumiBot (``LUMIBOT_OAUTH_REFRESH_MODE=external``),
-  a 401 re-applies the saved token file once and repeats the request once;
-  LumiBot never calls the Schwab refresh endpoint in that mode.
-* On expiry or revocation, complete the normal browser authorization again.
-* Login and refresh save the token with mode ``600`` through an atomic file
-  replacement. Failed input, metadata preparation or persistence preserves the
-  existing file. A storage/validation failure reports an error; fix storage or
-  explicitly reauthorize instead of deleting credentials automatically.
-* SDK startup and account-discovery failures, including HTTP 401, also retain the
-  saved file. An unusable account hash cannot mark the broker ready. A failed
-  initialization stops its proactive refresh task; expiry or revocation still
-  requires normal reauthorization.
-
-.. include:: _snippets/botspot_cloud_hosting_callout.rst
-
-Supported functionality
------------------------
-
-* Equities and ETF trading (market, limit, stop, stop-limit).
-* Single-leg options (buy/sell, open/close).
-* OTO / one-triggers-other orders for single stock/ETF and option parent/child orders (experimental; live broker validation recommended before production use).
-* OCO / one-cancels-other and bracket orders for single stock/ETF and option orders (experimental; live broker validation recommended before production use).
-* Streaming quotes for equities/options.
-* Historical bars for equities, ETFs, and option contracts (OCC symbol). Futures candle history is not requested. Crypto is not on this API.
-
-Multi-leg option spreads and futures trades are not yet implemented.
 
 Deposits, withdrawals and account transfers
 -------------------------------------------
@@ -589,203 +719,6 @@ sample is not a Schwab service-level guarantee and does not measure terminal
 callback visibility. Do not choose a strategy deadline by multiplying these
 observations.
 
-Example ``.env``
-----------------
-
-.. code-block:: bash
-
-   TRADING_BROKER=schwab
-   SCHWAB_ACCOUNT_NUMBER=12345678
-   # optional if deploying headless
-   SCHWAB_TOKEN=YOUR_TOKEN
-
-Example strategy snippet
-------------------------
-
-.. code-block:: python
-
-   from lumibot.entities import Asset
-
-   last = self.get_last_price("SPY")
-   chains = self.get_chains(Asset("SPY"))
-
-   first_expiry = chains.expirations("CALL")[0]
-   atm_strike  = min(chains.strikes(first_expiry), key=lambda s: abs(s-last))
-
-   contract = Asset(
-       symbol="SPY",
-       asset_type=Asset.AssetType.OPTION,
-       expiration=first_expiry,
-       strike=atm_strike,
-       right=Asset.OptionRight.CALL,
-   )
-   order = self.create_order(contract, 1, side="buy")
-   self.submit_order(order)
-
-Troubleshooting
----------------
-
-* **401/400 errors** at login usually mean your callback URL does not match the value in the Developer Portal **exactly**.
-* Keep ``token.json`` out of version control.
-* Schwab's API still evolves; join the Lumibot Discord for the latest community fixes.
-
-.. note::
-   Schwab API access requires a developer account and application approval. You must apply for API access and set up your app in the Schwab Developer Portal.
-
-API Credentials
----------------
-
-To use Schwab with Lumibot, you need to set the following environment variables in your `.env` file:
-
-.. list-table:: Schwab API Credentials
-  :widths: 30 50 20
-  :header-rows: 1
-
-  * - **Variable**
-    - **Description**
-    - **Example**
-  * - `SCHWAB_API_KEY`
-    - (old name) – **use `SCHWAB_APP_KEY` instead**. Back-compat supported but
-      new projects should switch.
-    - `abc123xyz`
-  * - `SCHWAB_APP_SECRET`
-    - Your Schwab API secret (Consumer Secret).
-    - `supersecret`
-  * - `SCHWAB_ACCOUNT_NUMBER`
-    - Your Schwab brokerage account number.
-    - `12345678`
-  * - `SCHWAB_BACKEND_CALLBACK_URL`
-    - The **exact** OAuth2 callback URL that you registered in the Developer
-      Portal. Defaults to `https://127.0.0.1:8182` for local flows.
-    - `https://yourdomain.com/callback`
-  * - `TRADING_BROKER`
-    - (Optional) Set to `schwab` to force Schwab as the broker.
-    - `schwab`
-  * - `SCHWAB_TOKEN`  
-      *(optional)*
-    - Base64url payload string returned by the **first** OAuth login.  Use it
-      when running in head-less environments (Render, Replit, Docker) so the
-      bot can bootstrap itself without an interactive prompt.
-    - `<big-string>`
-
-.. important::
-   ``SCHWAB_TOKEN`` imports a login payload into the token file when supplied.
-   Remove an old bootstrap payload from subsequent starts so it cannot overwrite
-   a refreshed file. Automatic access-token refresh still requires an unexpired,
-   authorized refresh token and the matching app configuration.
-
-Token Life-cycle & Auto-refresh
--------------------------------
-
-* Access-token ≈ 30 min, refresh-token ≈ 7 days (per Schwab policy).
-* Lumibot configures an `OAuth2Session` with ``auto_refresh_url`` so that tokens
-  refresh themselves quietly in the background every ~25 min.
-* The refreshed access token is written back to ``token.json``. This does not
-  establish a rolling seven-day authorization: the refresh token expires seven
-  days after creation or can be revoked earlier.
-* In managed environments where a trusted parent process owns broker OAuth
-  refresh, set ``LUMIBOT_OAUTH_REFRESH_MODE=external``. In that mode LumiBot does
-  not call the Schwab OAuth refresh endpoint; it reloads an access-token-only
-  token file when the parent atomically replaces it. Refresh-token fields are
-  stripped from LumiBot's child broker state in this mode.
-* Repeat the normal browser authorization when the refresh token expires or
-  is revoked, even if the service has remained online.
-
-Creating an App & Getting Keys
-------------------------------
-
-1. Register on the `Schwab Developer Portal <https://developer.schwab.com/>`_.
-2. Go to **Dashboard → Apps → Create App**.
-3. Enter an app name and a **Callback URL** (must be HTTPS, ≤ 256 chars, matches exactly).
-4. Request the **Trader API** product, accept terms, and submit.
-5. Wait for manual approval (typically 1–3 business days).
-6. Once approved, copy your **API Key (Consumer Key)** and **API Secret** from the app details.
-
-OAuth2 Authentication Flow
---------------------------
-
-Schwab uses OAuth2 for authentication. The first time you run your strategy, a browser window will open for you to log in and approve access. A `token.json` file will be created in your strategy directory (or at `SCHWAB_TOKEN_PATH` if set).
-
-- **Access tokens** last 30 minutes; **refresh tokens** last 7 days.
-- The `schwab-py` library will auto-refresh tokens as needed.
-- If running on a server, run the login flow once locally and copy `token.json` to the server.
-- For headless/cloud environments, use the CLI/manual login helper (`schwab.auth.client_from_manual_flow`), which prints a URL to paste into any browser.
-- Keep `token.json` secure and out of version control.
-- If you delete or move `token.json`, you will need to re-authorize.
-
-.. warning::
-   If your refresh token expires (after 7 days without re-auth), you must repeat the browser login flow.
-
-**First-time Schwab login (cloud or local)**
-
-- **Cloud (Replit, Render, etc.):**  
-  Deploy the bot and watch the logs for a green line:  
-  `Open https://…/schwab-login in your browser`  
-  Click, sign in, hit **Allow**, wait for "✅ Schwab token saved", then restart the bot.  
-  That's it—no weekly re-login as long as the bot stays active.
-
-- **Local laptop:**  
-  Deploy the bot and Lumibot opens a browser window automatically (same as before).  
-  Complete the login and you're set.
-
-As long as your bot checks Schwab at least once per day, the token
-auto-refreshes and you will *not* be asked to log in again.  
-If the service is stopped for 7+ days, redeploy and repeat the link.
-
-(Optional) override the callback route with  
-`SCHWAB_REDIRECT_URI=https://YOUR_DOMAIN/schwab-login`.
-
-Sandbox vs Production
----------------------
-
-Schwab offers a **Sandbox** environment for safe testing with synthetic accounts and data.
-
-- Enable Sandbox when creating your app, or promote your app later in the Developer Portal.
-- Use the same credentials; only the API base URL changes.
-- Use separate apps for production and sandbox to avoid confusion.
-
-Supported Assets & Order Types
-------------------------------
-
-.. list-table:: Supported Asset Classes and Order Types
-  :widths: 20 15 15 15 15 20
-  :header-rows: 1
-
-  * - **Asset**
-    - **Market**
-    - **Limit**
-    - **Stop**
-    - **Stop-Limit**
-    - **Advanced**
-  * - Stocks/ETFs
-    - ✔
-    - ✔
-    - ✔
-    - ✔
-    - OTO/OCO/bracket (experimental)
-  * - Options
-    - ✔ (buy/sell, open/close)
-    - ✔
-    - —
-    - —
-    - OTO/OCO/bracket (experimental)
-  * - Futures
-    - ✖ (quotes only)
-    - ✖
-    - ✖
-    - ✖
-    - ✖
-  * - Crypto
-    - ✖
-    - ✖
-    - ✖
-    - ✖
-    - ✖
-
-- Multi-leg/spread options are not yet implemented in Lumibot.
-- Schwab OTO, OCO, and bracket orders use Schwab's trigger and one-cancels-other support and should be live-tested with the target account and order shape before relying on them in production.
-- **Futures trading is not supported; only streaming quotes are available.**
-
 Market Data
 -----------
 
@@ -841,58 +774,17 @@ Rate Limits & Token Expiry
   actual behavior.
 - Access tokens expire after 30 minutes; refresh tokens after 7 days.
 
-Known Issues & Best Practices
------------------------------
+Troubleshooting & Known Issues
+------------------------------
 
+- **401/400 errors at login** usually mean your callback URL does not match the value in the Developer Portal **exactly** (including any trailing slash).
 - Initial OAuth requires browser login every 7 days.
-- `token.json` must be unique per account/app.
+- ``token.json`` must be unique per account/app, secured with ``chmod 600``, and kept out of version control.
+- Do not leave ``SCHWAB_TOKEN`` set after initial bootstrap while ``SCHWAB_APP_SECRET`` is active: every start overwrites ``token.json`` with the original payload. A live check on 2026-09-22 forced the access token to look expired, and LumiBot refreshed it without another login.
 - OTO, OCO, and bracket advanced orders are experimental.
-- Callback URL must match exactly (including trailing slash).
-- Access tokens last about 30 minutes. While the process is running and ``SCHWAB_APP_SECRET`` is set, LumiBot refreshes in the background and writes the new token back to the token file. Do not also set ``SCHWAB_TOKEN``: every start overwrites that file with the original payload. A live check on 2026-09-22 forced the access token to look expired, and LumiBot refreshed it without another login.
-- Secure `token.json` (chmod 600) and rotate secrets regularly.
 - Use separate apps for sandbox and production.
 - **Attempting to place a futures order returns HTTP 400 "Unsupported instrument".**
-- **No official docs for futures endpoints—implementation subject to change.**
-
-Example Strategy
-----------------
-
-You can provide your Schwab credentials in several ways:
-- By creating a `.env` file in the same directory as your strategy (recommended for local development).
-- By setting them as secrets in Replit, or as environment variables in cloud platforms like Render.
-- By exporting them as environment variables in your shell.
-
-**Example `.env` file:**
-
-.. code-block:: bash
-
-   # .env
-   TRADING_BROKER=schwab
-   SCHWAB_ACCOUNT_NUMBER=XXXXXXXX
-
-Then, create your `main.py` (or `strategy.py`) file:
-
-.. code-block:: python
-
-   from lumibot.traders import Trader
-   from lumibot.strategies.strategy import Strategy
-
-   class MyStrategy(Strategy):
-       def initialize(self):
-           self.sleeptime = "1D"
-           self.symbol = "SPY"
-
-       def on_trading_iteration(self):
-           last = self.get_last_price(self.symbol)
-           self.log_message(f"Last price for {self.symbol}: {last}")
-           asset = self.create_asset(self.symbol)
-           order = self.create_order(asset, 1, "buy")
-           self.submit_order(order)
-
-   trader = Trader()
-   strategy = MyStrategy()
-   trader.add_strategy(strategy)
-   trader.run_all()
+- **No official docs for futures endpoints; implementation is subject to change.**
 
 Frequently asked questions
 --------------------------
@@ -907,9 +799,9 @@ LumiBot connects to that API directly, so your Python strategy can read prices a
 Can I run an automated or AI trading bot on my Schwab account?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Yes, with LumiBot. LumiBot is an open-source Python library, not a Schwab product. You write a strategy, and LumiBot sends its orders through Schwab's Trader API.
+Yes, with LumiBot or through BotSpot. LumiBot is an open-source Python library, not a Schwab product. You write a strategy, and LumiBot sends its orders through Schwab's Trader API.
 
-Strategies can use plain rules or AI agents. See :doc:`agents` for AI agent strategies.
+Strategies can use plain rules or AI agents. See :doc:`agents` for AI agent strategies, or follow the step-by-step `Connect AI to Charles Schwab guide <https://botspot.trade/guides/connect-ai-to-charles-schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_faq_ai_guide>`__ and `Connect Claude to Charles Schwab guide <https://botspot.trade/guides/connect-claude-to-charles-schwab?utm_source=documentation&utm_medium=schwab&utm_campaign=lumibot&utm_content=schwab_faq_claude_guide>`__.
 
 How do I get a Schwab API key?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -965,10 +857,11 @@ Support & Contact
 
 - Schwab Developer Portal: https://developer.schwab.com/
 - API Documentation: https://schwab-py.readthedocs.io/
-- Support: Developer Portal → Support → Create Ticket, or email api-development@schwab.com
+- BotSpot Charles Schwab Guide: https://botspot.trade/guides/connect-ai-to-charles-schwab
+- Support: Developer Portal -> Support -> Create Ticket, or email api-development@schwab.com
 
 .. note::
-   For advanced usage and troubleshooting, see the `schwab-py documentation <https://schwab-py.readthedocs.io/>`_ and the Lumibot source code for `Schwab` broker and `SchwabData` data source.
+   For advanced usage and troubleshooting, see the `schwab-py documentation <https://schwab-py.readthedocs.io/>`_ and the LumiBot source code for ``Schwab`` broker and ``SchwabData`` data source.
 
 .. important::
    The example above shows what *our strategy* did in a sandbox environment; it is **not** investment advice.

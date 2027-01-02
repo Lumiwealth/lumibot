@@ -10,6 +10,14 @@ to a live account.
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to tastytrade (BotSpot Guides)
+   :class: tip
+
+   Want to connect tastytrade to Claude, ChatGPT, or hosted AI trading agents? Save your tastytrade OAuth refresh grant credentials in BotSpot Broker Connections, then connect your AI client to BotSpot via OAuth 2.1 MCP by following the matching guides:
+
+   * `Connect AI to tastytrade Guide <https://botspot.trade/guides/connect-ai-to-tastytrade?utm_source=documentation&utm_medium=tastytrade&utm_campaign=lumibot&utm_content=tastytrade_ai_guide>`_
+   * `tastytrade on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/tastytrade?utm_source=documentation&utm_medium=tastytrade&utm_campaign=lumibot&utm_content=tastytrade_broker_page>`_
+
 Connect an account
 ------------------
 

@@ -10,6 +10,16 @@ Go directly to :ref:`Alpaca setup <alpaca-getting-started>`,
 :ref:`authentication <alpaca-authentication>`, :ref:`configuration
 <alpaca-configuration>`, or :ref:`runnable examples <alpaca-examples>`.
 
+.. admonition:: Connect AI, Claude, or ChatGPT to Alpaca (BotSpot Guides)
+   :class: tip
+
+   Want to connect Alpaca to AI assistants or run LumiBot strategies 24/7 in the cloud with paper or live execution? Follow the matching step-by-step BotSpot guides:
+
+   * `Connect AI to Alpaca Guide <https://botspot.trade/guides/connect-ai-to-alpaca?utm_source=documentation&utm_medium=alpaca&utm_campaign=lumibot&utm_content=alpaca_ai_guide>`_
+   * `Connect Claude to Alpaca Guide <https://botspot.trade/guides/connect-claude-to-alpaca?utm_source=documentation&utm_medium=alpaca&utm_campaign=lumibot&utm_content=alpaca_claude_guide>`_
+   * `Connect ChatGPT to Alpaca Guide <https://botspot.trade/guides/connect-chatgpt-to-alpaca?utm_source=documentation&utm_medium=alpaca&utm_campaign=lumibot&utm_content=alpaca_chatgpt_guide>`_
+   * `Alpaca on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/alpaca?utm_source=documentation&utm_medium=alpaca&utm_campaign=lumibot&utm_content=alpaca_broker_page>`_
+
 Features
 --------
 

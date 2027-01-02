@@ -6,6 +6,14 @@ Tradier Options & Stocks API Trading Bot in Python
 
 This is a guide for using Tradier with the Lumibot library.
 
+.. admonition:: Connect AI to Tradier (BotSpot Guides)
+   :class: tip
+
+   Want to connect Tradier stocks and options accounts to Claude, ChatGPT, or hosted LumiBot strategies with managed OAuth refreshes and live order tracking? Follow the matching BotSpot guides:
+
+   * `Connect AI to Tradier Guide <https://botspot.trade/guides/connect-ai-to-tradier?utm_source=documentation&utm_medium=tradier&utm_campaign=lumibot&utm_content=tradier_ai_guide>`_
+   * `Tradier on BotSpot (Managed Cloud & Broker Connection) <https://botspot.trade/brokers/tradier?utm_source=documentation&utm_medium=tradier&utm_campaign=lumibot&utm_content=tradier_broker_page>`_
+
 Account balance history
 -----------------------
 

@@ -296,6 +296,8 @@ Run it in the cloud with BotSpot
 
 Do not want to keep a computer running for your Binance bot? BotSpot is the hosted home for LumiBot strategies and AI trading agents: build with AI, backtest, connect a broker, and watch every trade with logs and alerts.
 
+Step-by-step BotSpot guides: `Connect AI to Binance & Bybit Guide <https://botspot.trade/guides/connect-ai-to-binance-and-bybit?utm_source=documentation&utm_medium=exchange_page&utm_campaign=lumibot_ccxt&utm_content=binance_ai_guide>`_.
+
 `Try BotSpot <https://botspot.trade/sales?showLogin=1&utm_source=documentation&utm_medium=exchange_page&utm_campaign=lumibot_ccxt&utm_content=binance>`_
 
 Related guides

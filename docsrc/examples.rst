@@ -81,6 +81,14 @@ BotSpot can also turn an example into a working Lumibot strategy, run supported 
    :width: 520px
    :target: https://botspot.trade/marketplace?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=marketplace_button
 
+See live LumiBot strategies running on BotSpot Marketplace right now by asset class:
+
+* **Stocks & Leveraged ETFs:** `TQQQ 200-Day MA <https://botspot.trade/marketplace/strategy/5265e631-432c-4e4a-a758-7ef54a5a3e75?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_tqqq>`_, `VWAP Strategy AI Trading Bot <https://botspot.trade/marketplace/strategy/c3479c78-35cb-4ae5-b173-436b88d13eda?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_vwap>`_, and `Diamonds in the Rough <https://botspot.trade/marketplace/strategy/8963c154-7c6e-40d3-b2d6-eebef0bd05a8?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_diamonds>`_
+* **Options:** `Put Credit Spread AI Trading Bot <https://botspot.trade/marketplace/strategy/185f9234-170c-4365-9f08-a695492e78f1?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_pcs>`_, `SPY AI-Driven Iron Condor Strategy <https://botspot.trade/marketplace/strategy/1171b518-3a02-424f-abec-dc21f850a9f0?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_condor>`_, and `SPY Monday Put Credit Spread <https://botspot.trade/marketplace/strategy/08dfa861-caa2-4bc9-9dfe-20e40a99c36c?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_monday_pcs>`_
+* **Futures (CME / TopstepX):** `AI Fast Decision US Futures Bot (MNQ) <https://botspot.trade/marketplace/strategy/bcd22107-2916-4184-84a6-735bf1738c29?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_mnq>`_ and `MNQ Supertrend Scalper <https://botspot.trade/marketplace/strategy/c07a0185-84bf-4f53-8be5-beb174dbdc7e?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_supertrend>`_
+* **Crypto & Perpetuals (24/7):** `AI Fast Decision Crypto & Futures Bot (24/7) <https://botspot.trade/marketplace/strategy/6f6a3bdb-2ad4-4108-a51e-0b67d8219ea7?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_crypto>`_ and `AI Fast Decision Crypto Perp Scalper <https://botspot.trade/marketplace/strategy/8b5678ab-da94-4eb3-b4e6-4f7ff90e2ee5?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_perp>`_
+* **Prediction Markets (Kalshi):** `AI Kalshi Prediction Bot <https://botspot.trade/marketplace/strategy/69db4565-7b71-460b-bc99-80849cd3df31?utm_source=documentation&utm_medium=examples&utm_campaign=lumibot&utm_content=examples_live_kalshi>`_
+
 Typical AI agent pattern:
 
 .. code-block:: python

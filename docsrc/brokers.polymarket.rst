@@ -11,6 +11,11 @@ markets, read order books, backtest historical prices, and submit live orders th
 
 .. include:: _snippets/botspot_mcp_callout.rst
 
+.. admonition:: Connect AI to Polymarket (BotSpot Guide)
+   :class: tip
+
+   BotSpot does not host Polymarket execution on its cloud servers; Polymarket runs self-hosted with LumiBot, while hosted prediction-market workflows on BotSpot use Kalshi. Follow the `Connect AI to Polymarket Guide <https://botspot.trade/guides/connect-ai-to-polymarket?utm_source=documentation&utm_medium=polymarket&utm_campaign=lumibot&utm_content=polymarket_ai_guide>`_ for the self-hosted Polymarket setup and hosted Kalshi comparison.
+
 Quick Start
 -----------
 

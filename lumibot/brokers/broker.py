@@ -1304,14 +1304,82 @@ class Broker(ABC):
                     self._filled_positions.remove(position)
             self._positions_snapshot_applied = snapshot_id
 
-    def refresh_positions(self, strategy, ttl_seconds: float = 0.0):
-        """Refresh live broker positions with a short throttle.
+    # Default short burst-reuse TTL (seconds) for live get_position/get_positions
+    # when the caller does not pass an explicit max_age or broker_refresh_ttl_seconds.
+    # Brokers that wire _note_order_activity() / _invalidate_live_position_cache()
+    # into every order mutation, fill, and stream balance event opt in with a small
+    # positive default. LUMIBOT_LIVE_POSITION_CACHE_TTL overrides globally (0 disables).
+    DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS = 0.0
+
+    def _default_live_position_cache_ttl(self) -> float:
+        raw = os.environ.get("LUMIBOT_LIVE_POSITION_CACHE_TTL")
+        if raw is not None and str(raw).strip():
+            try:
+                value = float(raw)
+            except ValueError:
+                value = float(getattr(self, "DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS", 0.0) or 0.0)
+            return value if value > 0.0 and math.isfinite(value) else 0.0
+        value = float(getattr(self, "DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS", 0.0) or 0.0)
+        return value if value > 0.0 and math.isfinite(value) else 0.0
+
+    def _invalidate_live_position_cache(self) -> None:
+        """Drop cached live position sync timestamps and any broker account snapshot."""
+        cache = getattr(self, "_live_positions_refresh_at", None)
+        if isinstance(cache, dict):
+            cache.clear()
+        drop = getattr(self, "_drop_account_snapshot", None)
+        if callable(drop):
+            drop()
+
+    def _begin_live_trading_iteration(self) -> None:
+        """Advance the live trading iteration boundary so a new iteration never reuses prior-pass positions."""
+        if getattr(self, "IS_BACKTESTING_BROKER", False):
+            return
+        self._live_iteration_id = getattr(self, "_live_iteration_id", 0) + 1
+        Broker._invalidate_live_position_cache(self)
+
+    def _record_live_positions_refresh(
+        self,
+        strategy,
+        *,
+        epoch_before: int,
+        iteration_before: int,
+        refreshed_at: float | None = None,
+    ) -> None:
+        """Stamp a completed live position sync only if no order activity or iteration rollover occurred in flight."""
+        if getattr(self, "IS_BACKTESTING_BROKER", False):
+            return
+        if (
+            getattr(self, "_order_activity_epoch", 0) != epoch_before
+            or getattr(self, "_live_iteration_id", 0) != iteration_before
+        ):
+            return
+        strategy_name = self._strategy_name_from_input(strategy)
+        cache = getattr(self, "_live_positions_refresh_at", None)
+        if cache is None:
+            cache = {}
+            self._live_positions_refresh_at = cache
+        ts = time.monotonic() if refreshed_at is None else refreshed_at
+        cache[strategy_name] = (ts, epoch_before, iteration_before)
+
+    def refresh_positions(self, strategy, ttl_seconds: float | None = None):
+        """Refresh live broker positions with an activity-epoch-guarded short throttle.
 
         Backtesting brokers are deterministic and should not perform live broker
         reads from strategy accessors.
         """
         if self.IS_BACKTESTING_BROKER:
             return
+
+        if ttl_seconds is None:
+            resolved_ttl = self._default_live_position_cache_ttl()
+        else:
+            try:
+                resolved_ttl = float(ttl_seconds)
+            except (TypeError, ValueError):
+                resolved_ttl = 0.0
+            if not math.isfinite(resolved_ttl) or resolved_ttl < 0.0:
+                resolved_ttl = 0.0
 
         strategy_name = self._strategy_name_from_input(strategy)
         now = time.monotonic()
@@ -1320,14 +1388,29 @@ class Broker(ABC):
             cache = {}
             self._live_positions_refresh_at = cache
 
-        last_refresh = cache.get(strategy_name)
-        if last_refresh is not None and now - last_refresh < ttl_seconds:
-            return
-        # A strategy that asks for positions gets a fresh read (ttl 0). Only the
-        # per-iteration sync before on_trading_iteration may be skipped while idle.
+        epoch = getattr(self, "_order_activity_epoch", 0)
+        iteration_id = getattr(self, "_live_iteration_id", 0)
+        last_entry = cache.get(strategy_name)
+        if resolved_ttl > 0.0 and last_entry is not None:
+            if isinstance(last_entry, tuple) and len(last_entry) == 3:
+                last_refresh, last_epoch, last_iteration = last_entry
+                if (
+                    last_epoch == epoch
+                    and last_iteration == iteration_id
+                    and 0.0 <= now - last_refresh < resolved_ttl
+                ):
+                    return
+            elif isinstance(last_entry, (int, float)):
+                if 0.0 <= now - last_entry < resolved_ttl:
+                    return
 
         self.sync_positions(strategy)
-        cache[strategy_name] = now
+        self._record_live_positions_refresh(
+            strategy,
+            epoch_before=epoch,
+            iteration_before=iteration_id,
+            refreshed_at=now,
+        )
 
     # ----- Idle read skip ----------------------------------------------------
     # Live only. While a strategy has nothing that can still change at the broker,
@@ -1354,6 +1437,7 @@ class Broker(ABC):
 
     def _note_order_activity(self):
         self._order_activity_epoch = getattr(self, "_order_activity_epoch", 0) + 1
+        Broker._invalidate_live_position_cache(self)
 
     def _note_orders_list_ok(self, epoch_before):
         self._orders_list_ok = (time.monotonic(), epoch_before)
@@ -1441,6 +1525,7 @@ class Broker(ABC):
             return None
         self._idle_served_since_read = True
         self._account_skipped_since_read = True
+        Broker._invalidate_live_position_cache(self)
         return age
 
     def _before_order_action(self, strategy_name):
@@ -1779,7 +1864,7 @@ class Broker(ABC):
             self._invalidate_order_caches()
 
         if not getattr(self, "IS_BACKTESTING_BROKER", False):
-            self._order_activity_epoch = getattr(self, "_order_activity_epoch", 0) + 1
+            Broker._note_order_activity(self)
         return True
 
 
@@ -2216,6 +2301,8 @@ class Broker(ABC):
 
         if changed:
             self._invalidate_order_caches()
+            if not getattr(self, "IS_BACKTESTING_BROKER", False):
+                Broker._invalidate_live_position_cache(self)
         if observation_errors:
             raise ValueError(
                 f"Broker order synchronization is incomplete: {len(observation_errors)} observations failed reconciliation"
@@ -5337,7 +5424,7 @@ class Broker(ABC):
         # backtesting path.
         is_backtesting = getattr(self, "IS_BACKTESTING_BROKER", False)
         if not is_backtesting:
-            self._order_activity_epoch = getattr(self, "_order_activity_epoch", 0) + 1
+            Broker._note_order_activity(self)
         if not is_backtesting and type_event in ("fill", "partial_fill"):
             try:
                 self._speed_summary().fill_seen(getattr(stored_order, "identifier", None))

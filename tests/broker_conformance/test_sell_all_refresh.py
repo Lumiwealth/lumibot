@@ -1,6 +1,7 @@
 """sell_all() must close what the broker holds, not only what the last read saved."""
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -47,8 +48,24 @@ def test_sell_all_uses_saved_positions_when_the_read_fails(filled_after_read, mo
 
     def failed_read(_strategy):
         reads.append(1)
-        raise ConnectionError("positions unavailable")
+        raise ConnectionError("account 12345")
 
     monkeypatch.setattr(broker, "sync_positions", failed_read)
+    broker.logger = MagicMock()
     assert filled_after_read.closing_orders() == 1
     assert len(reads) == 3
+    assert "12345" not in str(broker.logger.mock_calls)
+
+
+def test_sell_all_does_not_reuse_a_recent_read(filled_after_read, monkeypatch):
+    broker = filled_after_read.broker
+    monkeypatch.setenv("LUMIBOT_LIVE_POSITION_CACHE_TTL", "60")
+    broker.refresh_positions(filled_after_read.owner)
+    monkeypatch.setattr(broker, "_pull_positions", lambda _strategy: [])
+    assert filled_after_read.closing_orders() == 0
+
+
+def test_sell_all_does_not_take_positions_when_strategies_share_a_broker(filled_after_read, monkeypatch):
+    broker = filled_after_read.broker
+    monkeypatch.setattr(broker, "_subscribers", [SimpleNamespace(name=name) for name in ("one", "two")])
+    assert filled_after_read.closing_orders() == 0

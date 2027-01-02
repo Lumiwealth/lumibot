@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 from lumibot.entities import Asset, Position
 from lumibot.entities import Order as OrderLum
 
-from .broker import Broker
+from .broker import Broker, UnavailablePositions
 
 TYPE_MAP = dict(
     stock="STK",
@@ -224,6 +224,8 @@ class InteractiveBrokers(Broker):
         """Get the broker representation of all positions"""
         positions = []
         ib_positions = self.ib.get_positions()
+        if ib_positions is None:
+            return UnavailablePositions()
         if ib_positions:
             for position in ib_positions:
                 if position["position"] != 0:
@@ -246,6 +248,8 @@ class InteractiveBrokers(Broker):
         """Get the account positions. return a list of
         position objects"""
         response = self._pull_broker_positions(strategy)
+        if isinstance(response, UnavailablePositions):
+            return response
         result = self._parse_broker_positions(response, strategy.name)
         return result
 

@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 from lumibot._lazy_imports import LazyLogger, LazyModule, lazy_class
-from .broker import Broker, LumibotBrokerAPIError
+from .broker import Broker, LumibotBrokerAPIError, UnavailablePositions
 from lumibot.brokers.broker import ORDER_NATIVE, ORDER_SIMULATED, ORDER_UNSUPPORTED  # noqa: F401
 from .oauth_refresh_mode import OAUTH_REFRESH_MODE_EXTERNAL, get_oauth_refresh_mode
 
@@ -1542,7 +1542,7 @@ class Tradier(Broker):
                 )
                 return self._current_lumibot_positions_snapshot()
             logger.error(f"Error pulling positions from Tradier: {e}")
-            return []
+            return UnavailablePositions()
 
         positions_ret = []
         Position = _position_class()

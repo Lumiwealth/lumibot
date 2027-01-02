@@ -173,6 +173,10 @@ class LumibotBrokerAPIError(Exception):
     pass
 
 
+class UnavailablePositions(list):
+    """Empty result of a failed position read. It does not mean the account is flat."""
+
+
 class OrderSubmissionUncertain(LumibotBrokerAPIError):
     """A broker may have accepted a submission and must be queried before retrying."""
 
@@ -1241,6 +1245,8 @@ class Broker(ABC):
             # Only pre-existing positions are eligible for stale pruning.
             positions_before_snapshot = {id(position) for position in self._filled_positions.get_list()}
         positions_broker = self._pull_positions(strategy)
+        if isinstance(positions_broker, UnavailablePositions):
+            return  # Keep the tracked positions until a read succeeds.
         with self._lock:
             # A slow response cannot erase or overwrite a newer applied snapshot.
             # Failed newer reads do not supersede an older successful response.
@@ -4897,17 +4903,22 @@ class Broker(ABC):
 
             # Fills that arrived after the last account scan are not in the saved
             # positions yet, so we must ask the broker what we hold before closing it.
-            owner = strategy if strategy is not None else strategy_name
-            for attempt in range(1, 4):
-                try:
-                    self.refresh_positions(owner)
-                    break
-                except Exception as e:
-                    self.logger.error(f"sell_all could not read positions (attempt {attempt} of 3): {e}")
-                    if attempt < 3:
-                        time.sleep(1)
-            else:
-                self.logger.error("sell_all is closing the last known positions, which may be out of date")
+            # A broker cannot say which strategy owns a position, so skip this when
+            # several strategies share the account.
+            if strategy is not None and len(self._subscribers) <= 1:
+                for attempt in range(1, 4):
+                    try:
+                        self.refresh_positions(strategy, ttl_seconds=0)
+                        break
+                    except Exception as e:
+                        # Broker errors can contain account details, so log only the type.
+                        self.logger.error(
+                            f"sell_all could not read positions (attempt {attempt} of 3): {type(e).__name__}"
+                        )
+                        if attempt < 3:
+                            time.sleep(1)
+                else:
+                    self.logger.error("sell_all is closing the last known positions, which may be out of date")
 
         orders = []
         positions = self.get_tracked_positions(strategy_name)

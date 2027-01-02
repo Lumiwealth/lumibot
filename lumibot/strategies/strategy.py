@@ -3089,6 +3089,9 @@ class Strategy(_Strategy):
 
         Open orders are cancelled before the positions are closed.
 
+        Live, positions are read from the broker first, so a fill from moments ago is
+        closed too. This read is skipped when several strategies share one broker.
+
         Parameters
         ----------
         cancel_open_orders : boolean

@@ -1400,10 +1400,6 @@ def test_broker_sell_all_closes_long_and_short_and_polling_updates_feed_health()
     eth = Asset("ETH", asset_type="crypto_future")
     broker._filled_positions.append(Position("s", btc, Decimal("0.01")))
     broker._filled_positions.append(Position("s", eth, Decimal("-0.2")))
-    client.account.return_value["positions"] = [
-        {"symbol": "BTC", "quantity": "0.01", "marketValue": "500"},
-        {"symbol": "ETH", "quantity": "-0.2", "marketValue": "-600"},
-    ]
     broker.sell_all("s", cancel_open_orders=False)
     by_sym = {req["symbol"]: req for req in submitted}
     assert by_sym["BTC"]["side"] == "sell" and by_sym["BTC"]["reduceOnly"] is True

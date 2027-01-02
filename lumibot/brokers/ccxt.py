@@ -135,6 +135,18 @@ class Ccxt(Broker):
     # stream update and always refreshing on max_age=0 or each new iteration.
     DEFAULT_LIVE_POSITION_CACHE_TTL_SECONDS = 5.0
 
+    # Activity-epoch- and iteration-guarded short burst cache for live broad get_orders().
+    # Prevents per-symbol reconciliation loops from firing hundreds of redundant open-order REST
+    # bursts inside a single iteration while immediately invalidating on every submit, modify,
+    # cancel, fill, or stream update and always refreshing on max_age=0, targeted identifier
+    # lookups, or each new iteration.
+    DEFAULT_LIVE_ORDER_CACHE_TTL_SECONDS = 5.0
+
+    # Bounded retry policy for read-only CCXT account and open-order REST fetches on transient
+    # network/availability errors (NEVER applied to mutating create/cancel/edit order endpoints).
+    READ_RETRY_MAX_RETRIES = 2
+    READ_RETRY_BACKOFF_SECONDS = (0.5, 1.5)
+
     # Trailing stops depend on the exchange (see supports_order); compound orders
     # use the exchange's own attached-order parameters through custom_params.
     ORDER_SUPPORT = {
@@ -394,8 +406,11 @@ class Ccxt(Broker):
                 request = {"currency": currency["id"]}
                 endpoint = self.api.privateGetGAccountsAccountPositions if real else self.api.privateGetAccountsAccountPositions
                 try:
-                    self._record_ccxt_request("account")
-                    response = endpoint(request)
+                    response = self._call_ccxt_read_with_retry(
+                        "account",
+                        f"phemex_contract_accounts({settle})",
+                        lambda ep=endpoint, req=request: ep(dict(req)),
+                    )
                 except ccxt.ExchangeError as exc:
                     try:
                         error = json.loads(str(exc)[str(exc).index("{"):])
@@ -455,8 +470,12 @@ class Ccxt(Broker):
         positions = []
         for market_type in types:
             try:
-                self._record_ccxt_request("account")
-                positions.extend(self.api.fetch_positions(params={"type": market_type}) or [])
+                rows = self._call_ccxt_read_with_retry(
+                    "account",
+                    f"fetch_positions({market_type})",
+                    lambda mt=market_type: self.api.fetch_positions(params={"type": mt}),
+                )
+                positions.extend(rows or [])
             except Exception as exc:
                 if market_type == types[0]:
                     raise
@@ -536,6 +555,100 @@ class Ccxt(Broker):
         except Exception:
             pass
 
+    def _read_retry_max_retries(self) -> int:
+        raw = os.environ.get("LUMIBOT_CCXT_READ_MAX_RETRIES")
+        if raw is not None and str(raw).strip():
+            try:
+                value = int(raw)
+            except ValueError:
+                value = int(getattr(self, "READ_RETRY_MAX_RETRIES", 2))
+            return max(0, value)
+        return max(0, int(getattr(self, "READ_RETRY_MAX_RETRIES", 2)))
+
+    def _read_retry_backoff_seconds(self) -> tuple[float, ...]:
+        raw = os.environ.get("LUMIBOT_CCXT_READ_RETRY_BACKOFF_SECONDS")
+        if raw is not None and str(raw).strip():
+            parsed = []
+            for part in str(raw).split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                try:
+                    val = float(part)
+                except ValueError:
+                    parsed = []
+                    break
+                if not math.isfinite(val) or val < 0.0:
+                    parsed = []
+                    break
+                parsed.append(val)
+            if parsed:
+                return tuple(parsed)
+        raw_attr = getattr(self, "READ_RETRY_BACKOFF_SECONDS", (0.5, 1.5))
+        if isinstance(raw_attr, (int, float)):
+            val = float(raw_attr)
+            return (val if math.isfinite(val) and val >= 0.0 else 0.0,)
+        delays = []
+        for item in raw_attr or ():
+            try:
+                val = float(item)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val) and val >= 0.0:
+                delays.append(val)
+        return tuple(delays)
+
+    @staticmethod
+    def _is_transient_ccxt_read_error(exc: Exception) -> bool:
+        import ccxt
+
+        if isinstance(exc, ccxt.ExchangeError):
+            return False
+        return isinstance(
+            exc,
+            (
+                ccxt.RequestTimeout,
+                ccxt.NetworkError,
+                ccxt.DDoSProtection,
+                ccxt.ExchangeNotAvailable,
+            ),
+        )
+
+    def _call_ccxt_read_with_retry(self, kind: str, operation: str, fn):
+        """Execute a read-only CCXT REST call with bounded retry on transient network errors.
+
+        NEVER use for mutating order calls (create_order, cancel_order, edit_order).
+        Every actual REST attempt is recorded in SpeedSummary via ``_record_ccxt_request``.
+        """
+        max_retries = self._read_retry_max_retries()
+        backoff_schedule = self._read_retry_backoff_seconds()
+        total_attempts = max_retries + 1
+        exchange_id = getattr(getattr(self, "api", None), "id", "ccxt")
+
+        for attempt in range(total_attempts):
+            self._record_ccxt_request(kind)
+            try:
+                return fn()
+            except Exception as exc:
+                if attempt >= max_retries or not self._is_transient_ccxt_read_error(exc):
+                    raise
+                delay = (
+                    backoff_schedule[min(attempt, len(backoff_schedule) - 1)]
+                    if backoff_schedule
+                    else 0.0
+                )
+                logger.warning(
+                    "CCXT read '%s' on %s hit transient %s (attempt %d/%d); retrying in %.2fs",
+                    operation,
+                    exchange_id,
+                    type(exc).__name__,
+                    attempt + 1,
+                    total_attempts,
+                    delay,
+                )
+                if delay > 0.0:
+                    time.sleep(delay)
+
     def _balance_snapshot_seconds(self) -> float:
         env_pos_ttl = os.environ.get("LUMIBOT_LIVE_POSITION_CACHE_TTL")
         if env_pos_ttl is not None and str(env_pos_ttl).strip():
@@ -594,8 +707,11 @@ class Ccxt(Broker):
         if cached_payload is not None:
             return deepcopy(cached_payload)
 
-        self._record_ccxt_request("account")
-        response = self.api.fetch_balance(params)
+        response = self._call_ccxt_read_with_retry(
+            "account",
+            "fetch_balance",
+            lambda: self.api.fetch_balance(dict(params)),
+        )
         if base_seconds > 0.0:
             snapshot_copy = deepcopy(response)
             with lock:
@@ -1325,6 +1441,7 @@ class Ccxt(Broker):
         """
         if symbols is None:
             self._order_read_markets = None
+            self._invalidate_live_order_cache()
             return
         self._ensure_markets_loaded()
         resolved = []
@@ -1346,6 +1463,7 @@ class Ccxt(Broker):
                 raise ValueError(f"{self.api.id} has no market {symbol!r} to read orders from")
             resolved.extend(name for name in same_base if name not in resolved)
         self._order_read_markets = resolved
+        self._invalidate_live_order_cache()
 
     def set_closed_order_read_window(self, days):
         """Also return finished orders from the last ``days`` for the named markets.
@@ -1354,6 +1472,7 @@ class Ccxt(Broker):
         order history one market at a time. ``None`` returns to open orders only.
         """
         self._closed_order_read_days = days
+        self._invalidate_live_order_cache()
 
     def _recent_closed_order_rows(self):
         if not self._closed_order_read_days or self._order_read_markets is None:
@@ -1398,8 +1517,14 @@ class Ccxt(Broker):
         succeeded = 0
         for symbol in symbols:
             try:
-                self._record_ccxt_request("order")
-                rows.extend(self.api.fetch_open_orders(symbol))
+                rows.extend(
+                    self._call_ccxt_read_with_retry(
+                        "order",
+                        f"fetch_open_orders({symbol})",
+                        lambda sym=symbol: self.api.fetch_open_orders(sym),
+                    )
+                    or []
+                )
                 succeeded += 1
             except Exception as exc:
                 if len(symbols) > 1 and self._is_phemex_missing_symbol_error(exc):
@@ -1492,19 +1617,30 @@ class Ccxt(Broker):
 
     def _fetch_open_orders_with_optional_trigger(self, symbol, params):
         rows = []
-        self._record_ccxt_request("order")
-        if symbol is not None:
-            rows.extend(self.api.fetch_open_orders(symbol, params=dict(params)) or [])
-        else:
-            rows.extend(self.api.fetch_open_orders(params=dict(params)) or [])
+        req_params = dict(params)
+        primary_rows = self._call_ccxt_read_with_retry(
+            "order",
+            f"fetch_open_orders({symbol or 'all'})",
+            (
+                (lambda: self.api.fetch_open_orders(symbol, params=dict(req_params)))
+                if symbol is not None
+                else (lambda: self.api.fetch_open_orders(params=dict(req_params)))
+            ),
+        )
+        rows.extend(primary_rows or [])
         if self._should_query_trigger_open_orders():
-            trigger_params = {**params, "trigger": True}
+            trigger_params = {**req_params, "trigger": True}
             try:
-                self._record_ccxt_request("order")
-                if symbol is not None:
-                    rows.extend(self.api.fetch_open_orders(symbol, params=trigger_params) or [])
-                else:
-                    rows.extend(self.api.fetch_open_orders(params=trigger_params) or [])
+                trigger_rows = self._call_ccxt_read_with_retry(
+                    "order",
+                    f"fetch_open_orders_trigger({symbol or 'all'})",
+                    (
+                        (lambda: self.api.fetch_open_orders(symbol, params=dict(trigger_params)))
+                        if symbol is not None
+                        else (lambda: self.api.fetch_open_orders(params=dict(trigger_params)))
+                    ),
+                )
+                rows.extend(trigger_rows or [])
             except Exception as exc:
                 logger.debug(
                     "%s conditional/trigger open-order read failed for %s: %s",
@@ -1607,6 +1743,8 @@ class Ccxt(Broker):
         with self._lock:
             self._orders_bootstrapped = False
             self._order_stream_generation += 1
+        self._invalidate_live_position_cache()
+        self._invalidate_live_order_cache()
 
     def _flatten_order(self, order):
         # A REST acknowledgement can register or finish an order before the
@@ -1953,9 +2091,12 @@ class Ccxt(Broker):
 
     def _on_ccxt_balance(self, balance):
         self._invalidate_live_position_cache()
+        self._invalidate_live_order_cache()
         self._stream_established()
 
     def _on_ccxt_orders(self, orders, scope, snapshot=False):
+        if orders or snapshot:
+            self._invalidate_live_order_cache()
         if not snapshot and orders:
             self._invalidate_live_position_cache()
         scope_key = tuple(sorted(scope.items()))

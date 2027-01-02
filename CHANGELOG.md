@@ -1,6 +1,9 @@
 # Changelog
 
-## 4.6.157 - Unreleased
+## 4.6.157 - 2027-01-02
+
+### Fixed
+- **CCXT Read-Only Transient Retry & Live Order-List Burst Caching (`lumibot/brokers/broker.py`, `lumibot/brokers/ccxt.py`, `lumibot/strategies/strategy.py`, `lumibot/strategies/strategy_executor.py`):** Added bounded transient network/availability retries (`_call_ccxt_read_with_retry`: 2 retries / 3 total attempts with `0.5s`, `1.5s` exponential backoff, configurable via `LUMIBOT_CCXT_READ_MAX_RETRIES` and `LUMIBOT_CCXT_READ_RETRY_BACKOFF_SECONDS`) strictly on read-only CCXT account and open-order REST fetches (`_fetch_balance`, `_phemex_contract_accounts`, `_fetch_derivative_positions`, `_fetch_phemex_open_orders`, and `_fetch_open_orders_with_optional_trigger`) for `RequestTimeout`, `NetworkError`, `DDoSProtection`, and `ExchangeNotAvailable`, copying request `params` per attempt and counting every REST attempt in live `SpeedSummary` telemetry while never retrying mutating order calls (`create_order`, `cancel_order`, `edit_order`) or non-transient `ExchangeError` / authentication errors; added opt-in activity-epoch-, iteration-, and cache-invalidation-epoch-guarded live broad order-list burst caching on `Broker` (`DEFAULT_LIVE_ORDER_CACHE_TTL_SECONDS`, `LUMIBOT_LIVE_ORDER_CACHE_TTL` env override with `<= 0` global disable, `_invalidate_live_order_cache`, `_record_live_orders_refresh`, and mid-flight invalidation protection), opting `Ccxt` into a `5.0s` burst TTL (and stamping `sync_orders()` in `StrategyExecutor.sync_broker()`) while preserving `0.0s` defaults on non-opted-in brokers, Schwab `idle_read_skip_age`, derivative open-order scans, and immediate fresh reads on `max_age=0`, `broker_refresh_ttl_seconds=0`, targeted `identifiers`, `get_order()`, `refresh_orders(ttl_seconds=0)`, order mutations, WebSocket order/balance/disconnect events, scope changes, and new iterations.
 
 ## 4.6.156 - 2027-01-01
 

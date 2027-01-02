@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_version": "4.6.156",
+  "package_version": "4.6.157",
   "cases": [],
-  "no_cases_reason": "4.6.156 live CCXT position-sync burst caching, mid-flight invalidation, and request telemetry release (Jan 1 2027): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across CCXT position-sync cache, live idle/reattach, Schwab snapshot, Bitunix, Coinbase, broker conformance, lazy-export, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
+  "no_cases_reason": "4.6.157 CCXT read-only transient retry and live order-list burst caching release (Jan 2 2027): zero files in lumibot/components/agents/, single-option guidance, options ordering, skill text, or approval logic changed. Verified deterministically across CCXT order-cache/retry, CCXT position-sync cache, CCXT derivatives/spot/stream/rate-limit/reliability, strategy live order accessors, live idle/reattach, Schwab snapshot/reattach, broker conformance, lazy-export, release-scope, and source-compatibility suites ($0 API spend); zero new model runs claimed. Preserve historical actor and judge evidence, including its original dates and versions."
 }

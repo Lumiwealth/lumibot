@@ -3597,6 +3597,10 @@ class BacktestingBroker(Broker):
 
         quantity = order.quantity if quantity is None else quantity
         notional = Decimal(str(price)) * Decimal(str(quantity))
+        # Apply contract multiplier for options and futures (not crypto futures, which are handled separately)
+        if order.asset.asset_type in (Asset.AssetType.OPTION, Asset.AssetType.FUTURE, Asset.AssetType.CONT_FUTURE):
+            multiplier = getattr(order.asset, "multiplier", 1) or 1
+            notional *= Decimal(str(multiplier))
         if order.asset.asset_type == Asset.AssetType.CRYPTO_FUTURE:
             notional = abs(self.get_contract_exposure(order.asset, quantity, price)["quote"])
         trade_cost = Decimal("0")

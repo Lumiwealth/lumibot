@@ -1324,6 +1324,7 @@ class Broker(ABC):
 
     def _invalidate_live_position_cache(self) -> None:
         """Drop cached live position sync timestamps and any broker account snapshot."""
+        self._live_position_cache_epoch = getattr(self, "_live_position_cache_epoch", 0) + 1
         cache = getattr(self, "_live_positions_refresh_at", None)
         if isinstance(cache, dict):
             cache.clear()
@@ -1344,14 +1345,18 @@ class Broker(ABC):
         *,
         epoch_before: int,
         iteration_before: int,
+        cache_epoch_before: int | None = None,
         refreshed_at: float | None = None,
     ) -> None:
-        """Stamp a completed live position sync only if no order activity or iteration rollover occurred in flight."""
+        """Stamp a completed live position sync only if no order activity, invalidation, or iteration rollover occurred in flight."""
         if getattr(self, "IS_BACKTESTING_BROKER", False):
             return
+        current_cache_epoch = getattr(self, "_live_position_cache_epoch", 0)
+        expected_cache_epoch = current_cache_epoch if cache_epoch_before is None else cache_epoch_before
         if (
             getattr(self, "_order_activity_epoch", 0) != epoch_before
             or getattr(self, "_live_iteration_id", 0) != iteration_before
+            or current_cache_epoch != expected_cache_epoch
         ):
             return
         strategy_name = self._strategy_name_from_input(strategy)
@@ -1360,7 +1365,7 @@ class Broker(ABC):
             cache = {}
             self._live_positions_refresh_at = cache
         ts = time.monotonic() if refreshed_at is None else refreshed_at
-        cache[strategy_name] = (ts, epoch_before, iteration_before)
+        cache[strategy_name] = (ts, epoch_before, iteration_before, expected_cache_epoch)
 
     def refresh_positions(self, strategy, ttl_seconds: float | None = None):
         """Refresh live broker positions with an activity-epoch-guarded short throttle.
@@ -1390,9 +1395,19 @@ class Broker(ABC):
 
         epoch = getattr(self, "_order_activity_epoch", 0)
         iteration_id = getattr(self, "_live_iteration_id", 0)
+        cache_epoch = getattr(self, "_live_position_cache_epoch", 0)
         last_entry = cache.get(strategy_name)
         if resolved_ttl > 0.0 and last_entry is not None:
-            if isinstance(last_entry, tuple) and len(last_entry) == 3:
+            if isinstance(last_entry, tuple) and len(last_entry) == 4:
+                last_refresh, last_epoch, last_iteration, last_cache_epoch = last_entry
+                if (
+                    last_epoch == epoch
+                    and last_iteration == iteration_id
+                    and last_cache_epoch == cache_epoch
+                    and 0.0 <= now - last_refresh < resolved_ttl
+                ):
+                    return
+            elif isinstance(last_entry, tuple) and len(last_entry) == 3:
                 last_refresh, last_epoch, last_iteration = last_entry
                 if (
                     last_epoch == epoch
@@ -1409,6 +1424,7 @@ class Broker(ABC):
             strategy,
             epoch_before=epoch,
             iteration_before=iteration_id,
+            cache_epoch_before=cache_epoch,
             refreshed_at=now,
         )
 

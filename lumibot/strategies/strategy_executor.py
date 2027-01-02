@@ -741,6 +741,7 @@ class StrategyExecutor(Thread):
             pos_started_at = time.monotonic()
             pos_epoch_before = getattr(self.broker, "_order_activity_epoch", 0)
             pos_iteration_before = getattr(self.broker, "_live_iteration_id", 0)
+            pos_cache_epoch_before = getattr(self.broker, "_live_position_cache_epoch", 0)
             self.broker.sync_positions(self.strategy)
             if self._in_trading_iteration:
                 record_refresh = getattr(self.broker, "_record_live_positions_refresh", None)
@@ -749,6 +750,7 @@ class StrategyExecutor(Thread):
                         self.strategy,
                         epoch_before=pos_epoch_before,
                         iteration_before=pos_iteration_before,
+                        cache_epoch_before=pos_cache_epoch_before,
                         refreshed_at=pos_started_at,
                     )
 

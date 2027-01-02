@@ -629,7 +629,6 @@ def test_sync_broker_fill_discovered_in_sync_orders_invalidates_positions_for_it
     strategy.backup_variables_to_db = Mock()
 
     # Before sync_broker finishes, update balance to reflect the fill that sync_orders discovers.
-    orig_fetch_order = broker.api.fetch_order.side_effect
     orig_return = broker.api.fetch_order.return_value
 
     def fetch_order_and_update_balance(*args, **kwargs):
@@ -729,4 +728,108 @@ def test_live_position_cache_ttl_env_parsing(clock, monkeypatch, raw_ttl, expect
         clock.now += 0.2
 
     assert broker.api.fetch_balance.call_count == expected_calls
+
+
+@pytest.mark.parametrize("event_kind", ["balance_push", "external_order_push"])
+def test_midflight_stream_invalidation_during_refresh_positions_prevents_stale_cache(clock, event_kind):
+    """If _on_ccxt_balance() or _on_ccxt_orders() fires while sync_positions() is in flight,
+    the stale response MUST NOT populate _live_positions_refresh_at."""
+    strategy, broker, state = _make_live_ccxt_strategy()
+    original_fetch = broker.api.fetch_balance.side_effect
+    calls = {"n": 0}
+    updated_qty = 9.9 if event_kind == "balance_push" else 7.7
+
+    def fetch_with_midflight_stream(params=None):
+        calls["n"] += 1
+        result = original_fetch(params)
+        if calls["n"] == 1:
+            state["balances"]["BTC"]["total"] = updated_qty
+            state["balances"]["BTC"]["free"] = updated_qty
+            if event_kind == "balance_push":
+                broker._on_ccxt_balance({"total": {"BTC": updated_qty}})
+            else:
+                broker._on_ccxt_orders(
+                    [{"id": "ext-midflight-1", "symbol": "BTC/USD", "status": "closed", "filled": updated_qty}],
+                    {"type": "spot"},
+                    snapshot=False,
+                )
+        return result
+
+    broker.api.fetch_balance = Mock(side_effect=fetch_with_midflight_stream)
+
+    pos1 = strategy.get_position(Asset("BTC", asset_type="crypto"))
+    assert float(pos1.quantity) == pytest.approx(0.5)
+    assert broker.api.fetch_balance.call_count == 1
+
+    # Next get_position() MUST NOT hit stale cached 0.5; must re-read updated_qty from broker.
+    pos2 = strategy.get_position(Asset("BTC", asset_type="crypto"))
+    assert broker.api.fetch_balance.call_count == 2
+    assert float(pos2.quantity) == pytest.approx(updated_qty)
+
+
+@pytest.mark.parametrize("event_kind", ["balance_push", "external_order_push"])
+def test_midflight_stream_invalidation_during_sync_broker_prevents_stale_iteration_cache(clock, event_kind):
+    """If _on_ccxt_balance() or _on_ccxt_orders() fires while sync_broker()'s sync_positions()
+    is in flight, on_trading_iteration() MUST re-read fresh positions instead of reusing stale sync."""
+    strategy, broker, state = _make_live_ccxt_strategy(symbols=["BTC", "ETH"])
+    original_sync_positions = broker.sync_positions
+    updated_qty = 9.9 if event_kind == "balance_push" else 7.7
+    fired = {"done": False}
+
+    def sync_positions_with_midflight_event(strat):
+        result = original_sync_positions(strat)
+        if not fired["done"]:
+            fired["done"] = True
+            state["balances"]["BTC"]["total"] = updated_qty
+            state["balances"]["BTC"]["free"] = updated_qty
+            if event_kind == "balance_push":
+                broker._on_ccxt_balance({"total": {"BTC": updated_qty}})
+            else:
+                broker._on_ccxt_orders(
+                    [{"id": "ext-sync-1", "symbol": "BTC/USD", "status": "closed", "filled": updated_qty}],
+                    {"type": "spot"},
+                    snapshot=False,
+                )
+        return result
+
+    broker.sync_positions = sync_positions_with_midflight_event
+
+    executor = strategy._executor
+    executor._log_iteration_heartbeat = False
+    executor.cron_count = 0
+    executor.cron_count_target = 1
+    strategy.send_account_summary_to_discord = Mock()
+    strategy.load_variables_from_db = Mock()
+    strategy.backup_variables_to_db = Mock()
+
+    executor._on_trading_iteration()
+
+    # Call 1 = sync_broker balance+positions; midflight stream invalidated;
+    # Call 2 = first get_position() in on_trading_iteration() fetched fresh updated_qty;
+    # second get_position() reused Call 2.
+    assert broker.api.fetch_balance.call_count == 2
+    assert strategy.scanned[0] is not None
+    assert float(strategy.scanned[0].quantity) == pytest.approx(updated_qty)
+
+
+def test_mutating_fetch_balance_dict_cannot_corrupt_balance_snapshot(clock):
+    """Callers mutating dicts returned by _fetch_balance() must never corrupt _balance_snapshot."""
+    _strategy, broker, _state = _make_live_ccxt_strategy()
+
+    bal1 = broker._fetch_balance()
+    assert bal1["total"]["BTC"] == pytest.approx(0.5)
+    bal1["total"]["BTC"] = 99_999.0
+    bal1["total"]["INJECTED"] = 123.45
+
+    bal2 = broker._fetch_balance()
+    assert broker.api.fetch_balance.call_count == 1
+    assert bal2["total"]["BTC"] == pytest.approx(0.5)
+    assert "INJECTED" not in bal2["total"]
+
+    # Mutating a cache-hit copy also cannot corrupt subsequent cache hits.
+    bal2["total"]["BTC"] = -42.0
+    bal3 = broker._fetch_balance()
+    assert broker.api.fetch_balance.call_count == 1
+    assert bal3["total"]["BTC"] == pytest.approx(0.5)
+
 

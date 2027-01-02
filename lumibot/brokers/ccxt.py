@@ -528,6 +528,7 @@ class Ccxt(Broker):
         seconds = self._balance_snapshot_seconds()
         lock = self.__dict__.setdefault("_balance_snapshot_lock", Lock())
         now = time.monotonic()
+        cached_payload = None
         with lock:
             snap_epoch = getattr(self, "_balance_snapshot_epoch", 0)
             activity_epoch = getattr(self, "_order_activity_epoch", 0)
@@ -542,11 +543,14 @@ class Ccxt(Broker):
                 and cached[4] == iteration_id
                 and 0.0 <= now - cached[0] < seconds
             ):
-                return cached[5]
+                cached_payload = cached[5]
+        if cached_payload is not None:
+            return deepcopy(cached_payload)
 
         self._record_ccxt_request("account")
         response = self.api.fetch_balance(params)
         if seconds > 0.0:
+            snapshot_copy = deepcopy(response)
             with lock:
                 if (
                     getattr(self, "_balance_snapshot_epoch", 0) == snap_epoch
@@ -559,7 +563,7 @@ class Ccxt(Broker):
                         snap_epoch,
                         activity_epoch,
                         iteration_id,
-                        response,
+                        snapshot_copy,
                     )
         return response
 
